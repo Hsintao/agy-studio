@@ -171,8 +171,8 @@ When the same model writes and self-reviews inside a single context window, it e
 | **`debug`** | Repeated command or test failures without a clear root cause | Fresh root-cause diagnosis outside the active debugging tunnel |
 | **`stop`** | Wrapping up a large multi-step change before merging | Final read-only pre-merge diff audit to catch lingering defects |
 
-- **Dual high-tier reviewers, Semi-auto or Auto**: Switch directly between **`Opus High`** (Claude) and **`Carbon High`** (Gemini) inside the popover; defaults to a gentle dock prompt in **Semi-auto**, or switch to **Auto** to dispatch read-only reviews via `/swarm`.
-- **Built-in quota circuit breaker**: Tracks `5h / Weekly` remaining quota for the selected reviewer and pauses auto-dispatch below your safety floor so reviews never unexpectedly drain your subscription.
+- **Dual high-tier reviewers, zero-friction by default**: Switch directly between **`Opus High`** (Claude) and **`Carbon High`** (Gemini) inside the popover; defaults to a **non-blocking Semi-auto dock pill** (never stalls merges or deploys unless you click review), with an optional experimental **Auto** mode that dispatches read-only reviews via `/swarm`.
+- **Built-in quota circuit breaker**: Tracks `5h / Weekly` remaining quota for the selected reviewer and falls back gracefully to the dock pill below your safety floor so reviews never unexpectedly drain your subscription.
 
 ---
 
@@ -185,8 +185,8 @@ Long sessions usually break in three places: cold-cache recomputation after long
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="./docs/images/demo-handoff-v2.webp" alt="G3 compaction badge, verbatim constraint anchor approval, and one-click milestone handoff demo" width="100%" />
-      <br /><sub><i>Pin verbatim corrections and hand off progress to a fresh chat at G3</i></sub>
+      <img src="./docs/images/demo-handoff-v2.webp" alt="G3 compaction badge and one-click milestone handoff demo" width="100%" />
+      <br /><sub><i>Package Git snapshot &amp; progress into a fresh chat with one click at G3</i></sub>
     </td>
     <td width="50%" align="center" valign="top">
       <img src="./docs/images/demo-silent-resume-v2.webp" alt="One-click silent Resume after abnormal interruption leaving a minimal Resumed divider" width="100%" />
@@ -196,7 +196,7 @@ Long sessions usually break in three places: cold-cache recomputation after long
 </table>
 
 - **Compact while prompt cache is hot (`Auto-Compact`)**: Before long scheduled waits or when context fills up, prompts gently in the dock by default (or runs automatically) to execute `/compact` before your prompt cache expires — saving recomputation while protecting unsent drafts.
-- **Pin verbatim corrections + Milestone Handoff (Experimental)**: Tracks compaction generation (`G3`) in the dock; save your exact correction quotes into local rules (`Anchors`) with one click, or package a Git snapshot and key context into a fresh chat cleanly. For critical files and experiment parameters, you can also configure `.agents/locks.json` for pre-edit confirmation prompts.
+- **Compaction Handoff + Silent Deterministic Locks**: Tracks compaction generation (`G3`) in the dock and packages your Git snapshot and key progress into a fresh chat with one click; when a repository opts into `.agents/locks.json`, pre-edit confirmation guards critical files and experiment parameters silently (zero noise when absent; heuristic anchor proposals remain off by default under Experimental Settings).
 - **Silent breakpoint recovery (`Resume`)**: Distinguishes genuine abnormal drops (errors, aborts, step caps) from normal subagent, timer, or question waits — click `Resume` in the dock to continue cleanly without cluttering the chat with synthetic nudge prompts.
 
 ---
