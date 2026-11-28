@@ -5479,6 +5479,9 @@ test('extracted projects detail-view and sidebar submodule factories load hermet
   const { createSidebarHideNativeProjects } = await import(
     pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'sidebar', 'hide-native-projects.mjs')).href
   );
+  const { createSidebarRecentsModule } = await import(
+    pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'sidebar-recents.mjs')).href
+  );
 
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
     url: 'http://127.0.0.1/c/chat-test',
@@ -5784,6 +5787,32 @@ test('extracted projects detail-view and sidebar submodule factories load hermet
     assert.equal(scrollRemoved[0], scrollAdded[0]);
     assert.equal(sbWrap.getAttribute('data-ag-sb-unified'), null);
     assert.equal(row1.getAttribute('data-ag-sb-hide-proj'), null);
+
+    // 4. createSidebarRecentsModule: parent orchestrator instantiates without TDZ and tears down cleanly
+    const parentRecents = createSidebarRecentsModule({
+      FEAT: { i18n: false, projects: false, folderStatus: false, recentSection: false, hideSidebarProjects: false },
+      L: (_zh, en) => en,
+      CFG_UI_STATE: { recentCollapsed: false, unifiedRecentCollapsed: false },
+      trustLocalOverrides: false,
+      docRoot: d.documentElement,
+      state: { disposed: false },
+      frame: (fn) => fn(),
+      later: (fn, ms) => setTimeout(fn, ms),
+      cancelLater: (id) => clearTimeout(id),
+      escapeHtml: (s) => String(s ?? ''),
+      persistUiPrefsToDaemon: () => {},
+      syncAttrTargetSet: () => {},
+      hooks: {},
+    });
+    assert.equal(typeof parentRecents.syncSidebarEnhancements, 'function');
+    assert.equal(typeof parentRecents.openRecentRowMenu, 'function');
+    assert.equal(typeof parentRecents.closeRecentRowMenu, 'function');
+    assert.equal(typeof parentRecents.syncSidebarHideNativeProjects, 'function');
+    assert.equal(typeof parentRecents.dispose, 'function');
+    parentRecents.openRecentRowMenu({ id: 'conv-parent', title: 'Parent Chat' }, 10, 10, 'sbp');
+    assert.ok(d.getElementById('ag-recent-row-menu'));
+    parentRecents.dispose();
+    assert.equal(d.getElementById('ag-recent-row-menu'), null);
   } finally {
     for (const k of keys) {
       const desc = prev.get(k);
