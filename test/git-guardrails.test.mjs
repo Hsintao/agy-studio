@@ -101,11 +101,11 @@ test('SessionStart enforces Worktree-Only policy on primary checkout and stays q
     assert.match(mainRes.injectSteps[0].systemMessage.systemMessage, /protected branch 'main'/);
     assert.match(mainRes.injectSteps[0].systemMessage.systemMessage, /wt:new/);
 
-    // Primary checkout drifted onto feat/demo STILL injects Worktree Policy warning
+    // Primary checkout drifted onto feat/demo STILL injects Worktree Policy routing hint
     git(repo, ['checkout', '-b', 'feat/demo']);
     const driftedRes = evaluateHookPayload({ hookEventName: 'SessionStart', cwd: repo });
     assert.ok(Array.isArray(driftedRes.injectSteps) && driftedRes.injectSteps.length === 1);
-    assert.match(driftedRes.injectSteps[0].systemMessage.systemMessage, /drifted onto 'feat\/demo'/);
+    assert.match(driftedRes.injectSteps[0].systemMessage.systemMessage, /on 'feat\/demo'/);
 
     // Linked worktree on a feature branch returns {}
     git(repo, ['checkout', 'main']);

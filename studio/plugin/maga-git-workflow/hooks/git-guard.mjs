@@ -1079,7 +1079,7 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
           if (!unbornCheck.unborn) {
             const wtCmd = buildWtCommandHint(ctx, opts);
             return makeDeny(
-              `Blocked by AGY Studio Git Guardrail (${eff.mode}): direct 'git commit' on protected branch '${ctx.branch}' is forbidden. Create a worktree first: \`${wtCmd}\` (or override: \`MAGA_ALLOW_MAIN_COMMIT=1 git commit ...\`).`,
+              `[AGY Studio Git Workflow (${eff.mode})] Route commits off protected branch '${ctx.branch}' into a sibling worktree: \`${wtCmd}\` (or override: \`MAGA_ALLOW_MAIN_COMMIT=1 git commit ...\`).`,
               { ctx, eff, tool: 'run_command', payload }
             );
           }
@@ -1087,7 +1087,7 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
       } else if (eff.mode === 'worktree-only' && !ctx.isLinkedWorktree && !ctx.merging && inv.env.MAGA_ALLOW_MAIN_COMMIT !== '1') {
         const wtCmd = buildWtCommandHint(ctx, opts);
         return makeDeny(
-          `Blocked by AGY Studio Worktree Policy: primary checkout (${ctx.topLevel}) must stay on clean main branch. Commit inside an isolated worktree (\`${wtCmd}\`), or override: \`MAGA_ALLOW_MAIN_COMMIT=1\`.`,
+          `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) stays on clean main. Commit inside a sibling worktree: \`${wtCmd}\` (override: \`MAGA_ALLOW_MAIN_COMMIT=1\`).`,
           { ctx, eff, tool: 'run_command', payload }
         );
       }
@@ -1105,7 +1105,7 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
         if (check.blocked) {
           const wtCmd = buildWtCommandHint(ctx, opts);
           return makeDeny(
-            `Blocked by AGY Studio Worktree Policy: ${check.reason} is forbidden because primary checkout (${ctx.topLevel}) stays permanently on main. Create an isolated worktree instead: \`${wtCmd}\` (escape hatch: \`MAGA_ALLOW_PRIMARY_CHECKOUT=1\`).`,
+            `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) stays on main (${check.reason}). Create a sibling worktree instead: \`${wtCmd}\` (override: \`MAGA_ALLOW_PRIMARY_CHECKOUT=1\`).`,
             { ctx, eff, tool: 'run_command', payload }
           );
         }
@@ -1166,14 +1166,14 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
       if (!ctx.isLinkedWorktree) {
         msg =
           ctx.branch && prot.has(ctx.branch)
-            ? `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) is on protected branch '${ctx.branch}'. Read-only research proceeds here. Before any code edit, ALWAYS create an isolated sibling worktree (\`${wtCmd}\`) instead of \`git checkout -b\` or editing here.`
-            : `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) is currently drifted onto '${ctx.branch || 'HEAD'}' instead of clean main. Do not edit or commit here; create a sibling worktree (\`${wtCmd}\`).`;
+            ? `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) stays on protected branch '${ctx.branch}'. Read-only research runs here; for code edits, create a sibling worktree first: \`${wtCmd}\`.`
+            : `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) is on '${ctx.branch || 'HEAD'}' instead of clean main. Create a sibling worktree for edits: \`${wtCmd}\`.`;
       } else if (ctx.branch && prot.has(ctx.branch)) {
-        msg = `[AGY Studio Git Guardrail] Linked worktree (${ctx.topLevel}) is on protected branch '${ctx.branch}'. Switch to a feature/fix branch inside this worktree before editing or committing.`;
+        msg = `[AGY Studio Git Workflow] Linked worktree (${ctx.topLevel}) is on protected branch '${ctx.branch}'. Switch to a feature/fix branch inside this worktree before editing.`;
       }
     } else if (eff.mode === 'protect-main') {
       if (ctx.branch && prot.has(ctx.branch)) {
-        msg = `[AGY Studio Git Workflow] Policy for '${path.basename(ctx.mainRoot || ctx.topLevel)}' is protect-main. Branch '${ctx.branch}' is protected against direct edits/commits; switch branches or create an isolated worktree (\`${wtCmd}\`).`;
+        msg = `[AGY Studio Git Workflow] '${path.basename(ctx.mainRoot || ctx.topLevel)}' uses protect-main on '${ctx.branch}'. Switch branches or create a sibling worktree before editing: \`${wtCmd}\`.`;
       }
     }
 
@@ -1302,8 +1302,8 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
         const wtCmd = buildWtCommandHint(ctx, opts);
         return makeDeny(
           onProtected
-            ? `Blocked by AGY Studio Worktree Policy: cannot edit repository files in primary checkout on protected branch '${ctx.branch}' (${ctx.topLevel}). Create an isolated sibling worktree first: \`${wtCmd}\` (emergency override on primary: \`MAGA_ALLOW_PRIMARY_CHECKOUT=1\`).`
-            : `Blocked by AGY Studio Worktree Policy: primary checkout (${ctx.topLevel}, currently on '${ctx.branch || 'HEAD'}') is reserved for clean main branch. Isolate edits in a sibling worktree: \`${wtCmd}\` (for git bisect/detached override: \`MAGA_ALLOW_PRIMARY_CHECKOUT=1\`).`,
+            ? `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) stays on protected branch '${ctx.branch}'. Create a sibling worktree and apply edits there: \`${wtCmd}\` (override: \`MAGA_ALLOW_PRIMARY_CHECKOUT=1\`).`
+            : `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}, on '${ctx.branch || 'HEAD'}') is reserved for clean main. Create a sibling worktree and apply edits there: \`${wtCmd}\` (override: \`MAGA_ALLOW_PRIMARY_CHECKOUT=1\`).`,
           { ctx, eff, tool: toolName, payload }
         );
       }
@@ -1315,7 +1315,7 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
         }
         const wtCmd = buildWtCommandHint(ctx, opts);
         return makeDeny(
-          `Blocked by AGY Studio Git Guardrail: cannot edit repository files directly on protected branch '${ctx.branch}' (${ctx.topLevel}). Switch branches or create a worktree: \`${wtCmd}\`.`,
+          `[AGY Studio Git Workflow] Linked worktree (${ctx.topLevel}) is on protected branch '${ctx.branch}'. Switch branches or create a worktree first: \`${wtCmd}\`.`,
           { ctx, eff, tool: toolName, payload }
         );
       }
@@ -1337,14 +1337,14 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
       const unbornCheck = isUnbornHead(ctx.topLevel);
       if (unbornCheck.error) {
         return makeDeny(
-          `Blocked by AGY Studio Git Workflow (protect-main): ${unbornCheck.error}.`,
+          `[AGY Studio Git Workflow (protect-main)] ${unbornCheck.error}.`,
           { ctx, eff, tool: toolName, payload }
         );
       }
       if (!unbornCheck.unborn) {
         const wtCmd = buildWtCommandHint(ctx, opts);
         return makeDeny(
-          `Blocked by AGY Studio Git Workflow (protect-main): cannot edit files directly on protected branch '${ctx.branch}' (${ctx.topLevel}). Switch to a feature branch or create an isolated worktree: \`${wtCmd}\`.`,
+          `[AGY Studio Git Workflow (protect-main)] Route edits off protected branch '${ctx.branch}' (${ctx.topLevel}) by switching branches or creating a worktree: \`${wtCmd}\`.`,
           { ctx, eff, tool: toolName, payload }
         );
       }

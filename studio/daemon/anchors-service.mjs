@@ -124,6 +124,9 @@ export function getAnchorsStatus(payload = {}, opts = {}) {
   const paths = resolveAnchorPaths(opts);
   const cid = getSafeCid(payload.cascadeId || payload.cid);
   const pluginInstalled = isAnchorsPluginInstalled(opts);
+  const prefs = readJsonSafeOrNull(paths.prefsFile);
+  const proposalsEnabled =
+    typeof opts.proposalsEnabled === 'boolean' ? opts.proposalsEnabled : prefs?.anchorsProposalsEnabled === true;
   const convState = cid ? readJsonSafeOrNull(path.join(paths.pluginDataDir, `${cid}.json`)) : null;
   const compactionCount = cid
     ? Math.max(readCompactionGenerationCount(cid, opts), Number(convState?.transcriptCheckpoints) || 0)
@@ -133,7 +136,7 @@ export function getAnchorsStatus(payload = {}, opts = {}) {
   let inferredRepoRoot = typeof payload.repoRoot === 'string' ? payload.repoRoot.trim() : '';
   if (cid) {
     const propDoc = readJsonSafeOrNull(path.join(paths.proposalsDir, `${cid}.json`));
-    if (Array.isArray(propDoc?.proposals)) {
+    if (proposalsEnabled && Array.isArray(propDoc?.proposals)) {
       proposals = propDoc.proposals
         .filter((p) => p && !p.dismissed && !p.accepted)
         .map((p) => ({
