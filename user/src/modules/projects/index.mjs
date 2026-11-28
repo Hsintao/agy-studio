@@ -10,6 +10,7 @@ import { createConvProjectTopbar } from './conv-topbar.mjs';
 import { createWorktreeUiController } from './worktree-ui.mjs';
 import { createProjectSuggestionsController } from './suggestions-ui.mjs';
 import { createHandoffLaunchHelper } from './handoff-launch.mjs';
+import { createProjectDetailView } from './detail-view.mjs';
 import {
   computeProjectsOverlayMetrics,
   findLeftSidebarEl,
@@ -28,7 +29,6 @@ export function createProjectsModule(rt, modelApi) {
     later,
     escapeHtml,
     setLeafText,
-    syncAttrTargetSet,
     pState,
     ICONS,
     pHooks,
@@ -36,33 +36,17 @@ export function createProjectsModule(rt, modelApi) {
     getActiveCascadeId,
     syncSidebarHideNativeProjects,
     syncCustomizationsEnhancement,
-    teardownCustomizationsEnhancement,
-    invalidateOverviewSnapshotCache,
-    hasDroppedContextPayload,
-    extractDroppedContextMentions,
-    attachConversationDragTransfer,
-    attachFileDragTransfer,
     navigateSidebarConversation,
   } = ctx;
   const {
     SVG_CLAUDE_PROJECTS_ICON,
-    SVG_PROJ_SEARCH_ICON,
-    SVG_PROJ_CHEVRON,
-    SVG_PROJ_FOLDER_ADD,
-    SVG_PROJ_SEND_ARROW,
-    SVG_PROJ_FOLDER_OPEN,
-    SVG_PROJ_PLUS,
-    SVG_PROJ_EDIT,
-    RECENT_PIN_SVG,
     RECENT_MORE_SVG,
   } = ICONS;
   const {
     displayEffortLabel,
-    buildReduxModelSelectorApi,
     discoverModelSelectorApi,
     buildModelCatalog,
     pickVariantForFamily,
-    formatProjectComposerModelParts,
     syncProjectDetailModelTrigger,
     applyModelSelectionOption,
   } = modelApi;
@@ -86,56 +70,26 @@ export function createProjectsModule(rt, modelApi) {
     openProjectActionMenu,
     renderRenameProjectModal,
     saveProjectContextDelta,
-    pickAndAddFolderToProject,
-    removeExtraFolderFromProject,
-    pickAndAddFilesToProject,
-    addDroppedFilesToProject,
-    removeFileFromProject,
     refreshProjectsContexts,
   } = nativeStore;
 
   const {
     getProjectMentionMap,
     closePdMentionMenu,
-    renderPdMentionPopover,
-    syncPdMentionPills,
-    getProjectMediaList,
-    extractComposerImageFiles,
-    stagePdComposerImageFiles,
-    syncPdMediaStrip,
-    movePdMentionSelection,
-    applyPdMentionSelection,
     appendDroppedMentionsToPdComposer,
-    openUrlAtTextareaCaret,
-    updatePdMentionMenuForInput,
     buildComposerSubmitChunks,
   } = mentionsMedia;
 
   const {
     openProjectInstructionsModal,
     renderProjectContextModal,
-    runProjectScheduledTask,
-    deleteProjectScheduledTaskFromUi,
-    openProjectScheduledModal,
     renderProjectScheduledModal,
   } = modals;
 
   const {
     emitProjectsEvent,
     fetchProjectWorkspaceStatus,
-    bindProjectWorkspaceEvents,
-    formatInstructionsPreview,
-    buildTopbarHtml,
-    buildProjectHeroHtml,
-    buildWorkspacePulseSectionHtml,
-    buildQuickActionsStripHtml,
-    buildQuickStartersHtml,
-    buildRecentsHeaderHtml,
     buildProjectsGridViewHtml,
-    buildDetailChatsHtml,
-    buildDetailFilesHtml,
-    buildDetailScheduledHtml,
-    buildFolderMenuHtml,
   } = workspaceUi;
 
   function positionProjectsOverlay() {
@@ -914,680 +868,55 @@ export function createProjectsModule(rt, modelApi) {
     }
   }
 
-  function renderProjectDetailView(el, project, allProjects = []) {
-    const hasLocalDir = Boolean(project.dirPath);
-    const ctx = hasLocalDir ? pState.projectsContextMap[project.dirPath] : null;
-    const activeWtPath = hasLocalDir ? (pState.pdActiveWorktreeByProj[project.dirPath] || '') : '';
-    const wsStatusKey = hasLocalDir ? (activeWtPath ? `${project.dirPath}::${activeWtPath}` : project.dirPath) : '';
-    const wsStatus = hasLocalDir
-      ? (pState.projectsWorkspaceStatusMap[wsStatusKey] || pState.projectsWorkspaceStatusMap[project.dirPath] || null)
-      : null;
-    const isLoadingWs = Boolean(
-      hasLocalDir && (pState.projectsWorkspaceBusyDirs.has(wsStatusKey) || pState.projectsWorkspaceBusyDirs.has(project.dirPath))
-    );
-    const instructions = ctx && typeof ctx.instructions === 'string' ? ctx.instructions.trim() : '';
-    const files = ctx && Array.isArray(ctx.files) ? ctx.files : [];
-    const extraFolders = ctx && Array.isArray(ctx.extraFolders) ? ctx.extraFolders : [];
-    const allFolders = hasLocalDir
-      ? [
-          { name: project.name, absPath: project.dirPath, primary: true },
-          ...extraFolders.map((f) => ({ name: f.name || f.absPath.split(/[\\/]/).pop(), absPath: f.absPath, primary: false }))
-        ]
-      : [];
-    const activeFolder = allFolders.length
-      ? allFolders.find((f) => f.absPath === pState.projectSelectedFolderPath) || allFolders[0]
-      : { name: project.name, absPath: '', primary: true };
-    const folderTriggerLabel =
-      extraFolders.length > 0 && activeFolder.primary
-        ? FEAT.i18n
-          ? `${activeFolder.name}（+${extraFolders.length} 个文件夹）`
-          : `${activeFolder.name} (+${extraFolders.length})`
-        : activeFolder.name;
-
-    const modelParts = formatProjectComposerModelParts(buildReduxModelSelectorApi() || discoverModelSelectorApi());
-
-    const chatQueryRaw = pState.projectChatSearchQuery || '';
-    const chatsHtml = buildDetailChatsHtml({
-      project,
-      hasLocalDir,
-      wsStatus,
-      instructions,
-      filesCount: files.length,
-      chatQueryRaw,
-      formatProjectTimeAgo,
-    });
-
-    const agentsFilePath = hasLocalDir ? `${String(project.dirPath).replace(/[\\/]+$/, '')}/AGENTS.md` : '';
-    const instPreview = instructions ? formatInstructionsPreview(instructions) : null;
-    const instBodyHtml = instPreview
-      ? instPreview.html
-      : `<div class="ag-pd-card-muted">${L(
-          '编写项目指令，保存后直接生成或更新项目根目录下的 AGENTS.md',
-          'Write project instructions — saved directly to root AGENTS.md'
-        )}</div>`;
-
-    const filesBodyHtml = buildDetailFilesHtml({ files });
-    const scheduledTasks = ctx && Array.isArray(ctx.scheduledTasks) ? ctx.scheduledTasks : [];
-    const scheduledBodyHtml = buildDetailScheduledHtml({ scheduledTasks });
-    const folderMenuHtml = buildFolderMenuHtml({ allFolders, activeFolder });
-
-    const prevFmSearch = el.querySelector('#ag-pd-fm-search-input');
-    const hadFmFocus = prevFmSearch && document.activeElement === prevFmSearch;
-    const fmSelStart = hadFmFocus ? prevFmSearch.selectionStart : null;
-
-    const prevChatSearch = el.querySelector('#ag-pd-chat-search');
-    const hadChatSearchFocus = prevChatSearch && document.activeElement === prevChatSearch;
-    const chatSelStart = hadChatSearchFocus ? prevChatSearch.selectionStart : null;
-
-    const prevComp = el.getAttribute('data-ag-pd-proj-id') === project.id ? el.querySelector('#ag-pd-composer-input') : null;
-    const hadCompFocus = Boolean(prevComp && document.activeElement === prevComp);
-    const compSelStart = hadCompFocus ? prevComp.selectionStart : null;
-    const compSelEnd = hadCompFocus ? prevComp.selectionEnd : null;
-    if (prevComp) {
-      if (prevComp.value) pState.projectComposerDrafts.set(project.id, prevComp.value);
-      else pState.projectComposerDrafts.delete(project.id);
-    }
-    const savedDraft = pState.projectComposerDrafts.get(project.id) || '';
-    el.setAttribute('data-ag-pd-proj-id', project.id);
-
-    const topbarHtml = buildTopbarHtml({ project, allProjects });
-    const heroHtml = buildProjectHeroHtml({
-      project,
-      wsStatus,
-      hasLocalDir,
-      shortPath: hasLocalDir ? formatShortHomePath(project.dirPath) : '',
-    });
-    const repoSectionHtml = buildWorkspacePulseSectionHtml({
-      project,
-      hasLocalDir,
-      wsStatus,
-      isLoading: isLoadingWs,
-    });
-    const aiSuggestionsState = hasLocalDir ? (pState.projectSuggestionsMap[project.dirPath] || null) : null;
-    const isLoadingAi = Boolean(hasLocalDir && pState.projectSuggestionsBusyDirs.has(project.dirPath));
-    const quickStripHtml = buildQuickActionsStripHtml({
-      project,
-      hasLocalDir,
-      wsStatus,
-      instructions,
-      aiSuggestionsState,
-      isLoadingAi,
-    });
-    const pdChatIds = (Array.isArray(project.chats) ? project.chats : []).map((c) => c && c.id).filter(Boolean);
-
-    el.innerHTML = `
-      ${topbarHtml}
-      <div class="ag-pd-shell">
-        <div class="ag-pd-columns">
-          <div class="ag-pd-left">
-            ${heroHtml}
-            <div class="ag-pd-composer-anchor">
-              <div class="ag-pd-composer-wrap">
-                <div class="ag-pd-composer-box" data-ag-pd-composer-box="true">
-                  <div id="ag-pd-media-strip" class="ag-pd-media-strip" style="display:none"></div>
-                  <div id="ag-pd-mention-pills" class="ag-pd-mention-pills" style="display:none"></div>
-                  <textarea id="ag-pd-composer-input" class="ag-pd-composer-input" rows="2" placeholder="${escapeHtml(
-                    L('想在这个项目里处理什么？（输入 @ 引用，支持直接粘贴图片）', 'What would you like to work on? (Type @ to mention, paste images directly)')
-                  )}">${escapeHtml(savedDraft)}</textarea>
-                  <div class="ag-pd-composer-foot">
-                    ${
-                      hasLocalDir
-                        ? `<button type="button" class="ag-pd-composer-add" data-ag-pd-composer-add="true" title="${escapeHtml(L('添加参考文件到本项目', 'Add context files to project'))}" aria-label="${escapeHtml(L('添加参考文件', 'Add files'))}">${SVG_PROJ_PLUS}</button>`
-                        : '<span></span>'
-                    }
-                    <div class="ag-pd-composer-right">
-                      <button type="button" id="ag-pd-model-btn" class="ag-pd-model-btn" data-ag-pd-model-trigger="true" aria-haspopup="menu" aria-expanded="false">
-                        <span class="ag-pd-model-name">${escapeHtml(modelParts.name)}</span>
-                        <span class="ag-pd-model-effort"${modelParts.effort ? '' : ' style="display:none"'}>${escapeHtml(modelParts.effort)}</span>
-                        <span class="ag-pd-model-chev">${SVG_PROJ_CHEVRON}</span>
-                      </button>
-                      <button type="button" class="ag-pd-send-btn" data-ag-pd-send="true" aria-label="${escapeHtml(L('发送', 'Send'))}" disabled>${SVG_PROJ_SEND_ARROW}</button>
-                    </div>
-                  </div>
-                </div>
-                ${
-                  hasLocalDir
-                    ? `<div class="ag-pd-folder-bar">
-                        <button type="button" class="ag-pd-folder-trigger" data-ag-pd-folder-toggle="true" data-open="${pState.projectFolderDropdownOpen ? 'true' : 'false'}" title="${escapeHtml(activeFolder.absPath)}">
-                          <span class="ag-pd-folder-strip-icon">${SVG_CLAUDE_PROJECTS_ICON}</span>
-                          <span class="ag-pd-folder-strip-path">${escapeHtml(folderTriggerLabel)}</span>
-                          <span class="ag-pd-folder-chevron">${SVG_PROJ_CHEVRON}</span>
-                        </button>
-                      </div>`
-                    : `<div class="ag-pd-folder-bar">
-                        <span class="ag-pd-virtual-note">${SVG_CLAUDE_PROJECTS_ICON}<span>${
-                          project.isCliProject
-                            ? L('终端 CLI 会话分组（未绑定本地文件夹）', 'CLI session container (no local folder)')
-                            : L('未绑定本地文件夹', 'No local folder linked')
-                        }</span></span>
-                      </div>`
-                }
-              </div>
-              ${hasLocalDir ? folderMenuHtml : ''}
-              <div id="ag-pd-mention-popover" class="ag-pd-mention-popover" role="listbox" data-open="false"></div>
-            </div>
-
-            ${quickStripHtml}
-
-            <div class="ag-pd-recents">
-              ${buildRecentsHeaderHtml({ totalCount: project.chats.length, query: chatQueryRaw })}
-              <div class="ag-pd-chat-list">${chatsHtml}</div>
-            </div>
-          </div>
-
-          <aside class="ag-pd-right">
-            <div class="ag-pd-sidecard">
-              <div class="ag-pd-section"${hasLocalDir ? ' data-ag-pd-inst-sec="true"' : ''}>
-                <div class="ag-pd-sec-hdr">
-                  <span class="ag-pd-sec-title">${L('项目指令', 'Instructions')} <span class="ag-pd-sec-file-tag"${agentsFilePath ? ` title="${escapeHtml(agentsFilePath)}"` : ''}>AGENTS.md</span>${
-                    instPreview ? `<span class="ag-pd-sec-file-tag">${instPreview.lineCount} ${L('行', 'L')}</span>` : ''
-                  }</span>
-                  ${
-                    hasLocalDir
-                      ? `<button type="button" class="ag-pd-sec-btn" data-ag-pd-edit-inst="true" aria-label="${escapeHtml(L('编辑 AGENTS.md', 'Edit AGENTS.md'))}">${
-                          instructions ? SVG_PROJ_EDIT : SVG_PROJ_PLUS
-                        }</button>`
-                      : ''
-                  }
-                </div>
-                ${
-                  hasLocalDir
-                    ? instBodyHtml
-                    : `<div class="ag-pd-card-muted">${L('该分组无对应本地文件夹，暂不支持写入项目级 AGENTS.md。', 'Virtual container without a local folder.')}</div>`
-                }
-              </div>
-
-              ${repoSectionHtml}
-
-              <div class="ag-pd-section${hasLocalDir ? ' ag-pd-drop-sec' : ''}"${hasLocalDir ? ' data-ag-pd-ctx-drop="true"' : ''}>
-                <div class="ag-pd-sec-hdr">
-                  <span class="ag-pd-sec-title">${L('参考文件', 'Context')}</span>
-                  ${
-                    hasLocalDir
-                      ? `<button type="button" class="ag-pd-sec-btn" data-ag-pd-add-files="true" aria-label="${escapeHtml(L('添加参考文件', 'Add context files'))}">${SVG_PROJ_PLUS}</button>`
-                      : ''
-                  }
-                </div>
-                ${
-                  hasLocalDir
-                    ? filesBodyHtml
-                    : `<div class="ag-pd-card-muted">${L('仅绑定本地文件夹的项目支持添加参考文件。', 'Available for projects linked to a local folder.')}</div>`
-                }
-              </div>
-
-              <div class="ag-pd-section" data-ag-pd-sched-sec="true">
-                <div class="ag-pd-sec-hdr">
-                  <span class="ag-pd-sec-title">${L('定时任务', 'Scheduled')}</span>
-                  ${
-                    hasLocalDir
-                      ? `<button type="button" class="ag-pd-sec-btn" data-ag-pd-add-sched="true" aria-label="${escapeHtml(L('创建定时任务', 'Create scheduled task'))}">${SVG_PROJ_PLUS}</button>`
-                      : ''
-                  }
-                </div>
-                ${
-                  hasLocalDir
-                    ? scheduledBodyHtml
-                    : `<div class="ag-pd-card-muted">${L('仅绑定本地文件夹的项目支持创建项目定时任务。', 'Available for projects linked to a local folder.')}</div>`
-                }
-              </div>
-            </div>
-            <div id="agy-pd-usage-slot" data-maga-own="1" data-ag-pd-proj-id="${escapeHtml(project.id)}" data-ag-pd-chat-ids="${escapeHtml(pdChatIds.join(','))}"></div>
-          </aside>
-        </div>
-      </div>
-    `;
-
-    const backBtn = el.querySelector('[data-ag-pd-back]');
-    if (backBtn) {
-      backBtn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        closeProjectActionMenu();
-        closePdMentionMenu();
-        pState.activeProjectId = null;
-        pState.projectChatSearchQuery = '';
-        pState.projectFolderDropdownOpen = false;
-        pState.projectFolderSearch = '';
-        pState.projectSelectedFolderPath = '';
-        pState.pdDirtyExpanded = false;
-        pState.pdExpandedCommitHash = '';
-        pState.pdBreadcrumbMenuOpen = false;
-        renderProjectsView();
-      });
-    }
-
-    bindProjectWorkspaceEvents({
-      el,
-      project,
-      hadChatSearchFocus,
-      chatSelStart,
-      onSwitchProject: (nextId) => {
-        const nextProj = (allProjects || []).find((p) => p.id === nextId);
-        if (nextProj) enterProjectWorkspace(nextProj);
-      },
-    });
-
-    const pdTitleRow = el.querySelector('.ag-pd-title-row');
-    if (pdTitleRow && !project.isBuiltin) {
-      pdTitleRow.addEventListener('contextmenu', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        openProjectActionMenu(project, e.clientX, e.clientY);
-      });
-    }
-
-    const pdMoreBtn = el.querySelector('[data-ag-pd-proj-menu]');
-    if (pdMoreBtn && !project.isBuiltin) {
-      pdMoreBtn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const r = pdMoreBtn.getBoundingClientRect();
-        openProjectActionMenu(project, Math.max(8, Math.round(r.right - 216)), Math.round(r.bottom + 6), pdMoreBtn);
-      });
-    }
-
-    const folderToggleBtn = el.querySelector('[data-ag-pd-folder-toggle]');
-    if (folderToggleBtn) {
-      folderToggleBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        pState.projectFolderDropdownOpen = !pState.projectFolderDropdownOpen;
-        if (!pState.projectFolderDropdownOpen) pState.projectFolderSearch = '';
-        renderProjectsView();
-      });
-    }
-
-    const fmSearchInput = el.querySelector('#ag-pd-fm-search-input');
-    if (fmSearchInput) {
-      if (hadFmFocus) {
-        fmSearchInput.focus();
-        if (typeof fmSelStart === 'number') {
-          try {
-            fmSearchInput.setSelectionRange(fmSelStart, fmSelStart);
-          } catch {}
-        }
-      }
-      fmSearchInput.addEventListener('input', () => {
-        pState.projectFolderSearch = fmSearchInput.value || '';
-        renderProjectsView();
-      });
-    }
-
-    el.querySelectorAll('[data-ag-pd-select-folder]').forEach((item) => {
-      item.addEventListener('click', (e) => {
-        if (e.target.closest('button')) return;
-        pState.projectSelectedFolderPath = item.getAttribute('data-ag-pd-select-folder') || project.dirPath;
-        pState.projectFolderDropdownOpen = false;
-        pState.projectFolderSearch = '';
-        renderProjectsView();
-      });
-    });
-
-    el.querySelectorAll('[data-ag-pd-add-folder]').forEach((b) => {
-      b.addEventListener('click', (e) => {
-        e.stopPropagation();
-        pickAndAddFolderToProject(project);
-      });
-    });
-
-    el.querySelectorAll('[data-ag-pd-rm-folder]').forEach((b) => {
-      b.addEventListener('click', (e) => {
-        e.stopPropagation();
-        removeExtraFolderFromProject(project, b.getAttribute('data-ag-pd-rm-folder'));
-      });
-    });
-
-    const compAddBtn = el.querySelector('[data-ag-pd-composer-add]');
-    if (compAddBtn) {
-      compAddBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        pickAndAddFilesToProject(project);
-      });
-    }
-
-    const compBox = el.querySelector('[data-ag-pd-composer-box]');
-    const compInput = el.querySelector('#ag-pd-composer-input');
-    const sendBtn = el.querySelector('[data-ag-pd-send]');
-    const dispatchPrompt = () => {
-      const raw = ((compInput && compInput.value) || '').trim();
-      const mediaArr = (getProjectMediaList(project.id, false) || []).slice();
-      if (!raw && !mediaArr.length) return;
-      const mMap = getProjectMentionMap(project.id, false);
-      const mentionEntries = mMap ? [...mMap.values()] : [];
-      const rollbackDraft = { raw, mentionEntries: mentionEntries.slice(), mediaArr: mediaArr.slice() };
-      if (compInput) compInput.value = '';
-      pState.projectComposerDrafts.delete(project.id);
-      pState.projectComposerMedia.delete(project.id);
-      if (mMap) mMap.clear();
-      closePdMentionMenu();
-      const finalPrompt =
-        activeFolder && !activeFolder.primary && activeFolder.absPath
-          ? raw
-            ? `[${L('关联文件夹', 'Linked folder')}: ${activeFolder.absPath}]\n${raw}`
-            : `[${L('关联文件夹', 'Linked folder')}: ${activeFolder.absPath}]`
-          : raw;
-      startNewChatInProject(project, finalPrompt, mentionEntries, mediaArr, rollbackDraft);
-    };
-    if (compInput && sendBtn) {
-      if (compInput.value !== savedDraft) compInput.value = savedDraft;
-      const syncSend = () => {
-        if (compInput.value) pState.projectComposerDrafts.set(project.id, compInput.value);
-        else pState.projectComposerDrafts.delete(project.id);
-        const hasMedia = Boolean((getProjectMediaList(project.id, false) || []).length);
-        sendBtn.disabled = !compInput.value.trim() && !hasMedia;
-        syncPdMediaStrip(project, () => {
-          const stillHasMedia = Boolean((getProjectMediaList(project.id, false) || []).length);
-          sendBtn.disabled = !compInput.value.trim() && !stillHasMedia;
-        });
-        syncPdMentionPills(project, compInput);
-        compInput.style.height = 'auto';
-        compInput.style.height = `${Math.min(180, Math.max(48, compInput.scrollHeight))}px`;
-      };
-      syncSend();
-      if (hadCompFocus && !hadFmFocus && !hadChatSearchFocus) {
-        compInput.focus();
-        if (typeof compSelStart === 'number' && typeof compSelEnd === 'number') {
-          try {
-            compInput.setSelectionRange(compSelStart, compSelEnd);
-          } catch {}
-        }
-      }
-      el.querySelectorAll('[data-ag-pd-starter-prompt]').forEach((btn) => {
-        btn.addEventListener('click', (e) => {
-          const tpl = btn.getAttribute('data-ag-pd-starter-prompt') || '';
-          compInput.value = tpl;
-          syncSend();
-          if (e.shiftKey) {
-            dispatchPrompt();
-            return;
-          }
-          compInput.focus();
-          const len = compInput.value.length;
-          try {
-            compInput.setSelectionRange(len, len);
-          } catch {}
-        });
-      });
-      el.querySelectorAll('[data-ag-pd-ai-sugg-idx]').forEach((btn) => {
-        btn.addEventListener('click', (e) => {
-          const idx = Number(btn.getAttribute('data-ag-pd-ai-sugg-idx'));
-          const sugg = project.dirPath ? pState.projectSuggestionsMap[project.dirPath]?.suggestions?.[idx] : null;
-          if (!sugg) return;
-          suggestionsUi.applySuggestion({
-            suggestion: sugg,
-            project,
-            el,
-            compInput,
-            syncSend,
-            dispatchPrompt,
-            shiftKey: Boolean(e.shiftKey),
-            onRefreshStatus: (wtPath, force) => fetchProjectWorkspaceStatus(project.dirPath, { worktreePath: wtPath, force }),
-          });
-        });
-      });
-      const suggRefreshBtn = el.querySelector('[data-ag-pd-sugg-refresh]');
-      if (suggRefreshBtn) {
-        suggRefreshBtn.addEventListener('click', (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          suggestionsUi.loadProjectSuggestions(project, { force: true });
-        });
-      }
-      if (pState.pdMentionState.open && pState.pdMentionState.projectId === project.id) {
-        renderPdMentionPopover();
-      }
-      compInput.addEventListener('input', () => {
-        syncSend();
-        updatePdMentionMenuForInput(project, compInput);
-      });
-      compInput.addEventListener('click', (e) => {
-        if (e.metaKey || e.ctrlKey) {
-          if (openUrlAtTextareaCaret(compInput)) {
-            e.preventDefault();
-            return;
-          }
-        }
-        updatePdMentionMenuForInput(project, compInput);
-      });
-      compInput.addEventListener('paste', (e) => {
-        const imgs = extractComposerImageFiles(e.clipboardData);
-        if (!imgs.length) return;
-        e.preventDefault();
-        e.stopPropagation();
-        stagePdComposerImageFiles(project, imgs, syncSend);
-      });
-      if (compBox) {
-        compBox.addEventListener('dragover', (e) => {
-          const dt = e.dataTransfer;
-          if (
-            dt &&
-            (Array.from(dt.types || []).includes('Files') || hasDroppedContextPayload(dt))
-          ) {
-            e.preventDefault();
-            try {
-              dt.dropEffect = 'copy';
-            } catch {}
-            compBox.setAttribute('data-drag', 'true');
-          }
-        });
-        compBox.addEventListener('dragleave', (e) => {
-          if (!compBox.contains(e.relatedTarget)) {
-            compBox.removeAttribute('data-drag');
-          }
-        });
-        compBox.addEventListener('drop', (e) => {
-          compBox.removeAttribute('data-drag');
-          const droppedMentions = extractDroppedContextMentions(e.dataTransfer);
-          if (droppedMentions.length > 0) {
-            e.preventDefault();
-            e.stopPropagation();
-            appendDroppedMentionsToPdComposer(project, compInput, droppedMentions);
-            return;
-          }
-          const imgs = extractComposerImageFiles(e.dataTransfer);
-          if (!imgs.length) return;
-          e.preventDefault();
-          e.stopPropagation();
-          stagePdComposerImageFiles(project, imgs, syncSend);
-        });
-      }
-      compInput.addEventListener('keydown', (e) => {
-        if (pState.pdMentionState.open && !e.isComposing) {
-          if (e.key === 'ArrowDown') {
-            e.preventDefault();
-            movePdMentionSelection(1);
-            return;
-          }
-          if (e.key === 'ArrowUp') {
-            e.preventDefault();
-            movePdMentionSelection(-1);
-            return;
-          }
-          if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
-            if (pState.pdMentionState.items.length > 0) {
-              e.preventDefault();
-              e.stopPropagation();
-              applyPdMentionSelection(pState.pdMentionState.activeIndex);
-              return;
-            }
-          }
-          if (e.key === 'Escape') {
-            e.preventDefault();
-            e.stopPropagation();
-            closePdMentionMenu();
-            return;
-          }
-        }
-        const hasMedia = Boolean((getProjectMediaList(project.id, false) || []).length);
-        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && (compInput.value.trim() || hasMedia)) {
-          e.preventDefault();
-          dispatchPrompt();
-        }
-      });
-      sendBtn.addEventListener('click', dispatchPrompt);
-      const pdModelBtn = el.querySelector('#ag-pd-model-btn');
-      if (pdModelBtn) {
-        pdModelBtn.addEventListener('click', (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          togglePdModelMenu(pdModelBtn);
-        });
-      }
-    }
-
-    let pdLastDragEndTs = 0;
-    el.querySelectorAll('[data-ag-pd-chat]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (Date.now() - pdLastDragEndTs < 260) return;
-        openConversationFromProject(btn.getAttribute('data-ag-pd-chat'));
-      });
-      btn.addEventListener('dragstart', (e) => {
-        const cid = btn.getAttribute('data-ag-pd-chat');
-        const title = btn.getAttribute('data-ag-pd-chat-title') || '';
-        attachConversationDragTransfer(e.dataTransfer, cid, title);
-        btn.setAttribute('data-dragging', 'true');
-      });
-      btn.addEventListener('dragend', () => {
-        pdLastDragEndTs = Date.now();
-        btn.removeAttribute('data-dragging');
-      });
-    });
-
-    el.querySelectorAll('[data-ag-pd-drag-file]').forEach((row) => {
-      row.addEventListener('dragstart', (e) => {
-        if (e.target && e.target.closest && e.target.closest('[data-ag-pd-rm-file]')) {
-          e.preventDefault();
-          return;
-        }
-        const abs = row.getAttribute('data-ag-pd-drag-file');
-        if (!abs) {
-          e.preventDefault();
-          return;
-        }
-        attachFileDragTransfer(e.dataTransfer, abs);
-      });
-    });
-
-    const editInstBtn = el.querySelector('[data-ag-pd-edit-inst]');
-    const instSec = el.querySelector('[data-ag-pd-inst-sec]');
-    const openInst = () => openProjectInstructionsModal(project);
-    if (editInstBtn) editInstBtn.addEventListener('click', (e) => (e.stopPropagation(), openInst()));
-    if (instSec) {
-      instSec.addEventListener('click', (e) => {
-        if (!e.target.closest('button')) openInst();
-      });
-    }
-
-    const addFilesBtn = el.querySelector('[data-ag-pd-add-files]');
-    if (addFilesBtn) {
-      addFilesBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        pickAndAddFilesToProject(project);
-      });
-    }
-
-    const dropSec = el.querySelector('[data-ag-pd-ctx-drop]');
-    if (dropSec) {
-      dropSec.addEventListener('dragover', (e) => {
-        e.preventDefault();
-        dropSec.setAttribute('data-drag', 'true');
-      });
-      dropSec.addEventListener('dragleave', () => dropSec.removeAttribute('data-drag'));
-      dropSec.addEventListener('drop', (e) => {
-        e.preventDefault();
-        dropSec.removeAttribute('data-drag');
-        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
-          addDroppedFilesToProject(project, e.dataTransfer.files);
-        }
-      });
-    }
-
-    el.querySelectorAll('[data-ag-pd-reveal-file]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const p = b.getAttribute('data-ag-pd-reveal-file');
-        if (p && typeof window.__agProjectCall === 'function') {
-          window.__agProjectCall('revealFile', { dirPath: project.dirPath, targetPath: p }, 5000);
-        }
-      });
-    });
-
-    el.querySelectorAll('[data-ag-pd-rm-file]').forEach((b) => {
-      b.addEventListener('click', (e) => {
-        e.stopPropagation();
-        removeFileFromProject(project, b.getAttribute('data-ag-pd-rm-file'));
-      });
-    });
-
-    const addSchedBtn = el.querySelector('[data-ag-pd-add-sched]');
-    if (addSchedBtn) {
-      addSchedBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        openProjectScheduledModal(project, null);
-      });
-    }
-
-    const schedById = new Map(scheduledTasks.map((t) => [t.id, t]));
-    el.querySelectorAll('[data-ag-pd-edit-sched]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const task = schedById.get(b.getAttribute('data-ag-pd-edit-sched'));
-        if (task) openProjectScheduledModal(project, task);
-      });
-    });
-
-    el.querySelectorAll('[data-ag-pd-run-sched]').forEach((b) => {
-      b.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const task = schedById.get(b.getAttribute('data-ag-pd-run-sched'));
-        if (task) runProjectScheduledTask(project, task);
-      });
-    });
-
-    el.querySelectorAll('[data-ag-pd-del-sched]').forEach((b) => {
-      b.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        const task = schedById.get(b.getAttribute('data-ag-pd-del-sched'));
-        if (!task) return;
-        if (b.getAttribute('data-confirm') !== '1') {
-          b.setAttribute('data-confirm', '1');
-          b.textContent = task.externalSidecar ? L('确认删官方任务?', 'Delete native?') : L('确认?', 'Confirm?');
-          b.style.width = 'auto';
-          b.style.padding = '0 6px';
-          b.style.fontSize = '11px';
-          later(() => {
-            if (b.isConnected && b.getAttribute('data-confirm') === '1') {
-              b.removeAttribute('data-confirm');
-              b.textContent = '×';
-              b.style.width = '';
-              b.style.padding = '';
-              b.style.fontSize = '';
-            }
-          }, 3500);
-          return;
-        }
-        b.disabled = true;
-        const res = await deleteProjectScheduledTaskFromUi(project, task);
-        if (res && !res.ok && b.isConnected) {
-          b.disabled = false;
-          b.removeAttribute('data-confirm');
-          b.textContent = '×';
-          b.style.width = '';
-          b.style.padding = '';
-          b.style.fontSize = '';
-          showProjectsFloatingNotice(
-            L('删除定时任务失败：', 'Failed to delete task: ') + String(res.error || 'unknown')
-          );
-        }
-      });
-    });
-
-    const openAutoBtn = el.querySelector('[data-ag-pd-open-automations]');
-    if (openAutoBtn) {
-      openAutoBtn.addEventListener('click', () => {
-        closeProjectsView();
-        const autoNav = document.querySelector('[data-testid="automations-button"]');
-        if (autoNav) autoNav.click();
-      });
-    }
-  }
+  const detailView = createProjectDetailView(ctx, {
+    formatShortHomePath,
+    formatProjectTimeAgo,
+    closeProjectActionMenu,
+    openProjectActionMenu,
+    pickAndAddFolderToProject: nativeStore.pickAndAddFolderToProject,
+    removeExtraFolderFromProject: nativeStore.removeExtraFolderFromProject,
+    pickAndAddFilesToProject: nativeStore.pickAndAddFilesToProject,
+    addDroppedFilesToProject: nativeStore.addDroppedFilesToProject,
+    removeFileFromProject: nativeStore.removeFileFromProject,
+    getProjectMentionMap,
+    closePdMentionMenu,
+    renderPdMentionPopover: mentionsMedia.renderPdMentionPopover,
+    syncPdMentionPills: mentionsMedia.syncPdMentionPills,
+    getProjectMediaList: mentionsMedia.getProjectMediaList,
+    extractComposerImageFiles: mentionsMedia.extractComposerImageFiles,
+    stagePdComposerImageFiles: mentionsMedia.stagePdComposerImageFiles,
+    syncPdMediaStrip: mentionsMedia.syncPdMediaStrip,
+    movePdMentionSelection: mentionsMedia.movePdMentionSelection,
+    applyPdMentionSelection: mentionsMedia.applyPdMentionSelection,
+    appendDroppedMentionsToPdComposer,
+    openUrlAtTextareaCaret: mentionsMedia.openUrlAtTextareaCaret,
+    updatePdMentionMenuForInput: mentionsMedia.updatePdMentionMenuForInput,
+    openProjectInstructionsModal,
+    runProjectScheduledTask: modals.runProjectScheduledTask,
+    deleteProjectScheduledTaskFromUi: modals.deleteProjectScheduledTaskFromUi,
+    openProjectScheduledModal: modals.openProjectScheduledModal,
+    fetchProjectWorkspaceStatus,
+    bindProjectWorkspaceEvents: workspaceUi.bindProjectWorkspaceEvents,
+    formatInstructionsPreview: workspaceUi.formatInstructionsPreview,
+    buildTopbarHtml: workspaceUi.buildTopbarHtml,
+    buildProjectHeroHtml: workspaceUi.buildProjectHeroHtml,
+    buildWorkspacePulseSectionHtml: workspaceUi.buildWorkspacePulseSectionHtml,
+    buildQuickActionsStripHtml: workspaceUi.buildQuickActionsStripHtml,
+    buildRecentsHeaderHtml: workspaceUi.buildRecentsHeaderHtml,
+    buildDetailChatsHtml: workspaceUi.buildDetailChatsHtml,
+    buildDetailFilesHtml: workspaceUi.buildDetailFilesHtml,
+    buildDetailScheduledHtml: workspaceUi.buildDetailScheduledHtml,
+    buildFolderMenuHtml: workspaceUi.buildFolderMenuHtml,
+    suggestionsUi,
+    renderProjectsView,
+    enterProjectWorkspace,
+    startNewChatInProject,
+    togglePdModelMenu,
+    openConversationFromProject,
+    showProjectsFloatingNotice,
+    closeProjectsView,
+  });
+  const { renderProjectDetailView } = detailView;
 
   function renderProjectsView() {
     const el = ensureProjectsViewEl();
@@ -1911,6 +1240,7 @@ export function createProjectsModule(rt, modelApi) {
 
   function dispose() {
     pState.projectComposerDrafts.clear();
+    detailView.dispose();
     if (projectsUsageListenerBound) {
       window.removeEventListener('agy:projects-usage-updated', onProjectsUsageUpdated);
       projectsUsageListenerBound = false;
