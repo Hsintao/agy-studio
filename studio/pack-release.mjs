@@ -77,11 +77,17 @@ function createZipArchive(stageParent, rootName, archivePath) {
   if (process.platform === 'win32') {
     const srcExpr = path.join(stageParent, rootName).replace(/'/g, "''");
     const dstExpr = archivePath.replace(/'/g, "''");
-    execFileSync(
-      'powershell',
-      ['-NoProfile', '-Command', `Compress-Archive -LiteralPath '${srcExpr}' -DestinationPath '${dstExpr}' -Force`],
-      { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
-    );
+    const psScript = [
+      'Add-Type -AssemblyName System.IO.Compression',
+      'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+      `$dst = '${dstExpr}'`,
+      'if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Force }',
+      `[System.IO.Compression.ZipFile]::CreateFromDirectory('${srcExpr}', $dst, [System.IO.Compression.CompressionLevel]::Optimal, $true)`,
+    ].join('; ');
+    execFileSync('powershell', ['-NoProfile', '-Command', psScript], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
     return;
   }
   try {
