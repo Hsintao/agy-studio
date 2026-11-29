@@ -22,6 +22,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  ANTIGRAVITY_BRAIN_DIR,
   HOME,
   NATIVE_PROJECTS_DIR,
   OPUS_GATE_PROPOSALS_DIR,
@@ -59,12 +60,14 @@ export const BLOCKING_INBOX_KINDS = new Set(['lock', 'approval', 'question']);
 export const VALID_INBOX_KINDS = new Set(['lock', 'approval', 'question', 'swarm_alert', 'review', 'landable']);
 
 const MAX_LIVE_CONVERSATIONS = 200;
+const MAX_RAW_LIVE_SCAN = 2000;
 const MAX_WAITING_PER_CONVO = 12;
 const MAX_STALL_INSPECTIONS = 24;
 const MAX_PROPOSAL_FILES = 32;
 const OPUS_PROPOSAL_TTL_MS = 30 * 60 * 1000;
 const VERDICT_WINDOW_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_STALL_THRESHOLD_MS = 10 * 60 * 1000;
+const UNBOUND_WORKTREE_COOLDOWN_MS = 60 * 1000;
 const DISMISSAL_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_DISMISSAL_ENTRIES = 200;
 const SAFE_ITEM_ID_RE = /^[A-Za-z0-9._:-]{4,160}$/;
@@ -188,6 +191,9 @@ export function dismissInboxItem(payload = {}, opts = {}) {
     if (!propRes?.ok) {
       return { ok: false, error: propRes?.error || 'proposal_dismiss_failed' };
     }
+    if (propRes.matched === false && propRes.currentPresent) {
+      return { ok: false, error: 'proposal_updated', matched: false };
+    }
   }
 
   const dismissals = loadInboxDismissals({ ...opts, now });
@@ -223,18 +229,34 @@ function sanitizeWaitingStepInput(raw) {
   };
 }
 
+function isConversationActiveRecord(c) {
+  if (!c || typeof c !== 'object') return false;
+  const st = String(c.status || '').trim().toUpperCase();
+  return (
+    st === 'RUNNING' ||
+    st === 'WAITING' ||
+    Boolean(c.notFullyIdle) ||
+    Number(c.backgroundTaskCount || 0) > 0 ||
+    Boolean(c.hasRunningSubagents) ||
+    Boolean(c.hasActiveChildren) ||
+    (Array.isArray(c.waitingSteps) && c.waitingSteps.length > 0) ||
+    (Array.isArray(c.waitingSubagents) && c.waitingSubagents.length > 0)
+  );
+}
+
 /**
  * Strictly strips untrusted filesystem paths (`repoRoot`, `worktreePath`, `projectId`)
- * from renderer-provided `liveConversations`, caps count at 200, validates CIDs, and
- * normalizes waiting steps with deterministic SHA hashes (P1-2 & P2-1).
+ * from renderer-provided `liveConversations`, prioritizes active/waiting chats before
+ * capping at 200, validates CIDs, and normalizes waiting steps with deterministic SHA hashes (P1-2 & P2-1).
  */
 export function sanitizeLiveConversationsInput(rawList) {
   if (!Array.isArray(rawList)) return [];
-  const out = [];
+  const candidates = [];
   const seen = new Set();
 
-  for (const raw of rawList) {
-    if (out.length >= MAX_LIVE_CONVERSATIONS) break;
+  const scanCap = Math.min(rawList.length, MAX_RAW_LIVE_SCAN);
+  for (let i = 0; i < scanCap; i += 1) {
+    const raw = rawList[i];
     if (!raw || typeof raw !== 'object') continue;
     const id = typeof raw.id === 'string' ? raw.id.trim() : '';
     if (!id || !SAFE_CID_RE.test(id) || seen.has(id)) continue;
@@ -271,7 +293,7 @@ export function sanitizeLiveConversationsInput(rawList) {
       });
     }
 
-    out.push({
+    candidates.push({
       id,
       title: sanitizeSafeSummary(raw.title || raw.summary || id.slice(0, 8), 120),
       status: sanitizeInline(raw.status || 'IDLE', 32).toUpperCase(),
@@ -279,11 +301,25 @@ export function sanitizeLiveConversationsInput(rawList) {
       parentConversationId,
       notFullyIdle: Boolean(raw.notFullyIdle),
       backgroundTaskCount: Number.isFinite(Number(raw.backgroundTaskCount)) ? Math.max(0, Math.floor(Number(raw.backgroundTaskCount))) : 0,
+      hasRunningSubagents: Boolean(raw.hasRunningSubagents),
+      hasActiveChildren: Boolean(raw.hasActiveChildren),
       waitingSteps: normalizedSteps,
       waitingSubagents,
+      _origIdx: candidates.length,
     });
   }
-  return out;
+
+  if (candidates.length > MAX_LIVE_CONVERSATIONS) {
+    candidates.sort((a, b) => {
+      const actDiff = (isConversationActiveRecord(b) ? 1 : 0) - (isConversationActiveRecord(a) ? 1 : 0);
+      if (actDiff !== 0) return actDiff;
+      const tsDiff = (b.lastModifiedTime || 0) - (a.lastModifiedTime || 0);
+      if (tsDiff !== 0) return tsDiff;
+      return a._origIdx - b._origIdx;
+    });
+  }
+
+  return candidates.slice(0, MAX_LIVE_CONVERSATIONS).map(({ _origIdx, ...rec }) => rec);
 }
 
 function resolveAuthorizedBindingForCid(cid, convWtMap, catalog) {
@@ -441,6 +477,59 @@ function collectBlockingItems(conversations, convWtMap, catalog, now) {
   return items;
 }
 
+/* ---- Active Conversation & Worktree State Maps (Fast Layer, Uncached) ---- */
+
+function buildActiveStateMaps(conversations, blockingCids, convWtMap) {
+  const parentByCid = new Map();
+  const childrenByParent = new Map();
+  for (const c of conversations) {
+    if (!c?.id) continue;
+    if (c.parentConversationId) {
+      parentByCid.set(c.id, c.parentConversationId);
+      let kids = childrenByParent.get(c.parentConversationId);
+      if (!kids) {
+        kids = [];
+        childrenByParent.set(c.parentConversationId, kids);
+      }
+      kids.push(c);
+    }
+  }
+
+  const activeConversationCids = new Set();
+  const activeChildrenByParent = new Map();
+  for (const c of conversations) {
+    if (!c?.id) continue;
+    const isActive = isConversationActiveRecord(c) || blockingCids.has(c.id);
+    if (!isActive) continue;
+    if (c.parentConversationId) {
+      let activeKids = activeChildrenByParent.get(c.parentConversationId);
+      if (!activeKids) {
+        activeKids = [];
+        activeChildrenByParent.set(c.parentConversationId, activeKids);
+      }
+      activeKids.push(c.id);
+    }
+    let cur = c.id;
+    const visited = new Set();
+    while (cur && !visited.has(cur)) {
+      visited.add(cur);
+      activeConversationCids.add(cur);
+      cur = parentByCid.get(cur) || '';
+    }
+  }
+
+  const activeWorktreeNorms = new Set();
+  if (convWtMap?.entries && typeof convWtMap.entries === 'object') {
+    for (const [entryCid, rec] of Object.entries(convWtMap.entries)) {
+      if (!activeConversationCids.has(entryCid) || !rec || typeof rec !== 'object') continue;
+      const wtNorm = normalizeRealPath(rec.worktreePath || '');
+      if (wtNorm) activeWorktreeNorms.add(wtNorm);
+    }
+  }
+
+  return { activeConversationCids, activeChildrenByParent, childrenByParent, activeWorktreeNorms };
+}
+
 /* ---- Opus Gate Pending Proposals & Unresolved REVISE/HOLD Verdicts ---- */
 
 function collectReviewItems(convoById, convWtMap, catalog, opts = {}) {
@@ -448,11 +537,12 @@ function collectReviewItems(convoById, convWtMap, catalog, opts = {}) {
   const stateDir = opts.stateDir || STATE_DIR;
   const proposalsDir = opts.proposalsDir || path.join(stateDir, 'opus-gate-proposals') || OPUS_GATE_PROPOSALS_DIR;
   const pluginDataDir = opts.pluginDataDir || path.join(stateDir, 'opus-gate-data');
+  const activeChildrenByParent = opts.activeChildrenByParent || new Map();
   const quotaState = (opts.loadQuotaState || loadQuotaState)(opts.quotaStateFile ? { quotaStateFile: opts.quotaStateFile } : {});
   const items = [];
   const cidsWithProposal = new Set();
 
-  // 1. Active proposals
+  // 1. Active proposals (suppress while chat is RUNNING or an active child reviewer is already in flight)
   try {
     if (proposalsDir && fs.existsSync(proposalsDir)) {
       const ents = fs.readdirSync(proposalsDir, { withFileTypes: true }).slice(0, MAX_PROPOSAL_FILES * 2);
@@ -466,8 +556,14 @@ function collectReviewItems(convoById, convWtMap, catalog, opts = {}) {
         const ts = Number(prop.ts || prop.createdAt || 0);
         if (!ts || now - ts >= OPUS_PROPOSAL_TTL_MS) continue;
 
-        cidsWithProposal.add(cid);
         const convo = convoById.get(cid);
+        const hasActiveChild = (activeChildrenByParent.get(cid)?.length || 0) > 0;
+        if (convo?.status === 'RUNNING' || convo?.hasRunningSubagents || hasActiveChild) {
+          cidsWithProposal.add(cid);
+          continue;
+        }
+
+        cidsWithProposal.add(cid);
         const binding = resolveAuthorizedBindingForCid(cid, convWtMap, catalog);
         const rawModelHint =
           prop.reviewerModel || (String(prop.recommendedModelId || '').toLowerCase().includes('carbon') ? 'carbon' : 'opus');
@@ -511,7 +607,7 @@ function collectReviewItems(convoById, convWtMap, catalog, opts = {}) {
     }
   } catch {}
 
-  // 2. Unresolved REVISE / HOLD verdicts from opus-gate-data
+  // 2. Unresolved REVISE / HOLD verdicts from opus-gate-data (drop stale verdicts when linked worktree was landed/deleted)
   try {
     if (pluginDataDir && fs.existsSync(pluginDataDir)) {
       const ents = fs.readdirSync(pluginDataDir, { withFileTypes: true }).slice(0, MAX_PROPOSAL_FILES * 2);
@@ -525,6 +621,17 @@ function collectReviewItems(convoById, convWtMap, catalog, opts = {}) {
         if (verdict !== 'REVISE' && verdict !== 'HOLD') continue;
         const auditedAt = Number(rec.lastAuditedAt || 0);
         if (!auditedAt || now - auditedAt > VERDICT_WINDOW_MS) continue;
+
+        const hasActiveChild = (activeChildrenByParent.get(cid)?.length || 0) > 0;
+        if (hasActiveChild) continue;
+
+        const rawBind = convWtMap?.entries?.[cid];
+        if (rawBind && typeof rawBind === 'object') {
+          const rawWt = typeof rawBind.worktreePath === 'string' ? rawBind.worktreePath.trim() : '';
+          const rawRepo = typeof rawBind.repoRoot === 'string' ? rawBind.repoRoot.trim() : '';
+          const isLinkedWt = Boolean(rawWt && rawRepo && normalizeRealPath(rawWt) !== normalizeRealPath(rawRepo));
+          if (isLinkedWt && !fs.existsSync(rawWt)) continue;
+        }
 
         const convo = convoById.get(cid);
         const binding = resolveAuthorizedBindingForCid(cid, convWtMap, catalog);
@@ -579,11 +686,29 @@ function readConversationLastActivityMs(cid, conversationsDir, fallbackMs = 0) {
   return latest;
 }
 
+function readLatestTaskLogMtimeMs(cid, brainDir) {
+  if (!cid || !SAFE_CID_RE.test(cid) || !brainDir) return 0;
+  const tasksDir = path.join(brainDir, cid, '.system_generated', 'tasks');
+  let latest = 0;
+  try {
+    if (!fs.existsSync(tasksDir)) return 0;
+    const names = fs.readdirSync(tasksDir).slice(0, 32);
+    for (const name of names) {
+      if (!name.endsWith('.log')) continue;
+      const st = fs.statSync(path.join(tasksDir, name), { throwIfNoEntry: false });
+      if (st?.isFile() && st.mtimeMs > latest) latest = Math.floor(st.mtimeMs);
+    }
+  } catch {}
+  return latest;
+}
+
 function collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog, opts = {}) {
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const thresholdMs =
     Number(opts.stallThresholdMs) > 0 ? Number(opts.stallThresholdMs) : DEFAULT_STALL_THRESHOLD_MS;
   const conversationsDir = opts.conversationsDir || path.join(HOME, '.gemini', 'antigravity', 'conversations');
+  const brainDir = opts.brainDir || ANTIGRAVITY_BRAIN_DIR;
+  const childrenByParent = opts.childrenByParent || new Map();
   const inspectFn = opts.inspectBgState || inspectConversationBgState;
   const items = [];
   let inspected = 0;
@@ -602,13 +727,27 @@ function collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog,
     } catch {
       bg = null;
     }
-    if (!bg || bg.degraded || bg.kind === 'timer') continue; // Scheduled timers intentionally wait
+    if (!bg || bg.degraded || bg.kind === 'timer' || bg.isDaemon === true) continue; // Scheduled timers & daemons intentionally wait
     if (bg.kind !== 'subagent' && bg.kind !== 'command' && bg.kind !== 'bg-wait') continue;
 
-    const lastActivityMs = readConversationLastActivityMs(c.id, conversationsDir, c.lastModifiedTime || 0);
+    let lastActivityMs = readConversationLastActivityMs(c.id, conversationsDir, c.lastModifiedTime || 0);
+    if (bg.kind === 'subagent') {
+      for (const child of childrenByParent.get(c.id) || []) {
+        const childAct = readConversationLastActivityMs(child.id, conversationsDir, child.lastModifiedTime || 0);
+        if (childAct > lastActivityMs) lastActivityMs = childAct;
+      }
+    } else if (bg.kind === 'command') {
+      const logAct = readLatestTaskLogMtimeMs(c.id, brainDir);
+      if (logAct > lastActivityMs) lastActivityMs = logAct;
+    }
     if (!lastActivityMs) continue;
+
+    const effectiveThresholdMs =
+      bg.kind === 'command' && Number(bg.notificationTimeoutSec) > 0
+        ? Math.max(thresholdMs, Number(bg.notificationTimeoutSec) * 1000)
+        : thresholdMs;
     const stallDurationMs = now - lastActivityMs;
-    if (stallDurationMs < thresholdMs) continue;
+    if (stallDurationMs < effectiveThresholdMs) continue;
 
     const binding = resolveAuthorizedBindingForCid(c.id, convWtMap, catalog);
     const toolName = sanitizeInline(bg.toolName || bg.kind, 48);
@@ -650,21 +789,24 @@ function collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog,
 
 /* ---- Git Layer Projection (Collisions + Landables) ---- */
 
-function buildGitLayerItems(gitScan, convoById) {
+function buildGitLayerItems(gitScan, convoById, { activeConversationCids = new Set(), activeWorktreeNorms = new Set(), now = Date.now() } = {}) {
   const items = [];
 
   for (const col of gitScan?.collisions || []) {
     const shown = col.collisionFiles.slice(0, 4);
     const more = col.collisionFiles.length > 4 ? ` +${col.collisionFiles.length - 4}` : '';
     const branchesTxt = col.collisionBranches.join(' ↔ ');
-    const convo = col.cid ? convoById.get(col.cid) : null;
+    const colBoundCids = Array.isArray(col.boundCids) ? col.boundCids : [];
+    const activeColCid = colBoundCids.find((id) => activeConversationCids.has(id)) || '';
+    const resolvedCid = activeColCid || col.cid || colBoundCids[0] || '';
+    const convo = resolvedCid ? convoById.get(resolvedCid) : null;
     items.push({
       schema: INBOX_SCHEMA_VERSION,
       id: col.id,
       fingerprint: col.fingerprint,
       kind: 'swarm_alert',
       priority: 78,
-      cid: col.cid || '',
+      cid: resolvedCid,
       parentCid: convo?.parentConversationId || '',
       title: `${col.project || 'Repo'} · Worktree Collision`,
       project: col.project || '',
@@ -673,9 +815,9 @@ function buildGitLayerItems(gitScan, convoById) {
       branch: col.branch || '',
       summary: `${branchesTxt} overlap on ${shown.join(', ')}${more}`,
       receiptSummary: null,
-      updatedAt: col.updatedAt || Date.now(),
+      updatedAt: col.updatedAt || now,
       actions: [
-        ...(col.cid ? [{ id: 'jump', label: 'Open Chat', shortcut: 'Enter' }] : []),
+        ...(resolvedCid ? [{ id: 'jump', label: 'Open Chat', shortcut: 'Enter' }] : []),
         { id: 'receipt', label: 'Receipt', shortcut: 'r' },
         { id: 'dismiss', label: 'Dismiss', shortcut: 'd' },
       ],
@@ -689,13 +831,30 @@ function buildGitLayerItems(gitScan, convoById) {
   }
 
   for (const land of gitScan?.landables || []) {
+    // Fast-layer active guard (uncached): never surface a worktree as landable while any bound chat/subagent is active
+    const allBoundCids = Array.from(
+      new Set([...(Array.isArray(land.boundCids) ? land.boundCids : []), ...(land.cid ? [land.cid] : [])])
+    );
+    const wtNorm = normalizeRealPath(land.worktreePath || '');
+    const isBoundActive =
+      allBoundCids.some((id) => activeConversationCids.has(id)) || (wtNorm && activeWorktreeNorms.has(wtNorm));
+    if (isBoundActive) continue;
+
+    // CLI-created unbound worktree cooldown: avoid promoting a branch that was just mutated within 60s
+    if (allBoundCids.length === 0 && Number(land.recentWriteMs || 0) > 0 && now - Number(land.recentWriteMs) < UNBOUND_WORKTREE_COOLDOWN_MS) {
+      continue;
+    }
+
     const rs = {
       ...land.receiptSummary,
-      scannedAt: Number(gitScan?.scannedAt || land.updatedAt || Date.now()),
+      scannedAt: Number(gitScan?.scannedAt || now),
     };
     const verBonus =
       rs.verificationState === 'passed' ? 4 : rs.verificationState === 'failed' ? -4 : rs.verificationState === 'unverified_after_edit' ? -2 : 0;
     const convo = land.cid ? convoById.get(land.cid) : null;
+    const realUpdatedAt =
+      Math.max(Number(land.updatedAt || 0), Number(rs.headCommitTs || 0), Number(convo?.lastModifiedTime || 0)) ||
+      Number(gitScan?.scannedAt || now);
     items.push({
       schema: INBOX_SCHEMA_VERSION,
       id: land.id,
@@ -711,7 +870,7 @@ function buildGitLayerItems(gitScan, convoById) {
       branch: land.branch || rs.branch,
       summary: `${rs.ahead} ahead · ${rs.filesChanged} files (+${rs.added}/-${rs.deleted}) · ${rs.verificationState}`,
       receiptSummary: rs,
-      updatedAt: land.updatedAt || Date.now(),
+      updatedAt: realUpdatedAt,
       actions: [
         { id: 'land', label: `Land → ${rs.baseBranch}`, shortcut: 'm' },
         { id: 'receipt', label: 'Receipt', shortcut: 'r' },
@@ -769,8 +928,18 @@ export async function buildDecisionInbox(params = {}, opts = {}) {
   // Fast Layer (uncached — never collides across Desktop & Remote snapshots)
   const blockingItems = collectBlockingItems(conversations, convWtMap, catalog, now);
   const blockingCids = new Set(blockingItems.map((it) => it.cid).filter(Boolean));
-  const reviewItems = collectReviewItems(convoById, convWtMap, catalog, { ...opts, now });
-  const stallItems = collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog, { ...opts, now });
+  const { activeConversationCids, activeChildrenByParent, childrenByParent, activeWorktreeNorms } =
+    buildActiveStateMaps(conversations, blockingCids, convWtMap);
+  const reviewItems = collectReviewItems(convoById, convWtMap, catalog, {
+    ...opts,
+    activeChildrenByParent,
+    now,
+  });
+  const stallItems = collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog, {
+    ...opts,
+    childrenByParent,
+    now,
+  });
 
   // Git Layer (daemon-wide 20s cache + concurrency cap = 4)
   let gitScan = { collisions: [], landables: [], scannedAt: now, fromCache: false };
@@ -780,13 +949,18 @@ export async function buildDecisionInbox(params = {}, opts = {}) {
         ...opts,
         projectCatalog: catalog,
         force: Boolean(params?.force),
+        fastOnly: Boolean(params?.fastOnly),
         now,
       });
     } catch {
       gitScan = { collisions: [], landables: [], scannedAt: now, fromCache: false };
     }
   }
-  const gitItems = buildGitLayerItems(gitScan, convoById);
+  const gitItems = buildGitLayerItems(gitScan, convoById, {
+    activeConversationCids,
+    activeWorktreeNorms,
+    now,
+  });
 
   const dismissals = loadInboxDismissals({ ...opts, now });
 
@@ -981,6 +1155,7 @@ export function sanitizeInboxForRemote(inbox, { homeDir = HOME } = {}) {
     ok: true,
     schema: INBOX_SCHEMA_VERSION,
     generatedAt: Number(inbox.generatedAt || Date.now()),
+    gitScannedAt: Number(inbox.gitScannedAt || inbox.generatedAt || Date.now()),
     counts: {
       total: items.length,
       lock: Number(rawCounts.lock || 0),
@@ -1002,6 +1177,7 @@ export async function handleInboxRpc(action, payload = {}, opts = {}) {
     return buildDecisionInbox(
       {
         force: Boolean(payload?.force),
+        fastOnly: Boolean(payload?.fastOnly),
         projectId: typeof payload?.projectId === 'string' ? payload.projectId : '',
         liveConversations: Array.isArray(payload?.liveConversations) ? payload.liveConversations : undefined,
       },

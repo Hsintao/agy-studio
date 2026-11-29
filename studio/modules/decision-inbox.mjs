@@ -16,10 +16,12 @@ import { getActiveRouteCid, isZhUi, L } from '../core/env.mjs';
 export const DECISION_INBOX_ID = 'agy-decision-inbox';
 export const INBOX_COUNT_EVENT = 'agy:autonomy-inbox-count';
 export const OPEN_INBOX_EVENT = 'agy:open-decision-inbox';
+export const DECISION_STATE_CHANGED_EVENT = 'agy:decision-state-changed';
 
 const SHA40_RE = /^[0-9a-f]{40}$/i;
 const BLOCKING_KINDS = new Set(['lock', 'approval', 'question']);
 const DEFAULT_POLL_MS = 20_000;
+const DEFAULT_LIVE_WATCH_MS = 3_000;
 const RECEIPT_FRESH_MAX_MS = 60_000;
 
 export function isMacPlatform(platformHint = '') {
@@ -132,11 +134,38 @@ function formatLandError(res) {
       : '';
     return L(`检测到合并冲突（主仓未改动）${files}`, `Merge conflict detected (main untouched)${files}`);
   }
+  if (code === 'worktree_conversation_active') {
+    return L(
+      '该 Worktree 仍有对话或子代理正在运行中，为防误合半成品已阻止合入。请等待任务结束后重试。',
+      'A conversation or subagent is still active in this worktree; wait for it to finish before landing.'
+    );
+  }
+  if (code === 'active_state_check_failed') {
+    return L(
+      '无法校验该 Worktree 绑定对话的运行状态，为防误合已中止。请刷新收件箱后重试。',
+      'Unable to verify bound conversation status; landing aborted safely. Refresh inbox and retry.'
+    );
+  }
   if (code === 'worktree_dirty') return L('Worktree 存在未提交改动，已中止合入。', 'Worktree has uncommitted changes.');
   if (code === 'main_worktree_dirty') return L('主工作区存在未提交改动，已阻止合入以保护主仓。', 'Primary checkout is dirty; landing blocked.');
   if (code === 'git_index_locked') return L('检测到 .git/index.lock，请确认无运行中 git 进程后重试。', 'Found .git/index.lock; confirm no git process is active and retry.');
   if (code === 'repo_landing_busy') return L('该仓库正在执行另一项合入操作，请稍后再试。', 'Another landing operation is active for this repo.');
   return res?.detail ? `${code}: ${res.detail}` : code;
+}
+
+function isLiveConversationActive(c) {
+  if (!c || typeof c !== 'object') return false;
+  const st = String(c.status || '').trim().toUpperCase();
+  return (
+    st === 'RUNNING' ||
+    st === 'WAITING' ||
+    Boolean(c.notFullyIdle) ||
+    Number(c.backgroundTaskCount || 0) > 0 ||
+    Boolean(c.hasRunningSubagents) ||
+    Boolean(c.hasActiveChildren) ||
+    (Array.isArray(c.waitingSteps) && c.waitingSteps.length > 0) ||
+    (Array.isArray(c.waitingSubagents) && c.waitingSubagents.length > 0)
+  );
 }
 
 function collectDefaultLiveConversations() {
@@ -145,7 +174,16 @@ function collectDefaultLiveConversations() {
     if (!tap || typeof tap.listSummaries !== 'function') return undefined;
     const res = tap.listSummaries({ includeSubagents: true });
     if (!res?.ok || !Array.isArray(res.conversations)) return undefined;
-    return res.conversations.slice(0, 200).map((c) => ({
+    const raw = res.conversations;
+    const ordered =
+      raw.length > 200
+        ? [...raw].sort((a, b) => {
+            const actDiff = (isLiveConversationActive(b) ? 1 : 0) - (isLiveConversationActive(a) ? 1 : 0);
+            if (actDiff !== 0) return actDiff;
+            return Number(b?.lastModifiedTime || 0) - Number(a?.lastModifiedTime || 0);
+          })
+        : raw;
+    return ordered.slice(0, 200).map((c) => ({
       id: c.id,
       title: c.title,
       summary: c.summary,
@@ -154,12 +192,51 @@ function collectDefaultLiveConversations() {
       parentConversationId: c.parentConversationId,
       notFullyIdle: Boolean(c.notFullyIdle),
       backgroundTaskCount: Number(c.backgroundTaskCount || 0),
+      hasRunningSubagents: Boolean(c.hasRunningSubagents),
+      hasActiveChildren: Boolean(c.hasActiveChildren),
       waitingSteps: Array.isArray(c.waitingSteps) ? c.waitingSteps : [],
       waitingSubagents: Array.isArray(c.waitingSubagents) ? c.waitingSubagents : [],
     }));
   } catch {
     return undefined;
   }
+}
+
+function computeLiveStateSig(list) {
+  if (!Array.isArray(list)) return '__unready__';
+  const parts = [];
+  for (const c of list) {
+    if (!c?.id) continue;
+    if (!isLiveConversationActive(c)) continue;
+    const st = String(c.status || 'IDLE').toUpperCase();
+    const wLen = Array.isArray(c.waitingSteps) ? c.waitingSteps.length : 0;
+    const wsLen = Array.isArray(c.waitingSubagents) ? c.waitingSubagents.length : 0;
+    parts.push(
+      `${c.id}:${st}:${c.notFullyIdle ? 1 : 0}:${Number(c.backgroundTaskCount || 0) > 0 ? 1 : 0}:${c.hasRunningSubagents ? 1 : 0}:${wLen}:${wsLen}`
+    );
+  }
+  parts.sort();
+  return parts.join('|');
+}
+
+function collectActiveConversationCidsFromList(list) {
+  if (!Array.isArray(list) || list.length === 0) return [];
+  const parentByCid = new Map();
+  for (const c of list) {
+    if (c?.id && c?.parentConversationId) parentByCid.set(c.id, c.parentConversationId);
+  }
+  const active = new Set();
+  for (const c of list) {
+    if (!c?.id || !isLiveConversationActive(c)) continue;
+    let cur = c.id;
+    const visited = new Set();
+    while (cur && !visited.has(cur)) {
+      visited.add(cur);
+      active.add(cur);
+      cur = parentByCid.get(cur) || '';
+    }
+  }
+  return Array.from(active);
 }
 
 export function createDecisionInboxRuntime({
@@ -172,6 +249,7 @@ export function createDecisionInboxRuntime({
   getLiveConversations,
   platform = '',
   pollIntervalMs = DEFAULT_POLL_MS,
+  liveWatchIntervalMs = DEFAULT_LIVE_WATCH_MS,
   nowFn = () => Date.now(),
 } = {}) {
   let disposed = false;
@@ -180,13 +258,31 @@ export function createDecisionInboxRuntime({
   let reqSeq = 0;
   let lastLangZh = isZhUi();
   let lastEmittedCount = -1;
+  let lastLiveStateSig = '';
   let pollTimer = 0;
+  let liveWatchTimer = 0;
+  let syncDebounceTimer = 0;
   let routeRetryTimer = 0;
   let deferredRenderTimer = 0;
   let pointerDownInInbox = false;
   let pointerDownInsideModal = false;
   let pendingSilentRender = false;
   let previousFocusEl = null;
+
+  function readLiveConversations() {
+    return typeof getLiveConversations === 'function' ? getLiveConversations() : collectDefaultLiveConversations();
+  }
+
+  function dispatchDecisionStateChanged(detail = {}) {
+    if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+    try {
+      window.dispatchEvent(
+        new CustomEvent(DECISION_STATE_CHANGED_EVENT, {
+          detail: { source: 'decision-inbox', ...detail },
+        })
+      );
+    } catch {}
+  }
 
   const state = {
     open: false,
@@ -369,7 +465,7 @@ export function createDecisionInboxRuntime({
     }
   }
 
-  async function refresh({ force = false, silent = false } = {}) {
+  async function refresh({ force = false, silent = false, fastOnly = false } = {}) {
     if (disposed) return null;
     const seq = ++reqSeq;
     const prevItemsSig = computeInboxItemsSig(state.items, state.counts);
@@ -380,12 +476,13 @@ export function createDecisionInboxRuntime({
       if (state.open) render();
     }
     try {
-      const liveConversations =
-        typeof getLiveConversations === 'function' ? getLiveConversations() : collectDefaultLiveConversations();
+      const liveConversations = readLiveConversations();
+      lastLiveStateSig = computeLiveStateSig(liveConversations);
       const res = await callRpc(
         'getDecisionInbox',
         {
           force: Boolean(force),
+          ...(fastOnly ? { fastOnly: true } : {}),
           ...(Array.isArray(liveConversations) ? { liveConversations } : {}),
         },
         15_000
@@ -445,6 +542,35 @@ export function createDecisionInboxRuntime({
     }
   }
 
+  function scheduleLiveWatch() {
+    if (liveWatchTimer) {
+      clearTimeout(liveWatchTimer);
+      liveWatchTimer = 0;
+    }
+    if (disposed || !(liveWatchIntervalMs > 0)) return;
+    const baseDelayMs =
+      !state.open && liveWatchIntervalMs >= 1000 ? Math.max(liveWatchIntervalMs, 10_000) : liveWatchIntervalMs;
+    const delayMs = lastLiveStateSig === '__unready__' ? Math.min(1500, baseDelayMs) : baseDelayMs;
+    liveWatchTimer = setTimeout(() => {
+      liveWatchTimer = 0;
+      if (disposed) return;
+      if ((typeof document !== 'undefined' && document.hidden) || state.landConfirmOpen || state.landing) {
+        scheduleLiveWatch();
+        return;
+      }
+      const nextSig = computeLiveStateSig(readLiveConversations());
+      if (nextSig !== lastLiveStateSig && nextSig !== '__unready__') {
+        lastLiveStateSig = nextSig;
+        void refresh({ force: false, silent: true, fastOnly: true }).finally(() => {
+          if (!disposed) scheduleLiveWatch();
+        });
+        return;
+      }
+      scheduleLiveWatch();
+    }, delayMs);
+    if (typeof liveWatchTimer.unref === 'function') liveWatchTimer.unref();
+  }
+
   function schedulePoll() {
     if (pollTimer) {
       clearTimeout(pollTimer);
@@ -480,12 +606,14 @@ export function createDecisionInboxRuntime({
     state.landRecommendedMode = '';
     ensureHost();
     render();
+    scheduleLiveWatch();
     void refresh({ force: false, silent: false });
   }
 
   function close() {
     if (!state.open) return;
     state.open = false;
+    scheduleLiveWatch();
     state.landConfirmOpen = false;
     state.landTarget = null;
     state.landError = '';
@@ -673,6 +801,7 @@ export function createDecisionInboxRuntime({
     render();
 
     try {
+      const activeConversationCids = collectActiveConversationCidsFromList(readLiveConversations());
       const res = await callRpc(
         'landWorktreeFromReceipt',
         {
@@ -685,6 +814,7 @@ export function createDecisionInboxRuntime({
           removeWorktree: state.deleteBranch,
           cid: target.cid || '',
           expectedHeadSha,
+          activeConversationCids,
         },
         130_000
       );
@@ -704,6 +834,7 @@ export function createDecisionInboxRuntime({
         try {
           window.dispatchEvent(new CustomEvent('agy:receipt-landed', { detail: res }));
         } catch {}
+        dispatchDecisionStateChanged({ action: 'land', cid: target.cid || '' });
         await refresh({ force: true, silent: false });
       }
     } catch (err) {
@@ -746,7 +877,12 @@ export function createDecisionInboxRuntime({
       state.landConfirmOpen = false;
       state.notice = L('已忽略该条目', 'Item dismissed');
       state.noticeTone = 'ok';
-      await refresh({ force: false, silent: false });
+      dispatchDecisionStateChanged({ action: 'dismiss', kind: item.kind, cid: item.cid || '' });
+      await refresh({ force: false, silent: false, fastOnly: true });
+    } else if (res?.error === 'proposal_updated') {
+      state.notice = L('该审查建议刚刚已更新，已为你刷新最新内容', 'Review proposal was updated; refreshed latest state');
+      state.noticeTone = 'warn';
+      await refresh({ force: false, silent: false, fastOnly: true });
     } else {
       state.notice = String(res?.error || L('忽略失败', 'Dismiss failed'));
       state.noticeTone = 'danger';
@@ -1304,6 +1440,17 @@ export function createDecisionInboxRuntime({
   const onOpenEvent = (ev) => {
     open(ev?.detail && typeof ev.detail === 'object' ? ev.detail : {});
   };
+  const onDecisionStateChanged = (ev) => {
+    if (disposed || ev?.detail?.source === 'decision-inbox') return;
+    if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
+    syncDebounceTimer = setTimeout(() => {
+      syncDebounceTimer = 0;
+      if (!disposed && !state.landConfirmOpen && !state.landing) {
+        void refresh({ force: false, silent: true, fastOnly: true });
+      }
+    }, 120);
+    if (typeof syncDebounceTimer.unref === 'function') syncDebounceTimer.unref();
+  };
   const onReceiptLanded = () => {
     if (!disposed) void refresh({ force: true, silent: !state.open });
   };
@@ -1331,6 +1478,7 @@ export function createDecisionInboxRuntime({
   }
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener(OPEN_INBOX_EVENT, onOpenEvent);
+    window.addEventListener(DECISION_STATE_CHANGED_EVENT, onDecisionStateChanged);
     window.addEventListener('agy:receipt-landed', onReceiptLanded);
     window.addEventListener('focus', onWindowFocus);
     window.addEventListener('mouseup', onWindowPointerRelease, true);
@@ -1357,6 +1505,7 @@ export function createDecisionInboxRuntime({
       if (disposed) return;
       void refresh({ force: false, silent: true });
       schedulePoll();
+      scheduleLiveWatch();
     },
     write() {
       if (disposed) return;
@@ -1379,6 +1528,14 @@ export function createDecisionInboxRuntime({
         clearTimeout(pollTimer);
         pollTimer = 0;
       }
+      if (liveWatchTimer) {
+        clearTimeout(liveWatchTimer);
+        liveWatchTimer = 0;
+      }
+      if (syncDebounceTimer) {
+        clearTimeout(syncDebounceTimer);
+        syncDebounceTimer = 0;
+      }
       clearRouteRetryTimer();
       clearDeferredRenderTimer();
       pointerDownInInbox = false;
@@ -1390,6 +1547,7 @@ export function createDecisionInboxRuntime({
       }
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener(OPEN_INBOX_EVENT, onOpenEvent);
+        window.removeEventListener(DECISION_STATE_CHANGED_EVENT, onDecisionStateChanged);
         window.removeEventListener('agy:receipt-landed', onReceiptLanded);
         window.removeEventListener('focus', onWindowFocus);
         window.removeEventListener('mouseup', onWindowPointerRelease, true);

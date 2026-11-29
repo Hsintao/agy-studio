@@ -175,6 +175,12 @@ export function createReceiptDrawerRuntime({ rpcCall } = {}) {
         : '';
       return L(`检测到合并冲突（主仓未改动）${files}`, `Merge conflict detected (main untouched)${files}`);
     }
+    if (code === 'worktree_conversation_active') {
+      return L(
+        '该 Worktree 仍有对话或子代理正在运行中，已阻止合入。请等待任务结束后重试。',
+        'A conversation or subagent is still running in this worktree; wait for completion before landing.'
+      );
+    }
     if (code === 'worktree_dirty') return L('Worktree 存在未提交改动，已中止合入。', 'Worktree is dirty; landing aborted.');
     if (code === 'main_worktree_dirty') return L('主工作区存在未提交改动，已中止合入以保护主仓。', 'Primary checkout is dirty; landing aborted.');
     if (code === 'head_sha_mismatch') return L('分支 HEAD 在查看回执后已变化，请刷新回执后重试。', 'Branch HEAD changed since receipt loaded; refresh and retry.');
@@ -290,6 +296,39 @@ export function createReceiptDrawerRuntime({ rpcCall } = {}) {
     state.landRecommendedMode = '';
     render();
     try {
+      const activeConversationCids = (() => {
+        try {
+          const list = window?.__agRemoteTap?.listSummaries?.({ includeSubagents: true })?.conversations;
+          if (!Array.isArray(list)) return [];
+          const parentByCid = new Map();
+          for (const c of list) {
+            if (c?.id && c?.parentConversationId) parentByCid.set(c.id, c.parentConversationId);
+          }
+          const active = new Set();
+          for (const c of list) {
+            const st = String(c?.status || '').toUpperCase();
+            const isAct =
+              st === 'RUNNING' ||
+              st === 'WAITING' ||
+              Boolean(c?.notFullyIdle) ||
+              Number(c?.backgroundTaskCount || 0) > 0 ||
+              Boolean(c?.hasRunningSubagents) ||
+              Boolean(c?.hasActiveChildren) ||
+              (Array.isArray(c?.waitingSteps) && c.waitingSteps.length > 0);
+            if (!c?.id || !isAct) continue;
+            let cur = c.id;
+            const seen = new Set();
+            while (cur && !seen.has(cur)) {
+              seen.add(cur);
+              active.add(cur);
+              cur = parentByCid.get(cur) || '';
+            }
+          }
+          return Array.from(active);
+        } catch {
+          return [];
+        }
+      })();
       const res = await callRpc(
         'landWorktreeFromReceipt',
         {
@@ -302,6 +341,7 @@ export function createReceiptDrawerRuntime({ rpcCall } = {}) {
           removeWorktree: state.deleteBranch,
           cid: r.cid || state.params?.cid || '',
           expectedHeadSha: r.headSha || '',
+          activeConversationCids,
         },
         130_000
       );

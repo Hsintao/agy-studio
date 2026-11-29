@@ -350,11 +350,17 @@ export function inspectConversationBgState(
         };
       } else if (toolName === 'run_command') {
         const cmd = getCaseInsensitiveArg(argsObj, 'commandline') || getCaseInsensitiveArg(argsObj, 'command') || '';
+        const rawTimeout = Number(getCaseInsensitiveArg(argsObj, 'notificationtimeoutseconds') || 0);
+        const notificationTimeoutSec = Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.floor(rawTimeout) : 0;
+        const rawDaemon = getCaseInsensitiveArg(argsObj, 'isdaemon');
+        const isDaemon = rawDaemon === true || String(rawDaemon || '').toLowerCase() === 'true';
         candidate = {
           kind: 'command',
           detail: redactCommandPreview(cmd),
           toolName: 'run_command',
           stepIdx,
+          notificationTimeoutSec,
+          isDaemon,
         };
       } else if (toolName === 'schedule') {
         candidate = {
@@ -382,6 +388,8 @@ export function inspectConversationBgState(
           detail: best.detail,
           toolName: best.toolName,
           count: matchedCount,
+          ...(best.notificationTimeoutSec > 0 ? { notificationTimeoutSec: best.notificationTimeoutSec } : {}),
+          ...(best.isDaemon ? { isDaemon: true } : {}),
         }
       : {
           kind: 'bg-wait',
