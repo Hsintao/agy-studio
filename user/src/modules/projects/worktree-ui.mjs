@@ -432,12 +432,18 @@ export function createWorktreeUiController(ctx) {
             : `<button type="button" class="ag-pd-wt-del" data-ag-pd-wt-del="${escapeHtml(wtPath)}" title="${escapeHtml(L('清理此 worktree', 'Remove worktree'))}" aria-label="${escapeHtml(L('清理 worktree', 'Remove worktree'))}">×</button>`
           : '';
 
+        const boundCid = Array.isArray(wt.boundCids) && wt.boundCids.length > 0 ? String(wt.boundCids[0]?.cid || '') : '';
+        const receiptHtml = !wt.isMain
+          ? `<button type="button" class="ag-pd-wt-receipt" data-ag-pd-wt-receipt="${escapeHtml(wtPath)}" data-ag-pd-wt-branch="${escapeHtml(label)}" data-ag-pd-wt-cid="${escapeHtml(boundCid)}" title="${escapeHtml(L('查看交付回执 / 一键合入', 'Evidence receipt / Land worktree'))}" aria-label="${escapeHtml(L('交付回执', 'Evidence receipt'))}">✓</button>`
+          : '';
+
         return `<div class="ag-pd-wt-chip-wrap" data-active="${isSel ? 'true' : 'false'}">
           <button type="button" class="ag-pd-wt-chip" data-ag-pd-wt-select="${escapeHtml(wtPath)}" data-active="${isSel ? 'true' : 'false'}" title="${escapeHtml(wtPath)}">
             ${SVG_WT_BRANCH}
             <span>${escapeHtml(label)}</span>
             ${badges.join('')}
           </button>
+          ${receiptHtml}
           ${removeHtml}
         </div>`;
       })

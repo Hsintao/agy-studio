@@ -530,6 +530,7 @@ function ensureWorkspaceShell() {
       onBackToList: () => mobileHistory.leaveDetail(),
       onOpenArtifacts: () => viewerCtrl.openArtifacts(state.selectedId || ''),
       onOpenGitDiff: () => viewerCtrl.openGit({ cascadeId: state.selectedId || '' }),
+      onOpenReceipt: () => viewerCtrl.openReceipt(state.selectedId || ''),
       onRefreshSelectedSnapshot: () => {
         if (state.selectedId) {
           fetchAndRenderSnapshot(state.selectedId);

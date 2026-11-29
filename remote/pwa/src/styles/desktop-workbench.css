@@ -1,4 +1,5 @@
 /* AGY Studio Remote PWA — Desktop Workbench Stylesheet & Theme Tokens */
+@import "./receipt-viewer.css";
 
 :root[data-theme="light"] {
   color-scheme: light;

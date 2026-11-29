@@ -468,6 +468,246 @@ function renderGitTab(
   return body;
 }
 
+function fmtReceiptTokens(n) {
+  const v = Number(n || 0);
+  if (!Number.isFinite(v) || v <= 0) return '0';
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
+  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}k`;
+  return String(Math.round(v));
+}
+
+function receiptVerificationBadge(stateStr) {
+  if (stateStr === 'passed') return { label: '✓ 测试已通过', tone: 'ok' };
+  if (stateStr === 'failed') return { label: '✕ 测试失败', tone: 'danger' };
+  if (stateStr === 'unverified_after_edit') return { label: '⚠ 改后未复测', tone: 'warn' };
+  return { label: '○ 未运行测试', tone: 'neutral' };
+}
+
+function receiptReviewBadge(status) {
+  if (status === 'approved') return { label: '审查通过', tone: 'ok' };
+  if (status === 'audited') return { label: '已审查', tone: 'ok' };
+  if (status === 'pending') return { label: '待审查', tone: 'warn' };
+  if (status === 'revised') return { label: '需修订', tone: 'warn' };
+  if (status === 'hold') return { label: '已拦截', tone: 'danger' };
+  return { label: '无印章', tone: 'neutral' };
+}
+
+function buildFallbackReceiptMarkdown(r) {
+  if (!r || typeof r !== 'object') return '';
+  const lines = [
+    '## Evidence Receipt',
+    '',
+    `- **Verification**: \`${r.verificationState || 'no_tests'}\``,
+    `- **Branch / HEAD**: \`${r.branch || 'none'}\`${r.baseBranch ? ` -> \`${r.baseBranch}\`` : ''}${r.headShortSha ? ` @ \`${r.headShortSha}\`` : ''}`,
+    `- **Diff**: \`+${r.diffStat?.added || 0} / -${r.diffStat?.deleted || 0}\` (${r.diffStat?.filesChanged || 0} files, ${r.dirtyCount || 0} dirty)`,
+    `- **Review / Compaction**: \`${r.reviewVerdict?.status || 'none'}\` · G${Number(r.compactionGen || 0)}`,
+  ];
+  return `${lines.join('\n')}\n`;
+}
+
+function renderReceiptTab(viewer, { onRefreshReceipt }) {
+  const body = el('div', { className: 'rc-viewer-body' });
+  if (viewer.receiptLoading) {
+    body.appendChild(el('div', { className: 'rc-empty', text: '正在采集确定性交付回执…' }));
+    return body;
+  }
+  if (viewer.receiptError) {
+    body.appendChild(el('div', { className: 'rc-error-banner', text: viewer.receiptError }));
+    body.appendChild(
+      el('button', {
+        type: 'button',
+        className: 'rc-btn is-sm',
+        text: '重试读取',
+        onClick: () => onRefreshReceipt?.(),
+      })
+    );
+    return body;
+  }
+  const r = viewer.receipt;
+  if (!r) {
+    body.appendChild(
+      el(
+        'div',
+        { className: 'rc-empty' },
+        el('div', { text: '请先选择一个会话以查看交付回执。' }),
+        el('button', {
+          type: 'button',
+          className: 'rc-btn is-sm',
+          text: '刷新回执',
+          onClick: () => onRefreshReceipt?.(),
+        })
+      )
+    );
+    return body;
+  }
+
+  const vBadge = receiptVerificationBadge(r.verificationState);
+  const rvBadge = receiptReviewBadge(r.reviewVerdict?.status);
+  const mdText = typeof r.markdown === 'string' && r.markdown.trim() ? r.markdown : buildFallbackReceiptMarkdown(r);
+
+  const copyBtn = el('button', {
+    type: 'button',
+    className: 'rc-btn is-sm is-primary',
+    'data-rc-receipt-copy': '1',
+    text: '复制 PR 回执',
+    onClick: () => copyTextWithFeedback(copyBtn, mdText, { idleText: '复制 PR 回执', doneText: '已复制 Markdown' }),
+  });
+
+  body.appendChild(
+    el(
+      'div',
+      { className: 'rc-viewer-meta-row' },
+      el(
+        'div',
+        { className: 'rc-viewer-repo-head' },
+        el('strong', { text: r.repoName || '当前会话回执' }),
+        r.worktreePath ? el('span', { className: 'rc-mono rc-ov-muted', text: r.worktreePath }) : null
+      ),
+      el(
+        'div',
+        { className: 'rc-dock-group' },
+        copyBtn,
+        el('button', {
+          type: 'button',
+          className: 'rc-btn is-sm',
+          text: '刷新',
+          onClick: () => onRefreshReceipt?.(),
+        })
+      )
+    )
+  );
+
+  const heroPills = [
+    el('span', { className: 'rc-pill', 'data-tone': vBadge.tone, 'data-rc-receipt-state': r.verificationState, text: vBadge.label }),
+    el('span', { className: 'rc-pill', 'data-tone': 'neutral', text: `G${Number(r.compactionGen || 0)}` }),
+  ];
+  if (r.branch) {
+    heroPills.push(el('span', { className: 'rc-pill', 'data-tone': 'info', text: `⎇ ${r.branch}${r.baseBranch ? ` → ${r.baseBranch}` : ''}` }));
+  }
+  if (r.headShortSha) {
+    heroPills.push(el('span', { className: 'rc-pill', 'data-tone': 'neutral', text: r.headShortSha }));
+  }
+
+  const heroSub =
+    r.verificationState === 'unverified_after_edit' && r.commandStats?.lastEditPath
+      ? `最近编辑：${r.commandStats.lastEditPath}`
+      : r.commandStats?.lastTestCommand
+        ? `最近测试：${r.commandStats.lastTestCommand}`
+        : '所有字段均取自本地命令退出码、Git 与只读 SQLite（零 CoT 传输）';
+
+  body.appendChild(
+    el(
+      'div',
+      { className: 'rc-receipt-hero', 'data-tone': vBadge.tone },
+      el('div', { className: 'rc-receipt-pills' }, ...heroPills),
+      el('div', { className: 'rc-receipt-sub', text: heroSub })
+    )
+  );
+
+  if (Array.isArray(r.warnings) && r.warnings.length > 0) {
+    body.appendChild(
+      el('div', {
+        className: 'rc-viewer-warn',
+        text: `提示：${r.warnings.join(' · ')}`,
+      })
+    );
+  }
+
+  const costText = r.cost?.available
+    ? `${fmtReceiptTokens(r.cost.self?.totalTokens)} (${r.cost.self?.sessionCacheRate || 0}% cache)`
+    : '—';
+
+  body.appendChild(
+    el(
+      'div',
+      { className: 'rc-receipt-kpis' },
+      el(
+        'div',
+        { className: 'rc-receipt-kpi' },
+        el('span', { className: 'rc-receipt-kpi-lbl', text: '代码差异' }),
+        el('strong', {
+          className: 'rc-receipt-kpi-val',
+          text: `+${r.diffStat?.added || 0} / -${r.diffStat?.deleted || 0} (${r.diffStat?.filesChanged || 0})`,
+        })
+      ),
+      el(
+        'div',
+        { className: 'rc-receipt-kpi' },
+        el('span', { className: 'rc-receipt-kpi-lbl', text: '工作区' }),
+        el('strong', {
+          className: 'rc-receipt-kpi-val',
+          text: r.dirtyCount > 0 ? `${r.dirtyCount} 未提交 · ↑${r.ahead || 0}` : `干净 · ↑${r.ahead || 0} / ↓${r.behind || 0}`,
+        })
+      ),
+      el(
+        'div',
+        { className: 'rc-receipt-kpi' },
+        el('span', { className: 'rc-receipt-kpi-lbl', text: '审查印章' }),
+        el('span', { className: 'rc-pill', 'data-tone': rvBadge.tone, text: rvBadge.label })
+      ),
+      el(
+        'div',
+        { className: 'rc-receipt-kpi' },
+        el('span', { className: 'rc-receipt-kpi-lbl', text: 'Token 开销' }),
+        el('strong', { className: 'rc-receipt-kpi-val', text: costText })
+      )
+    )
+  );
+
+  const cmds = Array.isArray(r.commands) ? r.commands : [];
+  body.appendChild(
+    el('div', {
+      className: 'rc-sec-label',
+      text: `实跑命令 (${r.commandStats?.testRuns || 0} 测试 / ${r.commandStats?.total || 0} 总计)`,
+    })
+  );
+  if (cmds.length === 0) {
+    body.appendChild(el('div', { className: 'rc-convo-meta', text: '未检测到本地命令执行记录。' }));
+  } else {
+    const cmdList = el('div', { className: 'rc-viewer-file-list' });
+    for (const c of cmds.slice(-10).reverse()) {
+      const tone = c.status === 'passed' ? 'ok' : c.status === 'failed' ? 'danger' : c.status === 'unverified' ? 'warn' : 'neutral';
+      const rcTxt = c.exitCode === null || c.exitCode === undefined ? c.status : `rc=${c.exitCode}`;
+      cmdList.appendChild(
+        el(
+          'div',
+          { className: 'rc-receipt-cmd-row' },
+          el('span', { className: 'rc-pill', 'data-tone': tone, text: rcTxt }),
+          c.isTestCommand ? el('span', { className: 'rc-pill', 'data-tone': 'info', text: 'TEST' }) : null,
+          el('span', { className: 'rc-receipt-cmd-code', text: c.command || '' })
+        )
+      );
+    }
+    body.appendChild(cmdList);
+  }
+
+  const diffFiles = Array.isArray(r.diffStat?.files) ? r.diffStat.files : [];
+  if (diffFiles.length > 0) {
+    body.appendChild(el('div', { className: 'rc-sec-label', text: `变更文件 (${r.diffStat.filesChanged})` }));
+    const fileList = el('div', { className: 'rc-viewer-file-list' });
+    for (const f of diffFiles.slice(0, 15)) {
+      fileList.appendChild(
+        el(
+          'div',
+          { className: 'rc-viewer-file-row' },
+          el('span', { className: 'rc-mono rc-viewer-file-path', text: f.path }),
+          el('span', { className: 'rc-viewer-file-stat', text: `+${f.added || 0} -${f.deleted || 0}` })
+        )
+      );
+    }
+    body.appendChild(fileList);
+  }
+
+  body.appendChild(
+    el('div', {
+      className: 'rc-receipt-ro-note',
+      text: '只读回执视图（Remote 严格遵循只读权限边界，Worktree 合入操作仅限桌面端执行）。',
+    })
+  );
+
+  return body;
+}
+
 export function renderViewerDrawer(
   container,
   {
@@ -487,6 +727,7 @@ export function renderViewerDrawer(
     onSelectCommitFile = null,
     onBackToGitList = null,
     onToggleDiffWrap = null,
+    onRefreshReceipt = null,
   } = {}
 ) {
   if (!container) return;
@@ -497,14 +738,14 @@ export function renderViewerDrawer(
   }
   container.classList.remove('rc-hidden');
 
-  const tab = viewer.tab === 'git' ? 'git' : 'artifacts';
+  const tab = viewer.tab === 'git' ? 'git' : viewer.tab === 'receipt' ? 'receipt' : 'artifacts';
   const sheet = el(
     'div',
     {
       className: 'rc-viewer-sheet',
       role: 'dialog',
       'aria-modal': 'true',
-      'aria-label': '文档与代码变更阅读器',
+      'aria-label': '文档、代码变更与交付回执阅读器',
       onClick: (ev) => ev?.stopPropagation?.(),
     },
     el(
@@ -526,6 +767,14 @@ export function renderViewerDrawer(
           'aria-pressed': tab === 'git' ? 'true' : 'false',
           text: 'Git 变更',
           onClick: () => onSwitchTab?.('git'),
+        }),
+        el('button', {
+          type: 'button',
+          className: 'rc-chip',
+          'data-rc-viewer-tab': 'receipt',
+          'aria-pressed': tab === 'receipt' ? 'true' : 'false',
+          text: '交付回执',
+          onClick: () => onSwitchTab?.('receipt'),
         })
       ),
       el('button', {
@@ -547,13 +796,15 @@ export function renderViewerDrawer(
           onBackToGitList,
           onToggleDiffWrap,
         })
-      : renderArtifactsTab(viewer, {
-          canWrite,
-          online,
-          onSelectArtifact,
-          onRefreshArtifacts,
-          onQuickReply,
-        })
+      : tab === 'receipt'
+        ? renderReceiptTab(viewer, { onRefreshReceipt })
+        : renderArtifactsTab(viewer, {
+            canWrite,
+            online,
+            onSelectArtifact,
+            onRefreshArtifacts,
+            onQuickReply,
+          })
   );
 
   const backdrop = el(
@@ -592,6 +843,9 @@ export function createInitialViewerState() {
     diffLoading: false,
     diffError: '',
     diffWrap: false,
+    receipt: null,
+    receiptLoading: false,
+    receiptError: '',
   };
 }
 
@@ -642,6 +896,8 @@ export function createViewerController({
         state.viewer.tab = nextTab;
         if (nextTab === 'artifacts') {
           loadArtifacts(state.viewer.cascadeId || state.selectedId || '');
+        } else if (nextTab === 'receipt') {
+          loadReceipt(state.viewer.cascadeId || state.selectedId || '');
         } else {
           const fallbackCid = state.viewer.projectId ? '' : state.selectedId || '';
           loadGitStatus({
@@ -650,6 +906,9 @@ export function createViewerController({
           });
         }
         render();
+      },
+      onRefreshReceipt: () => {
+        loadReceipt(state.viewer.cascadeId || state.selectedId || '');
       },
       onClose: () => close(),
       onSelectArtifact: (fileName) => {
@@ -863,6 +1122,41 @@ export function createViewerController({
     }
   }
 
+  async function loadReceipt(cascadeId = '') {
+    const wsClient = getWsClient?.();
+    const cid = cascadeId || state.viewer.cascadeId || state.selectedId || '';
+    if (!wsClient || !cid) {
+      state.viewer.receipt = null;
+      state.viewer.receiptLoading = false;
+      state.viewer.receiptError = cid ? '网关未连接' : '请先选择一个会话';
+      render();
+      return;
+    }
+    const seq = ++reqSeq;
+    state.viewer.cascadeId = cid;
+    state.viewer.receiptLoading = true;
+    state.viewer.receiptError = '';
+    render();
+    try {
+      const scope = resolveGitScope({ cascadeId: cid });
+      const res = await wsClient.fetchReceipt(cid, {
+        projectId: scope.projectId || '',
+        lang: 'zh',
+      });
+      if (seq !== reqSeq || !state.viewer.open) return;
+      state.viewer.receipt = res;
+    } catch (err) {
+      if (seq !== reqSeq || !state.viewer.open) return;
+      state.viewer.receipt = null;
+      state.viewer.receiptError = formatWriteError(err);
+    } finally {
+      if (seq === reqSeq) {
+        state.viewer.receiptLoading = false;
+        render();
+      }
+    }
+  }
+
   function openArtifacts(cascadeId = '', fileName = '') {
     const cid = cascadeId || state.selectedId || '';
     const wasOpen = state.viewer.open;
@@ -883,5 +1177,15 @@ export function createViewerController({
     loadGitStatus({ projectId: state.viewer.projectId, cascadeId: state.viewer.cascadeId });
   }
 
-  return { render, close, openArtifacts, openGit };
+  function openReceipt(cascadeId = '') {
+    const cid = cascadeId || state.selectedId || '';
+    const wasOpen = state.viewer.open;
+    state.viewer.open = true;
+    state.viewer.tab = 'receipt';
+    state.viewer.cascadeId = cid;
+    if (!wasOpen) onEnterModal?.();
+    loadReceipt(cid);
+  }
+
+  return { render, close, openArtifacts, openGit, openReceipt };
 }
