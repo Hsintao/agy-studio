@@ -153,10 +153,10 @@ test('Autonomy Profile presets: solo/guarded/fleet map cleanly, preserve user op
   assert.equal('opusGateModel' in soloPatch, false, 'switching profile never clobbers chosen reviewer model');
   assert.equal('autoCompactHighWaterPct' in soloPatch, false);
 
-  // Fleet patch: auto review + auto compact + highWater true, seeds highWaterPct=80 only when currently 0
+  // Fleet patch: non-blocking semi review + auto compact + highWater true, seeds highWaterPct=80 only when currently 0
   const fleetFromZero = buildAutonomyProfilePatch('fleet', { ...defSanitized, autoCompactHighWaterPct: 0 });
   assert.equal(fleetFromZero.autonomyProfile, 'fleet');
-  assert.equal(fleetFromZero.opusGateMode, 'auto');
+  assert.equal(fleetFromZero.opusGateMode, 'semi');
   assert.equal(fleetFromZero.autoCompactMode, 'auto');
   assert.deepEqual(fleetFromZero.autoCompactTriggers, { longTimer: true, modelRequest: true, highWater: true });
   assert.equal(fleetFromZero.autoCompactHighWaterPct, 80);
@@ -498,7 +498,7 @@ test('Unified #agy-autonomy-pill DOM invariants, Popover actions, Wave 2 inboxCo
 
       menu.querySelector('[data-agy-auto-profile="fleet"]').click();
       assert.equal(studioPrefs.get().autonomyProfile, 'fleet');
-      assert.equal(studioPrefs.get().opusGateMode, 'auto');
+      assert.equal(studioPrefs.get().opusGateMode, 'semi');
       assert.equal(studioPrefs.get().autoCompactMode, 'auto');
       assert.equal(studioPrefs.get().autoCompactHighWaterPct, 80);
 

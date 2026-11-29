@@ -15,7 +15,7 @@ export const AUTONOMY_PROFILE_PRESETS = Object.freeze({
     autoCompactTriggers: Object.freeze({ longTimer: true, modelRequest: true, highWater: false }),
   }),
   fleet: Object.freeze({
-    opusGateMode: 'auto',
+    opusGateMode: 'semi',
     autoCompactMode: 'auto',
     autoCompactTriggers: Object.freeze({ longTimer: true, modelRequest: true, highWater: true }),
   }),
@@ -208,6 +208,17 @@ export function inferLegacyAutonomyProfile(sanitizedFields) {
       return candidate;
     }
   }
+  // Recognize v2.0 persisted Fleet configs (`opusGateMode: 'auto'` + `autoCompactMode: 'auto'` + `highWater: true`)
+  const tr = sanitizeAutoCompactTriggers(sanitizedFields?.autoCompactTriggers, DEFAULT_STUDIO_PREFS);
+  if (
+    sanitizedFields?.opusGateMode === 'auto' &&
+    sanitizedFields?.autoCompactMode === 'auto' &&
+    tr.longTimer &&
+    tr.modelRequest &&
+    tr.highWater
+  ) {
+    return 'fleet';
+  }
   return 'guarded';
 }
 
@@ -261,7 +272,7 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
   const updatedAt = Number(src.updatedAt) > 0 ? Math.floor(Number(src.updatedAt)) : 0;
 
   const resumeBannerEnabled = boolOr('resumeBannerEnabled', def.resumeBannerEnabled);
-  const opusGateMode = enumOr('opusGateMode', def.opusGateMode);
+  let opusGateMode = enumOr('opusGateMode', def.opusGateMode);
   const autoCompactMode = enumOr('autoCompactMode', def.autoCompactMode);
   const autoCompactTriggers = sanitizeAutoCompactTriggers(src.autoCompactTriggers, def);
   const anchorsMode = enumOr('anchorsMode', def.anchorsMode ?? 'semi');
@@ -276,8 +287,15 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
         anchorsMode,
       });
 
+  // One-time migration for persisted v2.0 `schema: 1` `fleet` configs (`opusGateMode: 'auto'`) -> non-blocking `'semi'`.
+  // Once at `schema: 2`, an explicit user override to `'auto'` under `fleet` is respected and persisted cleanly.
+  const inputSchema = Number(src.schema || 1);
+  if (inputSchema < 2 && autonomyProfile === 'fleet' && opusGateMode === 'auto') {
+    opusGateMode = 'semi';
+  }
+
   return {
-    schema: 1,
+    schema: 2,
     updatedAt,
     autonomyProfile,
     modelEffortPicker: boolOr('modelEffortPicker', def.modelEffortPicker),

@@ -10,8 +10,15 @@
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { readJsonOrFallback } from '../../core/daemon/env.mjs';
+
+let DatabaseSync = null;
+try {
+  const req = createRequire(import.meta.url);
+  ({ DatabaseSync } = req('node:sqlite'));
+} catch {}
 import {
   isPluginInstalled,
   syncManagedPlugin,
@@ -292,11 +299,84 @@ function extractCleanHandoffUserRequest(rawContent) {
 function extractCheckpointDigest(rawContent) {
   const text = String(rawContent || '').trim();
   if (!text) return '';
-  const sections = text.split(/(?=^#{1,3}\s+)/m);
-  const priorityRe = /^#{1,3}\s+.*(?:Task Overview|Active Context|Next Steps|Commitments|Errors|Resolved|Progress)/i;
-  const matched = sections.filter((sec) => priorityRe.test(sec));
-  const combined = matched.length > 0 ? matched.join('\n\n') : text;
-  return sanitizeUntrustedSummaryBlock(redactSensitiveText(combined), 2400);
+  const MAX_BUDGET = 3200;
+  const sections = text.split(/(?=^#{1,3}\s+)/m).map((s) => s.trim()).filter(Boolean);
+  if (sections.length <= 1) {
+    // Keep tail if single unstructured block exceeds budget so active tasks are never clipped off.
+    const cleaned = redactSensitiveText(text);
+    const tailSlice = cleaned.length > MAX_BUDGET ? `...\n${cleaned.slice(-(MAX_BUDGET - 4))}` : cleaned;
+    return sanitizeUntrustedSummaryBlock(tailSlice, MAX_BUDGET);
+  }
+
+  // Tail-preserving budget: guarantee Next Steps / Active Context / Errors / Commitments first,
+  // then backfill Task Overview / Progress / Key Findings with remaining space.
+  const tailPriorityRe = /^#{1,3}\s+.*(?:Next Steps|Active Context|Commitments|Errors|Blockers|Open Questions)/i;
+  const bgPriorityRe = /^#{1,3}\s+.*(?:Task Overview|Progress|Key Findings|Resolved)/i;
+
+  const tailSections = sections.filter((s) => tailPriorityRe.test(s));
+  const bgSections = sections.filter((s) => !tailPriorityRe.test(s) && bgPriorityRe.test(s));
+
+  const tailBlock = redactSensitiveText(tailSections.join('\n\n'));
+  if (!tailBlock) {
+    const fallback = redactSensitiveText((bgSections.length > 0 ? bgSections : sections).join('\n\n'));
+    return sanitizeUntrustedSummaryBlock(fallback, MAX_BUDGET);
+  }
+
+  const tailTrimmed = tailBlock.length > MAX_BUDGET ? tailBlock.slice(0, MAX_BUDGET) : tailBlock;
+  const remaining = MAX_BUDGET - tailTrimmed.length - 4;
+  if (remaining > 180 && bgSections.length > 0) {
+    const bgBlock = redactSensitiveText(bgSections.join('\n\n'));
+    const bgFit = bgBlock.length > remaining ? `${bgBlock.slice(0, remaining - 3)}...` : bgBlock;
+    return sanitizeUntrustedSummaryBlock(`${bgFit}\n\n${tailTrimmed}`, MAX_BUDGET);
+  }
+  return sanitizeUntrustedSummaryBlock(tailTrimmed, MAX_BUDGET);
+}
+
+function readActiveParentSchedules(cid, paths) {
+  if (!cid || !DatabaseSync || !paths?.conversationsDir) return [];
+  const dbPath = path.join(paths.conversationsDir, `${cid}.db`);
+  if (!fs.existsSync(dbPath)) return [];
+  let db = null;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true, timeout: 40 });
+    const rows = db
+      .prepare(
+        'SELECT idx, status, step_payload FROM steps WHERE step_type = 132 AND status > 0 AND status < 3 ORDER BY idx DESC LIMIT 12'
+      )
+      .all();
+    const out = [];
+    for (const row of rows) {
+      const text = Buffer.isBuffer(row?.step_payload)
+        ? row.step_payload.toString('utf8')
+        : row?.step_payload instanceof Uint8Array
+          ? Buffer.from(row.step_payload).toString('utf8')
+          : '';
+      const cronMatch = text.match(/"CronExpression"\s*:\s*"([^"]{5,40})"/);
+      const durMatch = text.match(/"DurationSeconds"\s*:\s*(\d+)/);
+      const promptMatch = text.match(/"Prompt"\s*:\s*"((?:[^"\\]|\\.){1,140})"/);
+      const summary = cronMatch
+        ? `cron \`${cronMatch[1]}\``
+        : durMatch
+          ? `timer ${durMatch[1]}s`
+          : 'active schedule';
+      const preview = promptMatch
+        ? redactSensitiveText(promptMatch[1].replace(/\\n/g, ' ').replace(/\\"/g, '"').slice(0, 90))
+        : '';
+      out.push({
+        taskId: `${cid}/task-${row.idx}`,
+        stepIdx: Number(row.idx),
+        summary,
+        preview,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    try {
+      db?.close();
+    } catch {}
+  }
 }
 
 function readHandoffTranscriptContext(cid, paths) {
@@ -380,13 +460,18 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
     resolveRepoGitRoots(status.repoRoot);
 
   const transcriptFullPath = path.join(paths.brainDir, cid, '.system_generated', 'logs', 'transcript_full.jsonl');
-  const [gitSnapshot, txCtx] = await Promise.all([
+  const [gitSnapshot, txCtx, activeParentSchedules] = await Promise.all([
     opts.gitSnapshotOverride !== undefined
       ? Promise.resolve(opts.gitSnapshotOverride)
       : validatedRoots
         ? readRepoHandoffSnapshotAsync(validatedRoots)
         : Promise.resolve(null),
     Promise.resolve(readHandoffTranscriptContext(cid, paths)),
+    Promise.resolve(
+      Array.isArray(opts.activeParentSchedulesOverride)
+        ? opts.activeParentSchedulesOverride
+        : readActiveParentSchedules(cid, paths)
+    ),
   ]);
 
   const handoffNonce = crypto.randomBytes(4).toString('hex');
@@ -397,17 +482,28 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
     const extra = gitSnapshot.dirtyCount > gitSnapshot.dirtyFiles.length ? `\n... (+${gitSnapshot.dirtyCount - gitSnapshot.dirtyFiles.length} more)` : '';
     untrustedSections.push(`### Dirty Files (Snapshot at Handoff)\n${gitSnapshot.dirtyFiles.join('\n')}${extra}`);
   }
+  if (activeParentSchedules.length > 0) {
+    const schedLines = activeParentSchedules
+      .map((s) => `- \`${s.taskId}\` (${s.summary})${s.preview ? `: ${s.preview}` : ''}`)
+      .join('\n');
+    untrustedSections.push(
+      `### Active Parent Schedules (Handover Notice)\nThe prior conversation still has active scheduled tasks running:\n${schedLines}\nAvoid registering duplicate monitors before confirming whether the parent schedule is still needed or should be stopped.`
+    );
+  }
   if (txCtx.checkpointExcerpt) {
     untrustedSections.push(`### Latest Compaction Checkpoint\n${txCtx.checkpointExcerpt}`);
   }
   if (txCtx.postCheckpointExcerpt) {
     untrustedSections.push(`### Recent Turns After Compaction\n${txCtx.postCheckpointExcerpt}`);
   }
-  const untrustedBody = sanitizeUntrustedSummaryBlock(untrustedSections.join('\n\n'), 3800);
+  const untrustedBody = sanitizeUntrustedSummaryBlock(untrustedSections.join('\n\n'), 4400);
 
+  const hasPriorTaskContext = Boolean(txCtx.checkpointExcerpt || txCtx.postCheckpointExcerpt);
   const nextInstructionBlock = cleanNextStep
-    ? `\n## Next Instruction\nVerify repository ground truth (\`git status\`, \`AGENTS.md\`, \`.agents/locks.json\`), then execute:\n${cleanNextStep}`
-    : `\n## Next Instruction\nPlease inspect the repository ground truth (\`git status\`, \`AGENTS.md\`, \`.agents/locks.json\`), concisely confirm the state you took over, and **wait for my next instruction** before editing any files or running mutating commands.`;
+    ? `\n## Next Instruction\nVerify repository ground truth (\`git status\`, \`AGENTS.md\`), then execute:\n${cleanNextStep}`
+    : payload.waitForInput === true || !hasPriorTaskContext
+      ? `\n## Next Instruction\nPlease inspect the repository ground truth (\`git status\`, \`AGENTS.md\`), concisely confirm the state you took over, and **wait for my next instruction** before editing any files or running mutating commands.`
+      : `\n## Next Instruction\nRun one quick read-only ground-truth check (\`git status\`, \`AGENTS.md\`, and active jobs/files referenced above). If the live state matches the handoff snapshot, **continue directly with the unfinished next step** without pausing for rubber-stamp confirmation (stop only if you hit a genuine ambiguity, state mismatch, or irreversible decision).`;
 
   const gitMetaLine = gitSnapshot
     ? `- **Git Branch / HEAD**: \`${gitSnapshot.branch || 'HEAD'}\` (\`${gitSnapshot.headSha || 'unknown'}\`)${gitSnapshot.isWorktree ? ` · Linked Worktree: \`${gitSnapshot.topLevel}\`` : ''}`
@@ -441,6 +537,7 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
       compactionCount: status.compactionCount,
       repoRoot: status.repoRoot || '',
       gitSnapshot,
+      activeParentSchedules,
     };
   }
 

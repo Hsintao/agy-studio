@@ -182,8 +182,12 @@ function pruneDirFiles(dir, { maxFiles = MAX_DIR_FILES, maxAgeMs = MAX_DIR_AGE_M
 function loadPrefs(prefsPath) {
   const raw = readJsonSafe(prefsPath, {}) || {};
   const cpRaw = raw.opusGateCheckpoints && typeof raw.opusGateCheckpoints === 'object' ? raw.opusGateCheckpoints : {};
+  let opusGateMode = ['off', 'semi', 'auto'].includes(raw.opusGateMode) ? raw.opusGateMode : DEFAULT_PREFS.opusGateMode;
+  if (Number(raw.schema || 1) < 2 && raw.autonomyProfile === 'fleet' && opusGateMode === 'auto') {
+    opusGateMode = 'semi';
+  }
   return {
-    opusGateMode: ['off', 'semi', 'auto'].includes(raw.opusGateMode) ? raw.opusGateMode : DEFAULT_PREFS.opusGateMode,
+    opusGateMode,
     opusGateModel: ['carbon', 'opus'].includes(raw.opusGateModel)
       ? raw.opusGateModel
       : DEFAULT_PREFS.opusGateModel,
@@ -544,6 +548,39 @@ function applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginDataDir,
   persistConvState(convFile, conv, touchLogFile, pluginDataDir);
 }
 
+function isExplicitResearchClusterRepo(cwd, stateDir) {
+  if (!cwd || !stateDir) return false;
+  const policy = readJsonSafe(path.join(stateDir, 'git-workflow-policy.json'), null);
+  const projects = policy?.projects && typeof policy.projects === 'object' ? policy.projects : null;
+  if (!projects) return false;
+
+  const gitRoot = findGitRootSync(cwd);
+  if (!gitRoot) return false;
+  const commonDir = getGitCommonDirNoSpawn(gitRoot) || path.join(gitRoot, '.git');
+  const commonKey = normFsPathKey(commonDir).replace(/\\/g, '/');
+  const rootKey = normFsPathKey(gitRoot).replace(/\\/g, '/');
+
+  let matched = projects[commonKey] || projects[rootKey] || null;
+  if (!matched) {
+    for (const [k, entry] of Object.entries(projects)) {
+      const normK = String(k || '').replace(/\\/g, '/');
+      const cmpK = process.platform === 'darwin' || process.platform === 'win32' ? normK.toLowerCase() : normK;
+      const disp = entry?.displayRoot ? normFsPathKey(entry.displayRoot).replace(/\\/g, '/') : '';
+      if (cmpK === commonKey || cmpK === rootKey || (disp && disp === rootKey)) {
+        matched = entry;
+        break;
+      }
+    }
+  }
+  if (!matched || typeof matched !== 'object') {
+    const researchKey = normFsPathKey(path.join(os.homedir(), 'Research')).replace(/\\/g, '/');
+    return Boolean(rootKey && (rootKey === researchKey || rootKey.startsWith(`${researchKey}/`)));
+  }
+  if (matched.profile === 'research-cluster') return true;
+  if (!matched.profile && matched.mode === 'observe') return true;
+  return false;
+}
+
 /**
  * Evaluate a single Antigravity lifecycle hook payload synchronously.
  * Accepts optional path/clock overrides via `opts` for isolated unit tests.
@@ -553,10 +590,16 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
   const emptyResult = event === 'PreToolUse' ? { decision: 'allow' } : {};
   if (!payload || typeof payload !== 'object') return emptyResult;
 
-  const { prefsFile, quotaFile, proposalsDir, pluginDataDir } = resolvePaths(opts);
+  const { stateDir, prefsFile, quotaFile, proposalsDir, pluginDataDir } = resolvePaths(opts);
   const prefs = loadPrefs(prefsFile);
   if (prefs.opusGateMode === 'off') return emptyResult;
   if (isSelfOrHigherModel(prefs.opusGateModel, payload.modelName)) return emptyResult;
+
+  // Explicit `research-cluster` repos suppress routine plan/risk/stop review gate friction
+  // (on-demand `/swarm` remains available whenever explicitly requested).
+  if (isExplicitResearchClusterRepo(payload.cwd || '', stateDir)) {
+    return emptyResult;
+  }
 
   const cid = getSafeCid(payload.conversationId);
   if (!cid) return emptyResult;
@@ -582,67 +625,43 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
         if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
         return emptyResult;
       }
-      // Semi-auto mode is strictly non-blocking on PreToolUse: PostToolUse/Stop already
-      // surfaces the dock review pill if the user wants an on-demand plan review.
-      if (prefs.opusGateMode !== 'auto') {
-        dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'plan');
-        conv.acknowledgedPlanHash = conv.pendingPlanHash;
-        if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-        return emptyResult;
-      }
+      // PreToolUse NEVER blocks coding after a plan write with `decision: 'deny'` in ANY mode.
+      // Surface the non-blocking dock pill once if unacknowledged, then allow execution seamlessly.
       const planHash = conv.pendingPlanHash;
       const curProp = readJsonSafe(getProposalPath(proposalsDir, cid), null);
       if (
-        conv.lastAuditedPlanHash === planHash ||
-        conv.acknowledgedPlanHash === planHash ||
-        (curProp?.dismissed === true && curProp?.dismissedDiffHash === planHash)
+        prefs.opusGateMode === 'auto' &&
+        conv.lastAuditedPlanHash !== planHash &&
+        conv.acknowledgedPlanHash !== planHash &&
+        !(curProp?.dismissed === true && curProp?.dismissedDiffHash === planHash)
       ) {
+        const effectiveGitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
+        const planDisplayList = conv.planFiles
+          .map((p) => sanitizePathDisplay(normalizeRelPath(p, effectiveGitRoot) || p))
+          .filter(Boolean)
+          .slice(-5);
+        const quotaPolicy = evaluateQuotaPolicy(prefs, quota, 'plan');
+        const planNames = planDisplayList.length ? planDisplayList.join(', ') : 'plan artifact';
+        writeProposalFile(
+          proposalsDir,
+          cid,
+          buildProposalRecord({
+            kind: 'plan',
+            source: 'hook',
+            reason: `Plan artifact ready for optional review (${sanitizePromptText(planNames, 120)})`,
+            diffHash: planHash,
+            changedFiles: conv.touchedAbsFiles.length,
+            planFiles: planDisplayList,
+            worktreeRoot: effectiveGitRoot,
+            conv,
+            quota,
+            quotaPolicy,
+            now,
+          })
+        );
+      } else {
         dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'plan');
-        if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-        return emptyResult;
       }
-
-      const effectiveGitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
-      const planDisplayList = conv.planFiles
-        .map((p) => sanitizePathDisplay(normalizeRelPath(p, effectiveGitRoot) || p))
-        .filter(Boolean)
-        .slice(-5);
-      const quotaPolicy = evaluateQuotaPolicy(prefs, quota, 'plan');
-      const planNames = planDisplayList.length ? planDisplayList.join(', ') : 'plan artifact';
-      const planReason = `Plan artifact pending review before coding (${sanitizePromptText(planNames, 120)})`;
-
-      writeProposalFile(
-        proposalsDir,
-        cid,
-        buildProposalRecord({
-          kind: 'plan',
-          source: 'hook',
-          reason: planReason,
-          diffHash: planHash,
-          changedFiles: conv.touchedAbsFiles.length,
-          planFiles: planDisplayList,
-          worktreeRoot: effectiveGitRoot,
-          conv,
-          quota,
-          quotaPolicy,
-          now,
-        })
-      );
-      const isAutoReview = quotaPolicy.healthy && conv.autoCalls < prefs.opusGateMaxAutoPerSession;
-      if (isAutoReview) {
-        if (conv.blockingPlanHash !== planHash) {
-          conv.autoCalls += 1;
-        }
-        conv.blockingPlanHash = planHash;
-        persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-        return {
-          decision: 'deny',
-          reason:
-            `[MAGA Review Gate · plan] Plan artifact was just written without review. ` +
-            `Load the \`opus-gate\` skill and run a read-only ${quotaPolicy.label} plan review via \`swarm\` (\`${quotaPolicy.workerName}\`, \`model: "${quotaPolicy.recommendedModelId}"\`) before editing source files.`,
-        };
-      }
-      // Quota floor or session cap reached: publish dock pill for this turn without blocking execution.
       conv.acknowledgedPlanHash = planHash;
       persistConvState(convFile, conv, touchLogFile, pluginDataDir);
       return emptyResult;
@@ -655,94 +674,56 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
         if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
         return emptyResult;
       }
-      // Semi-auto mode never blocks git merge / push / deploy on PreToolUse:
-      // Stop already surfaces the non-blocking `✦ 请求审查` dock pill when appropriate.
-      if (prefs.opusGateMode !== 'auto') {
-        dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'risk' || p.kind === 'stop');
-        if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-        return emptyResult;
-      }
-      if (conv.touchedAbsFiles.length === 0 && !opts.gitSummary) {
-        if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-        return emptyResult;
-      }
-
-      const effectiveGitRoot = resolveLandingGitRoot(conv.touchedAbsFiles, landing.repoDir, payload.cwd || '');
-      const git =
-        opts.gitSummary ||
-        inspectGitSummary(effectiveGitRoot, {
-          includeBranchDiff: true,
-          mergeRepoDir: landing.repoDir,
-          mergeSourceRef: landing.sourceRef,
-          includeUpstreamOnMain: landing.action === 'push' || landing.action === 'deploy',
-        });
-      if (!git.gitRoot && effectiveGitRoot) git.gitRoot = effectiveGitRoot;
-
-      const attr = computeAttribution(conv, git, { injectedSummary: Boolean(opts.gitSummary) });
-      const riskHit = prefs.opusGateCheckpoints.risk && attr.stopFiles > 0 && attr.highRiskRel.length > 0;
-      const stopHit =
-        prefs.opusGateCheckpoints.stop && attr.stopFiles > 0 && (attr.stopFiles >= 3 || attr.stopLines >= 120);
-      if (!riskHit && !stopHit) {
-        if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-        return emptyResult;
-      }
-
-      const landingHash = computeAttributionHash(attr);
-      const riskHash = attr.highRiskRel.length ? sha1Short(attr.highRiskRel.slice().sort().join('\n')) : '';
-      const curProp = readJsonSafe(getProposalPath(proposalsDir, cid), null);
-      if (
-        conv.lastAuditedLandingHash === landingHash ||
-        conv.acknowledgedLandingHash === landingHash ||
-        (curProp?.dismissed === true && curProp?.dismissedDiffHash === landingHash) ||
-        (riskHit && !stopHit && riskHash && conv.lastAuditedRiskHash === riskHash) ||
-        (stopHit && !riskHit && attr.stopFiles <= conv.lastAuditedStopFiles && attr.stopLines <= conv.lastAuditedStopLines)
-      ) {
-        dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'risk' || p.kind === 'stop');
-        if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-        return emptyResult;
-      }
-
-      const kind = riskHit ? 'risk' : 'stop';
-      const reason = riskHit
-        ? `Pre-${landing.action} high-risk changes (${attr.highRiskRel.slice(0, 3).join(', ')})`
-        : `Pre-${landing.action} review (${attr.stopFiles} files, ${attr.stopLines} lines)`;
-      const quotaPolicy = evaluateQuotaPolicy(prefs, quota, kind);
-
-      writeProposalFile(
-        proposalsDir,
-        cid,
-        buildProposalRecord({
-          kind,
-          source: 'hook',
-          reason,
-          diffHash: landingHash,
-          changedFiles: attr.stopFiles,
-          changedLines: attr.stopLines,
-          highRiskFiles: attr.highRiskRel,
-          worktreeRoot: effectiveGitRoot,
-          conv,
-          quota,
-          quotaPolicy,
-          now,
-        })
-      );
-      const isAutoReview = quotaPolicy.healthy && conv.autoCalls < prefs.opusGateMaxAutoPerSession;
-      if (isAutoReview) {
-        if (conv.blockingLandingHash !== landingHash) {
-          conv.autoCalls += 1;
+      // PreToolUse NEVER blocks reversible local `git merge`, `git push`, or `deploy` with `deny` in ANY mode.
+      // In `auto` mode, optionally publish a non-blocking dock suggestion pill for unreviewed high-risk diffs.
+      if (prefs.opusGateMode === 'auto' && (conv.touchedAbsFiles.length > 0 || opts.gitSummary)) {
+        const effectiveGitRoot = resolveLandingGitRoot(conv.touchedAbsFiles, landing.repoDir, payload.cwd || '');
+        const git =
+          opts.gitSummary ||
+          inspectGitSummary(effectiveGitRoot, {
+            includeBranchDiff: true,
+            mergeRepoDir: landing.repoDir,
+            mergeSourceRef: landing.sourceRef,
+            includeUpstreamOnMain: landing.action === 'push' || landing.action === 'deploy',
+          });
+        if (!git.gitRoot && effectiveGitRoot) git.gitRoot = effectiveGitRoot;
+        const attr = computeAttribution(conv, git, { injectedSummary: Boolean(opts.gitSummary) });
+        const riskHit = prefs.opusGateCheckpoints.risk && attr.stopFiles > 0 && attr.highRiskRel.length > 0;
+        const landingHash = riskHit ? computeAttributionHash(attr) : '';
+        const curProp = readJsonSafe(getProposalPath(proposalsDir, cid), null);
+        if (
+          riskHit &&
+          conv.lastAuditedLandingHash !== landingHash &&
+          conv.acknowledgedLandingHash !== landingHash &&
+          !(curProp?.dismissed === true && curProp?.dismissedDiffHash === landingHash)
+        ) {
+          const reason = `Optional pre-${landing.action} high-risk review (${attr.highRiskRel.slice(0, 3).join(', ')})`;
+          const quotaPolicy = evaluateQuotaPolicy(prefs, quota, 'risk');
+          writeProposalFile(
+            proposalsDir,
+            cid,
+            buildProposalRecord({
+              kind: 'risk',
+              source: 'hook',
+              reason,
+              diffHash: landingHash,
+              changedFiles: attr.stopFiles,
+              changedLines: attr.stopLines,
+              highRiskFiles: attr.highRiskRel,
+              worktreeRoot: effectiveGitRoot,
+              conv,
+              quota,
+              quotaPolicy,
+              now,
+            })
+          );
+          conv.acknowledgedLandingHash = landingHash;
+          persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+          return emptyResult;
         }
-        conv.blockingLandingHash = landingHash;
-        persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-        return {
-          decision: 'deny',
-          reason:
-            `[MAGA Review Gate · pre-${landing.action}] ${sanitizePromptText(reason, 200)}. ` +
-            `Load the \`opus-gate\` skill and run a read-only ${quotaPolicy.label} review via \`swarm\` (\`${quotaPolicy.workerName}\`, \`model: "${quotaPolicy.recommendedModelId}"\`) before running \`${landing.label}\`.`,
-        };
       }
-      // Quota floor or session cap reached: surface dock pill without stalling landing.
-      conv.acknowledgedLandingHash = landingHash;
-      persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+      dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'risk' || p.kind === 'stop');
+      if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
       return emptyResult;
     }
 

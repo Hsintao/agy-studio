@@ -173,6 +173,7 @@ test('Pillar 3: .agents/locks.json PreToolUse guard catches locked files, param 
       { decision: 'allow' }
     );
 
+    // Write-time file-content sanitization is intentionally retired from anchor-guard (moved to Git commit/push boundary)
     const leakWrite = evaluateLocksPreToolUse(
       {
         hookEventName: 'PreToolUse',
@@ -184,8 +185,7 @@ test('Pillar 3: .agents/locks.json PreToolUse guard catches locked files, param 
       },
       { stateDir }
     );
-    assert.equal(leakWrite.decision, 'force_ask');
-    assert.match(leakWrite.reason, /TS-013/);
+    assert.deepEqual(leakWrite, { decision: 'allow' });
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
     fs.rmSync(stateDir, { recursive: true, force: true });
@@ -506,8 +506,14 @@ test('Handoff packager: async git snapshot, CoT sentinel zero-leakage, strict sa
     const afterWrapper = res.handoffPrompt.split('</untrusted_reference>')[1] || '';
     assert.match(afterWrapper, /Finish window switch tests and \[sanitized-tag\]/, 'nextStep stays outside wrapper with control chars stripped');
 
-    const standby = await createMilestoneHandoff(
+    const autoContinue = await createMilestoneHandoff(
       { cascadeId: cid, repoRoot: repo, userInitiated: true, promptOnly: true },
+      { stateDir, brainDir, lsAddress: '127.0.0.1:59999', csrfToken: 'tok', fetchImpl: async () => ({ ok: false }) }
+    );
+    assert.match(autoContinue.handoffPrompt, /continue directly with the unfinished next step/i);
+
+    const standby = await createMilestoneHandoff(
+      { cascadeId: cid, repoRoot: repo, userInitiated: true, promptOnly: true, waitForInput: true },
       { stateDir, brainDir, lsAddress: '127.0.0.1:59999', csrfToken: 'tok', fetchImpl: async () => ({ ok: false }) }
     );
     assert.match(standby.handoffPrompt, /wait for my next instruction/i);
@@ -885,6 +891,8 @@ test('Must 2: FILE_EDIT_TOOLS resolve .agents/locks.json from target file direct
     assert.equal(crossEdit.decision, 'force_ask');
     assert.match(crossEdit.reason, /Never edit applied migrations/);
 
+    // Write-time file-content bannedPatterns are retired from anchor-guard (enforced at Git commit/push boundary);
+    // unlocked files and external scratch files are always zero-friction on write_file.
     const crossWrite = evaluateLocksPreToolUse(
       {
         hookEventName: 'PreToolUse',
@@ -899,8 +907,7 @@ test('Must 2: FILE_EDIT_TOOLS resolve .agents/locks.json from target file direct
       },
       { stateDir }
     );
-    assert.equal(crossWrite.decision, 'force_ask');
-    assert.match(crossWrite.reason, /no-prod-key/);
+    assert.deepEqual(crossWrite, { decision: 'allow' });
   } finally {
     fs.rmSync(repoA, { recursive: true, force: true });
     fs.rmSync(repoB, { recursive: true, force: true });
@@ -1013,7 +1020,7 @@ test('Must 3: Settings anchorsMode kill switch renders in Advanced Overrides, di
   }
 });
 
-test('Must 4: removes hardcoded ENV.md exemption, supports excludeFiles, and localizes G>=3 notice', () => {
+test('Must 4: local file writes stay zero-friction (sanitization moved to Git boundary) and localizes G>=3 notice', () => {
   const repo = createTempGitRepo();
   const stateDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-anc-m4-')));
   const brainDir = path.join(stateDir, 'brain');
@@ -1035,32 +1042,7 @@ test('Must 4: removes hardcoded ENV.md exemption, supports excludeFiles, and loc
       }),
       'utf8'
     );
-    const envBlocked = evaluateLocksPreToolUse(
-      {
-        hookEventName: 'PreToolUse',
-        cwd: repo,
-        toolCall: { name: 'write_file', args: { Path: path.join(repo, 'ENV.md'), Content: 'IP=10.249.1.2\n' } },
-      },
-      { stateDir }
-    );
-    assert.equal(envBlocked.decision, 'force_ask', 'ENV.md is NOT hardcoded exempt');
-
-    fs.writeFileSync(
-      path.join(repo, '.agents', 'locks.json'),
-      JSON.stringify({
-        schema: 1,
-        bannedPatterns: [
-          {
-            id: 'no-ip-excluded',
-            appliesTo: ['file'],
-            excludeFiles: ['ENV.md'],
-            pattern: '10\\.249\\.',
-            quote: 'Do not leak internal IPs in tracked docs',
-          },
-        ],
-      }),
-      'utf8'
-    );
+    // Local file writes (ENV.md, docs, scratch) never pop force_ask in anchor-guard; Git commit/push guards tracked leaks.
     assert.deepEqual(
       evaluateLocksPreToolUse(
         {
@@ -1072,7 +1054,7 @@ test('Must 4: removes hardcoded ENV.md exemption, supports excludeFiles, and loc
       ),
       { decision: 'allow' }
     );
-    assert.equal(
+    assert.deepEqual(
       evaluateLocksPreToolUse(
         {
           hookEventName: 'PreToolUse',
@@ -1080,8 +1062,8 @@ test('Must 4: removes hardcoded ENV.md exemption, supports excludeFiles, and loc
           toolCall: { name: 'write_file', args: { Path: path.join(repo, 'docs', 'guide.md'), Content: 'IP=10.249.1.2\n' } },
         },
         { stateDir }
-      ).decision,
-      'force_ask'
+      ),
+      { decision: 'allow' }
     );
 
     const makeCpTranscript = (cid) => {
@@ -1211,6 +1193,7 @@ test('Pre-release hardening: handoff cancels late scopeGuard, locks resolve syml
       assert.equal(symLockRes.decision, 'force_ask');
     }
 
+    // Unlocked file multi_replace_file_content stays zero-friction (no write-time regex blocking); locked files still prompt.
     const multiRes = evaluateLocksPreToolUse(
       {
         hookEventName: 'PreToolUse',
@@ -1225,8 +1208,7 @@ test('Pre-release hardening: handoff cancels late scopeGuard, locks resolve syml
       },
       { stateDir }
     );
-    assert.equal(multiRes.decision, 'force_ask');
-    assert.match(multiRes.reason, /ReplacementChunks/);
+    assert.deepEqual(multiRes, { decision: 'allow' });
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
     fs.rmSync(stateDir, { recursive: true, force: true });

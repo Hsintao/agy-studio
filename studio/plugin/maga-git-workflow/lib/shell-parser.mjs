@@ -93,7 +93,9 @@ function stripWinExeSuffix(name, platform = process.platform) {
 }
 
 const INLINE_SCRIPT_RUNNERS = new Set(['node', 'bun', 'deno', 'python', 'python3', 'ruby', 'perl', 'osascript']);
-const INLINE_WRITE_HINT_RE = /\b(?:write|writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|unlink|unlinkSync|rm|rmSync|rmdir|rename|renameSync|copyFile|copyFileSync|chmod|chmodSync|truncate|truncateSync|open|mkdir|mkdirSync)\b/i;
+// Explicit write-mode `open(..., 'w'/'a'/'+'/'x')` or mutating FS APIs only — read-only `open(path)` is never mutating.
+const INLINE_WRITE_HINT_RE =
+  /\b(?:open\s*\([^)]*,\s*(?:mode\s*=\s*)?['"][^'"]*[wa+x]|write|writeFile|writeFileSync|write_text|write_bytes|appendFile|appendFileSync|createWriteStream|dump|unlink|unlinkSync|rm|rmSync|rmdir|rmtree|rename|renameSync|replace|copyFile|copyFileSync|copy2|move|chmod|chmodSync|truncate|truncateSync|mkdir|mkdirSync)\b/i;
 
 export function expandHome(inputPath) {
   if (!inputPath || typeof inputPath !== 'string') return inputPath;

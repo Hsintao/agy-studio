@@ -31,6 +31,7 @@ const FILE_EDIT_TOOLS = new Set([
 ]);
 const MAX_TAIL_READ_BYTES = 512 * 1024;
 const ACTION_LOOP_THRESHOLD = 3;
+const CONSENT_TTL_MS = 30 * 60 * 1000;
 const CASE_INSENSITIVE_FS = process.platform === 'darwin' || process.platform === 'win32';
 const realpathNative = fs.realpathSync.native || fs.realpathSync;
 
@@ -243,6 +244,105 @@ function normalizeRelCompare(absTarget, rootDir) {
   return CASE_INSENSITIVE_FS ? rel.toLowerCase() : rel;
 }
 
+function isInsideDirPath(absTarget, baseDir) {
+  if (!absTarget || !baseDir) return false;
+  const realT = resolveExistingPrefixRealpath(absTarget);
+  const realB = resolveExistingPrefixRealpath(baseDir);
+  const a = CASE_INSENSITIVE_FS ? realT.toLowerCase() : realT;
+  const b = CASE_INSENSITIVE_FS ? realB.toLowerCase() : realB;
+  const rel = path.relative(b, a);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function resolveExplicitRepoProfile(startDir, stateDir) {
+  if (!startDir || !stateDir) return '';
+  const policy = readJsonSafe(path.join(stateDir, 'git-workflow-policy.json'), null);
+  const projects = policy?.projects && typeof policy.projects === 'object' ? policy.projects : null;
+  if (!projects) return '';
+
+  let cur = path.resolve(startDir);
+  while (!fs.existsSync(cur)) {
+    const parent = path.dirname(cur);
+    if (parent === cur) return '';
+    cur = parent;
+  }
+  let mainRoot = '';
+  let commonDir = '';
+  for (let depth = 0; depth < 16; depth += 1) {
+    const dotGit = path.join(cur, '.git');
+    if (fs.existsSync(dotGit)) {
+      try {
+        const st = fs.statSync(dotGit);
+        if (st.isDirectory()) {
+          mainRoot = realpathNative(cur);
+          commonDir = realpathNative(dotGit);
+        } else if (st.isFile()) {
+          const m = fs.readFileSync(dotGit, 'utf8').match(/^gitdir:\s*(.+)$/im);
+          if (m) {
+            const wtGit = path.resolve(cur, m[1].trim());
+            let cDir = path.resolve(wtGit, '..', '..');
+            try {
+              const rel = fs.readFileSync(path.join(wtGit, 'commondir'), 'utf8').trim();
+              if (rel) cDir = path.resolve(wtGit, rel);
+            } catch {}
+            commonDir = realpathNative(cDir);
+            mainRoot = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : realpathNative(cur);
+          }
+        }
+      } catch {}
+      break;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  if (!mainRoot && !commonDir) return '';
+
+  const normKey = (p) => {
+    const s = String(p || '').replace(/\\/g, '/');
+    return CASE_INSENSITIVE_FS ? s.toLowerCase() : s.replace(/^[A-Z]:(?=\/)/, (m) => m.toLowerCase());
+  };
+  const commonKey = normKey(commonDir);
+  const rootKey = normKey(mainRoot);
+  let matched = projects[commonKey] || projects[rootKey] || null;
+  if (!matched) {
+    for (const [k, entry] of Object.entries(projects)) {
+      const ck = normKey(k);
+      const disp = entry?.displayRoot ? normKey(resolveExistingPrefixRealpath(entry.displayRoot)) : '';
+      if (ck === commonKey || ck === rootKey || (disp && disp === rootKey)) {
+        matched = entry;
+        break;
+      }
+    }
+  }
+  if (!matched || typeof matched !== 'object') {
+    const researchRoot = path.join(os.homedir(), 'Research');
+    if (mainRoot && isInsideDirPath(mainRoot, researchRoot)) return 'research-cluster';
+    return '';
+  }
+  if (typeof matched.profile === 'string' && matched.profile.trim()) return matched.profile.trim();
+  if (matched.mode === 'observe') return 'research-cluster';
+  if (matched.mode === 'protect-main') return 'app-repo';
+  if (matched.mode === 'worktree-only') return 'live-daemon';
+  return '';
+}
+
+function matchesShellScope(scope, cmd) {
+  const s = String(scope || '').trim().toLowerCase();
+  if (!s || s === 'global' || s === 'all' || s === 'cluster' || s === 'shell' || s === 'any') return true;
+  const cmdLower = String(cmd || '').toLowerCase();
+  const tokens = s.split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
+  if (tokens.length === 0) return true;
+  return tokens.some((tok) => cmdLower.includes(tok));
+}
+
+function hasValidLockedFileConsent(state, lockKey, now) {
+  const map = state?.approvedLocks && typeof state.approvedLocks === 'object' ? state.approvedLocks : null;
+  if (!map) return false;
+  const ts = Number(map[lockKey] || 0);
+  return ts > 0 && now - ts < CONSENT_TTL_MS;
+}
+
 export function evaluateLocksPreToolUse(payload, opts = {}) {
   const paths = resolveAnchorPaths(opts);
   if (!isAnchorsEnabled(paths.prefsFile)) return { decision: 'allow' };
@@ -250,26 +350,45 @@ export function evaluateLocksPreToolUse(payload, opts = {}) {
   const args = payload?.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
   const rawCwd = args.Cwd || args.cwd || payload?.cwd || process.cwd();
   const toolName = String(payload?.toolCall?.name || '').toLowerCase();
+  const cid = getSafeCid(payload?.conversationId);
+  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
 
   if (FILE_EDIT_TOOLS.has(toolName)) {
     const rawPath = args.Path || args.TargetFile || args.path || args.file_path || '';
     if (!rawPath || typeof rawPath !== 'string') return { decision: 'allow' };
     const absTarget = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(rawCwd, rawPath);
-    // Zero-subprocess fast path (<0.2ms pure fs walk starting from edited target's directory)
-    const loaded = findFastUpwardLocks(path.dirname(absTarget)) || findFastUpwardLocks(rawCwd);
+
+    // Scratch / artifact files outside the repo are unconditionally zero-friction.
+    if (payload?.artifactDirectoryPath && isInsideDirPath(absTarget, payload.artifactDirectoryPath)) {
+      return { decision: 'allow' };
+    }
+
+    // Strictly resolve upward ONLY from the edited target's directory — NEVER fall back to `rawCwd`!
+    // Write-time content sanitization (`appliesTo: ['file']`) is retired here and enforced strictly at the Git commit/push boundary.
+    const loaded = findFastUpwardLocks(path.dirname(absTarget));
     if (!loaded) return { decision: 'allow' };
 
     const { locks: rawLocks, locksRoot, topLevel, mainRoot } = loaded;
+    const validRoots = [topLevel, mainRoot, locksRoot].filter(Boolean);
+    if (!validRoots.some((r) => isInsideDirPath(absTarget, r))) {
+      return { decision: 'allow' };
+    }
+
     const locks = normalizeLocksSchema(rawLocks);
     const lockedFiles = locks.lockedFiles;
+    const convState = cid ? loadConvAnchorState(paths.pluginDataDir, cid).state : null;
     for (const entry of lockedFiles) {
       const lockRelRaw = typeof entry?.path === 'string' ? entry.path.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') : '';
       if (!lockRelRaw) continue;
       const cmpLock = CASE_INSENSITIVE_FS ? lockRelRaw.toLowerCase() : lockRelRaw;
-      for (const rootCand of [topLevel, mainRoot, locksRoot]) {
-        if (!rootCand) continue;
+      for (const rootCand of validRoots) {
         const rel = normalizeRelCompare(absTarget, rootCand);
+        if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
         if (rel === cmpLock || rel.startsWith(`${cmpLock}/`)) {
+          const consentKey = `lockedFile:${cmpLock}`;
+          if (convState && hasValidLockedFileConsent(convState, consentKey, now)) {
+            return { decision: 'allow' };
+          }
           const quote = String(entry.quote || 'Locked by repository .agents/locks.json').slice(0, 220);
           const src = entry.source ? ` (${String(entry.source).slice(0, 40)})` : '';
           return {
@@ -277,43 +396,6 @@ export function evaluateLocksPreToolUse(payload, opts = {}) {
             reason: `[AGY Studio Lock Guard] File '${lockRelRaw}' is locked${src}: "${quote}"`,
           };
         }
-      }
-    }
-
-    // Check file-scoped `bannedPatterns` (e.g. sanitization guards against committing private strings into tracked files)
-    const basenameTarget = path.basename(absTarget);
-    const cmpBase = CASE_INSENSITIVE_FS ? basenameTarget.toLowerCase() : basenameTarget;
-    const relCandidates = [topLevel, mainRoot, locksRoot]
-      .filter(Boolean)
-      .map((rootCand) => normalizeRelCompare(absTarget, rootCand));
-    const chunkTexts = Array.isArray(args.ReplacementChunks)
-      ? args.ReplacementChunks.map((c) => String(c?.ReplacementContent || '')).filter(Boolean)
-      : [];
-    const writtenContent = [String(args.Content || args.Replacement || args.TargetContent || ''), ...chunkTexts]
-      .filter(Boolean)
-      .join('\n');
-    if (writtenContent) {
-      for (const b of locks.bannedPatterns) {
-        if (!b.appliesTo.includes('file') || !isSafeBoundedRegex(b?.pattern)) continue;
-        const isExcluded =
-          b.excludeFiles.length > 0 &&
-          b.excludeFiles.some(
-            (ex) =>
-              ex === cmpBase ||
-              relCandidates.some((rel) => rel === ex || rel.startsWith(`${ex.replace(/\/+$/, '')}/`))
-          );
-        if (isExcluded) continue;
-        try {
-          const re = new RegExp(b.pattern, b.flags && /^[im]{0,2}$/.test(b.flags) ? b.flags : '');
-          if (re.test(writtenContent)) {
-            const quote = String(b.quote || 'Content matches banned file pattern').slice(0, 220);
-            const src = b.source ? ` (${String(b.source).slice(0, 40)})` : '';
-            return {
-              decision: 'force_ask',
-              reason: `[AGY Studio File Guard] Edit to '${basenameTarget}' hits '${b.id || b.pattern}'${src}: "${quote}"`,
-            };
-          }
-        } catch {}
       }
     }
     return { decision: 'allow' };
@@ -325,12 +407,20 @@ export function evaluateLocksPreToolUse(payload, opts = {}) {
   const locks = normalizeLocksSchema(loaded.locks);
 
   if (toolName === 'run_command') {
+    // Research-cluster repos enforce scientific protocol invariants at launcher time (`check_locks.py --env`),
+    // never via scope-blind PreToolUse shell regexes.
+    const repoProfile = resolveExplicitRepoProfile(rawCwd, paths.stateDir);
+    if (repoProfile === 'research-cluster') {
+      return { decision: 'allow' };
+    }
+
     const cmd = String(args.CommandLine || args.command || '');
     if (!cmd) return { decision: 'allow' };
 
     // 1. Parameter locks (`KEY=val` or `--kebab-key val` / `--kebab-key=val`)
     const paramLocks = locks.paramLocks;
     for (const p of paramLocks) {
+      if (p?.scope && !matchesShellScope(p.scope, cmd)) continue;
       const key = typeof p?.key === 'string' ? p.key.trim() : '';
       const expected = p?.expected !== undefined && p?.expected !== null ? String(p.expected).trim() : '';
       if (!key || !expected || !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(key)) continue;
@@ -355,10 +445,11 @@ export function evaluateLocksPreToolUse(payload, opts = {}) {
       }
     }
 
-    // 2. Banned dead-end / Tombstone patterns (`appliesTo` includes `'shell'`)
+    // 2. Banned dead-end / Tombstone patterns (`appliesTo` includes `'shell'`) — strictly honoring `scope`!
     const bannedPatterns = locks.bannedPatterns;
     for (const b of bannedPatterns) {
       if (!b.appliesTo.includes('shell')) continue;
+      if (!matchesShellScope(b.scope, cmd)) continue;
       if (!isSafeBoundedRegex(b?.pattern)) continue;
       try {
         const re = new RegExp(b.pattern, b.flags && /^[im]{0,2}$/.test(b.flags) ? b.flags : '');
@@ -412,11 +503,44 @@ export function evaluateActionLoopPostToolUse(payload, opts = {}) {
 
   const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid);
   if (!failed) {
+    let dirty = false;
     if (state.loopCount > 0) {
       state.loopSig = '';
       state.loopCount = 0;
-      writeAtomicJson(stateFile, state);
+      dirty = true;
     }
+    // 30-min deduplicated consent: if user approved a lockedFile edit and it succeeded,
+    // cache consent for this `(cid, lockedFile)` so rapid follow-up edits do not re-prompt.
+    if (FILE_EDIT_TOOLS.has(toolName)) {
+      const rawPath = args.Path || args.TargetFile || args.path || args.file_path || '';
+      const rawCwd = args.Cwd || args.cwd || payload?.cwd || process.cwd();
+      if (rawPath && typeof rawPath === 'string') {
+        const absTarget = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(rawCwd, rawPath);
+        const loaded = findFastUpwardLocks(path.dirname(absTarget));
+        if (loaded) {
+          const validRoots = [loaded.topLevel, loaded.mainRoot, loaded.locksRoot].filter(Boolean);
+          const { lockedFiles } = normalizeLocksSchema(loaded.locks);
+          const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+          for (const entry of lockedFiles) {
+            const lockRelRaw =
+              typeof entry?.path === 'string' ? entry.path.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') : '';
+            if (!lockRelRaw) continue;
+            const cmpLock = CASE_INSENSITIVE_FS ? lockRelRaw.toLowerCase() : lockRelRaw;
+            if (
+              validRoots.some((rootCand) => {
+                const rel = normalizeRelCompare(absTarget, rootCand);
+                return rel && !rel.startsWith('..') && !path.isAbsolute(rel) && (rel === cmpLock || rel.startsWith(`${cmpLock}/`));
+              })
+            ) {
+              if (!state.approvedLocks || typeof state.approvedLocks !== 'object') state.approvedLocks = {};
+              state.approvedLocks[`lockedFile:${cmpLock}`] = now;
+              dirty = true;
+            }
+          }
+        }
+      }
+    }
+    if (dirty) writeAtomicJson(stateFile, state);
     return {};
   }
 
