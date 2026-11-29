@@ -8,6 +8,7 @@
  */
 import { markOwn, setAttr, setLeafText, setStyle } from '../core/dom.mjs';
 import { getActiveRouteCid, isComposerRunning, isZhUi, L } from '../core/env.mjs';
+import { renderAutonomyIconInto } from '../shared/autonomy-icons.mjs';
 import { resolveAutonomyProfileState } from '../shared/prefs-schema.mjs';
 import { REVIEWER_META, normalizeReviewerModel } from './opus-gate-pill.mjs';
 
@@ -95,6 +96,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
       isCustom,
       inboxCount,
       icon: '✦',
+      iconKind: 'reviewing',
       label,
       tightLabel: revModel === 'carbon' ? 'Carbon' : 'Opus',
       badgeText: inboxCount > 0 ? String(inboxCount) : '',
@@ -119,6 +121,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
       isCustom,
       inboxCount,
       icon: '▶',
+      iconKind: 'resume',
       label: tr('继续任务', 'Resume'),
       tightLabel: tr('续跑', 'Resume'),
       badgeText: extra > 0 ? (inboxCount > 0 ? String(inboxCount) : `+${extra}`) : '',
@@ -146,6 +149,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
       isCustom,
       inboxCount,
       icon: '✦',
+      iconKind: 'review',
       label: quotaBlocked ? tr('审查配额紧', 'Review · Low Quota') : tr('请求审查', 'Review'),
       tightLabel: tr('审查', 'Review'),
       badgeText: extra > 0 ? (inboxCount > 0 ? String(inboxCount) : `+${extra}`) : '',
@@ -172,6 +176,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
       isCustom,
       inboxCount,
       icon: '⚡',
+      iconKind: 'compact',
       label: pct > 0 ? tr(`建议压缩 (${pct}%)`, `Compact (${pct}%)`) : tr('建议压缩', 'Compact'),
       tightLabel: pct > 0 ? `${pct}%` : tr('压缩', 'Compact'),
       badgeText: extra > 0 ? (inboxCount > 0 ? String(inboxCount) : `+${extra}`) : '',
@@ -196,6 +201,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
       isCustom,
       inboxCount,
       icon: '⚓',
+      iconKind: 'handoff',
       label: tr(`G${handoffGen} · 建议换窗`, `G${handoffGen} · Handoff`),
       tightLabel: `G${handoffGen}`,
       badgeText: inboxCount > 0 ? String(inboxCount) : '',
@@ -222,6 +228,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
     isCustom,
     inboxCount,
     icon: idleIcon,
+    iconKind: profile,
     label: profileLbl,
     tightLabel: profileLbl,
     badgeText: inboxCount > 0 ? String(inboxCount) : '',
@@ -700,7 +707,11 @@ export function createAutonomyPillRuntime({
     const hdr = makeEl('div', 'agy-am-hdr');
     const titleWrap = makeEl('div', 'agy-am-title-wrap');
     const titleEl = makeEl('span', 'agy-am-title', '');
-    const statusChipEl = makeEl('span', 'agy-am-status-chip', '');
+    const statusChipEl = makeEl('span', 'agy-am-status-chip');
+    const statusChipIcoEl = makeEl('span', 'agy-am-chip-ico');
+    statusChipIcoEl.setAttribute('aria-hidden', 'true');
+    const statusChipLblEl = makeEl('span', 'agy-am-chip-lbl', '');
+    statusChipEl.append(statusChipIcoEl, statusChipLblEl);
     titleWrap.append(titleEl, statusChipEl);
     const closeBtn = makeEl('button', 'agy-am-close', '×');
     closeBtn.type = 'button';
@@ -723,14 +734,21 @@ export function createAutonomyPillRuntime({
     const profGrid = makeEl('div', 'agy-am-seg is-3');
     profGrid.setAttribute('role', 'radiogroup');
     const profileBtns = {};
+    const profileBtnLbls = {};
     for (const key of ['solo', 'guarded', 'fleet']) {
-      const btn = makeEl('button', 'agy-am-seg-btn', '');
+      const btn = makeEl('button', 'agy-am-seg-btn');
       btn.type = 'button';
       btn.setAttribute('role', 'radio');
       btn.setAttribute('data-agy-auto-profile', key);
       btn.setAttribute('aria-checked', 'false');
+      const icoSpan = makeEl('span', 'agy-am-seg-ico');
+      icoSpan.setAttribute('aria-hidden', 'true');
+      renderAutonomyIconInto(icoSpan, key, { size: 12.5, className: 'agy-am-seg-svg' });
+      const lblSpan = makeEl('span', 'agy-am-seg-lbl', '');
+      btn.append(icoSpan, lblSpan);
       profGrid.appendChild(btn);
       profileBtns[key] = btn;
+      profileBtnLbls[key] = lblSpan;
     }
     profSection.append(profHdr, profGrid);
 
@@ -756,15 +774,25 @@ export function createAutonomyPillRuntime({
 
     // 5. Quick Actions Footer
     const footRow = makeEl('div', 'agy-am-foot-actions');
-    const manualRevBtn = makeEl('button', 'agy-am-foot-btn', '');
+    const manualRevBtn = makeEl('button', 'agy-am-foot-btn');
     manualRevBtn.type = 'button';
     manualRevBtn.setAttribute('data-agy-auto-action', 'manual-review');
     manualRevBtn.hidden = true;
+    const manualRevIcoEl = makeEl('span', 'agy-am-foot-ico');
+    manualRevIcoEl.setAttribute('aria-hidden', 'true');
+    renderAutonomyIconInto(manualRevIcoEl, 'review', { size: 11.5, className: 'agy-am-foot-svg' });
+    const manualRevLblEl = makeEl('span', 'agy-am-foot-lbl', '');
+    manualRevBtn.append(manualRevIcoEl, manualRevLblEl);
 
-    const manualAcBtn = makeEl('button', 'agy-am-foot-btn', '');
+    const manualAcBtn = makeEl('button', 'agy-am-foot-btn');
     manualAcBtn.type = 'button';
     manualAcBtn.setAttribute('data-agy-auto-action', 'manual-compact');
     manualAcBtn.hidden = true;
+    const manualAcIcoEl = makeEl('span', 'agy-am-foot-ico');
+    manualAcIcoEl.setAttribute('aria-hidden', 'true');
+    renderAutonomyIconInto(manualAcIcoEl, 'compact', { size: 11.5, className: 'agy-am-foot-svg' });
+    const manualAcLblEl = makeEl('span', 'agy-am-foot-lbl', '');
+    manualAcBtn.append(manualAcIcoEl, manualAcLblEl);
 
     const settingsBtn = makeEl('button', 'agy-am-foot-btn is-muted', '');
     settingsBtn.type = 'button';
@@ -790,19 +818,24 @@ export function createAutonomyPillRuntime({
       root: menuEl,
       titleEl,
       statusChipEl,
+      statusChipIcoEl,
+      statusChipLblEl,
       closeBtn,
       actionsWrap,
       profLblEl,
       resetBtn,
       profGrid,
       profileBtns,
+      profileBtnLbls,
       revSection,
       revLblEl,
       quotaChipEl,
       revGrid,
       modelBtns,
       manualRevBtn,
+      manualRevLblEl,
       manualAcBtn,
+      manualAcLblEl,
       settingsBtn,
       inboxBtn,
     };
@@ -1120,8 +1153,13 @@ export function createAutonomyPillRuntime({
     // 1. Header (in-place leaf updates)
     setLeafText(parts.titleEl, tr('自治护航', 'Autonomy'));
     parts.statusChipEl.classList.toggle('is-custom', Boolean(profileState.isCustom));
+    setAttr(parts.statusChipEl, 'data-profile', profileState.baseProfile);
+    renderAutonomyIconInto(parts.statusChipIcoEl, profileState.baseProfile, {
+      size: 11.5,
+      className: 'agy-am-chip-svg',
+    });
     setLeafText(
-      parts.statusChipEl,
+      parts.statusChipLblEl,
       `${getProfileDisplayLabel(profileState.baseProfile, isZh)}${profileState.isCustom ? tr(' · 自定义', ' · Custom') : ''}`
     );
     setAttr(parts.closeBtn, 'aria-label', tr('关闭', 'Close'));
@@ -1171,12 +1209,13 @@ export function createAutonomyPillRuntime({
     };
     for (const key of ['solo', 'guarded', 'fleet']) {
       const btn = parts.profileBtns[key];
+      const lblSpan = parts.profileBtnLbls[key];
       const [lbl, desc] = profileMeta[key];
       const active = profileState.baseProfile === key;
       btn.classList.toggle('is-active', active);
       setAttr(btn, 'aria-checked', active ? 'true' : 'false');
       if (btn.title !== desc) btn.title = desc;
-      setLeafText(btn, lbl);
+      setLeafText(lblSpan, lbl);
     }
 
     // 4. Reviewer Model Switch + Live Pool Quota (persistent buttons, in-place quota leaf update)
@@ -1209,12 +1248,12 @@ export function createAutonomyPillRuntime({
     const showManualRev = Boolean(cid && !review?.activeReview && !review?.proposal);
     parts.manualRevBtn.hidden = !showManualRev;
     parts.manualRevBtn.disabled = Boolean(isRunning);
-    setLeafText(parts.manualRevBtn, `✦ ${tr('手动审查', 'Review')}`);
+    setLeafText(parts.manualRevLblEl, tr('手动审查', 'Review'));
 
     const showManualAc = Boolean(cid && !compact?.available);
     parts.manualAcBtn.hidden = !showManualAc;
     parts.manualAcBtn.disabled = Boolean(isRunning);
-    setLeafText(parts.manualAcBtn, `⚡ ${tr('压缩', 'Compact')}`);
+    setLeafText(parts.manualAcLblEl, tr('压缩', 'Compact'));
 
     setLeafText(parts.settingsBtn, tr('设置…', 'Settings…'));
 
@@ -1400,6 +1439,7 @@ export function createAutonomyPillRuntime({
       vm.state,
       vm.tone,
       vm.profile,
+      vm.iconKind,
       vm.isCustom ? '1' : '0',
       vm.label,
       vm.tightLabel,
@@ -1433,7 +1473,7 @@ export function createAutonomyPillRuntime({
       const mainBtn = pill.querySelector('.agy-auto-main');
       const disBtn = pill.querySelector('.agy-auto-dismiss');
 
-      if (icoEl) setLeafText(icoEl, vm.icon);
+      if (icoEl) renderAutonomyIconInto(icoEl, vm.iconKind, { size: 13, className: 'agy-auto-svg' });
       if (lblEl) setLeafText(lblEl, vm.label);
       if (tightEl) setLeafText(tightEl, vm.tightLabel);
       if (badgeEl) {

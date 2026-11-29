@@ -9,6 +9,7 @@ import {
   TIER_ORDER,
   esc,
 } from './constants.mjs';
+import { getAutonomyIconSvgHtml } from '../../shared/autonomy-icons.mjs';
 import { resolveAutonomyProfileState } from '../../shared/prefs-schema.mjs';
 import { getRemoteL1Summary } from './remote-view.mjs';
 import { renderUpdateCard } from './update-view.mjs';
@@ -241,7 +242,10 @@ export function renderAutonomyProfileSection(p, { state, L }) {
               const active = activeProfile === prof.id;
               return `<button type="button" class="agy-ms-profile-card${active ? ' is-active' : ''}" role="radio" data-ms-profile="${prof.id}" aria-checked="${active ? 'true' : 'false'}" data-custom="${active && isCustom ? '1' : '0'}">
                 <span class="agy-ms-profile-top">
-                  <span class="agy-ms-profile-name">${esc(prof.name)}</span>
+                  <span class="agy-ms-profile-name-wrap">
+                    <span class="agy-ms-profile-ico" aria-hidden="true">${getAutonomyIconSvgHtml(prof.id, { size: 13.5, className: 'agy-ms-profile-svg' })}</span>
+                    <span class="agy-ms-profile-name">${esc(prof.name)}</span>
+                  </span>
                   ${prof.tag ? `<span class="agy-ms-profile-tag">${esc(prof.tag)}</span>` : ''}
                 </span>
                 <span class="agy-ms-profile-desc">${esc(prof.desc)}</span>

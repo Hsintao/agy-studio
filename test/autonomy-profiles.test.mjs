@@ -871,3 +871,87 @@ test('Autonomy Popover defers dynamic card rebuild during active mousedown so cl
     }
   });
 });
+
+test('Autonomy profiles render distinct Pure-DOM SVG icons across pill, popover & settings with high-contrast dark/light accents', { skip: skipDom }, async () => {
+  const pillSrc = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'modules', 'autonomy-pill.mjs'), 'utf8');
+  const iconSrc = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'shared', 'autonomy-icons.mjs'), 'utf8');
+  assert.equal(/\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/.test(pillSrc), false, 'autonomy-pill.mjs must remain Pure DOM');
+  assert.equal(/\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/.test(iconSrc), false, 'autonomy-icons.mjs must remain Pure DOM');
+
+  const css = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'styles', 'autonomy-pill.css'), 'utf8');
+  assert.doesNotMatch(css, /:has\s*\(/, 'autonomy-pill.css must contain zero :has()');
+  assert.match(css, /\[data-state="idle"\]\[data-profile="guarded"\][\s\S]*?--agy-auto-accent:\s*#2563EB/i);
+  assert.match(css, /:is\(html\[data-ag-theme-mode="dark"\][^)]*\)\s*#agy-autonomy-pill#agy-autonomy-pill\[data-state="idle"\]\[data-profile="guarded"\][\s\S]*?--agy-auto-accent:\s*#60A5FA/i);
+  assert.match(css, /:is\(html\[data-ag-theme-mode="dark"\][^)]*\)\s*#agy-autonomy-pill#agy-autonomy-pill\[data-state="idle"\]\[data-profile="fleet"\][\s\S]*?--agy-auto-accent:\s*#A78BFA/i);
+  assert.match(css, /:is\(html\[data-ag-theme-mode="dark"\][^)]*\)\s*#agy-autonomy-pill#agy-autonomy-pill\[data-state="idle"\]\[data-profile="solo"\][\s\S]*?--agy-auto-accent:\s*#C7C4BC/i);
+  assert.match(css, /#agy-autonomy-pill\[data-has-inbox="1"\]\s*\.agy-auto-badge/);
+
+  const dom = new JSDOM(
+    `<!doctype html><html data-ag-ux-lang="zh-CN" data-ag-theme-mode="dark"><body>
+      <div id="antigravity.agentSidePanelInputBox">
+        <div class="agy-composer-footer">
+          <div class="left-group"><button id="native-add-ctx" type="button">+</button></div>
+          <div class="right-group"><button type="button">Send</button></div>
+        </div>
+      </div>
+    </body></html>`,
+    { url: 'http://127.0.0.1/c/conv-profile-icons' }
+  );
+
+  await withMockDom(dom, async () => {
+    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { autonomyProfile: 'guarded', opusGateModel: 'opus' } });
+    const rt = createAutonomyPillRuntime({ studioPrefs });
+    try {
+      rt.sync();
+      const pill = document.getElementById(AUTONOMY_PILL_ID);
+      assert.ok(pill);
+
+      // Default idle guarded renders shield SVG
+      const getPillIconKind = () => pill.querySelector('.agy-auto-ico svg')?.getAttribute('data-agy-icon');
+      assert.equal(getPillIconKind(), 'guarded');
+
+      // Open popover: header status chip + all 3 switcher buttons carry distinct profile SVG icons
+      pill.getBoundingClientRect = () => ({ left: 20, top: 640, right: 120, bottom: 668, width: 100, height: 28 });
+      pill.querySelector('.agy-auto-main').click();
+      const menu = document.getElementById(AUTONOMY_MENU_ID);
+      assert.equal(menu.querySelector('.agy-am-status-chip svg')?.getAttribute('data-agy-icon'), 'guarded');
+      assert.equal(menu.querySelector('[data-agy-auto-profile="solo"] svg')?.getAttribute('data-agy-icon'), 'solo');
+      assert.equal(menu.querySelector('[data-agy-auto-profile="guarded"] svg')?.getAttribute('data-agy-icon'), 'guarded');
+      assert.equal(menu.querySelector('[data-agy-auto-profile="fleet"] svg')?.getAttribute('data-agy-icon'), 'fleet');
+
+      // Switch across solo -> fleet -> guarded: pill & header icons update in place while buttons keep node identity
+      const soloBtn = menu.querySelector('[data-agy-auto-profile="solo"]');
+      const fleetBtn = menu.querySelector('[data-agy-auto-profile="fleet"]');
+      const guardedBtn = menu.querySelector('[data-agy-auto-profile="guarded"]');
+
+      soloBtn.click();
+      assert.equal(getPillIconKind(), 'solo');
+      assert.equal(menu.querySelector('.agy-am-status-chip svg')?.getAttribute('data-agy-icon'), 'solo');
+      assert.equal(menu.querySelector('[data-agy-auto-profile="solo"]'), soloBtn);
+      assert.equal(soloBtn.textContent.trim(), '专注');
+
+      fleetBtn.click();
+      assert.equal(getPillIconKind(), 'fleet');
+      assert.equal(menu.querySelector('.agy-am-status-chip svg')?.getAttribute('data-agy-icon'), 'fleet');
+      assert.equal(menu.querySelector('[data-agy-auto-profile="fleet"]'), fleetBtn);
+      assert.equal(fleetBtn.textContent.trim(), '舰队');
+
+      guardedBtn.click();
+      assert.equal(getPillIconKind(), 'guarded');
+      assert.equal(menu.querySelector('.agy-am-status-chip svg')?.getAttribute('data-agy-icon'), 'guarded');
+
+      // Settings L1 profile cards also carry matching profile SVG icons
+      const l1Html = renderL1(studioPrefs.get(), { modules: {} }, { families: [], executors: [] }, {
+        studioPrefs,
+        state: { autonomyAdvancedOpen: false },
+        L: (zh) => zh,
+      });
+      assert.match(l1Html, /data-ms-profile="solo"[\s\S]*?data-agy-icon="solo"/);
+      assert.match(l1Html, /data-ms-profile="guarded"[\s\S]*?data-agy-icon="guarded"/);
+      assert.match(l1Html, /data-ms-profile="fleet"[\s\S]*?data-agy-icon="fleet"/);
+    } finally {
+      rt.dispose();
+      studioPrefs.dispose();
+    }
+  });
+});
