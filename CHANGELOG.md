@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **`[cross]` Unified Standalone Single-Step & Command Row Styling (`studio/styles/typography.css`, `user/src/modules/step-stream.mjs`, `studio/core/dom-flags.mjs`, `test/sidebar-overview-stream.test.mjs`, `test/studio.test.mjs`)**: Fixed standalone single-step execution rows (e.g. a single ungrouped `run_command` rendered by Antigravity as `<div role="button" aria-expanded>` inside `[data-step-rows="true"] > [data-step-index]` with a nested chevron wrapper instead of a `<button data-testid="tool-group-collapsible">`) escaping the quiet `12.5px` leading-`▸` disclosure chrome; extended CSS & DOM-flag coverage to standalone `l4` triggers/static headers and `progress-updates-collapsible` / `j4` sibling disclosures, wired space-preserving label extraction into `worked-for` inline summaries and running-orbit indicators, prevented expanded standalone step outputs from misclassifying pure-tool blocks as prose, and harmonized expanded tool-group card typography to `12.5px`.
+
 ### Changed
 - **`[cross]` Hot Desktop Module Extraction & Hermetic Lifecycle Tests (`user/src/modules/projects/{index,detail-view}.mjs`, `user/src/modules/sidebar-recents.mjs`, `user/src/modules/sidebar/{recent-row-menu,hide-native-projects}.mjs`, `studio/host/contracts.mjs`, `test/studio.test.mjs`)**: Extracted `createProjectDetailView`, `createSidebarRecentRowMenu`, and `createSidebarHideNativeProjects` verbatim out of the two hot-path renderer modules (`projects/index.mjs`: `1,951` -> `1,281` lines; `sidebar-recents.mjs`: `1,913` -> `1,380` lines) with symmetric listener/timer/observer disposal (teardown now also unconditionally unbinds non-`recent` `#ag-recent-row-menu` document/window listeners), registered all extracted submodules in Stage 5 module/contract checks, and added hermetic JSDOM lifecycle tests.
 

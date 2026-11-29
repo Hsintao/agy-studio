@@ -64,15 +64,22 @@ html:not([data-agy-show-thinking="1"]) [data-testid="thinking-collapsible-trigge
 /* Inline Briefs & Unified Action-Row Chrome: quiet borderless 12.5px inline disclosures */
 button[data-testid="worked-for-collapsible"],
 button[data-testid="tool-group-collapsible"],
+button[data-testid="progress-updates-collapsible"],
 [data-testid="ephemeral-tool-status"],
 [data-testid="thinking-collapsible-trigger"],
 [data-testid="system-message-row"] button,
 [data-step-rows="true"] button,
-button[data-maga-action-card="1"] {
+[data-step-rows="true"] > [data-step-index] > div > div > div[role="button"][aria-expanded],
+[data-maga-step-trigger="1"],
+[data-maga-step-static="1"],
+button[data-maga-action-card="1"],
+[role="button"][data-maga-action-card="1"] {
   display: inline-flex !important;
   align-items: center !important;
+  align-self: flex-start !important;
   gap: 6px !important;
   width: auto !important;
+  min-width: 0 !important;
   max-width: 100% !important;
   font-family: var(--font-sans) !important;
   font-size: 12.5px !important;
@@ -89,12 +96,55 @@ button[data-maga-action-card="1"] {
   transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease !important;
 }
 
+/* Standalone single-step rows (div[role="button"] / static l4 headers) wrap their hidden chevron inside
+   a trailing div, so use 0 flex gap + explicit leading/trailing margins to match button pill width. */
+[data-step-rows="true"] > [data-step-index] > div > div > div[role="button"][aria-expanded],
+[data-maga-step-trigger="1"],
+[data-maga-step-static="1"] {
+  gap: 0 !important;
+}
+
+:is(
+  [data-step-rows="true"] > [data-step-index] > div > div > div[role="button"][aria-expanded],
+  [data-maga-step-trigger="1"],
+  [data-maga-step-static="1"]
+) > div:first-of-type,
+:is(
+  [data-step-rows="true"] > [data-step-index] > div > div > div[role="button"][aria-expanded],
+  [data-maga-step-trigger="1"],
+  [data-maga-step-static="1"]
+) > div:first-of-type :is(span, p, div) {
+  font-family: inherit !important;
+  font-size: inherit !important;
+  line-height: inherit !important;
+  font-weight: inherit !important;
+  color: inherit !important;
+}
+
+:is(
+  [data-step-rows="true"] > [data-step-index] > div > div > div[role="button"][aria-expanded],
+  [data-maga-step-trigger="1"]
+) > .ag-orbit-dots {
+  margin-right: 6px !important;
+}
+
+:is(
+  [data-step-rows="true"] > [data-step-index] > div > div > div[role="button"][aria-expanded],
+  [data-maga-step-trigger="1"]
+) > div:last-of-type > :not(svg:last-of-type) {
+  margin-left: 6px !important;
+}
+
 :is(
   button[data-testid="worked-for-collapsible"],
   button[data-testid="tool-group-collapsible"],
+  button[data-testid="progress-updates-collapsible"],
   [data-testid="system-message-row"] button,
   [data-step-rows="true"] button,
-  button[data-maga-action-card="1"]
+  [data-step-rows="true"] > [data-step-index] > div > div > div[role="button"][aria-expanded],
+  [data-maga-step-trigger="1"],
+  button[data-maga-action-card="1"],
+  [role="button"][data-maga-action-card="1"]
 ):hover {
   opacity: 1 !important;
   color: var(--foreground, #1C1C1A) !important;
@@ -104,9 +154,13 @@ button[data-maga-action-card="1"] {
 :is(html[data-ag-theme-mode="dark"] body, body.dark) :is(
   button[data-testid="worked-for-collapsible"],
   button[data-testid="tool-group-collapsible"],
+  button[data-testid="progress-updates-collapsible"],
   [data-testid="system-message-row"] button,
   [data-step-rows="true"] button,
-  button[data-maga-action-card="1"]
+  [data-step-rows="true"] > [data-step-index] > div > div > div[role="button"][aria-expanded],
+  [data-maga-step-trigger="1"],
+  button[data-maga-action-card="1"],
+  [role="button"][data-maga-action-card="1"]
 ):hover {
   background-color: rgba(255, 255, 255, 0.06) !important;
 }
@@ -143,7 +197,12 @@ button[data-testid="worked-for-collapsible"] svg {
 :is(
   button[data-testid="worked-for-collapsible"],
   button[data-testid="tool-group-collapsible"],
+  button[data-testid="progress-updates-collapsible"],
+  [data-step-rows="true"] > div.relative > button[aria-expanded]:not([data-testid="thinking-collapsible-trigger"]),
+  [data-step-rows="true"] > [data-step-index] > div > div > div[role="button"][aria-expanded],
+  [data-maga-step-trigger="1"],
   button[data-maga-action-card="1"],
+  [role="button"][data-maga-action-card="1"],
   [data-testid="system-message-row"] button
 )::before {
   content: '▸';
@@ -156,9 +215,21 @@ button[data-testid="worked-for-collapsible"] svg {
 }
 
 :is(
+  [data-step-rows="true"] > [data-step-index] > div > div > div[role="button"][aria-expanded],
+  [data-maga-step-trigger="1"]
+)::before {
+  margin-right: 6px;
+}
+
+:is(
   button[data-testid="worked-for-collapsible"],
   button[data-testid="tool-group-collapsible"],
+  button[data-testid="progress-updates-collapsible"],
+  [data-step-rows="true"] > div.relative > button[aria-expanded]:not([data-testid="thinking-collapsible-trigger"]),
+  [data-step-rows="true"] > [data-step-index] > div > div > div[role="button"][aria-expanded],
+  [data-maga-step-trigger="1"],
   button[data-maga-action-card="1"],
+  [role="button"][data-maga-action-card="1"],
   [data-testid="system-message-row"] button
 )[aria-expanded="true"]::before {
   transform: rotate(90deg);
@@ -167,8 +238,13 @@ button[data-testid="worked-for-collapsible"] svg {
 :is(
   button[data-testid="worked-for-collapsible"],
   button[data-testid="tool-group-collapsible"],
+  button[data-testid="progress-updates-collapsible"],
   [data-testid="ephemeral-tool-status"],
+  [data-step-rows="true"] > div.relative > button[aria-expanded]:not([data-testid="thinking-collapsible-trigger"]),
+  [data-step-rows="true"] > [data-step-index] > div > div > div[role="button"][aria-expanded],
+  [data-maga-step-trigger="1"],
   button[data-maga-action-card="1"],
+  [role="button"][data-maga-action-card="1"],
   [data-testid="system-message-row"] button
 )[data-maga-running="1"]::before {
   display: none !important;
@@ -177,8 +253,14 @@ button[data-testid="worked-for-collapsible"] svg {
 :is(
   button[data-testid="worked-for-collapsible"] > svg:last-of-type,
   button[data-testid="tool-group-collapsible"] > svg:last-of-type,
+  button[data-testid="progress-updates-collapsible"] > svg:last-of-type,
+  [data-step-rows="true"] > div.relative > button[aria-expanded]:not([data-testid="thinking-collapsible-trigger"]) > svg:last-of-type,
+  [data-step-rows="true"] > [data-step-index] > div > div > div[role="button"][aria-expanded] > div:last-of-type > svg:last-of-type,
+  [data-maga-step-trigger="1"] > div:last-of-type > svg:last-of-type,
   button[data-maga-action-card="1"] > svg:last-of-type,
   button[data-maga-action-card="1"] > div > svg:last-of-type,
+  [role="button"][data-maga-action-card="1"] > svg:last-of-type,
+  [role="button"][data-maga-action-card="1"] > div > svg:last-of-type,
   [data-testid="system-message-row"] button > svg:last-of-type
 ) {
   display: none !important;
@@ -193,7 +275,7 @@ button[data-testid="worked-for-collapsible"] svg {
   margin: 4px 0 !important;
 }
 
-button[data-maga-action-card="1"] :is(span, p, div) {
+:is(button[data-maga-action-card="1"], [role="button"][data-maga-action-card="1"]) :is(span, p, div) {
   font-family: var(--font-sans) !important;
   font-size: 12.5px !important;
   line-height: 1.4 !important;
@@ -204,6 +286,12 @@ button[data-maga-action-card="1"] :is(span, p, div) {
   padding: 0 !important;
   margin: 0 !important;
   min-height: 0 !important;
+}
+
+/* Harmonize expanded tool-group card typography with the 12.5px step chrome */
+[data-testid="tool-group-collapsible"][aria-expanded="true"] + div,
+.ag-collapse-ghost {
+  font-size: 12.5px !important;
 }
 
 [data-testid="system-message-row"] {
