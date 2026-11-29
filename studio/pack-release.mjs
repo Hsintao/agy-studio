@@ -36,6 +36,7 @@ const INCLUDE_FILES = [
   'LICENSE',
   'README.md',
   'README.zh-CN.md',
+  'INSTALL.md',
   'CHANGELOG.md',
   'install.mjs',
   'install.sh',

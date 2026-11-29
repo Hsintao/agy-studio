@@ -246,64 +246,28 @@
 
 **环境要求**：macOS（Apple Silicon / Intel）或 Windows 10/11（x64 / ARM64）· Node.js `>= 22` · Google Antigravity Desktop 2.0
 
-### 推荐方式：在系统终端（macOS Terminal / Windows PowerShell）运行一行命令
+### 推荐方式：把下面这句话发给 Antigravity 或 Claude Code
+
+```text
+阅读 https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md 并按步骤为我安装或更新 AGY Studio。
+```
+
+> **省心维护与无痕卸载**：官方客户端二进制、`~/.gemini/config/config.json` 与个人 `~/.gemini/AGENTS.md` 均不被改写；安装后可在 **AGY Studio 设置抽屉** 内一键检查版本并完成更新（失败自动回滚），随时运行 `bash ./uninstall.sh`（macOS）或 `.\uninstall.ps1`（Windows）即可完整还原。完整安装方式、边界清单与可选参数详见 [INSTALL.md](./INSTALL.md)。
+
+<details>
+<summary><b>手动在终端安装（macOS Terminal / Windows PowerShell）</b></summary>
 
 ```bash
-# macOS（默认安装最新稳定版 Release；先查看改动清单可加 --plan）
+# macOS（默认最新稳定版 Release；预览改动清单可加 --plan）
 curl -fsSL https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.sh | bash
 ```
 
 ```powershell
-# Windows 10/11（PowerShell，默认最新稳定版 Release；先查看改动清单可先下载脚本运行 -Plan）
+# Windows 10/11 PowerShell（默认最新稳定版 Release）
 irm https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.ps1 | iex
 ```
 
-> **为什么不在 Antigravity 对话框内让 Agent 代装？**
-> Antigravity 内置 Agent 的安全边界按设计禁止在会话内操作宿主客户端生命周期或附加本地 CDP，因此在 Antigravity 对话内贴安装指令被拒属**预期行为**（且安装后本就需要重启一次客户端）。请直接在系统 **Terminal / PowerShell** 或外部终端代理（如 Claude Code / Codex / `agy` CLI）中运行上述命令。安装完成后重启一次 Antigravity 即可生效。
-
-> **安装透明边界（改什么 / 绝不改什么）**：运行 `node studio/cli.mjs plan`（或 `install.sh --plan` / `install.ps1 -Plan`）可零改动预览完整清单：
-> - **仅管理**：`~/.gemini/antigravity/anti-claude/` 运行时层、用户级本地守护（macOS `~/Library/LaunchAgents/com.antigravity.anti-claude.daemon.plist` / Windows 计划任务 `AGYStudioDaemon`）、4 个托管插件（`~/.gemini/config/plugins/` 下的 `maga-opus-gate`、`maga-auto-compact`、`maga-git-workflow`、`maga-anchors`），以及 Windows 可选开始菜单快捷方式 `Antigravity (AGY Studio)`。
-> - **绝不改写**：官方二进制（`/Applications/Antigravity.app`、`Antigravity.exe`、`app.asar`，`0 bytes` 改动）、`~/.gemini/config/config.json`（严格只读）、`~/.gemini/antigravity/antigravity_state.pbtxt`（严格只读）、个人 `~/.gemini/AGENTS.md`（全新安装绝不写入；可选 `fast-io` 规则已迁为独立插件 `maga-fast-io`，需显式 `--with-rules` / `-WithRules` 开启，老版本旧标记会在升级时自动原子迁移清除）及聊天记录数据库。
-> - **可选保守模式**：附加 `--no-auto-relaunch`（macOS）/ `-NoAutoRelaunch`（Windows）可持久化关闭后台冷启动自动重启，仅在你主动以 `--remote-debugging-port=0`（或 Windows 开始菜单快捷方式）启动时挂载。
-> - **省心维护与无痕卸载**：安装后可在 **AGY Studio 设置抽屉** 内一键检查版本并完成更新（失败自动回滚）；随时执行 `bash ./uninstall.sh`（macOS）或 `.\uninstall.ps1`（Windows）即可完整还原。
-
-<details>
-<summary><b>其他安装方式（预编译压缩包 / 外部终端代理提示词 / 常用参数与健康诊断）</b></summary>
-
-#### 方式二：预编译 Release 压缩包（无需 `npm install`）
-
-前往 [Releases](https://github.com/LiWithDream/agy-studio/releases) 下载对应平台压缩包（macOS：`agy-studio-v*-macos.tar.gz`，Windows：`agy-studio-v*-windows.zip`），解压后运行安装脚本：
-
-```bash
-# macOS（先预览可加 --plan；开启 fast-io 插件加 --with-rules；禁自动重启加 --no-auto-relaunch）
-tar -xzf agy-studio-v*-macos.tar.gz && cd agy-studio-v*-macos && bash ./install.sh
-```
-
-```powershell
-# Windows PowerShell（先预览加 -Plan；开启 fast-io 插件加 -WithRules；禁自动重启加 -NoAutoRelaunch）
-Expand-Archive .\agy-studio-v*-windows.zip -DestinationPath .
-cd .\agy-studio-v*-windows; powershell -ExecutionPolicy Bypass -File .\install.ps1
-```
-
-#### 方式三：交给外部终端代理（Claude Code / Codex / `agy` CLI，非 Antigravity 桌面对话框）
-
-```text
-先检查 Node.js >= 22（`node -v`），并先阅读 docs/INSTALL_AGENT.md（若在 Antigravity Desktop 内置对话中运行，请直接输出下方终端命令并停止，不要自装）。按稳定版通道安装或更新 AGY Studio：
-- macOS：若 ~/Developer/agy-studio/.git 或 ~/.local/share/agy-studio/.git 已存在，进入该目录运行 `bash ./install.sh --channel stable`；否则直接运行 `curl -fsSL https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.sh | bash`。
-- Windows 10/11（PowerShell）：若 %LOCALAPPDATA%\agy-studio\.git 已存在，进入该目录运行 `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Channel stable`；否则直接运行 `irm https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.ps1 | iex`。
-安装后运行 `node studio/cli.mjs doctor` 验证（不要修改客户端二进制或 ~/.gemini/config/config.json；若 doctor 返回 pending_restart，提示我手动重启一次 Antigravity）。
-```
-
-#### 常用选项、诊断与卸载
-
-| 命令 / 选项 | 作用 |
-| :--- | :--- |
-| `node studio/cli.mjs plan` / `--plan` / `-Plan` | 零改动输出安装将管理与绝不触碰的完整路径清单 |
-| `--with-rules` / `-WithRules` | 按需启用可选托管插件 `maga-fast-io`（不改写 `~/.gemini/AGENTS.md`） |
-| `--no-auto-relaunch` / `-NoAutoRelaunch` | 持久化关闭冷启动自动重启（Windows 可用开始菜单快捷方式手动启动） |
-| `--channel edge` / `-Channel edge` | 跟踪 `main` 主干尝鲜版（默认为最新稳定 Release 标签） |
-| `node studio/cli.mjs doctor` | 一键检查后台服务、客户端连接、插件状态与网络代理环境 |
-| `bash ./uninstall.sh` / `.\uninstall.ps1` | 干净移除增强层、托管插件与后台服务，完整保留所有历史对话与个人设置 |
+预编译免 `npm` 压缩包、`--with-rules` / `--no-auto-relaunch` 可选参数、`doctor` 诊断与卸载说明详见 [INSTALL.md](./INSTALL.md)。
 
 </details>
 

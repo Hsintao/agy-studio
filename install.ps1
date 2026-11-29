@@ -377,7 +377,6 @@ process.exit(1);
         Write-Output ""
         Write-Output "Runtime & restart notes:"
         Write-Output "  * Attaches to Antigravity Desktop at runtime via local CDP (--remote-debugging-port=0)."
-        Write-Output "  * Never runs inside Antigravity Desktop agent chat; run in your system Terminal / PowerShell."
         Write-Output "  * Cold-boot auto-relaunch only touches fresh launches (<= 35s old, graceful close) and can be disabled persistently with --no-auto-relaunch / -NoAutoRelaunch."
         Write-Output "  * Cleanly reversible anytime via bash ./uninstall.sh (macOS) or .\uninstall.ps1 (Windows)."
       }
