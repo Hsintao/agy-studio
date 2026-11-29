@@ -31,7 +31,20 @@
   padding: 20px !important;
 }
 
+:is(html[data-agy-platform="win32"], html[data-agy-motion="off"]) #agy-fork-race-modal .agy-race-backdrop {
+  backdrop-filter: none !important;
+  background: rgba(15, 15, 14, 0.54) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #agy-fork-race-modal .agy-race-backdrop {
+    backdrop-filter: none !important;
+    background: rgba(15, 15, 14, 0.54) !important;
+  }
+}
+
 #agy-fork-race-modal .agy-race-dialog {
+  contain: layout style !important;
   width: min(980px, 95vw) !important;
   max-height: 88vh !important;
   display: flex !important;

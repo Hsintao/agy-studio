@@ -28,6 +28,7 @@ export function createAutoCompactRuntime({
   let settleTimer = 0;
   let retryTimer = 0;
   let inFlightClaim = false;
+  let lastEmittedSignalSig = '';
   let statusCache = { cid: '', ts: 0, inFlight: false, data: null };
   const handledRequestIds = new Set();
   const resyncedIds = new Set();
@@ -58,8 +59,16 @@ export function createAutoCompactRuntime({
     }
   }
 
-  function emitChange() {
+  function computeSignalSig(sig) {
+    if (!sig) return '';
+    return `${sig.available ? 1 : 0}|${sig.mode}|${sig.cid}|${sig.key || ''}|${sig.ctxPct ?? ''}|${sig.inFlight ? 1 : 0}|${sig.label || ''}`;
+  }
+
+  function emitChange(force = false, precomputedSig = null) {
     if (disposed) return;
+    const sig = precomputedSig !== null ? precomputedSig : computeSignalSig(getSignal());
+    if (!force && sig === lastEmittedSignalSig) return;
+    lastEmittedSignalSig = sig;
     try {
       onStateChange?.();
     } catch {}
@@ -123,7 +132,7 @@ export function createAutoCompactRuntime({
     return true;
   }
 
-  async function executeClaimAndCompact(cid = getActiveRouteCid(), reqArg = null) {
+  async function executeClaimAndCompact(cid = getActiveRouteCid(), reqArg = null, { requireEmptyDraft = true } = {}) {
     const req = reqArg || (statusCache.cid === cid ? statusCache.data?.request : null);
     if (disposed || inFlightClaim || !cid || !req || !req.id) return false;
     if (typeof window?.__agProjectCall !== 'function') return false;
@@ -171,7 +180,7 @@ export function createAutoCompactRuntime({
       }
 
       const submitted = await Promise.resolve(
-        bridgeTrigger({ expectedCid: cid, requireEmptyDraft: true })
+        bridgeTrigger({ expectedCid: cid, requireEmptyDraft: Boolean(requireEmptyDraft) })
       ).catch(() => false);
 
       if (submitted) {
@@ -212,7 +221,7 @@ export function createAutoCompactRuntime({
     if (disposed || !cid) return false;
     const req = statusCache.cid === cid ? statusCache.data?.request : null;
     if (req && !req.consumed && !req.dismissed) {
-      return executeClaimAndCompact(cid, req);
+      return executeClaimAndCompact(cid, req, { requireEmptyDraft: false });
     }
     const bridgeTrigger = window?.__agClaudeUxBridge?.triggerConversationCompact;
     if (typeof bridgeTrigger !== 'function') return false;
@@ -392,7 +401,9 @@ export function createAutoCompactRuntime({
     removeLegacyPill();
     if (!plan.enabled) {
       clearTimers();
-      emitChange();
+      const nextSig = computeSignalSig(getSignal(plan.cid, plan));
+      if (snapshot) lastEmittedSignalSig = nextSig;
+      else emitChange(false, nextSig);
       return;
     }
 
@@ -421,7 +432,9 @@ export function createAutoCompactRuntime({
     }
 
     prevRunning = running;
-    emitChange();
+    const nextSig = computeSignalSig(getSignal(cid, plan));
+    if (snapshot) lastEmittedSignalSig = nextSig;
+    else emitChange(false, nextSig);
   }
 
   function sync() {

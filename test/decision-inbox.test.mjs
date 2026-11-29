@@ -1164,3 +1164,74 @@ test('Remote PWA Inbox View: Pure DOM, desktop overlay + mobile inline, offline 
     assert.match(host.textContent, /Offline Pending/);
   });
 });
+
+test('Decision Inbox & Windows anti-flicker invariants: persistent backdrop across updates, silent-poll no-op & win32 backdrop-filter disable', { skip: skipDom }, async () => {
+  for (const rel of [
+    'studio/styles/decision-inbox.css',
+    'studio/styles/receipt-drawer.css',
+    'studio/styles/fork-race.css',
+  ]) {
+    const css = fs.readFileSync(path.join(REPO, rel), 'utf8');
+    assert.match(css, /html\[data-agy-platform="win32"\][\s\S]*?backdrop-filter:\s*none\s*!important/, `${rel} must disable full-screen backdrop-filter blur on win32`);
+    assert.match(css, /contain:\s*layout style\s*!important/, `${rel} must isolate modal layout/style containment`);
+  }
+
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1/c/conv-1' });
+  await withMockDom(dom, async () => {
+    const sampleItems = [
+      {
+        schema: 1,
+        id: 'approval:c1:1',
+        kind: 'approval',
+        priority: 90,
+        cid: 'c1',
+        title: 'Task One',
+        summary: 'Pending approval 1',
+        updatedAt: Date.now() - 2000,
+      },
+      {
+        schema: 1,
+        id: 'question:c2:2',
+        kind: 'question',
+        priority: 85,
+        cid: 'c2',
+        title: 'Task Two',
+        summary: 'Pending question 2',
+        updatedAt: Date.now() - 3000,
+      },
+    ];
+    const rt = createDecisionInboxRuntime({
+      pollIntervalMs: 0,
+      rpcCall: async (action) => {
+        if (action === 'getDecisionInbox') {
+          return {
+            ok: true,
+            items: sampleItems,
+            counts: { total: 2, lock: 0, approval: 1, question: 1, swarm_alert: 0, review: 0, landable: 0, blocking: 2 },
+            generatedAt: Date.now(),
+          };
+        }
+        return { ok: true };
+      },
+    });
+    try {
+      rt.open();
+      await new Promise((r) => setTimeout(r, 20));
+      const host = document.getElementById(DECISION_INBOX_ID);
+      const backdrop = host.querySelector('.agy-inbox-backdrop');
+      assert.ok(backdrop);
+
+      // Selecting another item must NOT tear down and recreate the full-viewport backdrop
+      host.querySelectorAll('.agy-inbox-row')[1].click();
+      assert.equal(host.querySelector('.agy-inbox-backdrop'), backdrop, 'backdrop must persist across selection changes');
+
+      // Unchanged silent poll must NOT even rebuild modal DOM
+      const modalBeforeSilent = host.querySelector('.agy-inbox-modal');
+      await rt.refresh({ force: false, silent: true });
+      assert.equal(host.querySelector('.agy-inbox-backdrop'), backdrop);
+      assert.equal(host.querySelector('.agy-inbox-modal'), modalBeforeSilent, 'unchanged silent poll must skip modal rebuild');
+    } finally {
+      rt.dispose();
+    }
+  });
+});

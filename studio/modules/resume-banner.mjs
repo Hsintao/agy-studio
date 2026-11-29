@@ -58,7 +58,7 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
   const offStudioPrefs = studioPrefs?.subscribe?.(() => {
     if (disposed) return;
     removeLegacyPill();
-    emitChange(true);
+    emitChange();
   });
 
   function trackTimer(fn, ms) {
@@ -638,12 +638,25 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
     ensureStoreSubscription();
     removeLegacyPill();
 
+    const autonomyRunsInFlush = Boolean(
+      snapshot &&
+        (!snapshot.topics ||
+          snapshot.topics.has('all') ||
+          snapshot.topics.has('composer') ||
+          snapshot.topics.has('route') ||
+          snapshot.topics.has('prefs') ||
+          snapshot.topics.has('metrics') ||
+          snapshot.topics.has('subagent'))
+    );
+
     if (!plan.enabled) {
       if (settleTimer) {
         clearTimeout(settleTimer);
         settleTimer = 0;
       }
-      emitChange();
+      const nextSig = computeSignalSig(getSignal(plan.cid, plan));
+      if (autonomyRunsInFlush) lastEmittedSignalSig = nextSig;
+      else emitChange();
       return;
     }
 
@@ -701,7 +714,11 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
     prevBusy = busy;
     lastMetricsSig = metricsSig;
     lastLiveSig = liveSig;
-    emitChange();
+    if (autonomyRunsInFlush) {
+      lastEmittedSignalSig = computeSignalSig(getSignal(cid, plan));
+    } else {
+      emitChange();
+    }
   }
 
   function sync() {

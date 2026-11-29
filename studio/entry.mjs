@@ -48,6 +48,14 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   const CFG_MODS =
     (typeof ctx !== 'undefined' && ctx && (ctx.modules || (ctx.config && ctx.config.modules))) || {};
 
+  const navPlatform = typeof navigator !== 'undefined' && navigator ? String(navigator.platform || navigator.userAgent || '') : '';
+  const detectedPlatform =
+    (typeof ctx !== 'undefined' && ctx && ctx.boot && ctx.boot.platform) ||
+    (/Win/i.test(navPlatform) ? 'win32' : /Linux/i.test(navPlatform) ? 'linux' : 'darwin');
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.setAttribute('data-agy-platform', detectedPlatform);
+  }
+
   const studioPrefs = createStudioPrefsRuntime({
     initialPrefs: INITIAL_STUDIO_PREFS,
     defaultPrefs: STUDIO_DEFAULT_PREFS,
@@ -81,8 +89,10 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   let autonomyPill = null;
   let decisionInbox = null;
   const onAutonomySignalChange = () => {
-    autonomyPill?.sync?.();
-    kernel.markDirty('composer', false);
+    const pillVisualChanged = Boolean(autonomyPill?.sync?.());
+    if (pillVisualChanged) {
+      kernel.markDirty('composer', false);
+    }
   };
   const resumeBanner = createResumeBannerRuntime({ studioPrefs, onStateChange: onAutonomySignalChange });
   const subagentFooter = createSubagentFooterRuntime({ motionThemes, shortenModelName, shortenEffortBadge, studioPrefs });
@@ -107,7 +117,9 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
     reviewController: opusGatePill,
     compactController: autoCompact,
     handoffController: anchorsPill,
+    getInboxCount: () => decisionInbox?.getCount?.() ?? 0,
     onOpenInbox: () => decisionInbox?.open?.(),
+    onPillVisualChange: () => kernel.markDirty('composer', false),
   });
   const scrollbarClamp = createScrollbarClampRuntime();
   const studioSettings = createStudioSettingsRuntime({
@@ -181,6 +193,9 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
     offPrefsSync?.();
     kernel.dispose();
     studioPrefs.dispose();
+    if (typeof document !== 'undefined' && document.documentElement) {
+      document.documentElement.removeAttribute('data-agy-platform');
+    }
     if (typeof window !== 'undefined' && window.__agyStudioDispose === dispose) {
       window.__agyStudioDispose = null;
     }

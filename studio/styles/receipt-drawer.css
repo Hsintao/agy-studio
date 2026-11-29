@@ -30,7 +30,20 @@
   align-items: stretch !important;
 }
 
+:is(html[data-agy-platform="win32"], html[data-agy-motion="off"]) #agy-receipt-drawer .agy-rcpt-backdrop {
+  backdrop-filter: none !important;
+  background: rgba(15, 15, 14, 0.48) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #agy-receipt-drawer .agy-rcpt-backdrop {
+    backdrop-filter: none !important;
+    background: rgba(15, 15, 14, 0.48) !important;
+  }
+}
+
 #agy-receipt-drawer .agy-rcpt-sheet {
+  contain: layout style !important;
   width: min(460px, 94vw) !important;
   height: 100% !important;
   display: flex !important;

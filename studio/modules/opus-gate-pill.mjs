@@ -48,7 +48,9 @@ export function createOpusGatePillRuntime({
   let prevCid = '';
   let prevRunning = null;
   let settleTimer = 0;
-  let statusCache = { cid: '', ts: 0, inFlight: false, data: null };
+  let lastQuotaState = null;
+  let lastEmittedSignalSig = '';
+  let statusCache = { key: '', cid: '', ts: 0, inFlight: false, data: null };
   let manualTriggerHandler = typeof onManualTrigger === 'function' ? onManualTrigger : null;
   const fallbackTimers = new Set();
 
@@ -73,8 +75,24 @@ export function createOpusGatePillRuntime({
     document.getElementById(LEGACY_MENU_ID)?.remove();
   }
 
-  function emitChange() {
+  function computeSignalSig(sig) {
+    if (!sig) return '';
+    const ar = sig.activeReview;
+    const prop = sig.proposal;
+    const qs = sig.quotaState;
+    const arSig = ar ? `${ar.id}|${ar.model}|${ar.calls}|${ar.outTok}|${ar.linkedOpen ? 1 : 0}` : '';
+    const propSig = prop ? `${prop.key}|${prop.kind}|${prop.quotaBlocked ? 1 : 0}|${prop.quotaText}|${prop.model}` : '';
+    const qSig = qs
+      ? `${qs.claude?.fiveHourRemainingPct ?? ''}/${qs.claude?.weeklyRemainingPct ?? ''}|${qs.gemini?.fiveHourRemainingPct ?? ''}/${qs.gemini?.weeklyRemainingPct ?? ''}`
+      : '';
+    return `${sig.enabled ? 1 : 0}|${sig.mode}|${sig.cid}|${sig.defaultModel}|${arSig}|${propSig}|${qSig}|${isZhUi() ? 'zh' : 'en'}`;
+  }
+
+  function emitChange(force = false, precomputedSig = null) {
     if (disposed) return;
+    const sig = precomputedSig !== null ? precomputedSig : computeSignalSig(getSignal());
+    if (!force && sig === lastEmittedSignalSig) return;
+    lastEmittedSignalSig = sig;
     try {
       onStateChange?.();
     } catch {}
@@ -396,7 +414,7 @@ export function createOpusGatePillRuntime({
   function openManualMenu(kind = 'manual') {
     if (disposed) return;
     const cid = getActiveRouteCid();
-    if (cid) fetchStatus(cid, { force: false });
+    fetchStatus(cid || '', { force: false });
     if (typeof manualTriggerHandler === 'function') {
       manualTriggerHandler({ kind, section: 'review' });
     }
@@ -406,25 +424,30 @@ export function createOpusGatePillRuntime({
     window.__agyOpusGateTrigger = openManualMenu;
   }
 
-  function fetchStatus(cid, { force = false } = {}) {
-    if (!cid || disposed || typeof window.__agProjectCall !== 'function') return;
+  function fetchStatus(cid = '', { force = false } = {}) {
+    if (disposed || typeof window.__agProjectCall !== 'function') return;
+    const normCid = typeof cid === 'string' ? cid : '';
+    const cacheKey = normCid || '__global__';
     const now = Date.now();
-    if (!force && statusCache.cid === cid && (statusCache.inFlight || now - statusCache.ts < 4000)) return;
-    if (statusCache.inFlight && statusCache.cid === cid) return;
+    const ttl = normCid ? 4000 : 15000;
+    if (!force && statusCache.key === cacheKey && (statusCache.inFlight || now - statusCache.ts < ttl)) return;
+    if (statusCache.inFlight && statusCache.key === cacheKey) return;
 
-    statusCache.cid = cid;
+    statusCache.key = cacheKey;
+    statusCache.cid = normCid;
     statusCache.inFlight = true;
-    Promise.resolve(window.__agProjectCall('getOpusGateStatus', { cascadeId: cid }, 3000))
+    Promise.resolve(window.__agProjectCall('getOpusGateStatus', { cascadeId: normCid }, 3000))
       .then((res) => {
-        if (disposed || statusCache.cid !== cid) return;
+        if (disposed || statusCache.key !== cacheKey) return;
         if (res && res.ok) {
+          if (res.quotaState) lastQuotaState = res.quotaState;
           statusCache.data = res;
           statusCache.ts = Date.now();
         }
       })
       .catch(() => {})
       .finally(() => {
-        if (statusCache.cid === cid) statusCache.inFlight = false;
+        if (statusCache.key === cacheKey) statusCache.inFlight = false;
         if (!disposed) emitChange();
       });
   }
@@ -434,7 +457,10 @@ export function createOpusGatePillRuntime({
     const enabled = mode !== 'off';
     const cid = plan ? plan.cid : cidArg;
     const defaultModel = getDefaultReviewerModel();
-    const quotaState = statusCache.cid === cid ? statusCache.data?.quotaState || null : statusCache.data?.quotaState || null;
+    const quotaState =
+      (statusCache.cid === cid ? statusCache.data?.quotaState || null : null) ||
+      statusCache.data?.quotaState ||
+      lastQuotaState;
     if (!cid) {
       return {
         enabled,
@@ -509,13 +535,14 @@ export function createOpusGatePillRuntime({
     const { cid, running } = plan;
     if (cid !== prevCid) {
       prevCid = cid;
-      statusCache = { cid: '', ts: 0, inFlight: false, data: null };
+      statusCache = { key: '', cid: '', ts: 0, inFlight: false, data: null };
       if (settleTimer) {
         clearTimeout(settleTimer);
         settleTimer = 0;
       }
-      // Fetch status even when mode is 'off' on route change so live quota stays warm for manual popover checks
+      // Fetch status even when mode is 'off' or on Home '/' so live dual-pool quota stays warm
       if (cid && !running) fetchStatus(cid, { force: true });
+      else if (!lastQuotaState) fetchStatus(cid || '', { force: false });
     } else if (prevRunning === true && !running && cid) {
       if (settleTimer) clearTimeout(settleTimer);
       settleTimer = setTimeout(() => {
@@ -526,10 +553,17 @@ export function createOpusGatePillRuntime({
       }, 650);
     } else if (cid && !running && statusCache.cid !== cid) {
       fetchStatus(cid);
+    } else if (!cid && !lastQuotaState && statusCache.key !== '__global__') {
+      fetchStatus('', { force: false });
     }
 
     prevRunning = running;
-    emitChange();
+    const nextSig = computeSignalSig(getSignal(cid, plan));
+    if (snapshot) {
+      lastEmittedSignalSig = nextSig;
+    } else {
+      emitChange(false, nextSig);
+    }
   }
 
   function sync() {

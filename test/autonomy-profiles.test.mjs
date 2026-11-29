@@ -65,8 +65,43 @@ const { renderL1, renderL2Models, renderL2Stream } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'settings', 'views.mjs')).href
 );
 
+const { createMagaKernel } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'studio', 'core', 'kernel.mjs')).href
+);
+
+const { createResumeBannerRuntime } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'resume-banner.mjs')).href
+);
+
+const { createOpusGatePillRuntime } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'opus-gate-pill.mjs')).href
+);
+
+const { createAutoCompactRuntime } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'auto-compact.mjs')).href
+);
+
+const { createAnchorsPillRuntime } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'anchors-pill.mjs')).href
+);
+
 async function withMockDom(dom, fn) {
-  const keys = ['window', 'document', 'location', 'localStorage', 'HTMLElement', 'Element', 'Node', 'Event', 'CustomEvent', 'KeyboardEvent'];
+  const keys = [
+    'window',
+    'document',
+    'location',
+    'localStorage',
+    'HTMLElement',
+    'Element',
+    'Node',
+    'Event',
+    'CustomEvent',
+    'KeyboardEvent',
+    'MutationObserver',
+    'requestAnimationFrame',
+    'cancelAnimationFrame',
+    'getComputedStyle',
+  ];
   const saved = new Map();
   for (const k of keys) {
     saved.set(k, Object.getOwnPropertyDescriptor(globalThis, k));
@@ -634,4 +669,205 @@ test('Studio Settings subtraction refactor: L1 top 3-card Profile selector, coll
 
 test('cleanupLegacyRow1Pills safely returns 0 on null/empty document', () => {
   assert.equal(cleanupLegacyRow1Pills(null), 0);
+});
+
+test('Anti-flicker & click-loss regressions: zero MagaKernel flush loop, persistent popover skeleton, Home quota, reset plugin sync & Windows top-bar clamp', { skip: skipDom }, async () => {
+  const dom = new JSDOM(
+    `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
+      <div id="antigravity.agentSidePanelInputBox">
+        <div data-lexical-editor="true"></div>
+        <div class="agy-composer-footer">
+          <div class="left-group"><button id="native-add-ctx" type="button">+</button></div>
+          <div class="right-group"><button type="button">Send</button></div>
+        </div>
+      </div>
+    </body></html>`,
+    { url: 'http://127.0.0.1/' }
+  );
+
+  await withMockDom(dom, async () => {
+    Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+    const rpcCalls = [];
+    window.__agProjectCall = async (action, payload) => {
+      rpcCalls.push({ action, payload });
+      if (action === 'getOpusGateStatus') {
+        return {
+          ok: true,
+          quotaState: {
+            claude: { fiveHourRemainingPct: 84, weeklyRemainingPct: 62 },
+            gemini: { fiveHourRemainingPct: 91, weeklyRemainingPct: 77 },
+          },
+          proposal: null,
+        };
+      }
+      if (action === 'getAutoCompactStatus') return { ok: true, request: null };
+      if (action === 'getAnchorsStatus') return { ok: true, compactionCount: 0 };
+      if (action === 'getResumeState') return { ok: true, interrupted: false };
+      return { ok: true };
+    };
+
+    const studioPrefs = createStudioPrefsRuntime({
+      initialPrefs: { autonomyProfile: 'guarded', opusGateMode: 'off', opusGateModel: 'carbon' },
+    });
+    const kernel = createMagaKernel({ minStreamSyncGapMs: 10, fallbackPollMs: 60000 });
+    let autonomyPill = null;
+    const onSignalChange = () => {
+      if (autonomyPill?.sync?.()) kernel.markDirty('composer', false);
+    };
+    const resume = createResumeBannerRuntime({ studioPrefs, onStateChange: onSignalChange });
+    const review = createOpusGatePillRuntime({ studioPrefs, onStateChange: onSignalChange });
+    const compact = createAutoCompactRuntime({ studioPrefs, onStateChange: onSignalChange });
+    const handoff = createAnchorsPillRuntime({ studioPrefs, onStateChange: onSignalChange });
+    autonomyPill = createAutonomyPillRuntime({
+      studioPrefs,
+      resumeController: resume,
+      reviewController: review,
+      compactController: compact,
+      handoffController: handoff,
+      onPillVisualChange: () => kernel.markDirty('composer', false),
+    });
+
+    kernel.register({ id: 'resume-banner', ...resume });
+    kernel.register({ id: 'opus-gate-pill', ...review });
+    kernel.register({ id: 'auto-compact', ...compact });
+    kernel.register({ id: 'anchors-pill', ...handoff });
+    kernel.register({ id: 'autonomy-pill', ...autonomyPill });
+
+    try {
+      kernel.start();
+      await new Promise((r) => setTimeout(r, 40));
+      const flushesAfterBoot = kernel.getStats().flushCount;
+      // Wait multiple throttle intervals while idle — must NOT spin an infinite composer flush storm
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(
+        kernel.getStats().flushCount,
+        flushesAfterBoot,
+        'idle autonomy controllers must never re-trigger infinite MagaKernel composer flushes'
+      );
+
+      // 1. Open popover on Home '/' (cid === '') -> global quota must already be displayed
+      const pill = document.getElementById(AUTONOMY_PILL_ID);
+      document.documentElement.style.setProperty('--ag-win-top-bar', '30px');
+      Object.defineProperty(window, 'innerHeight', { value: 640, configurable: true });
+      pill.getBoundingClientRect = () => ({ left: 24, top: 320, right: 110, bottom: 348, width: 86, height: 28 });
+      pill.querySelector('.agy-auto-main').click();
+      const menu = document.getElementById(AUTONOMY_MENU_ID);
+      assert.equal(menu.getAttribute('data-open'), 'true');
+      assert.match(menu.querySelector('.agy-am-quota')?.textContent || '', /5h 91%/);
+
+      // Windows top-bar clamping: availAbove = 320 - 40 - 8 = 272 -> --agy-am-max-h <= 272px
+      const maxH = parseFloat(menu.style.getPropertyValue('--agy-am-max-h'));
+      assert.ok(maxH > 0 && maxH <= 272, `popover max-height (${maxH}px) must stay clear of Windows top bar`);
+
+      // 2. Persistent DOM skeleton identity across repeated syncs, profile/model clicks, and inbox updates
+      const fleetBtn = menu.querySelector('[data-agy-auto-profile="fleet"]');
+      const opusBtn = menu.querySelector('[data-agy-auto-model="opus"]');
+      const settingsBtn = menu.querySelector('[data-agy-auto-action="open-settings"]');
+      const inboxBtn = menu.querySelector('[data-agy-auto-action="open-inbox"]');
+      const closeBtn = menu.querySelector('.agy-am-close');
+
+      // Repeated syncs while menu is open must NEVER destroy interactive buttons
+      autonomyPill.sync();
+      kernel.flush(true);
+      autonomyPill.sync();
+      assert.equal(menu.querySelector('[data-agy-auto-profile="fleet"]'), fleetBtn);
+      assert.equal(menu.querySelector('[data-agy-auto-model="opus"]'), opusBtn);
+      assert.equal(menu.querySelector('[data-agy-auto-action="open-settings"]'), settingsBtn);
+      assert.equal(menu.querySelector('[data-agy-auto-action="open-inbox"]'), inboxBtn);
+      assert.equal(menu.querySelector('.agy-am-close'), closeBtn);
+
+      // 3. Reset profile from custom state syncs newly activated opus-gate plugin
+      const resetBtn = menu.querySelector('[data-agy-auto-action="reset-profile"]');
+      assert.equal(resetBtn.hidden, false, 'Reset button visible when opusGateMode is overridden to off');
+      resetBtn.click();
+      assert.equal(studioPrefs.get().opusGateMode, 'semi');
+      assert.ok(
+        rpcCalls.some((c) => c.action === 'syncOpusGatePlugin'),
+        'reset-profile in popover must sync activated managed plugins'
+      );
+
+      // 4. Switching profile & reviewer model updates in-place without tearing down buttons
+      fleetBtn.click();
+      assert.equal(studioPrefs.get().autonomyProfile, 'fleet');
+      assert.equal(menu.querySelector('[data-agy-auto-profile="fleet"]'), fleetBtn);
+      opusBtn.click();
+      assert.equal(studioPrefs.get().opusGateModel, 'opus');
+      assert.equal(menu.querySelector('[data-agy-auto-model="opus"]'), opusBtn);
+      assert.match(menu.querySelector('.agy-am-quota')?.textContent || '', /5h 84%/);
+
+      // 5. Escape stops propagation so host composer/modals are not cancelled
+      let hostEscReached = false;
+      const onBubbleEsc = () => {
+        hostEscReached = true;
+      };
+      document.body.addEventListener('keydown', onBubbleEsc);
+      const escEv = new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      document.body.dispatchEvent(escEv);
+      document.body.removeEventListener('keydown', onBubbleEsc);
+      assert.notEqual(menu.getAttribute('data-open'), 'true');
+      assert.equal(escEv.defaultPrevented, true);
+      assert.equal(hostEscReached, false);
+
+      // 6. CSS anti-flicker containment check
+      const css = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'styles', 'autonomy-pill.css'), 'utf8');
+      assert.match(css, /#agy-autonomy-menu#agy-autonomy-menu[\s\S]*?contain:\s*layout style\s*!important/);
+      assert.match(css, /#agy-autonomy-pill#agy-autonomy-pill[\s\S]*?contain:\s*layout style\s*!important/);
+    } finally {
+      kernel.dispose();
+      studioPrefs.dispose();
+    }
+  });
+});
+
+test('Autonomy Popover defers dynamic card rebuild during active mousedown so clicks are never dropped', { skip: skipDom }, async () => {
+  const dom = new JSDOM(
+    `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
+      <div id="antigravity.agentSidePanelInputBox">
+        <div class="agy-composer-footer">
+          <div class="left-group"><button id="native-add-ctx" type="button">+</button></div>
+          <div class="right-group"><button type="button">Send</button></div>
+        </div>
+      </div>
+    </body></html>`,
+    { url: 'http://127.0.0.1/c/conv-click-guard' }
+  );
+
+  await withMockDom(dom, async () => {
+    let reasonText = 'initial reason';
+    let resumedCount = 0;
+    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { autonomyProfile: 'guarded' } });
+    const mockResume = {
+      getSignal: (cid) => ({ available: true, cid, lastIdx: 4, reason: 'error', reasonText, tip: 'resume' }),
+      triggerResume: () => {
+        resumedCount += 1;
+      },
+    };
+    const rt = createAutonomyPillRuntime({ studioPrefs, resumeController: mockResume });
+    try {
+      rt.sync();
+      const pill = document.getElementById(AUTONOMY_PILL_ID);
+      pill.getBoundingClientRect = () => ({ left: 20, top: 640, right: 120, bottom: 668, width: 100, height: 28 });
+      pill.querySelector('.agy-auto-main').click();
+
+      const menu = document.getElementById(AUTONOMY_MENU_ID);
+      const resumeBtn = menu.querySelector('[data-agy-auto-action="resume"]');
+      assert.ok(resumeBtn);
+
+      // Simulate pointer pressed down on dynamic card button while background state mutates + syncs
+      resumeBtn.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true }));
+      reasonText = 'updated background reason mid-click';
+      rt.sync();
+
+      // Original button node MUST remain connected until mouseup + click complete
+      assert.equal(menu.querySelector('[data-agy-auto-action="resume"]'), resumeBtn);
+      assert.equal(resumeBtn.isConnected, true);
+
+      window.dispatchEvent(new dom.window.MouseEvent('mouseup', { bubbles: true }));
+      resumeBtn.click();
+      assert.equal(resumedCount, 1, 'click on dynamic card button must not be dropped by mid-click sync');
+    } finally {
+      rt.dispose();
+      studioPrefs.dispose();
+    }
+  });
 });

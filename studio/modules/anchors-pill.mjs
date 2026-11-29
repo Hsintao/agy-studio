@@ -19,6 +19,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   const nextStepByCid = new Map();
   let handoffFeedback = { cid: '', tone: '', text: '' };
   let handoffFeedbackTimer = 0;
+  let lastEmittedSignalSig = '';
 
   const isEnabled = () => (studioPrefs?.get?.()?.anchorsMode || 'semi') !== 'off';
 
@@ -28,8 +29,17 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     document.getElementById(LEGACY_MENU_ID)?.remove();
   }
 
-  function emitChange() {
+  function computeSignalSig(sig) {
+    if (!sig) return '';
+    const fb = sig.feedback ? `${sig.feedback.tone || ''}:${sig.feedback.text || ''}` : '';
+    return `${sig.enabled ? 1 : 0}|${sig.cid}|${sig.compactionCount}|${sig.recommended ? 1 : 0}|${sig.repoRoot}|${sig.projectName}|${sig.composerDraft}|${sig.inFlight ? 1 : 0}|${fb}|${sig.legacyAnchorsFile || ''}`;
+  }
+
+  function emitChange(force = false, precomputedSig = null) {
     if (disposed) return;
+    const sig = precomputedSig !== null ? precomputedSig : computeSignalSig(getSignal());
+    if (!force && sig === lastEmittedSignalSig) return;
+    lastEmittedSignalSig = sig;
     try {
       onStateChange?.();
     } catch {}
@@ -379,9 +389,9 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     return { cid, running };
   }
 
-  function write(_snapshot, planArg) {
+  function write(snapshot, planArg) {
     if (disposed) return;
-    const plan = planArg !== undefined ? planArg : read(null);
+    const plan = planArg !== undefined ? planArg : read(snapshot);
     if (!plan) return;
     removeLegacyDom();
     const { cid, running } = plan;
@@ -400,7 +410,9 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
       }, 450);
     }
     prevRunning = running;
-    emitChange();
+    const nextSig = computeSignalSig(getSignal(cid));
+    if (snapshot) lastEmittedSignalSig = nextSig;
+    else emitChange(false, nextSig);
   }
 
   function sync() {
