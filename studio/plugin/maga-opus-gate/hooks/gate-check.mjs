@@ -582,6 +582,14 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
         if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
         return emptyResult;
       }
+      // Semi-auto mode is strictly non-blocking on PreToolUse: PostToolUse/Stop already
+      // surfaces the dock review pill if the user wants an on-demand plan review.
+      if (prefs.opusGateMode !== 'auto') {
+        dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'plan');
+        conv.acknowledgedPlanHash = conv.pendingPlanHash;
+        if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+        return emptyResult;
+      }
       const planHash = conv.pendingPlanHash;
       const curProp = readJsonSafe(getProposalPath(proposalsDir, cid), null);
       if (
@@ -620,15 +628,13 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
           now,
         })
       );
-      const isAutoReview =
-        prefs.opusGateMode === 'auto' && quotaPolicy.healthy && conv.autoCalls < prefs.opusGateMaxAutoPerSession;
-      if (isAutoReview && conv.blockingPlanHash !== planHash) {
-        conv.autoCalls += 1;
-      }
-      conv.blockingPlanHash = planHash;
-      persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-
+      const isAutoReview = quotaPolicy.healthy && conv.autoCalls < prefs.opusGateMaxAutoPerSession;
       if (isAutoReview) {
+        if (conv.blockingPlanHash !== planHash) {
+          conv.autoCalls += 1;
+        }
+        conv.blockingPlanHash = planHash;
+        persistConvState(convFile, conv, touchLogFile, pluginDataDir);
         return {
           decision: 'deny',
           reason:
@@ -636,18 +642,23 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
             `Load the \`opus-gate\` skill and run a read-only ${quotaPolicy.label} plan review via \`swarm\` (\`${quotaPolicy.workerName}\`, \`model: "${quotaPolicy.recommendedModelId}"\`) before editing source files.`,
         };
       }
-      return {
-        decision: 'deny',
-        reason:
-          `[MAGA Review Gate · plan] Paused before editing source files: plan artifact (${sanitizePromptText(planNames, 120)}) has not been presented to the user yet. ` +
-          `Stop this turn now, present the plan summary to the user, and wait for them to click \`✦ 请求审查\` or confirm implementation.`,
-      };
+      // Quota floor or session cap reached: publish dock pill for this turn without blocking execution.
+      conv.acknowledgedPlanHash = planHash;
+      persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+      return emptyResult;
     }
 
     if (toolName === 'run_command') {
       const commandLine = String(args.CommandLine || args.command || '');
       const landing = detectLandingAction(commandLine, payload.cwd || '');
       if (!landing) {
+        if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+        return emptyResult;
+      }
+      // Semi-auto mode never blocks git merge / push / deploy on PreToolUse:
+      // Stop already surfaces the non-blocking `✦ 请求审查` dock pill when appropriate.
+      if (prefs.opusGateMode !== 'auto') {
+        dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'risk' || p.kind === 'stop');
         if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
         return emptyResult;
       }
@@ -715,15 +726,13 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
           now,
         })
       );
-      const isAutoReview =
-        prefs.opusGateMode === 'auto' && quotaPolicy.healthy && conv.autoCalls < prefs.opusGateMaxAutoPerSession;
-      if (isAutoReview && conv.blockingLandingHash !== landingHash) {
-        conv.autoCalls += 1;
-      }
-      conv.blockingLandingHash = landingHash;
-      persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-
+      const isAutoReview = quotaPolicy.healthy && conv.autoCalls < prefs.opusGateMaxAutoPerSession;
       if (isAutoReview) {
+        if (conv.blockingLandingHash !== landingHash) {
+          conv.autoCalls += 1;
+        }
+        conv.blockingLandingHash = landingHash;
+        persistConvState(convFile, conv, touchLogFile, pluginDataDir);
         return {
           decision: 'deny',
           reason:
@@ -731,12 +740,10 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
             `Load the \`opus-gate\` skill and run a read-only ${quotaPolicy.label} review via \`swarm\` (\`${quotaPolicy.workerName}\`, \`model: "${quotaPolicy.recommendedModelId}"\`) before running \`${landing.label}\`.`,
         };
       }
-      return {
-        decision: 'deny',
-        reason:
-          `[MAGA Review Gate · pre-${landing.action}] Paused before \`${landing.label}\`: ${sanitizePromptText(reason, 200)}. ` +
-          `Stop this turn now, summarize the verified changes and test results, and let the user choose \`✦ 请求审查\` in the bottom bar or reply to proceed directly.`,
-      };
+      // Quota floor or session cap reached: surface dock pill without stalling landing.
+      conv.acknowledgedLandingHash = landingHash;
+      persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+      return emptyResult;
     }
 
     if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);

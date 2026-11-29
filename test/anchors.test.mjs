@@ -14,6 +14,7 @@ const {
   evaluateActionLoopPostToolUse,
   evaluateLocksPreToolUse,
   evaluateStopBoundary,
+  extractCandidateCorrectionParagraphs,
   redactSensitiveText,
   scanTranscriptTailForProposals,
 } = await import(
@@ -202,6 +203,12 @@ test('Pillar 1, 2 & 3B: UTF-8 tail cursor, CoT redaction, zero-CoT rule file, 40
   fs.mkdirSync(logsDir, { recursive: true });
 
   try {
+    // Enable opt-in experimental Pillar 2 proposals for full 3-pillar pipeline verification
+    fs.writeFileSync(
+      path.join(stateDir, 'studio-prefs.json'),
+      JSON.stringify({ anchorsMode: 'semi', anchorsProposalsEnabled: true }),
+      'utf8'
+    );
     // Sync managed plugin
     const synced = syncAnchorsPlugin({}, { pluginsDir });
     assert.equal(synced.ok, true);
@@ -1149,7 +1156,7 @@ test('Must 4: removes hardcoded ENV.md exemption, supports excludeFiles, localiz
 
     makeCpTranscript('conv-en-nudge');
     const enOut = evaluateStopBoundary({ hookEventName: 'Stop', conversationId: 'conv-en-nudge', cwd: repo }, { stateDir, brainDir });
-    assert.match(enOut.metadata?.user_markdown || '', /This chat has undergone \*\*G=3\*\* compactions/);
+    assert.match(enOut.metadata?.user_markdown || '', /This chat has reached \*\*G=3\*\* compactions/);
 
     fs.mkdirSync(path.join(stateDir, 'user'), { recursive: true });
     fs.writeFileSync(path.join(stateDir, 'user', 'config.json'), JSON.stringify({ modules: { i18n: true } }), 'utf8');
@@ -1416,5 +1423,56 @@ test('Context ring G-badge expands pill width, isolates routes (New Chat / cross
       else delete globalThis[k];
     }
     dom.window.close();
+  }
+});
+
+test('Invisible Safety: Pillar 2 heuristic anchor proposals default OFF and filter out pasted AI handoff prompts when opted in', () => {
+  const repo = createTempGitRepo();
+  const stateDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-anc-optin-')));
+  const brainDir = path.join(stateDir, 'brain');
+  const cid = 'conv-anc-default-off';
+  const logsDir = path.join(brainDir, cid, '.system_generated', 'logs');
+  fs.mkdirSync(logsDir, { recursive: true });
+
+  try {
+    const fixtureSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'test', 'fixtures', 'anchors', 'synthetic-research-session.jsonl')
+    );
+    fs.writeFileSync(path.join(logsDir, 'transcript_full.jsonl'), fixtureSrc);
+
+    // 1. Default prefs (anchorsProposalsEnabled omitted -> false): G>=3 handoff nudge fires, 0 proposals written
+    const stopDefault = evaluateStopBoundary(
+      { hookEventName: 'Stop', conversationId: cid, cwd: repo, transcriptPath: path.join(logsDir, 'transcript.jsonl') },
+      { stateDir, brainDir }
+    );
+    assert.match(stopDefault.metadata?.user_markdown || '', /G=3/);
+    assert.equal(fs.existsSync(path.join(stateDir, 'anchor-proposals', `${cid}.json`)), false);
+
+    // Stale legacy proposal file on disk is also suppressed by getAnchorsStatus when opt-in is false
+    fs.mkdirSync(path.join(stateDir, 'anchor-proposals'), { recursive: true });
+    fs.writeFileSync(
+      path.join(stateDir, 'anchor-proposals', `${cid}.json`),
+      JSON.stringify({ schema: 1, cid, proposals: [{ id: 'anc-old', quoteHash: 'old', verbatimQuote: '不要改这个文件' }] }),
+      'utf8'
+    );
+    const statusOff = getAnchorsStatus({ cascadeId: cid, repoRoot: repo }, { stateDir, brainDir });
+    assert.deepEqual(statusOff.proposals, [], 'stale proposals stay suppressed when anchorsProposalsEnabled is false');
+    assert.equal(statusOff.compactionCount, 3, 'G compaction tracking remains active by default');
+
+    // 2. Pasted AI handoff prompts & long multi-heading instructions are filtered even when opted in
+    const pastedHandoff =
+      '请严格遵守仓库 AGENTS.md 规范执行以下任务：\n' +
+      '1. **严禁直接修改主工作区 main**：先创建隔离工作树。\n' +
+      '2. **验证与停顿红线**：测试全绿后等待签字确认。';
+    assert.deepEqual(extractCandidateCorrectionParagraphs(pastedHandoff), []);
+
+    const longPrompt = `${'不要改这个核心配置，'.repeat(45)}请记住。`;
+    assert.deepEqual(extractCandidateCorrectionParagraphs(longPrompt), []);
+
+    // Concise hand-typed user correction still passes when opted in
+    assert.equal(extractCandidateCorrectionParagraphs('不要再改 eval_split.py，这个基准必须保持不变。').length, 1);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(stateDir, { recursive: true, force: true });
   }
 });

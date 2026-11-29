@@ -309,9 +309,37 @@ export function readWorkflowPolicy({ stateDir = '' } = {}) {
   }
 }
 
+const LOCAL_AGENTS_HOOK_PATH_RE = /(?:^|[\\/])\.agents[\\/]hooks[\\/]/i;
+
+function resolveLocalHookCommonDirKey(opts = {}) {
+  if (!opts?.isLocalRepoHook) return '';
+  if (typeof opts._resolvedLocalHookCommonDirKey === 'string') {
+    return opts._resolvedLocalHookCommonDirKey;
+  }
+  if (typeof opts.localRepoCommonDir === 'string' && opts.localRepoCommonDir.trim()) {
+    return normalizePolicyKey(opts.localRepoCommonDir.trim());
+  }
+  let candidateDir =
+    typeof opts.localRepoRoot === 'string' && opts.localRepoRoot.trim() ? opts.localRepoRoot.trim() : '';
+  if (!candidateDir && typeof opts.hookScriptPath === 'string' && LOCAL_AGENTS_HOOK_PATH_RE.test(opts.hookScriptPath)) {
+    candidateDir = path.dirname(path.resolve(opts.hookScriptPath));
+  }
+  if (!candidateDir) return '';
+  const ctx = resolveGitContext(candidateDir);
+  return ctx?.commonDirKey || '';
+}
+
+function isForeignRepoForLocalHook(ctx, opts = {}) {
+  const localKey = resolveLocalHookCommonDirKey(opts);
+  if (!localKey || !ctx) return false;
+  if (ctx.commonDirKey) return ctx.commonDirKey !== localKey;
+  if (ctx.mainRoot) return normalizePolicyKey(path.join(ctx.mainRoot, '.git')) !== localKey;
+  return false;
+}
+
 export function resolveEffectiveProjectPolicy(ctx, policy, opts = {}) {
   const forced = opts?.forcedPolicy;
-  if (forced && typeof forced === 'object') {
+  if (forced && typeof forced === 'object' && !isForeignRepoForLocalHook(ctx, opts)) {
     const mode = VALID_MODE_SET.has(forced.mode) ? forced.mode : 'worktree-only';
     const prot = getProtectedBranchesForRepo(ctx?.commonDir || '', forced.protectedBranches || null);
     return {
@@ -405,6 +433,24 @@ function isRepoLocksTamperPath(absPath, rootDir) {
   const a = CASE_INSENSITIVE_FS ? realTarget.toLowerCase() : realTarget;
   const lj = CASE_INSENSITIVE_FS ? locksJson.toLowerCase() : locksJson;
   return a === lj || a.startsWith(`${lj}.`);
+}
+
+function isFileTrackedInRepo(topLevel, absPath) {
+  if (!topLevel || !absPath) return false;
+  try {
+    const rel = path.relative(topLevel, absPath);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+    execFileSync('git', ['-C', topLevel, 'ls-files', '--error-unmatch', '--', rel], {
+      encoding: 'utf8',
+      windowsHide: true,
+      env: gitExecEnv(),
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function isPrimaryLocalOnlyPath(absPath, mainRoot, localOnlyPaths = []) {
@@ -925,7 +971,7 @@ function evaluateShellTamperCommand(commandLine, initialCwd, payload, policy, op
       for (const probeDir of probeDirs) {
         const detailed = resolveGitContextDetailed(probeDir);
         const ctx = detailed.ctx || (detailed.error ? buildFailClosedFallbackCtx(probeDir, detailed) : null);
-        if (!ctx) continue;
+        if (!ctx || isForeignRepoForLocalHook(ctx, opts)) continue;
         const eff = resolveEffectiveProjectPolicy(ctx, policy, opts);
         const hasLocal = shouldDeferToLocalGuardrail(ctx, opts);
         if (eff.mode !== 'protect-main' && eff.mode !== 'worktree-only' && !hasLocal) continue;
@@ -959,7 +1005,7 @@ function evaluateShellTamperCommand(commandLine, initialCwd, payload, policy, op
       for (const probeDir of probeDirs) {
         const detailed = resolveGitContextDetailed(probeDir);
         const ctx = detailed.ctx || (detailed.error ? buildFailClosedFallbackCtx(probeDir, detailed) : null);
-        if (!ctx) continue;
+        if (!ctx || isForeignRepoForLocalHook(ctx, opts)) continue;
         const eff = resolveEffectiveProjectPolicy(ctx, policy, opts);
         const hasLocal = shouldDeferToLocalGuardrail(ctx, opts);
         const locksExists =
@@ -974,7 +1020,7 @@ function evaluateShellTamperCommand(commandLine, initialCwd, payload, policy, op
             /\.agents[\\/]locks\.json/.test(expandedText));
         if (hitsRepoLocks) {
           return makeDeny(
-            `Blocked by AGY Studio Lock Guard: modifying '.agents/locks.json' via shell is forbidden; '.agents/locks.json' is user-managed.`,
+            `Blocked by AGY Studio Lock Guard: modifying '.agents/locks.json' via shell is forbidden; use structured file edit tools (edit_file/write_file) so the user can review and approve the exact diff via force_ask.`,
             { ctx, eff, tool: 'run_command', payload }
           );
         }
@@ -1014,6 +1060,9 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
     if (!detailed.ctx && detailed.error) {
       // Fail-closed only if policy for this path resolves or directory policy is enforced
       const fallbackCtx = buildFailClosedFallbackCtx(inv.targetDir, detailed);
+      if (isForeignRepoForLocalHook(fallbackCtx, opts)) {
+        continue;
+      }
       const effErr = resolveEffectiveProjectPolicy(fallbackCtx, policy, opts);
       if (effErr.mode === 'protect-main' || effErr.mode === 'worktree-only') {
         return makeDeny(
@@ -1025,7 +1074,7 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
     }
     const ctx = detailed.ctx;
 
-    if (ctx && shouldDeferToLocalGuardrail(ctx, opts)) {
+    if (ctx && (shouldDeferToLocalGuardrail(ctx, opts) || isForeignRepoForLocalHook(ctx, opts))) {
       continue;
     }
 
@@ -1079,7 +1128,7 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
           if (!unbornCheck.unborn) {
             const wtCmd = buildWtCommandHint(ctx, opts);
             return makeDeny(
-              `Blocked by AGY Studio Git Guardrail (${eff.mode}): direct 'git commit' on protected branch '${ctx.branch}' is forbidden. Create a worktree first: \`${wtCmd}\` (or override: \`MAGA_ALLOW_MAIN_COMMIT=1 git commit ...\`).`,
+              `[AGY Studio Git Workflow (${eff.mode})] Route commits off protected branch '${ctx.branch}' into a sibling worktree: \`${wtCmd}\` (user-only override: \`MAGA_ALLOW_MAIN_COMMIT=1 git commit ...\`).`,
               { ctx, eff, tool: 'run_command', payload }
             );
           }
@@ -1087,7 +1136,7 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
       } else if (eff.mode === 'worktree-only' && !ctx.isLinkedWorktree && !ctx.merging && inv.env.MAGA_ALLOW_MAIN_COMMIT !== '1') {
         const wtCmd = buildWtCommandHint(ctx, opts);
         return makeDeny(
-          `Blocked by AGY Studio Worktree Policy: primary checkout (${ctx.topLevel}) must stay on clean main branch. Commit inside an isolated worktree (\`${wtCmd}\`), or override: \`MAGA_ALLOW_MAIN_COMMIT=1\`.`,
+          `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) stays on clean main. Commit inside a sibling worktree: \`${wtCmd}\` (user-only override: \`MAGA_ALLOW_MAIN_COMMIT=1\`).`,
           { ctx, eff, tool: 'run_command', payload }
         );
       }
@@ -1105,7 +1154,7 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
         if (check.blocked) {
           const wtCmd = buildWtCommandHint(ctx, opts);
           return makeDeny(
-            `Blocked by AGY Studio Worktree Policy: ${check.reason} is forbidden because primary checkout (${ctx.topLevel}) stays permanently on main. Create an isolated worktree instead: \`${wtCmd}\` (escape hatch: \`MAGA_ALLOW_PRIMARY_CHECKOUT=1\`).`,
+            `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) stays on main (${check.reason}). Create a sibling worktree instead: \`${wtCmd}\` (user-only override: \`MAGA_ALLOW_PRIMARY_CHECKOUT=1\`).`,
             { ctx, eff, tool: 'run_command', payload }
           );
         }
@@ -1139,10 +1188,13 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
     return { result: {}, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
   }
 
-  const policy = opts.forcedPolicy ? null : readWorkflowPolicy({ stateDir: opts.stateDir });
+  const evalOpts = opts?.isLocalRepoHook
+    ? { ...opts, _resolvedLocalHookCommonDirKey: resolveLocalHookCommonDirKey(opts) }
+    : opts;
+  const policy = evalOpts.forcedPolicy ? null : readWorkflowPolicy({ stateDir: evalOpts.stateDir });
   const eventName = String(payload.hookEventName || '');
   const args = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
-  const baseCwd = resolvePayloadCwd(payload, args, opts);
+  const baseCwd = resolvePayloadCwd(payload, args, evalOpts);
 
   if (eventName === 'SessionStart') {
     const detailed = resolveGitContextDetailed(baseCwd);
@@ -1150,30 +1202,30 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
     if (!ctx) {
       return { result: {}, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
     }
-    if (shouldDeferToLocalGuardrail(ctx, opts)) {
+    if (shouldDeferToLocalGuardrail(ctx, evalOpts) || isForeignRepoForLocalHook(ctx, evalOpts)) {
       return { result: {}, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
     }
-    const eff = resolveEffectiveProjectPolicy(ctx, policy, opts);
+    const eff = resolveEffectiveProjectPolicy(ctx, policy, evalOpts);
     if (eff.mode === 'observe') {
       return { result: {}, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
     }
 
     const prot = eff.protectedBranches;
-    const wtCmd = buildWtCommandHint(ctx, opts);
+    const wtCmd = buildWtCommandHint(ctx, evalOpts);
     let msg = '';
 
     if (eff.mode === 'worktree-only') {
       if (!ctx.isLinkedWorktree) {
         msg =
           ctx.branch && prot.has(ctx.branch)
-            ? `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) is on protected branch '${ctx.branch}'. Read-only research proceeds here. Before any code edit, ALWAYS create an isolated sibling worktree (\`${wtCmd}\`) instead of \`git checkout -b\` or editing here.`
-            : `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) is currently drifted onto '${ctx.branch || 'HEAD'}' instead of clean main. Do not edit or commit here; create a sibling worktree (\`${wtCmd}\`).`;
+            ? `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) stays on protected branch '${ctx.branch}'. Read-only research runs here; for code edits, create a sibling worktree first: \`${wtCmd}\`.`
+            : `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) is on '${ctx.branch || 'HEAD'}' instead of clean main. Create a sibling worktree for edits: \`${wtCmd}\`.`;
       } else if (ctx.branch && prot.has(ctx.branch)) {
-        msg = `[AGY Studio Git Guardrail] Linked worktree (${ctx.topLevel}) is on protected branch '${ctx.branch}'. Switch to a feature/fix branch inside this worktree before editing or committing.`;
+        msg = `[AGY Studio Git Workflow] Linked worktree (${ctx.topLevel}) is on protected branch '${ctx.branch}'. Switch to a feature/fix branch inside this worktree before editing.`;
       }
     } else if (eff.mode === 'protect-main') {
       if (ctx.branch && prot.has(ctx.branch)) {
-        msg = `[AGY Studio Git Workflow] Policy for '${path.basename(ctx.mainRoot || ctx.topLevel)}' is protect-main. Branch '${ctx.branch}' is protected against direct edits/commits; switch branches or create an isolated worktree (\`${wtCmd}\`).`;
+        msg = `[AGY Studio Git Workflow] '${path.basename(ctx.mainRoot || ctx.topLevel)}' uses protect-main on '${ctx.branch}'. Switch branches or create a sibling worktree before editing: \`${wtCmd}\`.`;
       }
     }
 
@@ -1226,7 +1278,10 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
     if (!detailed.ctx) {
       if (detailed.error) {
         const probeCtx = buildFailClosedFallbackCtx(targetDir, detailed);
-        const effErr = resolveEffectiveProjectPolicy(probeCtx, policy, opts);
+        if (isForeignRepoForLocalHook(probeCtx, evalOpts)) {
+          return { result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
+        }
+        const effErr = resolveEffectiveProjectPolicy(probeCtx, policy, evalOpts);
         if (effErr.mode === 'protect-main' || effErr.mode === 'worktree-only') {
           return makeDeny(
             `Blocked by AGY Studio Git Workflow (${effErr.mode}): ${detailed.error}.`,
@@ -1238,8 +1293,11 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
     }
 
     const ctx = detailed.ctx;
-    const eff = resolveEffectiveProjectPolicy(ctx, policy, opts);
-    const hasLocal = shouldDeferToLocalGuardrail(ctx, opts);
+    if (isForeignRepoForLocalHook(ctx, evalOpts)) {
+      return { result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
+    }
+    const eff = resolveEffectiveProjectPolicy(ctx, policy, evalOpts);
+    const hasLocal = shouldDeferToLocalGuardrail(ctx, evalOpts);
 
     if ((eff.mode === 'protect-main' || eff.mode === 'worktree-only' || hasLocal) && isRepoHooksTamperPath(absPath, ctx.mainRoot)) {
       return makeDeny(
@@ -1248,19 +1306,32 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
       );
     }
 
-    if (
+    const needsLocksForceAsk =
       process.env.MAGA_ALLOW_LOCKS_EDIT !== '1' &&
       (isRepoLocksTamperPath(absPath, ctx.mainRoot) || isRepoLocksTamperPath(absPath, ctx.topLevel)) &&
       (eff.mode === 'protect-main' ||
         eff.mode === 'worktree-only' ||
         hasLocal ||
         fs.existsSync(path.join(ctx.mainRoot, '.agents', 'locks.json')) ||
-        fs.existsSync(path.join(ctx.topLevel, '.agents', 'locks.json')))
-    ) {
-      return makeDeny(
-        `Blocked by AGY Studio Lock Guard: editing '.agents/locks.json' directly via agent file tools is forbidden; '.agents/locks.json' is user-managed.`,
-        { ctx, eff, tool: toolName, payload }
-      );
+        fs.existsSync(path.join(ctx.topLevel, '.agents', 'locks.json')));
+
+    const makeLocksForceAsk = () => ({
+      result: {
+        decision: 'force_ask',
+        reason: `[AGY Studio Lock Guard] '.agents/locks.json' is user-managed. Review the exact diff and approve to apply this lock change.`,
+      },
+      resolvedCtx: null,
+      recordCandidateDir: '',
+      recordProtectedBranches: null,
+      denyEvent: null,
+    });
+
+    const finalizeAllow = (payloadRes) => (needsLocksForceAsk ? makeLocksForceAsk() : payloadRes);
+
+    // Untracked/local-only `.agents/locks.json` cannot dirty tracked `main` and is not copied into sibling
+    // worktrees, so prompt directly; tracked `.agents/locks.json` must pass branch/worktree routing first.
+    if (needsLocksForceAsk && !isFileTrackedInRepo(ctx.topLevel, absPath)) {
+      return makeLocksForceAsk();
     }
 
     if (hasLocal) {
@@ -1270,23 +1341,23 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
     const prot = eff.protectedBranches;
 
     if (ctx.merging) {
-      return { result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
+      return finalizeAllow({ result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null });
     }
 
     if (eff.mode === 'observe') {
-      return {
+      return finalizeAllow({
         result: allowResult,
         resolvedCtx: ctx.isLinkedWorktree ? ctx : null,
         recordCandidateDir: '',
         recordProtectedBranches: prot,
         denyEvent: null,
-      };
+      });
     }
 
     if (eff.mode === 'worktree-only') {
       if (!ctx.isLinkedWorktree) {
         if (isPrimaryLocalOnlyPath(absPath, ctx.mainRoot, eff.localOnlyPaths)) {
-          return { result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
+          return finalizeAllow({ result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null });
         }
         const onProtected = Boolean(ctx.branch && prot.has(ctx.branch));
         const unbornCheck = isUnbornHead(ctx.topLevel);
@@ -1297,13 +1368,13 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
           );
         }
         if (unbornCheck.unborn) {
-          return { result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
+          return finalizeAllow({ result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null });
         }
         const wtCmd = buildWtCommandHint(ctx, opts);
         return makeDeny(
           onProtected
-            ? `Blocked by AGY Studio Worktree Policy: cannot edit repository files in primary checkout on protected branch '${ctx.branch}' (${ctx.topLevel}). Create an isolated sibling worktree first: \`${wtCmd}\` (emergency override on primary: \`MAGA_ALLOW_PRIMARY_CHECKOUT=1\`).`
-            : `Blocked by AGY Studio Worktree Policy: primary checkout (${ctx.topLevel}, currently on '${ctx.branch || 'HEAD'}') is reserved for clean main branch. Isolate edits in a sibling worktree: \`${wtCmd}\` (for git bisect/detached override: \`MAGA_ALLOW_PRIMARY_CHECKOUT=1\`).`,
+            ? `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) stays on protected branch '${ctx.branch}'. Create a sibling worktree and apply edits there: \`${wtCmd}\` (user-only override: \`MAGA_ALLOW_PRIMARY_CHECKOUT=1\`).`
+            : `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}, on '${ctx.branch || 'HEAD'}') is reserved for clean main. Create a sibling worktree and apply edits there: \`${wtCmd}\` (user-only override: \`MAGA_ALLOW_PRIMARY_CHECKOUT=1\`).`,
           { ctx, eff, tool: toolName, payload }
         );
       }
@@ -1311,57 +1382,57 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
       if (ctx.branch && prot.has(ctx.branch)) {
         const unbornCheck = isUnbornHead(ctx.topLevel);
         if (!unbornCheck.error && unbornCheck.unborn) {
-          return { result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
+          return finalizeAllow({ result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null });
         }
         const wtCmd = buildWtCommandHint(ctx, opts);
         return makeDeny(
-          `Blocked by AGY Studio Git Guardrail: cannot edit repository files directly on protected branch '${ctx.branch}' (${ctx.topLevel}). Switch branches or create a worktree: \`${wtCmd}\`.`,
+          `[AGY Studio Git Workflow] Linked worktree (${ctx.topLevel}) is on protected branch '${ctx.branch}'. Switch branches or create a worktree first: \`${wtCmd}\`.`,
           { ctx, eff, tool: toolName, payload }
         );
       }
 
-      return {
+      return finalizeAllow({
         result: allowResult,
         resolvedCtx: ctx,
         recordCandidateDir: '',
         recordProtectedBranches: prot,
         denyEvent: null,
-      };
+      });
     }
 
     // eff.mode === 'protect-main'
     if (ctx.branch && prot.has(ctx.branch)) {
       if (isPrimaryLocalOnlyPath(absPath, ctx.mainRoot, eff.localOnlyPaths)) {
-        return { result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
+        return finalizeAllow({ result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null });
       }
       const unbornCheck = isUnbornHead(ctx.topLevel);
       if (unbornCheck.error) {
         return makeDeny(
-          `Blocked by AGY Studio Git Workflow (protect-main): ${unbornCheck.error}.`,
+          `[AGY Studio Git Workflow (protect-main)] ${unbornCheck.error}.`,
           { ctx, eff, tool: toolName, payload }
         );
       }
       if (!unbornCheck.unborn) {
         const wtCmd = buildWtCommandHint(ctx, opts);
         return makeDeny(
-          `Blocked by AGY Studio Git Workflow (protect-main): cannot edit files directly on protected branch '${ctx.branch}' (${ctx.topLevel}). Switch to a feature branch or create an isolated worktree: \`${wtCmd}\`.`,
+          `[AGY Studio Git Workflow (protect-main)] Route edits off protected branch '${ctx.branch}' (${ctx.topLevel}) by switching branches or creating a worktree: \`${wtCmd}\`.`,
           { ctx, eff, tool: toolName, payload }
         );
       }
     }
 
-    return {
+    return finalizeAllow({
       result: allowResult,
       resolvedCtx: ctx.isLinkedWorktree ? ctx : null,
       recordCandidateDir: '',
       recordProtectedBranches: prot,
       denyEvent: null,
-    };
+    });
   }
 
   if (toolName === 'run_command') {
     const commandLine = String(args.CommandLine || args.command || '');
-    return evaluateRunCommandDetailed(commandLine, payload, policy, opts);
+    return evaluateRunCommandDetailed(commandLine, payload, policy, evalOpts);
   }
 
   return { result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
@@ -1378,6 +1449,10 @@ export function evaluateHookPayload(payload, opts = {}) {
 export function runGuardCli(opts = {}) {
   let raw = '';
   let resolvedMode = 'observe';
+  const cliOpts =
+    opts?.isLocalRepoHook && !opts.hookScriptPath && process.argv[1]
+      ? { ...opts, hookScriptPath: process.argv[1] }
+      : opts;
   try {
     raw = fs.readFileSync(0, 'utf8').trim();
     const payload = raw ? JSON.parse(raw) : {};
@@ -1387,7 +1462,7 @@ export function runGuardCli(opts = {}) {
       recordCandidateDir,
       recordProtectedBranches,
       denyEvent,
-    } = evaluateHookPayloadDetailed(payload, opts);
+    } = evaluateHookPayloadDetailed(payload, cliOpts);
 
     if (result?.decision === 'deny' && denyEvent) {
       resolvedMode = denyEvent.mode || 'observe';

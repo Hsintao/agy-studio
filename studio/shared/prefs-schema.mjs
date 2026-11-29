@@ -49,6 +49,7 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: false },
   // Anti-Drift Anchors & Locks
   anchorsMode: 'semi',
+  anchorsProposalsEnabled: false,
   // Appearance & Motion
   motionLevel: 'full',
   effortMotion: 'full',
@@ -208,6 +209,7 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     autoCompactHighWaterPct: sanitizeHighWaterPct(src.autoCompactHighWaterPct, def.autoCompactHighWaterPct),
     autoCompactTriggers: sanitizeAutoCompactTriggers(src.autoCompactTriggers, def),
     anchorsMode: enumOr('anchorsMode', def.anchorsMode ?? 'semi'),
+    anchorsProposalsEnabled: boolOr('anchorsProposalsEnabled', Boolean(def.anchorsProposalsEnabled)),
     motionLevel: enumOr('motionLevel', def.motionLevel),
     effortMotion: enumOr('effortMotion', def.effortMotion),
   };

@@ -491,7 +491,7 @@ export function renderL3OpusGate(p, { L }) {
           'opusGateMode',
           'studio',
           L('工作模式', 'Gate Mode'),
-          L('半自动仅在命中关键节点时于底栏温和提示；受控自动在所选模型配额健康时通过 /swarm 直接唤起审查', 'Semi-auto proposes in dock; Auto triggers /swarm review within quota limits'),
+          L('半自动零阻断，仅在底栏亮起按需审查胶囊；受控自动在配额健康时通过 /swarm 自动派发只读审查（实验）', 'Semi-auto is non-blocking (on-demand dock pill only); Auto triggers quota-guarded /swarm reviews (experimental)'),
           [
             ['off', L('关闭', 'Off')],
             ['semi', L('半自动', 'Semi-auto')],
@@ -655,13 +655,20 @@ export function renderL2Stream(p, base, { studioPrefs, L }) {
         ${renderSegRow(
           'anchorsMode',
           'studio',
-          L('抗漂移锚点与交接 (Experimental)', 'Anti-Drift Anchors & Handoff (Experimental)'),
-          L('追踪压缩代数 G、一键无损换窗、纠偏原话审批卡与 .agents/locks.json 减速带；关闭后停用钩子与底栏胶囊', 'Tracks compaction generation G, 1-click milestone handoff, verbatim anchor cards & .agents/locks.json speed-bumps; set Off to disable'),
+          L('压缩代数换窗与确定性锁 (Handoff & Locks)', 'Compaction Handoff & Locks'),
+          L('追踪压缩代数 G、提供 G≥3 一键无损换窗，并按需静默守护仓库内的 .agents/locks.json；关闭后停用钩子与底栏徽章', 'Tracks compaction generation G, 1-click milestone handoff at G>=3, and silent .agents/locks.json guards; set Off to disable'),
           [
             ['off', L('关闭', 'Off')],
             ['semi', L('半自动', 'Semi-auto')],
           ],
           p.anchorsMode || 'semi'
+        )}
+        ${renderSwitchRow(
+          'anchorsProposalsEnabled',
+          'studio',
+          L('自动捞取纠偏锚点提案 (Experimental)', 'Auto-Extract Correction Anchor Proposals (Experimental)'),
+          L('默认关闭。开启后在回合结束扫描短纠偏原话并弹出「锚点待签」审批卡（已自动过滤长交接提示）', 'Off by default. Scans short user corrections at turn end to surface approval cards (skips pasted handoff prompts)'),
+          p.anchorsProposalsEnabled === true
         )}
         ${renderSwitchRow('resumeBannerEnabled', 'studio', L('中断恢复胶囊 (Resume)', 'Interrupted Task Resume Pill'), L('检测到对话因崩溃、超时或网络意外中断时在底栏显示一键继续按钮', 'Shows one-click Resume pill when a conversation terminated mid-task'), p.resumeBannerEnabled)}
         ${renderSwitchRow('claudeUxCodeFold', 'base', L('长代码块折叠与吸顶', 'Long Code Folding (>40 lines)'), L('超过 40 行的代码块自动折叠为预览并保持语言与复制栏吸顶', 'Collapses long code blocks with sticky language & copy bar'), base.modules?.claudeUxCodeFold !== false)}

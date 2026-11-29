@@ -1437,7 +1437,7 @@ test('detectLandingAction identifies git merge/push/deploy while ignoring safe a
   assert.equal(detectLandingAction('npm test', REPO), null);
 });
 
-test('PreToolUse enforces Pause-Once on pre-landing commands, unblocks after Stop/dismiss, and skips small edits', () => {
+test('PreToolUse never blocks landing in semi mode, and enforces quota-guarded auto-review in auto mode', () => {
   const dirs = makeTempDirs('og-prelanding-');
   const cid = 'conv_prelanding_1111';
   const hookOpts = (extra = {}) => ({
@@ -1465,49 +1465,14 @@ test('PreToolUse enforces Pause-Once on pre-landing commands, unblocks after Sto
       })
     );
 
-    // Non-risk small edit (<3 files & <120 lines) passes pre-landing gate immediately
     const smallAbs = path.join(REPO, 'studio/styles/footer-capsules.css');
-    evaluateHookEvent(
-      {
-        hookEventName: 'PostToolUse',
-        conversationId: cid,
-        cwd: REPO,
-        toolCall: { name: 'edit_file', args: { Path: smallAbs } },
-      },
-      hookOpts()
-    );
-    const smallSummary = {
-      gitRoot: REPO,
-      changedAbsFiles: [smallAbs],
-      changedRelByAbs: { [smallAbs]: 'studio/styles/footer-capsules.css' },
-      perFileLines: { [smallAbs]: 12 },
-      changedFiles: 1,
-      changedLines: 12,
-      gitHighRisk: [],
-      diffHash: 'small_1',
-    };
-    assert.deepEqual(
-      evaluateHookEvent(
-        {
-          hookEventName: 'PreToolUse',
-          conversationId: cid,
-          cwd: REPO,
-          toolCall: { name: 'run_command', args: { CommandLine: 'git merge --no-ff feat/css' } },
-        },
-        hookOpts({ gitSummary: smallSummary })
-      ),
-      { decision: 'allow' }
-    );
-
-    // High-risk edit triggers same-turn PreToolUse deny & creates proposal immediately
     const riskAbs = path.join(REPO, 'studio/core/kernel.mjs');
     evaluateHookEvent(
-      {
-        hookEventName: 'PostToolUse',
-        conversationId: cid,
-        cwd: REPO,
-        toolCall: { name: 'edit_file', args: { Path: riskAbs } },
-      },
+      { hookEventName: 'PostToolUse', conversationId: cid, cwd: REPO, toolCall: { name: 'edit_file', args: { Path: smallAbs } } },
+      hookOpts()
+    );
+    evaluateHookEvent(
+      { hookEventName: 'PostToolUse', conversationId: cid, cwd: REPO, toolCall: { name: 'edit_file', args: { Path: riskAbs } } },
       hookOpts()
     );
     const riskSummary = {
@@ -1524,10 +1489,47 @@ test('PreToolUse enforces Pause-Once on pre-landing commands, unblocks after Sto
       diffHash: 'risk_1',
     };
 
+    // 1. Semi-auto mode: Stop surfaces non-blocking dock pill, PreToolUse NEVER blocks git merge / push / deploy
+    assert.deepEqual(
+      evaluateHookEvent(
+        { hookEventName: 'Stop', conversationId: cid, cwd: REPO, terminationReason: 'NO_TOOL_CALL' },
+        hookOpts({ gitSummary: riskSummary })
+      ),
+      {}
+    );
+    assert.equal(readProposal(dirs, cid)?.kind, 'risk', 'Stop surfaces optional dock pill in semi mode');
+
+    for (const cmd of ['git merge --no-ff feat/css', 'git push origin main', 'npm run deploy']) {
+      assert.deepEqual(
+        evaluateHookEvent(
+          { hookEventName: 'PreToolUse', conversationId: cid, cwd: REPO, toolCall: { name: 'run_command', args: { CommandLine: cmd } } },
+          hookOpts({ gitSummary: riskSummary })
+        ),
+        { decision: 'allow' },
+        `semi mode must not double-block ${cmd}`
+      );
+    }
+    assert.equal(readProposal(dirs, cid)?.dismissed, true, 'landing in semi mode auto-dismisses consumed pill');
+
+    // 2. Auto mode: high-risk edit triggers quota-guarded auto-review deny, unblocks after Stop or dismiss
+    const cidAuto = 'conv_prelanding_auto_1111';
+    fs.writeFileSync(
+      dirs.studioPrefsFile,
+      JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateModel: 'carbon' })
+    );
+    evaluateHookEvent(
+      { hookEventName: 'PostToolUse', conversationId: cidAuto, cwd: REPO, toolCall: { name: 'edit_file', args: { Path: smallAbs } } },
+      hookOpts()
+    );
+    evaluateHookEvent(
+      { hookEventName: 'PostToolUse', conversationId: cidAuto, cwd: REPO, toolCall: { name: 'edit_file', args: { Path: riskAbs } } },
+      hookOpts()
+    );
+
     const deny1 = evaluateHookEvent(
       {
         hookEventName: 'PreToolUse',
-        conversationId: cid,
+        conversationId: cidAuto,
         cwd: REPO,
         toolCall: { name: 'run_command', args: { CommandLine: 'git merge --no-ff feat/css' } },
       },
@@ -1535,7 +1537,7 @@ test('PreToolUse enforces Pause-Once on pre-landing commands, unblocks after Sto
     );
     assert.equal(deny1.decision, 'deny');
     assert.match(deny1.reason, /\[MAGA Review Gate · pre-merge\]/);
-    const prop = readProposal(dirs, cid);
+    const prop = readProposal(dirs, cidAuto);
     assert.equal(prop?.kind, 'risk');
     assert.match(prop?.reason || '', /Pre-merge high-risk changes/);
     assert.equal(
@@ -1547,11 +1549,11 @@ test('PreToolUse enforces Pause-Once on pre-landing commands, unblocks after Sto
       })
     );
 
-    // Same-turn retry BEFORE Stop still denies (model cannot bypass within the same turn)
+    // Same-turn retry BEFORE Stop still denies in auto mode
     const denyRetry = evaluateHookEvent(
       {
         hookEventName: 'PreToolUse',
-        conversationId: cid,
+        conversationId: cidAuto,
         cwd: REPO,
         toolCall: { name: 'run_command', args: { CommandLine: 'git merge --no-ff feat/css' } },
       },
@@ -1562,19 +1564,19 @@ test('PreToolUse enforces Pause-Once on pre-landing commands, unblocks after Sto
     // Stop hands control back to user and promotes blockingLandingHash -> acknowledgedLandingHash
     assert.deepEqual(
       evaluateHookEvent(
-        { hookEventName: 'Stop', conversationId: cid, cwd: REPO, terminationReason: 'NO_TOOL_CALL' },
+        { hookEventName: 'Stop', conversationId: cidAuto, cwd: REPO, terminationReason: 'NO_TOOL_CALL' },
         hookOpts({ gitSummary: riskSummary })
       ),
       {}
     );
-    assert.equal(readProposal(dirs, cid)?.kind, 'risk');
+    assert.equal(readProposal(dirs, cidAuto)?.kind, 'risk');
 
-    // Next-turn git merge succeeds (Pause-Once: zero deadlock)
+    // Next-turn git merge succeeds
     assert.deepEqual(
       evaluateHookEvent(
         {
           hookEventName: 'PreToolUse',
-          conversationId: cid,
+          conversationId: cidAuto,
           cwd: REPO,
           toolCall: { name: 'run_command', args: { CommandLine: 'git merge --no-ff feat/css' } },
         },
@@ -1583,7 +1585,7 @@ test('PreToolUse enforces Pause-Once on pre-landing commands, unblocks after Sto
       { decision: 'allow' }
     );
 
-    // Dismissing pill with matching diffHash also immediately unblocks a separate blocked push
+    // Dismissing pill with matching diffHash also immediately unblocks a separate auto-blocked push
     const cidDismiss = 'conv_predismiss_2222';
     evaluateHookEvent(
       {
@@ -1669,7 +1671,7 @@ test('PreToolUse catches committed clean worktree diffs on git merge & handles c
     gitIn(otherRepo, 'add', '.');
     gitIn(otherRepo, 'commit', '-m', 'init other');
 
-    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'semi', opusGateModel: 'carbon' }));
+    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateModel: 'carbon' }));
     fs.writeFileSync(
       dirs.quotaStateFile,
       JSON.stringify({
@@ -1739,6 +1741,7 @@ test('PreToolUse catches committed clean worktree diffs on git merge & handles c
     assert.match(brief.swarmPrompt, /\+export const paused = true;/);
 
     // P1-2(b): overlapping uncommitted edit on committed branch file uses merge-base unified diff (no double count & same hash after commit)
+    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'semi', opusGateModel: 'carbon' }));
     fs.writeFileSync(path.join(wtDir, 'notes.txt'), 'line 1\n');
     fs.writeFileSync(wtKernel, 'export const v = 2;\nexport const paused = false;\n');
     evaluateHookEvent(
@@ -1794,21 +1797,15 @@ test('PostToolUse(swarm) requires review worker name and defers audit stamp unti
   try {
     fs.writeFileSync(
       dirs.studioPrefsFile,
-      JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'semi', opusGateModel: 'carbon' })
+      JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateModel: 'carbon' })
+    );
+    fs.writeFileSync(
+      dirs.quotaStateFile,
+      JSON.stringify({ schema: 1, updatedAt: 930_000, gemini: { fiveHourRemainingPct: 88, weeklyRemainingPct: 90 } })
     );
     const riskAbs = path.join(REPO, 'studio/core/kernel.mjs');
     const planAbs = path.join(REPO, 'docs/architecture-plan.md');
 
-    evaluateHookEvent(
-      {
-        hookEventName: 'PostToolUse',
-        conversationId: cid,
-        cwd: REPO,
-        toolCall: { name: 'write_file', args: { Path: planAbs, Content: '# Arch Plan' } },
-      },
-      hookOpts()
-    );
-    assert.ok(readProposal(dirs, cid));
     evaluateHookEvent(
       {
         hookEventName: 'PostToolUse',
@@ -1828,6 +1825,18 @@ test('PostToolUse(swarm) requires review worker name and defers audit stamp unti
       gitHighRisk: ['studio/core/kernel.mjs'],
       diffHash: 'swarm_diff_1',
     };
+
+    const initialAutoDeny = evaluateHookEvent(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: cid,
+        cwd: REPO,
+        toolCall: { name: 'run_command', args: { CommandLine: 'git merge --no-ff feat/x' } },
+      },
+      hookOpts({ gitSummary: riskSummary })
+    );
+    assert.equal(initialAutoDeny.decision, 'deny');
+    assert.ok(readProposal(dirs, cid));
 
     // P1-3: Non-review coding worker using Carbon must NOT dismiss or audit the gate
     evaluateHookEvent(
@@ -1901,9 +1910,10 @@ test('PostToolUse(swarm) requires review worker name and defers audit stamp unti
   }
 });
 
-test('PreToolUse pauses once when editing source code right after writing a plan artifact', () => {
+test('PreToolUse never blocks post-plan edits in semi mode, and enforces quota-guarded auto plan review in auto mode', () => {
   const dirs = makeTempDirs('og-plan-pause-');
-  const cid = 'conv_planpause_5555';
+  const cidSemi = 'conv_planpause_semi_5555';
+  const cidAuto = 'conv_planpause_auto_5555';
   const hookOpts = (extra = {}) => ({
     stateDir: dirs.stateDir,
     studioPrefsFile: dirs.studioPrefsFile,
@@ -1924,59 +1934,51 @@ test('PreToolUse pauses once when editing source code right after writing a plan
     const planAbs = path.join(REPO, 'implementation_plan.md');
     const srcAbs = path.join(REPO, 'src/app.mjs');
 
+    // 1. Semi mode: PostToolUse surfaces optional plan pill; editing source code proceeds without PreToolUse block
     evaluateHookEvent(
-      {
-        hookEventName: 'PostToolUse',
-        conversationId: cid,
-        cwd: REPO,
-        toolCall: { name: 'write_file', args: { Path: planAbs, Content: '# Multi-step plan' } },
-      },
+      { hookEventName: 'PostToolUse', conversationId: cidSemi, cwd: REPO, toolCall: { name: 'write_file', args: { Path: planAbs, Content: '# Multi-step plan' } } },
       hookOpts()
     );
-
-    // Editing another plan doc in the same turn is allowed
+    assert.equal(readProposal(dirs, cidSemi)?.kind, 'plan');
     assert.deepEqual(
       evaluateHookEvent(
-        {
-          hookEventName: 'PreToolUse',
-          conversationId: cid,
-          cwd: REPO,
-          toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'design-plan.md') } },
-        },
+        { hookEventName: 'PreToolUse', conversationId: cidSemi, cwd: REPO, toolCall: { name: 'edit_file', args: { Path: srcAbs } } },
         hookOpts()
       ),
       { decision: 'allow' }
     );
+    assert.equal(readProposal(dirs, cidSemi)?.dismissed, true, 'starting coding dismisses optional plan pill in semi mode');
 
-    // Same-turn attempt to edit non-plan source code is paused
+    // 2. Auto mode: same-turn source edit triggers auto plan review, unblocks after Stop
+    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto' }));
+    evaluateHookEvent(
+      { hookEventName: 'PostToolUse', conversationId: cidAuto, cwd: REPO, toolCall: { name: 'write_file', args: { Path: planAbs, Content: '# Multi-step plan' } } },
+      hookOpts()
+    );
+    assert.deepEqual(
+      evaluateHookEvent(
+        { hookEventName: 'PreToolUse', conversationId: cidAuto, cwd: REPO, toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'design-plan.md') } } },
+        hookOpts()
+      ),
+      { decision: 'allow' }
+    );
     const denyCode = evaluateHookEvent(
-      {
-        hookEventName: 'PreToolUse',
-        conversationId: cid,
-        cwd: REPO,
-        toolCall: { name: 'edit_file', args: { Path: srcAbs } },
-      },
+      { hookEventName: 'PreToolUse', conversationId: cidAuto, cwd: REPO, toolCall: { name: 'edit_file', args: { Path: srcAbs } } },
       hookOpts()
     );
     assert.equal(denyCode.decision, 'deny');
     assert.match(denyCode.reason, /\[MAGA Review Gate · plan\]/);
 
-    // Stop hands plan over to user -> next-turn source edit is allowed
     assert.deepEqual(
       evaluateHookEvent(
-        { hookEventName: 'Stop', conversationId: cid, cwd: REPO, terminationReason: 'NO_TOOL_CALL' },
+        { hookEventName: 'Stop', conversationId: cidAuto, cwd: REPO, terminationReason: 'NO_TOOL_CALL' },
         hookOpts({ gitSummary: { gitRoot: REPO, changedAbsFiles: [], changedFiles: 0, changedLines: 0, gitHighRisk: [], diffHash: 'empty' } })
       ),
       {}
     );
     assert.deepEqual(
       evaluateHookEvent(
-        {
-          hookEventName: 'PreToolUse',
-          conversationId: cid,
-          cwd: REPO,
-          toolCall: { name: 'edit_file', args: { Path: srcAbs } },
-        },
+        { hookEventName: 'PreToolUse', conversationId: cidAuto, cwd: REPO, toolCall: { name: 'edit_file', args: { Path: srcAbs } } },
         hookOpts()
       ),
       { decision: 'allow' }
@@ -2149,14 +2151,14 @@ test('PreToolUse auto mode increments autoCalls once per distinct blockingLandin
 
     evaluateHookEvent({ hookEventName: 'Stop', conversationId: cid, cwd: REPO, terminationReason: 'NO_TOOL_CALL' }, hookOpts({ gitSummary: s2 }));
 
-    // 3rd distinct landing gate exceeds opusGateMaxAutoPerSession=2 -> falls back to manual pause
+    // 3rd distinct landing gate exceeds opusGateMaxAutoPerSession=2 -> surfaces dock pill without blocking
     const s3 = touchAndMakeSummary([kAbs, dAbs, pAbs], ['studio/core/kernel.mjs', 'studio/core/dom.mjs', 'core/daemon/prefs-bundle.mjs']);
     const r3 = evaluateHookEvent(
       { hookEventName: 'PreToolUse', conversationId: cid, cwd: REPO, toolCall: { name: 'run_command', args: { CommandLine: 'git merge feat/1' } } },
       hookOpts({ gitSummary: s3 })
     );
-    assert.equal(r3.decision, 'deny');
-    assert.match(r3.reason, /Paused before `git merge`/);
+    assert.deepEqual(r3, { decision: 'allow' });
+    assert.equal(readProposal(dirs, cid)?.kind, 'risk');
   } finally {
     dirs.cleanup();
   }
@@ -2347,7 +2349,7 @@ test('Auto-dismisses consumed hook proposals across PreToolUse, PostToolUse and 
       JSON.stringify({ schema: 1, updatedAt: 950_000, claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 85 } })
     );
 
-    // 1. Pre-merge pause -> Stop keeps proposal -> Next turn git merge allows & auto-dismisses
+    // 1. Semi-mode Stop surfaces proposal -> next-turn git merge allows directly & auto-dismisses proposal
     const cidMerge = 'conv_autodismiss_merge_1';
     const riskSummary = {
       gitRoot: REPO,
@@ -2366,18 +2368,6 @@ test('Auto-dismisses consumed hook proposals across PreToolUse, PostToolUse and 
       },
       hookOpts()
     );
-    const denyMerge = evaluateHookEvent(
-      {
-        hookEventName: 'PreToolUse',
-        conversationId: cidMerge,
-        cwd: REPO,
-        toolCall: { name: 'run_command', args: { CommandLine: 'git merge --no-ff feat/x' } },
-      },
-      hookOpts({ gitSummary: riskSummary })
-    );
-    assert.equal(denyMerge.decision, 'deny');
-    assert.equal(readProposal(dirs, cidMerge)?.dismissed, false);
-
     evaluateHookEvent(
       { hookEventName: 'Stop', conversationId: cidMerge, cwd: REPO, terminationReason: 'NO_TOOL_CALL' },
       hookOpts({ gitSummary: riskSummary })

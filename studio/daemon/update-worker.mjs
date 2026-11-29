@@ -221,6 +221,25 @@ function sha256File(filePath, fsImpl = fs) {
   return crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
 }
 
+export function hashLockfileDeps(lockPath, fsImpl = fs) {
+  if (!lockPath || !fsImpl.existsSync(lockPath)) return '';
+  const raw = fsImpl.readFileSync(lockPath, 'utf8');
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      const normalized = { ...parsed };
+      delete normalized.version;
+      if (normalized.packages && typeof normalized.packages === 'object' && normalized.packages['']) {
+        const rootPkg = { ...normalized.packages[''] };
+        delete rootPkg.version;
+        normalized.packages = { ...normalized.packages, '': rootPkg };
+      }
+      return crypto.createHash('sha256').update(JSON.stringify(normalized)).digest('hex').toLowerCase();
+    }
+  } catch {}
+  return crypto.createHash('sha256').update(raw).digest('hex').toLowerCase();
+}
+
 function readPidAlive(pidFile, fsImpl, killProbe) {
   try {
     if (!pidFile || !fsImpl.existsSync(pidFile)) return { pid: 0, alive: false };
@@ -426,7 +445,8 @@ export async function runUpdateJob(job, deps = {}) {
     const repoParent = path.dirname(job.repoRoot);
     const stageParent = path.join(repoParent, `.agy-studio-stage-${job.jobId}`);
     const backupDir = path.join(repoParent, `.agy-studio-bak-${job.jobId}`);
-    let swapped = false;
+    let daemonStopped = false;
+    let movedOut = false;
 
     try {
       const archiveName = job.archiveName || path.basename(new URL(job.archiveUrl).pathname);
@@ -454,12 +474,13 @@ export async function runUpdateJob(job, deps = {}) {
 
       setPhase('applying');
       stopDaemonForUpdate(job, { fsImpl, execFileSyncFn, sleepFn, killProbe });
+      daemonStopped = true;
       fsImpl.rmSync(backupDir, { recursive: true, force: true });
       if (fsImpl.existsSync(job.repoRoot)) {
         renameWithRetry(job.repoRoot, backupDir, { fsImpl, platform, sleepFn });
+        movedOut = true;
       }
       renameWithRetry(extractedRoot, job.repoRoot, { fsImpl, platform, sleepFn });
-      swapped = true;
 
       setPhase('installing');
       setPhase('restarting');
@@ -481,16 +502,19 @@ export async function runUpdateJob(job, deps = {}) {
       return baseStatus;
     } catch (err) {
       let rolledBack = false;
-      if (swapped && fsImpl.existsSync(backupDir)) {
+      if (movedOut && fsImpl.existsSync(backupDir)) {
         try {
           if (fsImpl.existsSync(job.repoRoot)) {
             fsImpl.rmSync(job.repoRoot, { recursive: true, force: true });
           }
           renameWithRetry(backupDir, job.repoRoot, { fsImpl, platform, sleepFn });
-          try {
-            runCliInstall(job, { execFileSyncFn, extraEnv: { MAGA_USE_PREBUILT: '1' } });
-          } catch {}
           rolledBack = true;
+        } catch {}
+      }
+      if (daemonStopped && fsImpl.existsSync(job.repoRoot)) {
+        try {
+          runCliInstall(job, { execFileSyncFn, extraEnv: { MAGA_USE_PREBUILT: '1' } });
+          if (!movedOut) rolledBack = true;
         } catch {}
       }
       try {
@@ -522,7 +546,7 @@ export async function runUpdateJob(job, deps = {}) {
       }
       const lockPath = path.join(job.repoRoot, 'package-lock.json');
       if (fsImpl.existsSync(lockPath)) {
-        prevLockHash = sha256File(lockPath, fsImpl);
+        prevLockHash = hashLockfileDeps(lockPath, fsImpl);
       }
 
       if (job.installMode === 'git-stable') {
@@ -544,7 +568,7 @@ export async function runUpdateJob(job, deps = {}) {
         checkedOut = true;
       }
 
-      const nextLockHash = fsImpl.existsSync(lockPath) ? sha256File(lockPath, fsImpl) : '';
+      const nextLockHash = fsImpl.existsSync(lockPath) ? hashLockfileDeps(lockPath, fsImpl) : '';
       const hasEsbuild = fsImpl.existsSync(path.join(job.repoRoot, 'node_modules', 'esbuild'));
       if (!hasEsbuild || (nextLockHash && nextLockHash !== prevLockHash)) {
         setPhase('installing');
