@@ -61,33 +61,53 @@ Downloads the official prebuilt Release archive (`user/custom.js` and `studio/pr
 ### macOS
 
 ```bash
-TAG=$(curl -fsSL https://api.github.com/repos/LiWithDream/agy-studio/releases/latest | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).tag_name)")
-DEST="$HOME/.local/share/agy-studio"
-if [ -d "$DEST/.git" ]; then DEST="$HOME/.local/share/agy-studio-release"; fi
-TMP=$(mktemp -d)
-curl -fsSL "https://github.com/LiWithDream/agy-studio/releases/download/${TAG}/agy-studio-${TAG}-macos.tar.gz" -o "$TMP/release.tar.gz"
-tar -xzf "$TMP/release.tar.gz" -C "$TMP"
-rm -rf "$DEST" && mkdir -p "$(dirname "$DEST")" && mv "$TMP/agy-studio-${TAG}-macos" "$DEST"
-rm -rf "$TMP"
-cd "$DEST" && bash ./install.sh
+(
+  set -euo pipefail
+  TAG="$(curl -fsSL https://api.github.com/repos/LiWithDream/agy-studio/releases/latest | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); if(d.tag_name) console.log(d.tag_name); else process.exit(1);")"
+  DEST="$HOME/.local/share/agy-studio"
+  if [ -d "$DEST/.git" ]; then DEST="$HOME/.local/share/agy-studio-release"; fi
+  TMP="$(mktemp -d)"
+  trap 'rm -rf "$TMP"' EXIT
+  curl -fsSL "https://github.com/LiWithDream/agy-studio/releases/download/${TAG}/agy-studio-${TAG}-macos.tar.gz" -o "$TMP/release.tar.gz"
+  tar -xzf "$TMP/release.tar.gz" -C "$TMP"
+  SRC="$TMP/agy-studio-${TAG}-macos"
+  [ -f "$SRC/install.sh" ]
+  mkdir -p "$(dirname "$DEST")"
+  rm -rf "$DEST" && mv "$SRC" "$DEST"
+  cd "$DEST" && bash ./install.sh
+)
 ```
 
 ### Windows 10/11 (PowerShell)
 
 ```powershell
-$tag = (Invoke-RestMethod 'https://api.github.com/repos/LiWithDream/agy-studio/releases/latest').tag_name
-$dest = "$env:LOCALAPPDATA\agy-studio"
-if (Test-Path (Join-Path $dest '.git')) { $dest = "$env:LOCALAPPDATA\agy-studio-release" }
-$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("agy-studio-" + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $tmp | Out-Null
-$zip = Join-Path $tmp 'release.zip'
-Invoke-WebRequest "https://github.com/LiWithDream/agy-studio/releases/download/$tag/agy-studio-$tag-windows.zip" -OutFile $zip
-Expand-Archive -Path $zip -DestinationPath $tmp -Force
-if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
-Move-Item (Join-Path $tmp "agy-studio-$tag-windows") $dest
-Remove-Item -Recurse -Force $tmp
-Set-Location $dest
-powershell -ExecutionPolicy Bypass -File .\install.ps1
+& {
+  $ErrorActionPreference = 'Stop'
+  $ProgressPreference = 'SilentlyContinue'
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  $tag = (Invoke-RestMethod -UseBasicParsing 'https://api.github.com/repos/LiWithDream/agy-studio/releases/latest').tag_name
+  if (-not $tag) { throw 'Failed to resolve latest release tag.' }
+  $dest = "$env:LOCALAPPDATA\agy-studio"
+  if (Test-Path (Join-Path $dest '.git')) { $dest = "$env:LOCALAPPDATA\agy-studio-release" }
+  $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("agy-studio-" + [guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path $tmp | Out-Null
+  try {
+    $zip = Join-Path $tmp 'release.zip'
+    Invoke-WebRequest -UseBasicParsing "https://github.com/LiWithDream/agy-studio/releases/download/$tag/agy-studio-$tag-windows.zip" -OutFile $zip
+    Expand-Archive -Path $zip -DestinationPath $tmp -Force
+    $src = Join-Path $tmp "agy-studio-$tag-windows"
+    if (-not (Test-Path (Join-Path $src 'install.ps1'))) { throw "Missing install.ps1 in $src" }
+    Set-Location ([System.IO.Path]::GetTempPath())
+    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    Get-ChildItem -Force $dest | Remove-Item -Recurse -Force
+    Copy-Item -Path (Join-Path $src '*') -Destination $dest -Recurse -Force
+    Set-Location $dest
+    powershell -ExecutionPolicy Bypass -File .\install.ps1
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  } finally {
+    Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+  }
+}
 ```
 
 *(If `api.github.com` is rate-limited, download the latest `agy-studio-v*-macos.tar.gz` or `agy-studio-v*-windows.zip` from `https://github.com/LiWithDream/agy-studio/releases`, extract it, and run `bash ./install.sh` or `powershell -ExecutionPolicy Bypass -File .\install.ps1`.)*
@@ -117,10 +137,16 @@ Tell the user to restart Antigravity once after installation if prompted, and no
 
 ## Verify & Report
 
-From the installed directory, run:
+Run `doctor` from the installed directory (note that `curl ... | bash` / `irm ... | iex` does not change your current shell directory; default paths are `~/Developer/agy-studio` or `~/.local/share/agy-studio` on macOS, and `$env:LOCALAPPDATA\agy-studio` on Windows, or `*-release` if Method 2 used the fallback folder):
 
 ```bash
-node studio/cli.mjs doctor
+# macOS (replace with ~/Developer/agy-studio or ~/.local/share/agy-studio-release if used)
+cd ~/.local/share/agy-studio && node studio/cli.mjs doctor
+```
+
+```powershell
+# Windows PowerShell (replace with "$env:LOCALAPPDATA\agy-studio-release" if used)
+Set-Location "$env:LOCALAPPDATA\agy-studio"; node studio/cli.mjs doctor
 ```
 
 Confirm `ok: true`, `daemonPointsToStudio: true`, and `studioBundle.jsInjected: true`, then summarize for the user:
