@@ -1079,7 +1079,7 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
           if (!unbornCheck.unborn) {
             const wtCmd = buildWtCommandHint(ctx, opts);
             return makeDeny(
-              `[AGY Studio Git Workflow (${eff.mode})] Route commits off protected branch '${ctx.branch}' into a sibling worktree: \`${wtCmd}\` (or override: \`MAGA_ALLOW_MAIN_COMMIT=1 git commit ...\`).`,
+              `[AGY Studio Git Workflow (${eff.mode})] Route commits off protected branch '${ctx.branch}' into a sibling worktree: \`${wtCmd}\` (user-only override: \`MAGA_ALLOW_MAIN_COMMIT=1 git commit ...\`).`,
               { ctx, eff, tool: 'run_command', payload }
             );
           }
@@ -1087,7 +1087,7 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
       } else if (eff.mode === 'worktree-only' && !ctx.isLinkedWorktree && !ctx.merging && inv.env.MAGA_ALLOW_MAIN_COMMIT !== '1') {
         const wtCmd = buildWtCommandHint(ctx, opts);
         return makeDeny(
-          `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) stays on clean main. Commit inside a sibling worktree: \`${wtCmd}\` (override: \`MAGA_ALLOW_MAIN_COMMIT=1\`).`,
+          `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) stays on clean main. Commit inside a sibling worktree: \`${wtCmd}\` (user-only override: \`MAGA_ALLOW_MAIN_COMMIT=1\`).`,
           { ctx, eff, tool: 'run_command', payload }
         );
       }
@@ -1105,7 +1105,7 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
         if (check.blocked) {
           const wtCmd = buildWtCommandHint(ctx, opts);
           return makeDeny(
-            `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) stays on main (${check.reason}). Create a sibling worktree instead: \`${wtCmd}\` (override: \`MAGA_ALLOW_PRIMARY_CHECKOUT=1\`).`,
+            `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) stays on main (${check.reason}). Create a sibling worktree instead: \`${wtCmd}\` (user-only override: \`MAGA_ALLOW_PRIMARY_CHECKOUT=1\`).`,
             { ctx, eff, tool: 'run_command', payload }
           );
         }
@@ -1302,8 +1302,8 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
         const wtCmd = buildWtCommandHint(ctx, opts);
         return makeDeny(
           onProtected
-            ? `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) stays on protected branch '${ctx.branch}'. Create a sibling worktree and apply edits there: \`${wtCmd}\` (override: \`MAGA_ALLOW_PRIMARY_CHECKOUT=1\`).`
-            : `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}, on '${ctx.branch || 'HEAD'}') is reserved for clean main. Create a sibling worktree and apply edits there: \`${wtCmd}\` (override: \`MAGA_ALLOW_PRIMARY_CHECKOUT=1\`).`,
+            ? `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}) stays on protected branch '${ctx.branch}'. Create a sibling worktree and apply edits there: \`${wtCmd}\` (user-only override: \`MAGA_ALLOW_PRIMARY_CHECKOUT=1\`).`
+            : `[AGY Studio Worktree Policy] Primary checkout (${ctx.topLevel}, on '${ctx.branch || 'HEAD'}') is reserved for clean main. Create a sibling worktree and apply edits there: \`${wtCmd}\` (user-only override: \`MAGA_ALLOW_PRIMARY_CHECKOUT=1\`).`,
           { ctx, eff, tool: toolName, payload }
         );
       }

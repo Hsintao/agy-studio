@@ -642,7 +642,7 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
             `Load the \`opus-gate\` skill and run a read-only ${quotaPolicy.label} plan review via \`swarm\` (\`${quotaPolicy.workerName}\`, \`model: "${quotaPolicy.recommendedModelId}"\`) before editing source files.`,
         };
       }
-      // Quota floor or session cap reached: keep dock pill visible without blocking execution.
+      // Quota floor or session cap reached: publish dock pill for this turn without blocking execution.
       conv.acknowledgedPlanHash = planHash;
       persistConvState(convFile, conv, touchLogFile, pluginDataDir);
       return emptyResult;
