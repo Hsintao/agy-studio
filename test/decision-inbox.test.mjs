@@ -37,8 +37,17 @@ const {
 const {
   createConcurrencyLimiter,
   loadPrimaryRepoLocks,
+  scanInboxGitLayerAsync,
   verifyWaitingStepAgainstLocks,
 } = await import(pathToFileURL(path.join(REPO, 'studio', 'daemon', 'inbox-git-scan.mjs')).href);
+
+const { landWorktreeFromReceipt } = await import(
+  pathToFileURL(path.join(REPO, 'studio', 'daemon', 'receipt-service.mjs')).href
+);
+
+const { createOpusGatePillRuntime } = await import(
+  pathToFileURL(path.join(REPO, 'studio', 'modules', 'opus-gate-pill.mjs')).href
+);
 
 const { getRemoteDecisionInbox } = await import(
   pathToFileURL(path.join(REPO, 'core', 'daemon', 'remote', 'studio-bridge.mjs')).href
@@ -267,7 +276,7 @@ test('Daemon Inbox Aggregator: all 6 kinds, priority sort, anti-spoofing locks.j
     for (const [cid, wtPath, branch, ts] of [
       [cidLock, env.repoDir, 'main', now - 5000],
       [cidSpoof, env.repoDir, 'main', now - 5000],
-      [cidParent, env.wtAlpha, 'feat/alpha', now - 9000],
+      [cidParent, env.wtBeta, 'feat/beta', now - 9000],
       [cidReview, env.wtAlpha, 'feat/alpha', now - 8000],
       [cidAlpha, env.wtAlpha, 'feat/alpha', now - 1000],
       [cidStall, env.wtBeta, 'feat/beta', now - 5000],
@@ -1244,6 +1253,312 @@ test('Decision Inbox & Windows anti-flicker invariants: persistent backdrop acro
       assert.notEqual(host.getAttribute('data-open'), 'true', 'direct click on backdrop closes inbox');
     } finally {
       rt.dispose();
+    }
+  });
+});
+
+test('Opus audit corner cases: active-run landable suppression, server-side land guard, nested reflog cache bust, real updatedAt, stall/verdict/200-cap hygiene', async () => {
+  const env = makeHermeticGitWorkspace();
+  resetInboxGitCache();
+  try {
+    const cidAlpha = 'conv-alpha-active-01';
+    const cidSub = 'conv-alpha-sub-01';
+    const cidDeletedWt = 'conv-deleted-wt-01';
+    const cidParent = 'conv-coord-busy-01';
+    const cidBusyChild = 'conv-child-busy-01';
+    const cidDaemonCmd = 'conv-daemon-cmd-01';
+    const now = Date.now() + 120_000; // 2m ahead of commit so real updatedAt is strictly < now
+
+    fs.writeFileSync(
+      path.join(env.convWtDir, `${cidAlpha}.json`),
+      JSON.stringify({ repoRoot: env.repoDir, worktreePath: env.wtAlpha, branch: 'feat/alpha', updatedAt: now - 60_000 }),
+      'utf8'
+    );
+    // Deleted linked worktree binding for stale REVISE verdict check (P1-6)
+    fs.writeFileSync(
+      path.join(env.convWtDir, `${cidDeletedWt}.json`),
+      JSON.stringify({ repoRoot: env.repoDir, worktreePath: path.join(env.root, 'wt-already-deleted'), branch: 'fix/gone', updatedAt: now - 300_000 }),
+      'utf8'
+    );
+    fs.mkdirSync(path.join(env.stateDir, 'opus-gate-data'), { recursive: true });
+    fs.writeFileSync(
+      path.join(env.stateDir, 'opus-gate-data', `${cidDeletedWt}.json`),
+      JSON.stringify({ lastVerdict: 'REVISE', lastAuditedAt: now - 120_000, lastReviewerModel: 'opus' }),
+      'utf8'
+    );
+    // Active review proposal for cidAlpha (should be suppressed while cidAlpha or child is RUNNING — P0-3)
+    fs.mkdirSync(path.join(env.stateDir, 'opus-gate-proposals'), { recursive: true });
+    fs.writeFileSync(
+      path.join(env.stateDir, 'opus-gate-proposals', `${cidAlpha}.json`),
+      JSON.stringify({ kind: 'risk', diffHash: 'hash-v1', ts: now - 30_000, reason: 'Risky diff', reviewerModel: 'opus' }),
+      'utf8'
+    );
+
+    const commonOpts = {
+      authorizedDirs: [env.repoDir],
+      nativeProjectsDir: env.nativeProjectsDir,
+      convWtDir: env.convWtDir,
+      stateDir: env.stateDir,
+      brainDir: env.brainDir,
+      conversationsDir: env.conversationsDir,
+      now,
+      inspectBgState: (cid) => {
+        if (cid === cidParent) return { kind: 'subagent', detail: 'worker-1', toolName: 'invoke_subagent', count: 1 };
+        if (cid === cidDaemonCmd) return { kind: 'command', detail: 'npm run dev', toolName: 'run_command', count: 1, isDaemon: true };
+        return { kind: 'bg-wait', detail: '', toolName: '', count: 0 };
+      },
+    };
+
+    // 1. P0-1 & P0-3: When child subagent of cidAlpha is RUNNING, BOTH landable AND review proposal are suppressed
+    const inboxRunning = await buildDecisionInbox(
+      {
+        liveConversations: [
+          { id: cidAlpha, title: 'Alpha Feature', status: 'IDLE', lastModifiedTime: now - 60_000 },
+          { id: cidSub, title: 'Alpha Worker', status: 'RUNNING', parentConversationId: cidAlpha, lastModifiedTime: now - 5_000 },
+          // P1-7: coordinator idle for 25m, but child was active 1m ago -> NOT stalled; daemon cmd -> NOT stalled
+          { id: cidParent, title: 'Coordinator', status: 'RUNNING', lastModifiedTime: now - 25 * 60_000 },
+          { id: cidBusyChild, title: 'Busy Child', status: 'RUNNING', parentConversationId: cidParent, lastModifiedTime: now - 60_000 },
+          { id: cidDaemonCmd, title: 'Dev Server', status: 'RUNNING', lastModifiedTime: now - 40 * 60_000 },
+        ],
+      },
+      commonOpts
+    );
+    assert.equal(inboxRunning.ok, true);
+    assert.equal(inboxRunning.items.some((i) => i.kind === 'landable' && i.branch === 'feat/alpha'), false, 'running subagent suppresses landable');
+    assert.equal(inboxRunning.items.some((i) => i.kind === 'review' && i.cid === cidAlpha), false, 'active subagent suppresses duplicate review proposal');
+    assert.equal(inboxRunning.items.some((i) => i.kind === 'review' && i.cid === cidDeletedWt), false, 'stale REVISE verdict on deleted worktree dropped');
+    assert.equal(inboxRunning.items.some((i) => i.kind === 'swarm_alert' && i.cid === cidParent), false, 'active child prevents parent subagent stall false positive');
+    assert.equal(inboxRunning.items.some((i) => i.kind === 'swarm_alert' && i.cid === cidDaemonCmd), false, 'daemon run_command never flagged as stalled');
+
+    // 2. P0-1 server-side guard: landWorktreeFromReceipt refuses when bound conversation is active
+    const alphaHead = gitSync(env.wtAlpha, ['rev-parse', 'HEAD']);
+    const blockedLand = await landWorktreeFromReceipt(
+      {
+        repoRoot: env.repoDir,
+        worktreePath: env.wtAlpha,
+        branch: 'feat/alpha',
+        mode: 'merge',
+        expectedHeadSha: alphaHead,
+        cid: cidAlpha,
+        activeConversationCids: [cidAlpha],
+      },
+      {
+        allowUnregistered: true,
+        convWtDir: env.convWtDir,
+        stateDir: env.stateDir,
+        readConversationListFromDisk: () => ({ ok: true, conversations: [] }),
+      }
+    );
+    assert.equal(blockedLand.ok, false);
+    assert.equal(blockedLand.error, 'worktree_conversation_active');
+    assert.equal(fs.existsSync(env.wtAlpha), true, 'active worktree must remain untouched');
+
+    // 2b. Fail-closed server guard when caller provides empty active list and disk status read throws
+    const failClosedLand = await landWorktreeFromReceipt(
+      {
+        repoRoot: env.repoDir,
+        worktreePath: env.wtAlpha,
+        branch: 'feat/alpha',
+        mode: 'merge',
+        expectedHeadSha: alphaHead,
+        cid: cidAlpha,
+        activeConversationCids: [],
+      },
+      {
+        allowUnregistered: true,
+        convWtDir: env.convWtDir,
+        stateDir: env.stateDir,
+        readConversationListFromDisk: () => {
+          throw new Error('sqlite_corrupt');
+        },
+      }
+    );
+    assert.equal(failClosedLand.ok, false);
+    assert.equal(failClosedLand.error, 'active_state_check_failed');
+    assert.equal(fs.existsSync(env.wtAlpha), true, 'fail-closed guard must keep worktree untouched');
+
+    // 3. Once IDLE, fastOnly reuses cached Git layer, surfaces landable with REAL updatedAt (< now), AND surfaces review proposal
+    const inboxIdle = await buildDecisionInbox(
+      {
+        fastOnly: true,
+        liveConversations: [
+          { id: cidAlpha, title: 'Alpha Feature', status: 'IDLE', lastModifiedTime: now - 90_000 },
+          { id: cidSub, title: 'Alpha Worker', status: 'IDLE', parentConversationId: cidAlpha, lastModifiedTime: now - 90_000 },
+        ],
+      },
+      commonOpts
+    );
+    const landItem = inboxIdle.items.find((i) => i.kind === 'landable' && i.branch === 'feat/alpha');
+    assert.ok(landItem, 'idle worktree surfaces immediately as landable');
+    assert.equal(inboxIdle.gitFromCache, true, 'fastOnly reuses warm Git cache while re-evaluating active filter');
+    assert.ok(landItem.updatedAt > 0 && landItem.updatedAt < now - 10_000, 'updatedAt must reflect real commit/chat time, not fake 0s-ago now');
+    const revItem = inboxIdle.items.find((i) => i.kind === 'review' && i.cid === cidAlpha);
+    assert.ok(revItem, 'review proposal appears once chat & subagents are idle');
+
+    // 4. P2-10: dismissInboxItem reports proposal_updated when a newer proposal overwrote the slot
+    fs.writeFileSync(
+      path.join(env.stateDir, 'opus-gate-proposals', `${cidAlpha}.json`),
+      JSON.stringify({ kind: 'risk', diffHash: 'hash-v2-newer', ts: now - 10_000, reason: 'Newer diff', reviewerModel: 'opus' }),
+      'utf8'
+    );
+    const staleDismiss = dismissInboxItem(
+      {
+        id: revItem.id,
+        kind: 'review',
+        cid: cidAlpha,
+        fingerprint: revItem.fingerprint,
+        diffHash: 'hash-v1',
+        ts: now - 30_000,
+      },
+      { stateDir: env.stateDir, now }
+    );
+    assert.equal(staleDismiss.ok, false);
+    assert.equal(staleDismiss.error, 'proposal_updated');
+
+    // 5. P0-2: New commit on nested branch `feat/alpha` immediately busts 20s Git cache via reflog/ref signature
+    fs.writeFileSync(path.join(env.wtAlpha, 'alpha.js'), 'export const a = 2;\n', 'utf8');
+    gitSync(env.wtAlpha, ['add', 'alpha.js']);
+    gitSync(env.wtAlpha, ['commit', '-m', 'feat: second nested-branch commit']);
+    const newHead = gitSync(env.wtAlpha, ['rev-parse', 'HEAD']);
+    assert.notEqual(newHead, alphaHead);
+
+    const refreshedScan = await scanInboxGitLayerAsync({
+      authorizedDirs: [env.repoDir],
+      nativeProjectsDir: env.nativeProjectsDir,
+      convWtDir: env.convWtDir,
+      stateDir: env.stateDir,
+      brainDir: env.brainDir,
+      conversationsDir: env.conversationsDir,
+      force: false,
+      now: now + 2_000, // well within 20s TTL!
+    });
+    assert.equal(refreshedScan.fromCache, false, 'commit on nested branch feat/alpha must immediately bust 20s cache');
+    const refreshedAlpha = refreshedScan.landables.find((l) => l.branch === 'feat/alpha');
+    assert.equal(refreshedAlpha?.receiptSummary?.headSha, newHead);
+
+    // 6. P1-8: 200-item truncation preserves active RUNNING chats even past index 200
+    const manyChats = Array.from({ length: 240 }, (_, i) => ({
+      id: `conv-bulk-${String(i).padStart(4, '0')}`,
+      title: `Idle ${i}`,
+      status: i === 235 ? 'RUNNING' : 'IDLE',
+      lastModifiedTime: i === 235 ? 1000 : 5000 + i,
+    }));
+    const prioritized = sanitizeLiveConversationsInput(manyChats);
+    assert.equal(prioritized.length, 200);
+    assert.equal(prioritized.some((c) => c.id === 'conv-bulk-0235' && c.status === 'RUNNING'), true, 'active chat at idx 235 must survive 200-item cap');
+  } finally {
+    resetInboxGitCache();
+    fs.rmSync(env.root, { recursive: true, force: true });
+  }
+});
+
+test('Bidirectional real-time sync between opus-gate-pill and decision-inbox plus CAS rollback on RPC failure', { skip: skipDom }, async () => {
+  const dom = new JSDOM(
+    `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
+      <div id="antigravity.agentSidePanelInputBox">
+        <div class="agy-composer-footer"><div class="left-group"></div><div class="right-group"></div></div>
+      </div>
+    </body></html>`,
+    { url: 'http://127.0.0.1/c/conv-sync-bidir-1' }
+  );
+
+  await withMockDom(dom, async () => {
+    const rpcLog = [];
+    let failNextDismiss = true;
+    let proposalAlive = true;
+    let currentPropHash = 'sha-sync-1';
+    let currentPropTs = 1700000123;
+    let inboxRefreshCount = 0;
+
+    window.__agProjectCall = async (action, payload) => {
+      rpcLog.push({ action, payload });
+      if (action === 'getOpusGateStatus') {
+        return {
+          ok: true,
+          proposal: proposalAlive
+            ? { kind: 'risk', diffHash: currentPropHash, ts: currentPropTs, reason: 'Check diff', model: 'opus' }
+            : null,
+        };
+      }
+      if (action === 'dismissOpusGateProposal') {
+        if (failNextDismiss) {
+          failNextDismiss = false;
+          return { ok: false, error: 'daemon_offline' };
+        }
+        proposalAlive = false;
+        return { ok: true, matched: true };
+      }
+      return { ok: true };
+    };
+
+    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { autonomyProfile: 'guarded', opusGateMode: 'semi' } });
+    const opusRt = createOpusGatePillRuntime({ studioPrefs });
+    const inboxRt = createDecisionInboxRuntime({
+      pollIntervalMs: 0,
+      liveWatchIntervalMs: 0,
+      rpcCall: async (action) => {
+        if (action === 'getDecisionInbox') {
+          inboxRefreshCount += 1;
+          return {
+            ok: true,
+            items: proposalAlive
+              ? [{ id: `review:proposal:conv-sync-bidir-1:${currentPropHash}`, kind: 'review', cid: 'conv-sync-bidir-1', title: 'Sync Chat', summary: 'Check diff', fingerprint: `${currentPropHash}:${currentPropTs}`, meta: { proposalDiffHash: currentPropHash, proposalTs: currentPropTs } }]
+              : [],
+            counts: { total: proposalAlive ? 1 : 0, lock: 0, approval: 0, question: 0, swarm_alert: 0, review: proposalAlive ? 1 : 0, landable: 0, blocking: 0 },
+          };
+        }
+        if (action === 'dismissInboxItem') {
+          proposalAlive = false;
+          return { ok: true };
+        }
+        return { ok: true };
+      },
+    });
+
+    try {
+      opusRt.fetchStatus('conv-sync-bidir-1', { force: true });
+      await inboxRt.refresh({ force: false, silent: true });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.ok(opusRt.getSignal('conv-sync-bidir-1').proposal, 'initial proposal visible in pill');
+      const refreshBeforeDismiss = inboxRefreshCount;
+
+      // 1. P0-3 rollback: when dismiss RPC fails, pill rolls back local dismissal so it doesn't drift from inbox
+      opusRt.dismissProposal('conv-sync-bidir-1');
+      await new Promise((r) => setTimeout(r, 30));
+      const failedCall = rpcLog.find((c) => c.action === 'dismissOpusGateProposal');
+      assert.equal(failedCall?.payload?.ts, 1700000123, 'P2-9 pill dismiss passes ts + strictCas');
+      assert.equal(failedCall?.payload?.strictCas, true);
+      assert.ok(opusRt.getSignal('conv-sync-bidir-1').proposal, 'proposal restored after failed dismiss RPC');
+
+      // 2. Successful pill dismiss dispatches agy:decision-state-changed -> inbox refreshes automatically (< 200ms)
+      opusRt.dismissProposal('conv-sync-bidir-1');
+      await new Promise((r) => setTimeout(r, 180));
+      assert.equal(opusRt.getSignal('conv-sync-bidir-1').proposal, null);
+      assert.ok(inboxRefreshCount > refreshBeforeDismiss, 'pill dismiss triggered immediate inbox refresh');
+      assert.equal(inboxRt.getCount(), 0, 'inbox count dropped to 0 immediately');
+
+      // 3. Reverse direction: dismissing a new review proposal in inbox dispatches event -> opus-gate-pill re-fetches immediately
+      currentPropHash = 'sha-sync-2';
+      currentPropTs = 1700000999;
+      proposalAlive = true;
+      opusRt.fetchStatus('conv-sync-bidir-1', { force: true });
+      await inboxRt.refresh({ force: false, silent: false });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.ok(opusRt.getSignal('conv-sync-bidir-1').proposal);
+      const statusCallsBefore = rpcLog.filter((c) => c.action === 'getOpusGateStatus').length;
+
+      inboxRt.open();
+      await new Promise((r) => setTimeout(r, 20));
+      document.querySelector('#agy-decision-inbox .agy-inbox-btn.is-ghost:last-of-type')?.click();
+      await new Promise((r) => setTimeout(r, 40));
+      const statusCallsAfter = rpcLog.filter((c) => c.action === 'getOpusGateStatus').length;
+      assert.ok(statusCallsAfter > statusCallsBefore, 'inbox dismiss triggered immediate opus-gate-pill cache refresh');
+      assert.equal(opusRt.getSignal('conv-sync-bidir-1').proposal, null, 'pill proposal cleared immediately');
+    } finally {
+      inboxRt.dispose();
+      opusRt.dispose();
+      studioPrefs.dispose();
+      delete window.__agProjectCall;
     }
   });
 });

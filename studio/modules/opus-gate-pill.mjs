@@ -363,19 +363,80 @@ export function createOpusGatePillRuntime({
     return { spec, fiveHourPct, weeklyPct, quotaBlocked, quotaText };
   }
 
+  function dispatchDecisionStateChanged(action, cid = '') {
+    if (typeof window !== 'object' || typeof window?.dispatchEvent !== 'function') return;
+    try {
+      window.dispatchEvent(
+        new CustomEvent('agy:decision-state-changed', {
+          detail: { source: 'opus-gate-pill', action, cid: cid || '' },
+        })
+      );
+    } catch {}
+  }
+
   function dismissCurrent(cid = getActiveRouteCid(), propArg = null) {
     const prop = propArg || (statusCache.cid === cid ? statusCache.data?.proposal : null);
     if (!cid || !prop) return false;
     const key = proposalKey(cid, prop);
+    const hadDismissed = Boolean(key && dismissedSet.has(key));
     if (key) {
       dismissedSet.add(key);
       persistDismissed();
     }
+    const prevProposal = statusCache.cid === cid && statusCache.data ? statusCache.data.proposal : null;
     if (statusCache.cid === cid && statusCache.data) {
       statusCache.data = { ...statusCache.data, proposal: null };
     }
     if (typeof window.__agProjectCall === 'function') {
-      window.__agProjectCall('dismissOpusGateProposal', { cascadeId: cid, diffHash: prop?.diffHash || '' }, 3000).catch(() => {});
+      const diffHash = typeof prop?.diffHash === 'string' ? prop.diffHash : '';
+      const ts = Number(prop?.ts || prop?.createdAt || 0);
+      Promise.resolve(
+        window.__agProjectCall(
+          'dismissOpusGateProposal',
+          {
+            cascadeId: cid,
+            diffHash,
+            ts,
+            strictCas: Boolean(diffHash || ts > 0),
+          },
+          3000
+        )
+      )
+        .then((res) => {
+          if (disposed) return;
+          if (!res || !res.ok) {
+            // Roll back local dismissal so pill and inbox do not drift when daemon RPC fails
+            if (key && !hadDismissed) {
+              dismissedSet.delete(key);
+              persistDismissed();
+            }
+            if (statusCache.cid === cid && statusCache.data && !statusCache.data.proposal && prevProposal) {
+              statusCache.data = { ...statusCache.data, proposal: prevProposal };
+            }
+            emitChange(true);
+            fetchStatus(cid, { force: true });
+            return;
+          }
+          if (res.matched === false && res.currentPresent) {
+            // A newer proposal overwrote this slot between cache and click; refresh immediately
+            fetchStatus(cid, { force: true });
+          }
+          dispatchDecisionStateChanged('dismiss-review', cid);
+        })
+        .catch(() => {
+          if (disposed) return;
+          if (key && !hadDismissed) {
+            dismissedSet.delete(key);
+            persistDismissed();
+          }
+          if (statusCache.cid === cid && statusCache.data && !statusCache.data.proposal && prevProposal) {
+            statusCache.data = { ...statusCache.data, proposal: prevProposal };
+          }
+          emitChange(true);
+          fetchStatus(cid, { force: true });
+        });
+    } else {
+      dispatchDecisionStateChanged('dismiss-review', cid);
     }
     emitChange();
     return true;
@@ -392,7 +453,10 @@ export function createOpusGatePillRuntime({
       .catch(() => null);
     if (disposed || !res?.ok || !res.swarmPrompt) return false;
     const ok = submitPromptIntoBox(box, res.swarmPrompt);
-    if (ok && cid && curProp) dismissCurrent(cid, curProp);
+    if (ok && cid) {
+      if (curProp) dismissCurrent(cid, curProp);
+      else dispatchDecisionStateChanged('run-review', cid);
+    }
     return ok;
   }
 
@@ -575,10 +639,27 @@ export function createOpusGatePillRuntime({
     manualTriggerHandler = typeof fn === 'function' ? fn : null;
   }
 
+  const onDecisionStateChanged = (ev) => {
+    if (disposed) return;
+    if (ev?.detail?.source === 'opus-gate-pill') return;
+    const activeCid = getActiveRouteCid();
+    const targetCid = typeof ev?.detail?.cid === 'string' ? ev.detail.cid.trim() : '';
+    if (targetCid && activeCid && targetCid !== activeCid) return;
+    statusCache = { key: '', cid: '', ts: 0, inFlight: false, data: null };
+    emitChange(true);
+    if (activeCid) fetchStatus(activeCid, { force: true });
+  };
+  if (typeof window === 'object' && typeof window?.addEventListener === 'function') {
+    window.addEventListener('agy:decision-state-changed', onDecisionStateChanged);
+  }
+
   function dispose() {
     if (disposed) return;
     disposed = true;
     offStudioPrefs?.();
+    if (typeof window === 'object' && typeof window?.removeEventListener === 'function') {
+      window.removeEventListener('agy:decision-state-changed', onDecisionStateChanged);
+    }
     if (settleTimer) {
       clearTimeout(settleTimer);
       settleTimer = 0;

@@ -172,6 +172,43 @@ function statStamp(filePath) {
   }
 }
 
+function statMtimeMs(filePath) {
+  try {
+    const st = fs.statSync(filePath, { throwIfNoEntry: false });
+    if (st && Number.isFinite(st.mtimeMs) && st.mtimeMs > 0) return Math.floor(st.mtimeMs);
+  } catch {}
+  return 0;
+}
+
+function readHeadSymbolicRefPath(headFile) {
+  try {
+    const txt = fs.readFileSync(headFile, 'utf8').trim();
+    const m = txt.match(/^ref:\s*(refs\/[^\s]+)$/);
+    if (!m) return '';
+    const refRel = m[1];
+    if (refRel.includes('..') || refRel.includes('\\')) return '';
+    return refRel;
+  } catch {
+    return '';
+  }
+}
+
+function resolveWorktreeAdminGitDirSync(wtReal) {
+  if (!wtReal) return '';
+  try {
+    const dotGit = path.join(wtReal, '.git');
+    const st = fs.statSync(dotGit, { throwIfNoEntry: false });
+    if (!st) return '';
+    if (st.isDirectory()) return dotGit;
+    if (st.isFile()) {
+      const ptr = fs.readFileSync(dotGit, 'utf8').trim();
+      const m = ptr.match(/^gitdir:\s*(.+)$/i);
+      if (m) return path.resolve(wtReal, m[1].trim());
+    }
+  } catch {}
+  return '';
+}
+
 function computeRepoFastSignature(repoDir) {
   const parts = [normalizeRealPath(repoDir)];
   const dotGit = path.join(repoDir, '.git');
@@ -192,7 +229,11 @@ function computeRepoFastSignature(repoDir) {
     return parts.join('|');
   }
 
-  parts.push(statStamp(path.join(gitDir, 'HEAD')));
+  const mainHeadFile = path.join(gitDir, 'HEAD');
+  const mainRefRel = readHeadSymbolicRefPath(mainHeadFile);
+  parts.push(statStamp(mainHeadFile));
+  parts.push(statStamp(path.join(gitDir, 'logs', 'HEAD')));
+  if (mainRefRel) parts.push(`mref:${mainRefRel}:${statStamp(path.join(gitDir, mainRefRel))}`);
   parts.push(statStamp(path.join(gitDir, 'index')));
   parts.push(statStamp(path.join(gitDir, 'packed-refs')));
   parts.push(statStamp(path.join(gitDir, 'refs', 'heads')));
@@ -200,10 +241,16 @@ function computeRepoFastSignature(repoDir) {
   const wtAdminRoot = path.join(gitDir, 'worktrees');
   try {
     if (fs.existsSync(wtAdminRoot)) {
-      const names = fs.readdirSync(wtAdminRoot).sort().slice(0, 24);
+      const names = fs.readdirSync(wtAdminRoot).sort().slice(0, 64);
       for (const name of names) {
         const wtAdmin = path.join(wtAdminRoot, name);
-        parts.push(`${name}:${statStamp(path.join(wtAdmin, 'HEAD'))}:${statStamp(path.join(wtAdmin, 'index'))}`);
+        const wtHeadFile = path.join(wtAdmin, 'HEAD');
+        const wtRefRel = readHeadSymbolicRefPath(wtHeadFile);
+        parts.push(
+          `${name}:${statStamp(wtHeadFile)}:${statStamp(path.join(wtAdmin, 'logs', 'HEAD'))}:${statStamp(path.join(wtAdmin, 'index'))}:${statStamp(path.join(wtAdmin, 'gitdir'))}${
+            wtRefRel ? `:${wtRefRel}:${statStamp(path.join(gitDir, wtRefRel))}` : ''
+          }`
+        );
       }
     }
   } catch {}
@@ -246,45 +293,43 @@ function runReadOnlyGit(absDir, args, { execGit = execGitStrict, limiter = defau
   );
 }
 
-function pickBoundCidForWorktree(wtEntry, convWtMap) {
+function collectBoundCidsForWorktree(wtEntry, convWtMap) {
   const wtNorm = normalizeRealPath(wtEntry.realPath || wtEntry.path || '');
-  let bestCid = '';
-  let bestTs = -1;
+  const tsByCid = new Map();
 
   if (Array.isArray(wtEntry.boundCids)) {
     for (const b of wtEntry.boundCids) {
       const cid = typeof b?.cid === 'string' ? b.cid.trim() : '';
       if (!cid || !SAFE_CID_RE.test(cid)) continue;
       const ts = Number(b?.updatedAt || 0);
-      if (ts >= bestTs) {
-        bestTs = ts;
-        bestCid = cid;
-      }
+      if (!tsByCid.has(cid) || ts > tsByCid.get(cid)) tsByCid.set(cid, ts);
     }
   }
 
-  if (!bestCid && wtNorm && convWtMap?.entries) {
+  if (wtNorm && convWtMap?.entries) {
     for (const [cid, rec] of Object.entries(convWtMap.entries)) {
       if (!SAFE_CID_RE.test(cid) || !rec || typeof rec !== 'object') continue;
       const recNorm = normalizeRealPath(rec.worktreePath || '');
       if (recNorm && recNorm === wtNorm) {
         const ts = Number(rec.updatedAt || 0);
-        if (ts >= bestTs) {
-          bestTs = ts;
-          bestCid = cid;
-        }
+        if (!tsByCid.has(cid) || ts > tsByCid.get(cid)) tsByCid.set(cid, ts);
       }
     }
   }
-  return bestCid;
+
+  return Array.from(tsByCid.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([cid]) => cid);
 }
 
-function resolveWorktreeActivityMs(wtReal) {
-  try {
-    const st = fs.statSync(wtReal, { throwIfNoEntry: false });
-    if (st?.mtimeMs) return Math.floor(st.mtimeMs);
-  } catch {}
-  return Date.now();
+function resolveWorktreeActivityMeta(wtReal) {
+  const wtGitDir = resolveWorktreeAdminGitDirSync(wtReal);
+  const logHeadMs = wtGitDir ? statMtimeMs(path.join(wtGitDir, 'logs', 'HEAD')) : 0;
+  const indexMs = wtGitDir ? statMtimeMs(path.join(wtGitDir, 'index')) : 0;
+  const dirMs = statMtimeMs(wtReal);
+  const recentWriteMs = Math.max(logHeadMs, indexMs);
+  const updatedAt = Math.max(logHeadMs, indexMs, dirMs);
+  return { updatedAt, recentWriteMs };
 }
 
 async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
@@ -362,6 +407,9 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
         for (const p of committedPaths) touchedSet.add(p);
       }
 
+      const boundCids = collectBoundCidsForWorktree(target.wt, convWtMap);
+      const actMeta = resolveWorktreeActivityMeta(target.realPath);
+
       return {
         isMain: target.isMain,
         wt: target.wt,
@@ -372,8 +420,10 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
         committedPaths,
         touchedSet,
         ahead,
-        boundCid: pickBoundCidForWorktree(target.wt, convWtMap),
-        updatedAt: resolveWorktreeActivityMs(target.realPath),
+        boundCids,
+        boundCid: boundCids[0] || '',
+        updatedAt: actMeta.updatedAt,
+        recentWriteMs: actMeta.recentWriteMs,
       };
     })
   );
@@ -404,6 +454,10 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
       const id = `swarm_alert:collision:${sha1Short(pairKey, 16)}`;
       const fingerprint = sha1Short(`${pairKey}::${overlap.slice(0, 64).join('|')}`, 16);
 
+      const collisionBoundCids = Array.from(
+        new Set([...(primary.boundCids || []), ...(secondary.boundCids || [])])
+      );
+
       collisions.push({
         id,
         fingerprint,
@@ -413,6 +467,7 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
         worktreePath: primary.realPath,
         branch: primary.branch,
         cid: primary.boundCid || secondary.boundCid || '',
+        boundCids: collisionBoundCids,
         collisionBranches: pairBranches,
         collisionFiles: overlap.slice(0, 64),
         updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0, 0) || now,
@@ -474,6 +529,7 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
       baseBranch: String(receipt.baseBranch || baseBranch),
       headSha: String(receipt.headSha),
       headShortSha: String(receipt.headShortSha || receipt.headSha.slice(0, 7)),
+      headCommitTs: Number(receipt.headCommitTs || 0),
       ahead: Number(receipt.ahead || item.ahead || 0),
       behind: Number(receipt.behind || 0),
       dirtyCount: Number(receipt.dirtyCount || 0),
@@ -488,17 +544,23 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
       recommendedMode: receipt.landEligibility?.recommendedMode === 'squash' ? 'squash' : 'merge',
     };
 
+    const allBoundCids = Array.from(
+      new Set([...(item.boundCids || []), ...(receipt.cid ? [String(receipt.cid)] : [])])
+    );
+
     landables.push({
       id,
       fingerprint,
       cid: String(receipt.cid || item.boundCid || ''),
+      boundCids: allBoundCids,
+      recentWriteMs: Number(item.recentWriteMs || 0),
       project: repoEntry.name,
       projectId: repoEntry.id,
       repoRoot: mainReal,
       worktreePath: item.realPath,
       branch: receiptSummary.branch,
       receiptSummary,
-      updatedAt: Number(receipt.generatedAt || item.updatedAt || now),
+      updatedAt: Number(receipt.headCommitTs || item.updatedAt || 0),
     });
   }
 
@@ -533,6 +595,9 @@ export async function scanInboxGitLayerAsync(opts = {}) {
   const cached = gitScanCache.get(cacheKey);
   if (cached && cached.signature === signature) {
     const ageMs = now - cached.ts;
+    if (opts.fastOnly === true) {
+      return { ...cached.data, fromCache: true };
+    }
     if (!force && ttlMs > 0 && ageMs < ttlMs) {
       return { ...cached.data, fromCache: true };
     }

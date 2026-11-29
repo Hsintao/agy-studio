@@ -266,26 +266,27 @@ export function dismissOpusGateProposal(payload = {}, opts = {}) {
   }
   const cur = readOpusGateProposal(cid, opts);
   if (!cur) {
-    return { ok: true, cascadeId: cid, matched: false };
+    return { ok: true, cascadeId: cid, matched: false, currentPresent: false };
   }
   const curHash = String(cur.diffHash || '').trim();
   const curTs = Number(cur.ts || 0);
   const expectedHash = typeof payload?.diffHash === 'string' ? payload.diffHash.trim() : '';
   const expectedTs = Number(payload?.ts || 0);
+  const currentActive = cur.dismissed !== true;
   if (expectedHash) {
     if (curHash !== expectedHash) {
-      return { ok: true, cascadeId: cid, matched: false };
+      return { ok: true, cascadeId: cid, matched: false, currentPresent: currentActive };
     }
     if (expectedTs > 0 && curTs > 0 && curTs !== expectedTs) {
-      return { ok: true, cascadeId: cid, matched: false };
+      return { ok: true, cascadeId: cid, matched: false, currentPresent: currentActive };
     }
   } else if (expectedTs > 0) {
     if (curTs !== expectedTs) {
-      return { ok: true, cascadeId: cid, matched: false };
+      return { ok: true, cascadeId: cid, matched: false, currentPresent: currentActive };
     }
   } else if (payload?.strictCas) {
     if (curHash || curTs > 0) {
-      return { ok: true, cascadeId: cid, matched: false };
+      return { ok: true, cascadeId: cid, matched: false, currentPresent: currentActive };
     }
   }
   writeOpusGateProposal(

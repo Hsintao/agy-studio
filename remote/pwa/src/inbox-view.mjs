@@ -214,7 +214,14 @@ export function renderDecisionInboxView({
 
   const filtered = filterInboxItems(items, activeFilter);
 
+  const gitAgeText =
+    inboxData?.ok && Number(inboxData.gitScannedAt) > 0
+      ? `Git ${formatRelativeTime(inboxData.gitScannedAt)}`
+      : '';
   const headerRight = [
+    ...(gitAgeText
+      ? [el('span', { className: 'rc-pill', 'data-tone': 'neutral', title: '最近一次只读 Git 扫描时间', text: gitAgeText })]
+      : []),
     el('button', {
       type: 'button',
       className: 'rc-btn is-sm',

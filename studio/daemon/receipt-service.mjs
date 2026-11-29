@@ -29,6 +29,7 @@ import {
 } from '../../core/daemon/git-exec.mjs';
 import { parseConversationMetrics } from '../../core/daemon/metrics-db.mjs';
 import { resolveLocalProjectDir } from '../../core/daemon/projects.mjs';
+import { readConversationListFromDisk } from '../../core/daemon/remote/disk-fallback.mjs';
 import { isSensitiveRepoPath } from '../../core/daemon/remote/git-bridge.mjs';
 import {
   CONV_WORKTREES_DIR,
@@ -401,8 +402,9 @@ async function readGitEvidenceSnapshotAsync(resolved, gitExec) {
   const branch = resolved.targetEntry.branch || (resolved.targetEntry.detached ? 'HEAD' : '');
   const detached = Boolean(resolved.targetEntry.detached || !resolved.targetEntry.branch);
 
-  const [headRes, porcelainRes, headNumstatRes, mainPorcelainRes, hasPreCommitMainGuard] = await Promise.all([
+  const [headRes, headTsRes, porcelainRes, headNumstatRes, mainPorcelainRes, hasPreCommitMainGuard] = await Promise.all([
     gitExec(targetReal, ['rev-parse', 'HEAD']),
+    gitExec(targetReal, ['show', '-s', '--format=%ct', 'HEAD']),
     gitExec(targetReal, ['status', '--porcelain=v1', '-z']),
     gitExec(targetReal, ['diff', 'HEAD', '--numstat', '-z']),
     isLinkedWorktree ? gitExec(mainReal, ['status', '--porcelain=v1', '-z']) : Promise.resolve(null),
@@ -411,6 +413,8 @@ async function readGitEvidenceSnapshotAsync(resolved, gitExec) {
 
   const headSha = headRes.ok && SHA40_RE.test(headRes.stdout.trim()) ? headRes.stdout.trim() : '';
   const headShortSha = headSha ? headSha.slice(0, 7) : '';
+  const rawHeadEpoch = headTsRes?.ok ? Number.parseInt(headTsRes.stdout.trim(), 10) : 0;
+  const headCommitTs = Number.isFinite(rawHeadEpoch) && rawHeadEpoch > 0 ? rawHeadEpoch * 1000 : 0;
 
   const statusFailed = !porcelainRes.ok;
   let dirtyFiles = [];
@@ -538,6 +542,7 @@ async function readGitEvidenceSnapshotAsync(resolved, gitExec) {
     baseBranch,
     headSha,
     headShortSha,
+    headCommitTs,
     ahead,
     behind,
     dirtyFiles,
@@ -701,6 +706,7 @@ export async function buildEvidenceReceipt(
     baseBranch: gitSnap.baseBranch,
     headSha: gitSnap.headSha,
     headShortSha: gitSnap.headShortSha,
+    headCommitTs: Number(gitSnap.headCommitTs || 0),
     ahead: gitSnap.ahead,
     behind: gitSnap.behind,
     dirtyFiles: gitSnap.dirtyFiles,
@@ -1068,6 +1074,8 @@ export async function landWorktreeFromReceipt(
     removeWorktree = true,
     cid = '',
     expectedHeadSha = '',
+    activeConversationCids = undefined,
+    force = false,
   } = {},
   opts = {}
 ) {
@@ -1133,6 +1141,86 @@ export async function landWorktreeFromReceipt(
     const prot = getProtectedBranchesForRepo(gitCtx.commonDir);
     if (targetEntry.isProtected || prot.has(targetBranch)) return { ok: false, error: 'protected_branch_forbidden' };
     if (targetBranch === baseBranch) return { ok: false, error: 'same_branch' };
+
+    // Active-conversation server-side guard: refuse landing/removing a worktree while ANY bound chat or subagent is RUNNING/WAITING
+    const boundCidSet = new Set();
+    if (Array.isArray(targetEntry.boundCids)) {
+      for (const b of targetEntry.boundCids) {
+        const bc = typeof b?.cid === 'string' ? b.cid.trim() : '';
+        if (bc && SAFE_CID_RE.test(bc)) boundCidSet.add(bc);
+      }
+    }
+    const convWtMap = loadConversationWorktreeMap({ convWtDir: authOpts.convWtDir });
+    if (convWtMap?.entries && typeof convWtMap.entries === 'object') {
+      for (const [entryCid, rec] of Object.entries(convWtMap.entries)) {
+        if (!SAFE_CID_RE.test(entryCid) || !rec || typeof rec !== 'object') continue;
+        if (normalizeRealPath(rec.worktreePath || '') === targetNorm) boundCidSet.add(entryCid);
+      }
+    }
+    const cleanCallerCid = SAFE_CID_RE.test(String(cid || '').trim()) ? String(cid).trim() : '';
+    if (cleanCallerCid) boundCidSet.add(cleanCallerCid);
+
+    if (boundCidSet.size > 0 && opts.checkActiveConversations !== false) {
+      const activeSet = new Set();
+      for (const rawId of Array.isArray(activeConversationCids) ? activeConversationCids : []) {
+        const cleanId = typeof rawId === 'string' ? rawId.trim() : '';
+        if (cleanId && SAFE_CID_RE.test(cleanId)) activeSet.add(cleanId);
+      }
+      let diskReadFailed = false;
+      try {
+        const diskFn = opts.readConversationListFromDisk || readConversationListFromDisk;
+        const diskRes = diskFn({
+          includeSubagents: true,
+          ...(opts.antigravityDir ? { antigravityDir: opts.antigravityDir } : {}),
+          ...(opts.conversationsDir ? { conversationsDir: opts.conversationsDir } : {}),
+        });
+        const convList = Array.isArray(diskRes?.conversations) ? diskRes.conversations : [];
+        const parentByCid = new Map();
+        for (const c of convList) {
+          if (c?.id && c?.parentConversationId) parentByCid.set(c.id, c.parentConversationId);
+        }
+        for (const c of convList) {
+          if (!c?.id || !SAFE_CID_RE.test(c.id)) continue;
+          const st = String(c.status || '').trim().toUpperCase();
+          const isRunning =
+            st === 'RUNNING' ||
+            st === 'WAITING' ||
+            Boolean(c.notFullyIdle) ||
+            Number(c.backgroundTaskCount || 0) > 0 ||
+            Boolean(c.hasRunningSubagents) ||
+            Boolean(c.hasActiveChildren) ||
+            (Array.isArray(c.waitingSteps) && c.waitingSteps.length > 0) ||
+            (Array.isArray(c.waitingSubagents) && c.waitingSubagents.length > 0);
+          if (!isRunning) continue;
+          let cur = c.id;
+          const visited = new Set();
+          while (cur && !visited.has(cur)) {
+            visited.add(cur);
+            activeSet.add(cur);
+            cur = parentByCid.get(cur) || '';
+          }
+        }
+      } catch {
+        diskReadFailed = true;
+      }
+
+      const activeBoundCids = Array.from(boundCidSet).filter((bc) => activeSet.has(bc));
+      if (activeBoundCids.length > 0) {
+        return {
+          ok: false,
+          error: 'worktree_conversation_active',
+          activeCids: activeBoundCids,
+          detail: 'Bound conversation or subagent is still running in this worktree; wait for completion before landing.',
+        };
+      }
+      if (diskReadFailed && (!Array.isArray(activeConversationCids) || activeConversationCids.length === 0) && !force) {
+        return {
+          ok: false,
+          error: 'active_state_check_failed',
+          detail: 'Unable to verify whether bound conversations are idle before landing.',
+        };
+      }
+    }
 
     const targetGitCtx = await resolveCommonGitDirAsync(targetReal);
     if (hasIndexLock(gitCtx.commonDir) || hasIndexLock(targetGitCtx?.gitDir)) {
@@ -1436,6 +1524,8 @@ export async function handleReceiptRpc(action, payload = {}, opts = {}) {
         removeWorktree: payload?.removeWorktree !== false,
         cid: payload?.cid || payload?.cascadeId || '',
         expectedHeadSha: payload?.expectedHeadSha || '',
+        activeConversationCids: Array.isArray(payload?.activeConversationCids) ? payload.activeConversationCids : undefined,
+        force: Boolean(payload?.force),
       },
       opts
     );

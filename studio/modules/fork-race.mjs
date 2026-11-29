@@ -337,6 +337,18 @@ export function createForkRaceRuntime({
     if (code === 'head_sha_mismatch') {
       return L('胜者分支 HEAD 在刷新后已变化，请先刷新竞技场后重试。', 'Winner HEAD changed since last refresh; refresh arena and retry.');
     }
+    if (code === 'worktree_conversation_active') {
+      return L(
+        '胜者工作树仍有对话或子代理正在运行中，为防误合半成品已阻止合入。请等待完成后重试。',
+        'A conversation or subagent is still running in the winner worktree; wait for completion before landing.'
+      );
+    }
+    if (code === 'active_state_check_failed') {
+      return L(
+        '无法确认工作树绑定对话是否已空闲，为安全起见已阻止合入。请刷新后重试。',
+        'Unable to verify whether bound conversations are idle; landing blocked safely.'
+      );
+    }
     if (code === 'race_launch_in_progress') {
       return L('另一组赛马串行拉起正在进行中，请等待完成。', 'Another serial race launch is already in progress.');
     }
@@ -549,6 +561,41 @@ export function createForkRaceRuntime({
     render();
 
     try {
+      const activeConversationCids = (() => {
+        try {
+          const tap = window.__agRemoteTap;
+          if (!tap || typeof tap.listSummaries !== 'function') return [];
+          const listRes = tap.listSummaries({ includeSubagents: true });
+          const convs = Array.isArray(listRes?.conversations) ? listRes.conversations : [];
+          const parentByCid = new Map();
+          for (const c of convs) {
+            if (c?.id && c?.parentConversationId) parentByCid.set(c.id, c.parentConversationId);
+          }
+          const active = new Set();
+          for (const c of convs) {
+            const st = String(c?.status || '').toUpperCase();
+            const isAct =
+              st === 'RUNNING' ||
+              st === 'WAITING' ||
+              Boolean(c?.notFullyIdle) ||
+              Number(c?.backgroundTaskCount || 0) > 0 ||
+              Boolean(c?.hasRunningSubagents) ||
+              Boolean(c?.hasActiveChildren) ||
+              (Array.isArray(c?.waitingSteps) && c.waitingSteps.length > 0);
+            if (!c?.id || !isAct) continue;
+            let cur = c.id;
+            const seen = new Set();
+            while (cur && !seen.has(cur)) {
+              seen.add(cur);
+              active.add(cur);
+              cur = parentByCid.get(cur) || '';
+            }
+          }
+          return Array.from(active);
+        } catch {
+          return [];
+        }
+      })();
       const res = await callRpc(
         'landRaceWinner',
         {
@@ -560,6 +607,7 @@ export function createForkRaceRuntime({
           forcePruneLosers: state.forcePruneLosers,
           cid: winner.cid || '',
           expectedHeadSha: winner.headSha || '',
+          activeConversationCids,
         },
         130_000
       );

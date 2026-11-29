@@ -842,6 +842,7 @@ export async function landRaceWinner(
     forcePruneLosers = false,
     cid = '',
     expectedHeadSha = '',
+    activeConversationCids = undefined,
   } = {},
   opts = {}
 ) {
@@ -933,6 +934,7 @@ export async function landRaceWinner(
         removeWorktree: true,
         cid: cid || winner.cid || '',
         expectedHeadSha,
+        ...(Array.isArray(activeConversationCids) ? { activeConversationCids } : {}),
       },
       { ...opts, stateDir, now }
     );
