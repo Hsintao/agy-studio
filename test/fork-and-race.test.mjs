@@ -35,6 +35,10 @@ function mkTmp(prefix = 'agy-race-test-') {
   return realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 }
 
+function readTextLf(filePath) {
+  return fs.readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n');
+}
+
 function git(cwd, args) {
   return execFileSync('git', ['-C', cwd, ...args], {
     encoding: 'utf8',
@@ -160,7 +164,7 @@ test('prepareForkAndRace snapshots dirty tracked/staged/untracked files lossless
     assert.equal(git(repoDir, ['rev-parse', 'HEAD']), headBefore);
     assert.equal(git(repoDir, ['status', '--porcelain']), statusBefore);
     assert.equal(git(repoDir, ['stash', 'list']), stashBefore);
-    assert.equal(fs.readFileSync(path.join(repoDir, 'app.mjs'), 'utf8'), 'export const version = 2;\n// wip edit\n');
+    assert.equal(readTextLf(path.join(repoDir, 'app.mjs')), 'export const version = 2;\n// wip edit\n');
 
     // Both contenders start clean, pinned to the exact same baseline commit, with safe dirty files cloned
     const [cA, cB] = prep.race.contenders;
@@ -171,9 +175,9 @@ test('prepareForkAndRace snapshots dirty tracked/staged/untracked files lossless
     for (const c of [cA, cB]) {
       assert.equal(git(c.worktreePath, ['rev-parse', 'HEAD']), prep.race.baselineSha);
       assert.equal(git(c.worktreePath, ['status', '--porcelain']), '');
-      assert.equal(fs.readFileSync(path.join(c.worktreePath, 'app.mjs'), 'utf8'), 'export const version = 2;\n// wip edit\n');
-      assert.equal(fs.readFileSync(path.join(c.worktreePath, 'staged.mjs'), 'utf8'), 'export const staged = true;\n');
-      assert.equal(fs.readFileSync(path.join(c.worktreePath, 'notes.txt'), 'utf8'), 'draft helper notes\n');
+      assert.equal(readTextLf(path.join(c.worktreePath, 'app.mjs')), 'export const version = 2;\n// wip edit\n');
+      assert.equal(readTextLf(path.join(c.worktreePath, 'staged.mjs')), 'export const staged = true;\n');
+      assert.equal(readTextLf(path.join(c.worktreePath, 'notes.txt')), 'draft helper notes\n');
       // Filtered unsafe untracked files MUST NOT be copied into baseline
       assert.equal(fs.existsSync(path.join(c.worktreePath, 'preview.png')), false);
       assert.equal(fs.existsSync(path.join(c.worktreePath, 'raw.dat')), false);
@@ -206,7 +210,7 @@ test('prepareForkAndRace snapshots dirty tracked/staged/untracked files lossless
     assert.equal(prepU.race.dirtySnapshot.hadTrackedDirty, false);
     assert.equal(prepU.race.dirtySnapshot.untrackedCopiedCount, 1);
     assert.equal(git(repoUntrackedOnly, ['status', '--porcelain']), statusUBefore);
-    assert.equal(fs.readFileSync(path.join(prepU.race.contenders[0].worktreePath, 'brand-new.mjs'), 'utf8'), 'export const fresh = 1;\n');
+    assert.equal(readTextLf(path.join(prepU.race.contenders[0].worktreePath, 'brand-new.mjs')), 'export const fresh = 1;\n');
     assert.equal(git(prepU.race.contenders[0].worktreePath, ['status', '--porcelain']), '');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -391,7 +395,7 @@ test('getRaceStatus aggregates side-by-side ReceiptV1 evidence, landRaceWinner p
       streamingOpts
     );
     assert.equal(landOkRes.ok, true, `landRaceWinner failed: ${JSON.stringify(landOkRes)}`);
-    assert.equal(fs.readFileSync(path.join(repoDir, 'winner-mod.mjs'), 'utf8'), 'export const win = 42;\n');
+    assert.equal(readTextLf(path.join(repoDir, 'winner-mod.mjs')), 'export const win = 42;\n');
     assert.equal(fs.existsSync(cA.worktreePath), false, 'Winner worktree removed after land');
     assert.equal(landOkRes.losersKept.length, 1);
     assert.equal(landOkRes.losersKept[0].reason, 'contender_still_running');
