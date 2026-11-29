@@ -515,6 +515,7 @@ export function createHandoffLaunchHelper(deps) {
       }
     };
 
+    let scopePassed = false;
     const outcome = await new Promise((resolve) => {
       let settled = false;
       const done = (res) => {
@@ -524,7 +525,11 @@ export function createHandoffLaunchHelper(deps) {
         resolve(res);
       };
       const guardTimer = setTimeout(() => {
-        done({ phase: 'nav_fail', error: 'launch_timeout' });
+        done(
+          scopePassed
+            ? { phase: 'submit_timeout', error: 'launch_timeout_after_scope' }
+            : { phase: 'nav_fail', error: 'launch_timeout' }
+        );
       }, Math.max(100, Number(navTimeoutMs) || 6000));
 
       startNewChatInProject(targetProj || null, cleanPrompt, [], [], null, {
@@ -532,15 +537,26 @@ export function createHandoffLaunchHelper(deps) {
         scopeGuard: () => {
           if (settled) return { ok: false, reason: 'launch_cancelled' };
           const sel = store && typeof store.getState === 'function' ? store.getState()?.newConvoResourceSelector : null;
-          return verifyResourceSelectorScope(sel, {
+          const res = verifyResourceSelectorScope(sel, {
             projectId: targetPid,
             repoRoot,
             decodeFileUriToPath,
           });
+          if (res?.ok) scopePassed = true;
+          return res;
         },
         onOutcome: (ev) => done(ev || { phase: 'nav_fail', error: 'unknown_outcome' }),
       });
     });
+
+    if (outcome.phase === 'submit_timeout') {
+      return {
+        ok: false,
+        status: 'uncertain',
+        phase: 'submit_timeout',
+        error: outcome.error || 'launch_timeout_after_scope',
+      };
+    }
 
     if (outcome.phase !== 'submitted') {
       await rollbackToSource();

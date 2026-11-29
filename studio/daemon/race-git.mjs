@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { NATIVE_PROJECTS_DIR, readJsonOrFallback } from '../../core/daemon/env.mjs';
+import { hasInProgressGitOp, hasIndexLock } from '../../core/daemon/git-exec.mjs';
 import {
   CONV_WORKTREES_DIR,
   SAFE_CID_RE,
@@ -116,24 +117,7 @@ export function execGitWithInput(
   });
 }
 
-export function hasIndexLock(gitDir) {
-  if (!gitDir) return false;
-  try {
-    return fs.existsSync(path.join(gitDir, 'index.lock'));
-  } catch {
-    return false;
-  }
-}
-
-export function hasInProgressGitOp(gitDir) {
-  if (!gitDir) return '';
-  for (const marker of ['MERGE_HEAD', 'REBASE_HEAD', 'CHERRY_PICK_HEAD', 'BISECT_LOG', 'SQUASH_MSG']) {
-    try {
-      if (fs.existsSync(path.join(gitDir, marker))) return marker;
-    } catch {}
-  }
-  return '';
-}
+export { hasInProgressGitOp, hasIndexLock };
 
 export function isPathStrictlyInsideDir(parentDir, candidatePath) {
   if (!parentDir || !candidatePath) return false;

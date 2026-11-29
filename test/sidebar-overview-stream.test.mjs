@@ -964,3 +964,109 @@ test('sidebar 4/8 cap breaks 0->1 pinned display:none deadlock and transitions 0
     assert.equal(doc.getElementById('ag-claude-sidebar-projects'), null);
   });
 });
+
+test('step-stream syncCustomDomFlags caches settled steps on 300-step threads and skips stream scans in composerOnly mode', async () => {
+  const { createStepStreamModule } = await import(
+    pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'step-stream.mjs')).href
+  );
+  const { JSDOM } = await import('jsdom');
+
+  const rowsHtml = [];
+  for (let i = 0; i < 300; i += 1) {
+    if (i % 3 === 0) {
+      rowsHtml.push(`<div data-step-index="${i}"><div data-testid="planner-response-text">Note ${i}</div></div>`);
+    } else if (i % 3 === 1) {
+      rowsHtml.push(
+        `<div data-step-index="${i}"><div><div><div role="button" aria-expanded="false"><div><span>Ran cmd ${i}</span></div></div></div></div></div>`
+      );
+    } else if (i === 299) {
+      rowsHtml.push(
+        `<div data-step-index="${i}"><div class="flex-col"><div class="group select-none"><span class="shimmer-text-mask">Running tail</span></div></div></div>`
+      );
+    } else {
+      rowsHtml.push(
+        `<div data-step-index="${i}"><button data-testid="tool-group-collapsible">Grouped ${i}</button></div>`
+      );
+    }
+  }
+  const dom = new JSDOM(
+    `<!doctype html><html><body>
+      <div id="antigravity.agentSidePanelInputBox"><div><div data-lexical-editor="true"></div></div></div>
+      <div data-testid="agent-response"><div data-step-rows="true">${rowsHtml.join('')}</div></div>
+    </body></html>`,
+    { url: 'http://127.0.0.1/' }
+  );
+
+  await withDomGlobals(dom, async () => {
+    const doc = dom.window.document;
+    const syncAttrTargetSet = (attr, desiredSet) => {
+      doc.querySelectorAll(`[${attr}]`).forEach((el) => {
+        if (!desiredSet.has(el)) el.removeAttribute(attr);
+      });
+      for (const el of desiredSet) {
+        if (el && el.getAttribute(attr) !== '1') el.setAttribute(attr, '1');
+      }
+    };
+    const mod = createStepStreamModule({
+      FEAT: { stepUnfold: false, collapseAnim: false },
+      L: (_zh, en) => en,
+      frame: (fn) => fn(),
+      state: { disposed: false },
+      setLeafText: (el, txt) => {
+        if (el) el.textContent = txt;
+      },
+      syncAttrTargetSet,
+    });
+
+    // 1. Cold sync classifies all 300 steps accurately
+    mod.syncCustomDomFlags();
+    assert.equal(doc.querySelectorAll('[data-maga-step-trigger="1"]').length, 100);
+    assert.equal(doc.querySelectorAll('[data-maga-step-static="1"]').length, 1);
+    assert.equal(doc.querySelectorAll('[data-maga-editor-wrap="1"]').length, 1);
+
+    // 2. Instrument settled steps (0..295) to prove warm sync does zero subtree queries on settled rows
+    let settledSubtreeQueries = 0;
+    const allStepEls = Array.from(doc.querySelectorAll('[data-step-rows="true"] > [data-step-index]'));
+    for (let i = 0; i < 296; i += 1) {
+      const el = allStepEls[i];
+      const origQs = el.querySelector.bind(el);
+      const origQsa = el.querySelectorAll.bind(el);
+      el.querySelector = (...a) => {
+        settledSubtreeQueries += 1;
+        return origQs(...a);
+      };
+      el.querySelectorAll = (...a) => {
+        settledSubtreeQueries += 1;
+        return origQsa(...a);
+      };
+    }
+
+    mod.syncCustomDomFlags();
+    assert.equal(settledSubtreeQueries, 0, 'warm sync must skip subtree queries on all 296 settled steps');
+    assert.equal(doc.querySelectorAll('[data-maga-step-trigger="1"]').length, 100);
+    assert.equal(doc.querySelectorAll('[data-maga-step-static="1"]').length, 1);
+
+    // 3. Streaming tail mutation (step 299 finishes shimmer -> becomes standalone trigger) is picked up immediately
+    allStepEls[299].innerHTML =
+      '<div><div><div role="button" aria-expanded="false"><div><span>Ran final cmd</span></div></div></div></div>';
+    mod.syncCustomDomFlags();
+    assert.equal(settledSubtreeQueries, 0);
+    assert.equal(doc.querySelectorAll('[data-maga-step-trigger="1"]').length, 101);
+    assert.equal(doc.querySelectorAll('[data-maga-step-static="1"]').length, 0);
+
+    // 4. composerOnly mode updates editor wrap while completely skipping stream step queries
+    const origDocQsa = doc.querySelectorAll.bind(doc);
+    let streamQueries = 0;
+    doc.querySelectorAll = (sel) => {
+      if (String(sel).includes('data-step-rows') || String(sel).includes('agent-response')) {
+        streamQueries += 1;
+      }
+      return origDocQsa(sel);
+    };
+    mod.syncCustomDomFlags({ composerOnly: true });
+    assert.equal(streamQueries, 0, 'composerOnly mode must not scan stream steps or action cards');
+    doc.querySelectorAll = origDocQsa;
+
+    mod.dispose();
+  });
+});

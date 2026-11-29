@@ -7,7 +7,7 @@
  * - Executes user-click-only Milestone Handoff (`ConversationService/CreateConversation` with
  *   sanitized `<untrusted_reference>` wrapping and HTTP 200 + `conversation.id` read-back verification)
  */
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -136,24 +136,51 @@ function getSafeCid(raw) {
 }
 
 function resolveRepoGitRoots(dirPath) {
-  if (!dirPath || typeof dirPath !== 'string' || !fs.existsSync(dirPath)) return null;
+  if (!dirPath || typeof dirPath !== 'string') return null;
+  let cur;
   try {
-    const out = execFileSync('git', ['-C', dirPath, 'rev-parse', '--show-toplevel', '--git-common-dir'], {
-      encoding: 'utf8',
-      timeout: 1200,
-      windowsHide: true,
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    const lines = out.split(/\r?\n/);
-    if (lines.length < 2) return null;
-    const topLevel = realpathNative(lines[0].trim());
-    const commonDir = realpathNative(path.resolve(dirPath, lines[1].trim()));
-    const mainRoot = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : topLevel;
-    return { topLevel, commonDir, mainRoot };
+    const st = fs.statSync(dirPath, { throwIfNoEntry: false });
+    if (!st) return null;
+    cur = realpathNative(st.isDirectory() ? dirPath : path.dirname(dirPath));
   } catch {
     return null;
   }
+  for (let depth = 0; depth < 64; depth += 1) {
+    const dotGit = path.join(cur, '.git');
+    try {
+      const gst = fs.statSync(dotGit, { throwIfNoEntry: false });
+      if (gst) {
+        if (gst.isDirectory()) {
+          const commonDir = realpathNative(dotGit);
+          return { topLevel: cur, commonDir, mainRoot: cur };
+        }
+        if (gst.isFile()) {
+          const ptr = fs.readFileSync(dotGit, 'utf8').trim();
+          const m = ptr.match(/^gitdir:\s*(.+)$/im);
+          if (!m || !m[1]) return null;
+          const gitDirRaw = path.resolve(cur, m[1].trim());
+          const gitDir = fs.existsSync(gitDirRaw) ? realpathNative(gitDirRaw) : gitDirRaw;
+          let commonDir = gitDir;
+          const commonFile = path.join(gitDir, 'commondir');
+          try {
+            if (fs.existsSync(commonFile)) {
+              const relCommon = fs.readFileSync(commonFile, 'utf8').trim();
+              if (relCommon) {
+                const resolvedCommon = path.resolve(gitDir, relCommon);
+                commonDir = fs.existsSync(resolvedCommon) ? realpathNative(resolvedCommon) : resolvedCommon;
+              }
+            }
+          } catch {}
+          const mainRoot = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : cur;
+          return { topLevel: cur, commonDir, mainRoot };
+        }
+      }
+    } catch {}
+    const parent = path.dirname(cur);
+    if (!parent || parent === cur) break;
+    cur = parent;
+  }
+  return null;
 }
 
 function readJsonSafeOrNull(filePath) {

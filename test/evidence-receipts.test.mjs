@@ -17,6 +17,7 @@ import {
   parseTranscriptEvidence,
   redactCommandText,
   sanitizeReceiptForRemote,
+  withAsyncFileLock,
 } from '../studio/daemon/receipt-service.mjs';
 import { getRemoteConversationReceipt } from '../core/daemon/remote/studio-bridge.mjs';
 import { OWN_HOST_IDS } from '../studio/core/dom.mjs';
@@ -955,4 +956,181 @@ test('handleReceiptRpc exports valid Markdown and rejects unknown actions', asyn
   const badCid = await handleReceiptRpc('getEvidenceReceipt', { cid: '../etc/passwd' });
   assert.equal(badCid.ok, false);
   assert.equal(badCid.error, 'invalid_cascade_id');
+});
+
+test('Receipt Drawer blocks drag-out backdrop close and blocks Escape mid-landing', async () => {
+  const dom = new JSDOM('<!doctype html><html data-ag-ux-lang="zh-CN"><body></body></html>', {
+    url: 'http://127.0.0.1/',
+  });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevCE = globalThis.CustomEvent;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.CustomEvent = dom.window.CustomEvent;
+
+  try {
+    let resolveLand = null;
+    const mockReceipt = {
+      ok: true,
+      schema: RECEIPT_SCHEMA_VERSION,
+      cid: 'conv-drawer-guard',
+      repoRoot: '/tmp/repo',
+      worktreePath: '/tmp/repo-wt/feat-g',
+      isLinkedWorktree: true,
+      branch: 'feat/guard',
+      baseBranch: 'main',
+      headSha: 'a'.repeat(40),
+      headShortSha: 'aaaaaaa',
+      ahead: 1,
+      behind: 0,
+      dirtyCount: 0,
+      dirtyFiles: [],
+      diffStat: { scope: 'branch_only', filesChanged: 1, added: 5, deleted: 1, files: [{ path: 'a.mjs', added: 5, deleted: 1 }] },
+      commands: [],
+      commandStats: { total: 0, testRuns: 0, passedTests: 0, failedTests: 0, lastTestCommand: '' },
+      verificationState: 'passed',
+      editedAfterLastTest: false,
+      warnings: [],
+      cost: { available: false },
+      reviewVerdict: { status: 'none' },
+      compactionGen: 0,
+      landEligibility: { canLand: true, reasons: [], recommendedMode: 'merge', hasPreCommitMainGuard: false },
+    };
+
+    const drawer = createReceiptDrawerRuntime({
+      rpcCall: (action) => {
+        if (action === 'getEvidenceReceipt') return Promise.resolve(mockReceipt);
+        if (action === 'landWorktreeFromReceipt') {
+          return new Promise((resolve) => {
+            resolveLand = resolve;
+          });
+        }
+        return Promise.resolve({ ok: false });
+      },
+    });
+
+    drawer.open({ cid: mockReceipt.cid, repoRoot: mockReceipt.repoRoot, worktreePath: mockReceipt.worktreePath });
+    await new Promise((r) => setTimeout(r, 15));
+
+    const host = dom.window.document.getElementById(RECEIPT_DRAWER_ID);
+    const backdrop = host.querySelector('.agy-rcpt-backdrop');
+    const sheet = host.querySelector('.agy-rcpt-sheet');
+    assert.ok(backdrop && sheet);
+
+    // 1. Drag-out from sheet onto backdrop must NOT close the drawer
+    sheet.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }));
+    backdrop.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    assert.equal(dom.window.__agyReceiptDrawer.isOpen(), true, 'drag-out from sheet to backdrop must not close receipt drawer');
+
+    // 2. Escape mid-landing must NOT close the drawer (even when confirm panel is open)
+    host.querySelector('[data-agy-rcpt-land-open]').click();
+    host.querySelector('[data-agy-rcpt-land-exec]').click();
+    await new Promise((r) => setTimeout(r, 5));
+    dom.window.document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    assert.equal(dom.window.__agyReceiptDrawer.isOpen(), true, 'Escape must not close receipt drawer while landing is in flight');
+
+    // Resolve landing -> normal backdrop click closes cleanly
+    resolveLand({ ok: true, mode: 'merge', baseBranch: 'main', landedShortSha: 'bbbbbbb', worktreeRemoved: true, branchDeleted: true });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.ok(host.querySelector('[data-agy-rcpt-landed]'));
+
+    const backdropAfter = host.querySelector('.agy-rcpt-backdrop');
+    backdropAfter.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }));
+    backdropAfter.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    assert.equal(dom.window.__agyReceiptDrawer.isOpen(), false, 'direct backdrop click closes drawer once landing completes');
+
+    drawer.dispose();
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.CustomEvent = prevCE;
+    dom.window.close();
+  }
+});
+
+test('withAsyncFileLock recovers expired lock on live foreign PID reuse while protecting active & self locks', async () => {
+  const tmp = mkTmp('agy-lock-recovery-');
+  const lockPath = path.join(tmp, 'repo.lock');
+  try {
+    // 1. Fresh lock held by live foreign PID (ppid) blocks acquisition
+    const foreignPid = process.ppid > 0 && process.ppid !== process.pid ? process.ppid : 1;
+    fs.writeFileSync(lockPath, `${foreignPid}:${Date.now()}:tok1\n`, 'utf8');
+    const busy = await withAsyncFileLock(lockPath, async () => ({ ok: true }), { staleMs: 60_000 });
+    assert.equal(busy.ok, false);
+    assert.equal(busy.error, 'repo_landing_busy');
+
+    // 2. Expired lock held by live foreign PID (PID reuse after crash) is recovered cleanly
+    const oldTime = new Date(Date.now() - 10_000);
+    fs.utimesSync(lockPath, oldTime, oldTime);
+    const recovered = await withAsyncFileLock(lockPath, async () => ({ ok: true, ran: true }), { staleMs: 50 });
+    assert.equal(recovered.ok, true);
+    assert.equal(recovered.ran, true);
+    assert.equal(fs.existsSync(lockPath), false, 'lock file cleaned up after recovery');
+
+    // 3. Expired lock held by current process.pid itself is NOT evicted
+    fs.writeFileSync(lockPath, `${process.pid}:${Date.now() - 10_000}:tok-self\n`, 'utf8');
+    fs.utimesSync(lockPath, oldTime, oldTime);
+    const selfBusy = await withAsyncFileLock(lockPath, async () => ({ ok: true }), { staleMs: 50 });
+    assert.equal(selfBusy.ok, false);
+    assert.equal(selfBusy.error, 'repo_landing_busy');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('landWorktreeFromReceipt rollback preserves unrelated dirty edits in main when pre-commit hook aborts squash', async () => {
+  const tmp = mkTmp('agy-rollback-safe-');
+  try {
+    const sb = setupSandboxRepoWithWorktree(tmp, { branch: 'feat/squash-rollback', withPreCommitMainGuard: false });
+    const stateDir = path.join(tmp, 'state');
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(path.join(sb.wtDir, 'feature.txt'), 'new-feature-payload\n', 'utf8');
+    gitSync(sb.wtDir, ['add', 'feature.txt']);
+    gitSync(sb.wtDir, ['commit', '-m', 'feat: add feature file']);
+    const wtHead = gitSync(sb.wtDir, ['rev-parse', 'HEAD']);
+
+    // Install a pre-commit hook that simulates a user creating/modifying an unrelated file in main before rejecting commit
+    const hooksDir = path.join(sb.repoDir, '.git', 'hooks');
+    fs.mkdirSync(hooksDir, { recursive: true });
+    const hookFile = path.join(hooksDir, 'pre-commit');
+    const helperScript = path.join(tmp, 'sim-hook.mjs');
+    fs.writeFileSync(
+      helperScript,
+      `import fs from 'node:fs';
+import path from 'node:path';
+const root = process.cwd();
+fs.writeFileSync(path.join(root, 'README.md'), 'user-wip-during-hook\\n', 'utf8');
+fs.writeFileSync(path.join(root, 'untracked-wip.txt'), 'keep-me\\n', 'utf8');
+console.error('pre-commit rejected');
+process.exit(1);
+`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      hookFile,
+      `#!/bin/sh\n"${process.execPath.replace(/\\/g, '/')}" "${helperScript.replace(/\\/g, '/')}"\n`,
+      { mode: 0o755 }
+    );
+    gitSync(sb.repoDir, ['config', 'core.hooksPath', hooksDir]);
+
+    const res = await landWorktreeFromReceipt(
+      {
+        repoRoot: sb.repoDir,
+        worktreePath: sb.wtDir,
+        mode: 'squash',
+        expectedHeadSha: wtHead,
+        commitMessage: 'feat: test safe rollback',
+      },
+      { stateDir, authorizedDirs: [sb.repoDir], allowUnregistered: true, activeConversationCids: [] }
+    );
+    assert.equal(res.ok, false);
+    assert.equal(res.error, 'git_commit_blocked_by_hook');
+    // Feature file added by squash must be reverted, while unrelated user edits made during the hook must survive!
+    assert.equal(fs.existsSync(path.join(sb.repoDir, 'feature.txt')), false, 'squash feature file rolled back');
+    assert.equal(fs.readFileSync(path.join(sb.repoDir, 'README.md'), 'utf8'), 'user-wip-during-hook\n', 'unrelated modified file preserved');
+    assert.equal(fs.readFileSync(path.join(sb.repoDir, 'untracked-wip.txt'), 'utf8'), 'keep-me\n', 'untracked file preserved');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

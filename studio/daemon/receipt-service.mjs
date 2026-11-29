@@ -22,6 +22,8 @@ import {
   readJsonOrFallback,
 } from '../../core/daemon/env.mjs';
 import {
+  hasInProgressGitOp,
+  hasIndexLock,
   invalidateOverviewGitCache,
   parseNumstatPerFile,
   parseNumstatZ,
@@ -962,25 +964,6 @@ export function getRepoLockFilePath(commonDir, stateDir = STATE_DIR) {
   return path.join(stateDir, 'receipt-locks', `${hash}.lock`);
 }
 
-function hasIndexLock(gitDir) {
-  if (!gitDir) return false;
-  try {
-    return fs.existsSync(path.join(gitDir, 'index.lock'));
-  } catch {
-    return false;
-  }
-}
-
-function hasInProgressGitOp(gitDir) {
-  if (!gitDir) return '';
-  for (const marker of ['MERGE_HEAD', 'REBASE_HEAD', 'CHERRY_PICK_HEAD', 'BISECT_LOG', 'SQUASH_MSG']) {
-    try {
-      if (fs.existsSync(path.join(gitDir, marker))) return marker;
-    } catch {}
-  }
-  return '';
-}
-
 function parseMergeTreeConflicts(stdout, stderr) {
   const files = new Set();
   const combined = `${stdout || ''}\n${stderr || ''}`;
@@ -1036,7 +1019,7 @@ export async function withAsyncFileLock(lockFile, fn, opts = {}) {
             holderPid = Number.parseInt(raw.split(':')[0] || '', 10);
           } catch {}
           const deadPid = Number.isInteger(holderPid) && holderPid > 0 && !isPidAlive(holderPid);
-          const expired = Date.now() - st.mtimeMs > staleMs && !isPidAlive(holderPid);
+          const expired = Date.now() - st.mtimeMs > staleMs && holderPid !== process.pid;
           if (deadPid || expired) {
             fs.rmSync(lockPath, { force: true });
             continue;
@@ -1324,8 +1307,10 @@ export async function landWorktreeFromReceipt(
     }
 
     const rollbackMain = async () => {
-      await gitExec(mainReal, ['merge', '--abort'], { timeoutMs: 15_000, optionalLocks: false });
-      await gitExec(mainReal, ['reset', '--hard', mainHeadSha], { timeoutMs: 15_000, optionalLocks: false });
+      const abortRes = await gitExec(mainReal, ['merge', '--abort'], { timeoutMs: 15_000, optionalLocks: false });
+      if (!abortRes.ok) {
+        await gitExec(mainReal, ['reset', '--merge', mainHeadSha], { timeoutMs: 15_000, optionalLocks: false });
+      }
       try {
         fs.rmSync(path.join(gitCtx.commonDir, 'SQUASH_MSG'), { force: true });
       } catch {}

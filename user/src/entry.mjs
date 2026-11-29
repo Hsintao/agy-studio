@@ -172,7 +172,7 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
     if (topics.has('stream')) {
       stepStream.sync();
     } else if (topics.has('composer') || topics.has('metrics')) {
-      stepStream.syncCustomDomFlags();
+      stepStream.syncCustomDomFlags({ composerOnly: true });
     }
     if (topics.has('composer') || topics.has('metrics') || isRoute) {
       metricsQuota.sync();

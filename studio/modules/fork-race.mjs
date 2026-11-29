@@ -12,6 +12,8 @@
 import { markOwn, setAttr } from '../core/dom.mjs';
 import { isZhUi, L } from '../core/env.mjs';
 import { collectLiveActiveConversationCids } from '../shared/live-conversations.mjs';
+import { bindBackdropDismiss, defaultCommitMessage, dom } from '../shared/modal-kit.mjs';
+import { fmtTokens } from './usage-card-core.mjs';
 
 export const FORK_RACE_MODAL_ID = 'agy-fork-race-modal';
 
@@ -53,34 +55,6 @@ const FALLBACK_MODEL_PRESETS = [
   { label: 'Gemini 4 Carbon (High)', displayZh: 'Gemini 4 Carbon (High)', displayEn: 'Gemini 4 Carbon (High)' },
 ];
 
-function dom(tag, props = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [k, v] of Object.entries(props || {})) {
-    if (v === null || v === undefined || v === false) continue;
-    if (k === 'className') node.className = String(v);
-    else if (k === 'text') node.textContent = String(v);
-    else if (k === 'checked') node.checked = Boolean(v);
-    else if (k === 'disabled') node.disabled = Boolean(v);
-    else if (k === 'value') node.value = String(v);
-    else if (k === 'selected') node.selected = Boolean(v);
-    else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
-    else node.setAttribute(k, String(v));
-  }
-  for (const child of children.flat()) {
-    if (child === null || child === undefined || child === false) continue;
-    node.appendChild(typeof child === 'string' ? document.createTextNode(child) : child);
-  }
-  return node;
-}
-
-function fmtTokens(n) {
-  const v = Number(n || 0);
-  if (!Number.isFinite(v) || v <= 0) return '0';
-  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
-  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}k`;
-  return String(Math.round(v));
-}
-
 function fmtElapsed(ms) {
   const sec = Math.max(0, Math.floor(Number(ms || 0) / 1000));
   if (sec < 60) return `${sec}s`;
@@ -91,11 +65,11 @@ function fmtElapsed(ms) {
 }
 
 function defaultCommitMsg(contender, baseBranch, mode) {
-  const br = contender?.branch || 'race';
-  const base = baseBranch || 'main';
-  return mode === 'squash'
-    ? `feat: land race winner ${br} into ${base}`
-    : `Merge branch '${br}' into ${base}`;
+  return defaultCommitMessage(
+    { branch: contender?.branch, baseBranch },
+    mode,
+    { squashPrefix: 'feat: land race winner', fallbackBranch: 'race' }
+  );
 }
 
 async function copyText(text) {
@@ -140,9 +114,18 @@ export function createForkRaceRuntime({
   let disposed = false;
   let hostEl = null;
   let backdropEl = null;
+  let backdropGuard = null;
   let pollTimer = 0;
   let reqSeq = 0;
   let lastLangZh = isZhUi();
+
+  function clearBackdrop() {
+    if (backdropGuard) {
+      backdropGuard.dispose();
+      backdropGuard = null;
+    }
+    backdropEl = null;
+  }
 
   const state = {
     open: false,
@@ -1462,7 +1445,7 @@ export function createForkRaceRuntime({
     setAttr(el, 'data-open', state.open ? 'true' : 'false');
     if (!state.open) {
       el.textContent = '';
-      backdropEl = null;
+      clearBackdrop();
       return;
     }
     const prevBodyScroll = el.querySelector('.agy-race-body')?.scrollTop || 0;
@@ -1537,11 +1520,11 @@ export function createForkRaceRuntime({
     );
 
     if (!backdropEl || backdropEl.parentElement !== el) {
-      backdropEl = dom('div', {
-        className: 'agy-race-backdrop',
-        onClick: () => {
-          if (!state.launching && !state.landing) close();
-        },
+      clearBackdrop();
+      backdropEl = dom('div', { className: 'agy-race-backdrop' });
+      backdropGuard = bindBackdropDismiss(backdropEl, {
+        canClose: () => !state.launching && !state.landing,
+        onClose: () => close(),
       });
       el.replaceChildren(backdropEl);
     }
@@ -1578,11 +1561,11 @@ export function createForkRaceRuntime({
       stopPolling();
       document.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('agy:open-fork-race', onOpenEvent);
+      clearBackdrop();
       if (hostEl) {
         hostEl.remove();
         hostEl = null;
       }
-      backdropEl = null;
       if (typeof window !== 'undefined') {
         if (window.__agyOpenForkRace === openFn) window.__agyOpenForkRace = null;
         if (window.__agyForkRace === publicApi) window.__agyForkRace = null;

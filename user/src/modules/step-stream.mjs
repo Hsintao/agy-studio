@@ -12,6 +12,7 @@ export function createStepStreamModule(rt) {
   const pendingProbes = new WeakSet();
   const openSnapshots = new WeakMap();
   const runningTimers = new WeakMap();
+  let stepRowCache = new WeakMap();
   let timerIntervalId = null;
 
   function resolveWorkedStreamHost(btn) {
@@ -745,12 +746,13 @@ export function createStepStreamModule(rt) {
     document.querySelectorAll('.ag-code-fold-toggle, .ag-code-fold-bar').forEach((el) => el.remove());
   }
 
-  function syncCustomDomFlags() {
+  function syncCustomDomFlags({ composerOnly = false } = {}) {
     const editorWraps = new Set();
     document.querySelectorAll('#antigravity\\.agentSidePanelInputBox [data-lexical-editor="true"]').forEach((ed) => {
       if (ed.parentElement && ed.parentElement.tagName === 'DIV') editorWraps.add(ed.parentElement);
     });
     syncAttrTargetSet('data-maga-editor-wrap', editorWraps);
+    if (composerOnly) return;
 
     const qIcons = new Set();
     document.querySelectorAll('.rounded-xl.border > div.border-b > svg > path[d^="M477.92-295.77"]').forEach((p) => {
@@ -762,15 +764,43 @@ export function createStepStreamModule(rt) {
     const stepStatics = new Set();
     const STEP_EXCLUDE_ANCESTOR_SEL =
       '[data-markdown-root], [data-testid="planner-response-text"], [data-testid="changed-files-card"], [data-testid="system-message-row"], [data-testid="tool-group-collapsible"] + div, .context-scope-mention, [data-maga-own]';
-    document.querySelectorAll('[data-step-rows="true"] > [data-step-index]').forEach((stepEl) => {
-      if (
-        stepEl.querySelector(
-          '[data-testid="planner-response-text"], [data-markdown-root], [data-testid="changed-files-card"], [data-testid="system-message-row"]'
-        )
-      ) {
-        return;
+    const stepNodes = document.querySelectorAll('[data-step-rows="true"] > [data-step-index]');
+    const tailStart = Math.max(0, stepNodes.length - 4);
+    for (let i = 0; i < stepNodes.length; i += 1) {
+      const stepEl = stepNodes[i];
+      const childCount = stepEl.childElementCount;
+      const firstChild = stepEl.firstElementChild;
+      const isTail = i >= tailStart;
+      const cached = !isTail ? stepRowCache.get(stepEl) : null;
+      if (cached && cached.childCount === childCount && cached.firstChild === firstChild) {
+        if (cached.kind === 'prose' && cached.node?.isConnected && stepEl.contains(cached.node)) {
+          continue;
+        }
+        if (
+          cached.kind === 'trigger' &&
+          cached.node?.isConnected &&
+          stepEl.contains(cached.node) &&
+          !cached.node.hasAttribute('data-maga-own')
+        ) {
+          stepTriggers.add(cached.node);
+          continue;
+        }
+        if (cached.kind === 'button' && cached.node?.isConnected && stepEl.contains(cached.node)) {
+          continue;
+        }
+        if (cached.kind === 'none') {
+          continue;
+        }
       }
-      let matchedTrigger = false;
+
+      const proseMarker = stepEl.querySelector(
+        '[data-testid="planner-response-text"], [data-markdown-root], [data-testid="changed-files-card"], [data-testid="system-message-row"]'
+      );
+      if (proseMarker) {
+        stepRowCache.set(stepEl, { kind: 'prose', node: proseMarker, childCount, firstChild });
+        continue;
+      }
+      let matchedTrigger = null;
       const roleBtns = stepEl.querySelectorAll('div[role="button"][aria-expanded]');
       for (const el of roleBtns) {
         if (el.hasAttribute('data-maga-own')) continue;
@@ -782,23 +812,38 @@ export function createStepStreamModule(rt) {
         const nestedExpandedPanel = el.closest('[role="button"][aria-expanded] + div');
         if (nestedExpandedPanel && stepEl.contains(nestedExpandedPanel)) continue;
         stepTriggers.add(el);
-        matchedTrigger = true;
+        matchedTrigger = el;
         break;
       }
-      if (!matchedTrigger && !stepEl.querySelector('button, [role="button"]')) {
-        const staticRows = stepEl.querySelectorAll('div.flex-col > div.group.select-none');
-        for (const el of staticRows) {
-          if (el.hasAttribute('data-maga-own')) continue;
-          if (el.closest(STEP_EXCLUDE_ANCESTOR_SEL)) continue;
-          if (el.querySelector('pre, table')) continue;
-          const p = el.parentElement;
-          if (!p || p.firstElementChild !== el) continue;
-          if (!el.querySelector('.shimmer-text-mask')) continue;
-          stepStatics.add(el);
-          break;
-        }
+      if (matchedTrigger) {
+        stepRowCache.set(stepEl, { kind: 'trigger', node: matchedTrigger, childCount, firstChild });
+        continue;
       }
-    });
+      const anyBtn = stepEl.querySelector('button, [role="button"]');
+      if (anyBtn) {
+        stepRowCache.set(stepEl, { kind: 'button', node: anyBtn, childCount, firstChild });
+        continue;
+      }
+      let matchedStatic = null;
+      const staticRows = stepEl.querySelectorAll('div.flex-col > div.group.select-none');
+      for (const el of staticRows) {
+        if (el.hasAttribute('data-maga-own')) continue;
+        if (el.closest(STEP_EXCLUDE_ANCESTOR_SEL)) continue;
+        if (el.querySelector('pre, table')) continue;
+        const p = el.parentElement;
+        if (!p || p.firstElementChild !== el) continue;
+        if (!el.querySelector('.shimmer-text-mask')) continue;
+        stepStatics.add(el);
+        matchedStatic = el;
+        break;
+      }
+      if (matchedStatic) {
+        // Running shimmer rows are transient; never cache them as settled.
+        stepRowCache.delete(stepEl);
+      } else {
+        stepRowCache.set(stepEl, { kind: 'none', node: null, childCount, firstChild });
+      }
+    }
     syncAttrTargetSet('data-maga-step-trigger', stepTriggers);
     syncAttrTargetSet('data-maga-step-static', stepStatics);
 
@@ -1006,6 +1051,7 @@ export function createStepStreamModule(rt) {
     document.querySelectorAll('[data-maga-step-trigger]').forEach((el) => el.removeAttribute('data-maga-step-trigger'));
     document.querySelectorAll('[data-maga-step-static]').forEach((el) => el.removeAttribute('data-maga-step-static'));
     document.querySelectorAll('[data-maga-running]').forEach((el) => el.removeAttribute('data-maga-running'));
+    stepRowCache = new WeakMap();
     teardownWorkedInlineState();
   }
 

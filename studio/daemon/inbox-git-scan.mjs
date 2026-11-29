@@ -93,7 +93,7 @@ export function createConcurrencyLimiter(maxConcurrent = MAX_GIT_CONCURRENCY) {
 
 const defaultGitLimiter = createConcurrencyLimiter(MAX_GIT_CONCURRENCY);
 
-function sha1Short(text, len = 12) {
+export function sha1Short(text, len = 16) {
   return crypto.createHash('sha1').update(String(text || ''), 'utf8').digest('hex').slice(0, len);
 }
 
