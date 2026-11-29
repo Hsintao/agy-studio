@@ -144,6 +144,7 @@ jobs:
             ANTI_CLAUDE_NO_FONTS = $env:ANTI_CLAUDE_NO_FONTS
             ANTI_CLAUDE_NO_CLI = $env:ANTI_CLAUDE_NO_CLI
             FAKE_VERIFY_OK = $env:FAKE_VERIFY_OK
+            MAGA_USE_PREBUILT = $env:MAGA_USE_PREBUILT
           }
           try {
             npm run release:pack:win
@@ -153,7 +154,7 @@ jobs:
             if (-not $zipFile) { throw "Missing dist/agy-studio-v*-windows.zip artifact" }
 
             Remove-Item -LiteralPath $unpackRoot, $unpackHome -Recurse -Force -ErrorAction SilentlyContinue
-            New-Item -ItemType Directory -Force -Path $unpackRoot, (Join-Path $unpackHome 'AppData\Local'), (Join-Path $unpackHome 'AppData\Roaming'), (Join-Path $unpackHome 'state') | Out-Null
+            New-Item -ItemType Directory -Force -Path $unpackRoot, (Join-Path $unpackHome 'AppData\Local'), (Join-Path $unpackHome 'AppData\Roaming'), (Join-Path $unpackHome '.gemini\antigravity\anti-claude') | Out-Null
             Expand-Archive -LiteralPath $zipFile.FullName -DestinationPath $unpackRoot -Force
 
             $cliFound = Get-ChildItem -Path $unpackRoot -Filter 'cli.mjs' -Recurse | Where-Object { $_.FullName -match '[\\/]studio[\\/]cli\.mjs$' } | Select-Object -First 1
@@ -165,15 +166,16 @@ jobs:
             $env:USERPROFILE = $unpackHome
             $env:LOCALAPPDATA = Join-Path $unpackHome 'AppData\Local'
             $env:APPDATA = Join-Path $unpackHome 'AppData\Roaming'
-            $env:ANTI_CLAUDE_STATE_DIR = Join-Path $unpackHome 'state'
+            $env:ANTI_CLAUDE_STATE_DIR = Join-Path $unpackHome '.gemini\antigravity\anti-claude'
             $env:ANTI_CLAUDE_NO_NETWORK = '1'
             $env:ANTI_CLAUDE_NO_LAUNCHD = '1'
             $env:ANTI_CLAUDE_NO_CDP = '1'
             $env:ANTI_CLAUDE_NO_FONTS = '1'
             $env:ANTI_CLAUDE_NO_CLI = '1'
             $env:FAKE_VERIFY_OK = '1'
+            $env:MAGA_USE_PREBUILT = '1'
 
-            Push-Location $prebuiltRoot
+            Push-Location -LiteralPath $prebuiltRoot
             try {
               $planOut = (& pwsh -NoProfile -File .\install.ps1 -Plan | Out-String)
               if ($LASTEXITCODE -ne 0) { throw "install.ps1 -Plan failed ($LASTEXITCODE)" }
@@ -187,19 +189,23 @@ jobs:
                 throw "Unexpected install.ps1 -DryRun output: $dryOut"
               }
 
-              $instJson = (& node .\install.mjs install --no-auto-update --no-agents-rule --no-step-unlock --no-shortcut | Out-String)
-              if ($LASTEXITCODE -ne 0) { throw "install.mjs install failed ($LASTEXITCODE)" }
-              $instObj = $instJson | ConvertFrom-Json
-              if (-not $instObj.ok) { throw "install.mjs install did not return ok=true" }
-
               $lowerCli = $cliPath.Substring(0, 1).ToLowerInvariant() + $cliPath.Substring(1)
+              $cliInstallOut = (& node $lowerCli install --no-shortcut | Out-String)
+              if ($LASTEXITCODE -ne 0) { throw "studio/cli.mjs prebuilt install failed ($LASTEXITCODE): $cliInstallOut" }
+
               $doctorJson = (& node $lowerCli doctor | Out-String)
               $doctorRc = $LASTEXITCODE
               $global:LASTEXITCODE = 0
               if ($doctorRc -ne 0 -and $doctorRc -ne 1) { throw "studio/cli.mjs doctor crashed with exit code $doctorRc" }
               $doctorObj = $doctorJson | ConvertFrom-Json
-              if ($null -eq $doctorObj.baseDoctor -or $null -eq $doctorObj.studio -or $null -eq $doctorObj.cdpStatus) {
-                throw "studio/cli.mjs doctor JSON missing expected fields"
+              if ($null -eq $doctorObj.baseDoctor -or $null -eq $doctorObj.studioBundle -or $null -eq $doctorObj.cdpStatus) {
+                throw "studio/cli.mjs doctor JSON missing expected fields: $doctorJson"
+              }
+              if (-not $doctorObj.studioBundle.jsInjected -or -not $doctorObj.studioBundle.cssInjected) {
+                throw "Prebuilt install did not inject studio bundle markers"
+              }
+              if (-not ($doctorObj.opusGatePluginInstalled -and $doctorObj.autoCompactPluginInstalled -and $doctorObj.gitWorkflowPluginInstalled -and $doctorObj.anchorsPluginInstalled)) {
+                throw "Prebuilt install did not sync all 4 managed plugins"
               }
 
               $planJson = (& node $lowerCli plan --json | Out-String)
@@ -233,6 +239,9 @@ jobs:
               if ($workerRc -ne 1) {
                 throw "Expected lowercase-drive update-worker missing-job exit code 1, got $workerRc"
               }
+
+              $rollbackOut = (& node $lowerCli rollback | Out-String)
+              if ($LASTEXITCODE -ne 0) { throw "studio/cli.mjs rollback failed ($LASTEXITCODE): $rollbackOut" }
 
               $uninstJson = (& node .\install.mjs uninstall | Out-String)
               if ($LASTEXITCODE -ne 0) { throw "install.mjs uninstall failed ($LASTEXITCODE)" }

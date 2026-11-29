@@ -365,14 +365,23 @@ function extractArchiveToStage(archivePath, stageParent, platform, { execFileSyn
   fsImpl.rmSync(stageParent, { recursive: true, force: true });
   fsImpl.mkdirSync(stageParent, { recursive: true });
   if (platform === 'win32' || /\.zip$/i.test(archivePath)) {
-    try {
-      execFileSyncFn('tar.exe', ['-xf', archivePath, '-C', stageParent], {
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 45000,
-      });
-    } catch (tarErr) {
-      if (platform !== 'win32') throw tarErr;
+    const hasNonAsciiPath = /[^\x00-\x7F]/.test(archivePath) || /[^\x00-\x7F]/.test(stageParent);
+    let extracted = false;
+    if (!(platform === 'win32' && hasNonAsciiPath)) {
+      try {
+        execFileSyncFn(platform === 'win32' ? 'tar.exe' : 'tar', ['-xf', archivePath, '-C', stageParent], {
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: 45000,
+        });
+        extracted = true;
+      } catch (tarErr) {
+        if (platform !== 'win32') throw tarErr;
+      }
+    }
+    if (!extracted) {
+      fsImpl.rmSync(stageParent, { recursive: true, force: true });
+      fsImpl.mkdirSync(stageParent, { recursive: true });
       const srcExpr = archivePath.replace(/'/g, "''");
       const dstExpr = stageParent.replace(/'/g, "''");
       execFileSyncFn(
