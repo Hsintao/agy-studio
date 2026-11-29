@@ -11,6 +11,7 @@
  */
 import { markOwn, setAttr } from '../core/dom.mjs';
 import { isZhUi, L } from '../core/env.mjs';
+import { collectLiveActiveConversationCids } from '../shared/live-conversations.mjs';
 
 export const FORK_RACE_MODAL_ID = 'agy-fork-race-modal';
 
@@ -561,41 +562,7 @@ export function createForkRaceRuntime({
     render();
 
     try {
-      const activeConversationCids = (() => {
-        try {
-          const tap = window.__agRemoteTap;
-          if (!tap || typeof tap.listSummaries !== 'function') return [];
-          const listRes = tap.listSummaries({ includeSubagents: true });
-          const convs = Array.isArray(listRes?.conversations) ? listRes.conversations : [];
-          const parentByCid = new Map();
-          for (const c of convs) {
-            if (c?.id && c?.parentConversationId) parentByCid.set(c.id, c.parentConversationId);
-          }
-          const active = new Set();
-          for (const c of convs) {
-            const st = String(c?.status || '').toUpperCase();
-            const isAct =
-              st === 'RUNNING' ||
-              st === 'WAITING' ||
-              Boolean(c?.notFullyIdle) ||
-              Number(c?.backgroundTaskCount || 0) > 0 ||
-              Boolean(c?.hasRunningSubagents) ||
-              Boolean(c?.hasActiveChildren) ||
-              (Array.isArray(c?.waitingSteps) && c.waitingSteps.length > 0);
-            if (!c?.id || !isAct) continue;
-            let cur = c.id;
-            const seen = new Set();
-            while (cur && !seen.has(cur)) {
-              seen.add(cur);
-              active.add(cur);
-              cur = parentByCid.get(cur) || '';
-            }
-          }
-          return Array.from(active);
-        } catch {
-          return [];
-        }
-      })();
+      const activeConversationCids = collectLiveActiveConversationCids();
       const res = await callRpc(
         'landRaceWinner',
         {
@@ -607,7 +574,7 @@ export function createForkRaceRuntime({
           forcePruneLosers: state.forcePruneLosers,
           cid: winner.cid || '',
           expectedHeadSha: winner.headSha || '',
-          activeConversationCids,
+          ...(Array.isArray(activeConversationCids) ? { activeConversationCids } : {}),
         },
         130_000
       );

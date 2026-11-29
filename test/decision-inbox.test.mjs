@@ -1353,8 +1353,8 @@ test('Opus audit corner cases: active-run landable suppression, server-side land
     assert.equal(blockedLand.error, 'worktree_conversation_active');
     assert.equal(fs.existsSync(env.wtAlpha), true, 'active worktree must remain untouched');
 
-    // 2b. Fail-closed server guard when caller provides empty active list and disk status read throws
-    const failClosedLand = await landWorktreeFromReceipt(
+    // 2b. Fail-closed server guard when caller omits activeConversationCids (unverified) and disk status throws or returns degraded:true
+    const failClosedThrow = await landWorktreeFromReceipt(
       {
         repoRoot: env.repoDir,
         worktreePath: env.wtAlpha,
@@ -1362,7 +1362,6 @@ test('Opus audit corner cases: active-run landable suppression, server-side land
         mode: 'merge',
         expectedHeadSha: alphaHead,
         cid: cidAlpha,
-        activeConversationCids: [],
       },
       {
         allowUnregistered: true,
@@ -1373,9 +1372,28 @@ test('Opus audit corner cases: active-run landable suppression, server-side land
         },
       }
     );
-    assert.equal(failClosedLand.ok, false);
-    assert.equal(failClosedLand.error, 'active_state_check_failed');
+    assert.equal(failClosedThrow.ok, false);
+    assert.equal(failClosedThrow.error, 'active_state_check_failed');
     assert.equal(fs.existsSync(env.wtAlpha), true, 'fail-closed guard must keep worktree untouched');
+
+    const failClosedDegraded = await landWorktreeFromReceipt(
+      {
+        repoRoot: env.repoDir,
+        worktreePath: env.wtAlpha,
+        branch: 'feat/alpha',
+        mode: 'merge',
+        expectedHeadSha: alphaHead,
+        cid: cidAlpha,
+      },
+      {
+        allowUnregistered: true,
+        convWtDir: env.convWtDir,
+        stateDir: env.stateDir,
+        readConversationListFromDisk: () => ({ source: 'disk', conversations: [], degraded: true }),
+      }
+    );
+    assert.equal(failClosedDegraded.ok, false);
+    assert.equal(failClosedDegraded.error, 'active_state_check_failed');
 
     // 3. Once IDLE, fastOnly reuses cached Git layer, surfaces landable with REAL updatedAt (< now), AND surfaces review proposal
     const inboxIdle = await buildDecisionInbox(
@@ -1446,6 +1464,96 @@ test('Opus audit corner cases: active-run landable suppression, server-side land
     const prioritized = sanitizeLiveConversationsInput(manyChats);
     assert.equal(prioritized.length, 200);
     assert.equal(prioritized.some((c) => c.id === 'conv-bulk-0235' && c.status === 'RUNNING'), true, 'active chat at idx 235 must survive 200-item cap');
+
+    // 7. Carbon P2-1 & P2-3: Verified-empty [] bypasses degraded disk read; foreign-bound caller CID must NOT false-block unbound worktree
+    const verifiedEmptyNotBlockedByDegraded = await landWorktreeFromReceipt(
+      {
+        repoRoot: env.repoDir,
+        worktreePath: env.wtAlpha,
+        branch: 'feat/alpha',
+        mode: 'merge',
+        expectedHeadSha: '0'.repeat(40),
+        cid: cidAlpha,
+        activeConversationCids: [],
+      },
+      {
+        allowUnregistered: true,
+        convWtDir: env.convWtDir,
+        stateDir: env.stateDir,
+        readConversationListFromDisk: () => ({ source: 'disk', conversations: [], degraded: true }),
+      }
+    );
+    assert.notEqual(verifiedEmptyNotBlockedByDegraded.error, 'active_state_check_failed');
+    assert.equal(verifiedEmptyNotBlockedByDegraded.error, 'head_sha_mismatch');
+
+    const cidForeign = '88888888-8888-4888-8888-888888888888';
+    fs.writeFileSync(
+      path.join(env.convWtDir, `${cidForeign}.json`),
+      JSON.stringify({ cid: cidForeign, repoRoot: env.repoDir, worktreePath: env.repoDir, branch: 'main', updatedAt: now }),
+      'utf8'
+    );
+    const wtUnbound = path.join(path.dirname(env.wtAlpha), 'unbound-clean');
+    gitSync(env.repoDir, ['worktree', 'add', '-b', 'feat/unbound-clean', wtUnbound, 'main']);
+    fs.writeFileSync(path.join(wtUnbound, 'unbound.txt'), 'clean\n', 'utf8');
+    gitSync(wtUnbound, ['add', 'unbound.txt']);
+    gitSync(wtUnbound, ['commit', '-m', 'feat: unbound worktree']);
+    const foreignCallerNotBlocked = await landWorktreeFromReceipt(
+      {
+        repoRoot: env.repoDir,
+        worktreePath: wtUnbound,
+        branch: 'feat/unbound-clean',
+        mode: 'merge',
+        expectedHeadSha: '0'.repeat(40),
+        cid: cidForeign,
+        activeConversationCids: [cidForeign],
+      },
+      {
+        allowUnregistered: true,
+        convWtDir: env.convWtDir,
+        stateDir: env.stateDir,
+        readConversationListFromDisk: () => ({ source: 'disk', conversations: [] }),
+      }
+    );
+    assert.notEqual(foreignCallerNotBlocked.error, 'worktree_conversation_active', 'foreign-bound caller CID must not false-block unbound worktree');
+    assert.equal(foreignCallerNotBlocked.error, 'head_sha_mismatch');
+    gitSync(env.repoDir, ['worktree', 'remove', '--force', wtUnbound]);
+    gitSync(env.repoDir, ['branch', '-D', 'feat/unbound-clean']);
+
+    // 8. Carbon P2-1/2: Shared live-conversations helper distinguishes missing tap (undefined) vs verified idle ([]) and detects waitingSubagents
+    const { collectLiveActiveConversationCids } = await import(
+      pathToFileURL(path.join(REPO, 'studio/shared/live-conversations.mjs')).href
+    );
+    assert.equal(collectLiveActiveConversationCids({}), undefined, 'missing listSummaries returns undefined (unverified)');
+    assert.deepEqual(
+      collectLiveActiveConversationCids({ listSummaries: () => ({ ok: true, conversations: [{ id: cidAlpha, status: 'IDLE' }] }) }),
+      [],
+      'verified idle returns empty array'
+    );
+    assert.deepEqual(
+      collectLiveActiveConversationCids({
+        listSummaries: () => ({
+          ok: true,
+          conversations: [{ id: cidAlpha, status: 'IDLE', waitingSubagents: [{ id: cidSub }] }],
+        }),
+      }),
+      [cidAlpha],
+      'waitingSubagents marks conversation active'
+    );
+
+    // 9. Carbon P2-1: readConversationListFromDisk flags degraded:true when conversation_summaries.db exists but is corrupt/unreadable
+    const { readConversationListFromDisk } = await import(
+      pathToFileURL(path.join(REPO, 'core/daemon/remote/disk-fallback.mjs')).href
+    );
+    const corruptAgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-corrupt-ag-'));
+    try {
+      const missingRes = readConversationListFromDisk({ antigravityDir: corruptAgDir });
+      assert.equal(Boolean(missingRes.degraded), false, 'missing DB is not degraded');
+      fs.writeFileSync(path.join(corruptAgDir, 'conversation_summaries.db'), 'not-a-valid-sqlite-file', 'utf8');
+      const corruptRes = readConversationListFromDisk({ antigravityDir: corruptAgDir });
+      assert.equal(corruptRes.degraded, true, 'corrupt existing DB must report degraded:true');
+    } finally {
+      fs.rmSync(corruptAgDir, { recursive: true, force: true });
+    }
   } finally {
     resetInboxGitCache();
     fs.rmSync(env.root, { recursive: true, force: true });

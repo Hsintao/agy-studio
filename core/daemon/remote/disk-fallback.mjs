@@ -232,18 +232,18 @@ export function readConversationListFromDisk({
   agConfigPath = path.join(HOME, '.gemini', 'config', 'config.json')
 } = {}) {
   const globalPreset = readDiskGlobalPreset(agConfigPath);
-  if (!DatabaseSync) {
-    return { source: 'disk', globalPreset, conversations: [] };
-  }
   const sumDbPath = path.join(antigravityDir, 'conversation_summaries.db');
   if (!isPathInsideDir(antigravityDir, sumDbPath) || !fs.existsSync(sumDbPath)) {
     return { source: 'disk', globalPreset, conversations: [] };
+  }
+  if (!DatabaseSync) {
+    return { source: 'disk', globalPreset, conversations: [], degraded: true };
   }
 
   let db = null;
   try {
     db = openReadOnlySqlite(sumDbPath);
-    if (!db) return { source: 'disk', globalPreset, conversations: [] };
+    if (!db) return { source: 'disk', globalPreset, conversations: [], degraded: true };
     const rows = db
       .prepare(
         `SELECT conversation_id, title, preview, step_count, last_modified_time, status, project_id, agent_name, parent_conversation_id, not_fully_idle, killed
@@ -273,7 +273,7 @@ export function readConversationListFromDisk({
     }
     return { source: 'disk', globalPreset, conversations };
   } catch {
-    return { source: 'disk', globalPreset, conversations: [] };
+    return { source: 'disk', globalPreset, conversations: [], degraded: true };
   } finally {
     try {
       db?.close();
