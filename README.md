@@ -246,64 +246,28 @@ Running parallel chats against one local checkout causes branch switches in one 
 
 **Requirements**: macOS (Apple Silicon / Intel) or Windows 10/11 (x64 / ARM64) · Node.js `>= 22` · Google Antigravity Desktop 2.0
 
-### Recommended: Run One Command in Your System Terminal (macOS Terminal / Windows PowerShell)
+### Recommended: Paste This into Antigravity or Claude Code
+
+```text
+Read https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md and follow it to install or update AGY Studio for me.
+```
+
+> **One-click updates & clean uninstall**: Official client binaries, `~/.gemini/config/config.json`, and personal `~/.gemini/AGENTS.md` stay untouched. Check and install future updates directly inside the **AGY Studio Settings drawer** with automatic rollback on failure, or run `bash ./uninstall.sh` (macOS) / `.\uninstall.ps1` (Windows) anytime to restore completely. See [INSTALL.md](./INSTALL.md) for all install methods, transparent boundaries, and optional flags.
+
+<details>
+<summary><b>Manual terminal install (macOS Terminal / Windows PowerShell)</b></summary>
 
 ```bash
-# macOS (installs latest stable Release; preview changes first with --plan)
+# macOS (latest stable Release; preview changes with --plan)
 curl -fsSL https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.sh | bash
 ```
 
 ```powershell
-# Windows 10/11 PowerShell (installs latest stable Release; download and run with -Plan to preview first)
+# Windows 10/11 PowerShell (latest stable Release)
 irm https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.ps1 | iex
 ```
 
-> **Why not ask Antigravity's built-in chat agent to install it?**
-> Antigravity's in-app agent sandbox intentionally refuses scripts that manage the host client lifecycle or attach local CDP — so an in-app refusal is **expected by design** (and a one-time Antigravity restart is required after install anyway). Run the one-liner directly in your system **Terminal / PowerShell** or an external terminal agent (Claude Code / Codex / `agy` CLI), then restart Antigravity once.
-
-> **Transparent Install Surface (What it touches / never touches)** — inspect anytime with `node studio/cli.mjs plan` (or `install.sh --plan` / `install.ps1 -Plan`):
-> - **Manages only**: `~/.gemini/antigravity/anti-claude/` runtime layer, a user-level background daemon (macOS `~/Library/LaunchAgents/com.antigravity.anti-claude.daemon.plist` / Windows Scheduled Task `AGYStudioDaemon`), 4 managed plugins under `~/.gemini/config/plugins/` (`maga-opus-gate`, `maga-auto-compact`, `maga-git-workflow`, `maga-anchors`), and an optional Windows Start Menu shortcut `Antigravity (AGY Studio)`.
-> - **Never modifies**: official binaries (`/Applications/Antigravity.app`, `Antigravity.exe`, `app.asar` — `0 bytes` changed), `~/.gemini/config/config.json` (strictly read-only), `~/.gemini/antigravity/antigravity_state.pbtxt` (strictly read-only), personal `~/.gemini/AGENTS.md` (untouched on fresh installs; optional `fast-io` rules now ship as opt-in plugin `maga-fast-io` via `--with-rules` / `-WithRules`, auto-migrating any legacy block cleanly on upgrade), or chat history databases.
-> - **Optional manual-launch mode**: pass `--no-auto-relaunch` (macOS) / `-NoAutoRelaunch` (Windows) to persistently disable cold-boot relaunch so the daemon attaches only when you start Antigravity with `--remote-debugging-port=0` (or the Windows Start Menu shortcut).
-> - **One-click updates & clean uninstall**: check and install future updates directly inside the **AGY Studio Settings drawer** with automatic rollback on failure; run `bash ./uninstall.sh` (macOS) or `.\uninstall.ps1` (Windows) anytime to restore completely.
-
-<details>
-<summary><b>Alternative install methods (Prebuilt archives / External terminal agents / Flags & diagnostics)</b></summary>
-
-#### Option 2: Prebuilt Release Archive (No `npm install` Required)
-
-Download `agy-studio-v*-macos.tar.gz` (macOS) or `agy-studio-v*-windows.zip` (Windows) from [Releases](https://github.com/LiWithDream/agy-studio/releases) and run the installer:
-
-```bash
-# macOS (preview with --plan; opt in to fast-io plugin with --with-rules; disable auto-relaunch with --no-auto-relaunch)
-tar -xzf agy-studio-v*-macos.tar.gz && cd agy-studio-v*-macos && bash ./install.sh
-```
-
-```powershell
-# Windows PowerShell (preview with -Plan; opt in to fast-io plugin with -WithRules; disable auto-relaunch with -NoAutoRelaunch)
-Expand-Archive .\agy-studio-v*-windows.zip -DestinationPath .
-cd .\agy-studio-v*-windows; powershell -ExecutionPolicy Bypass -File .\install.ps1
-```
-
-#### Option 3: External Terminal Agent Prompt (Claude Code / Codex / `agy` CLI — NOT Antigravity Desktop chat)
-
-```text
-Check Node.js >= 22 (`node -v`) and read docs/INSTALL_AGENT.md first (if running inside Antigravity Desktop's built-in agent, print the terminal one-liner below and stop without executing it). Install or update AGY Studio on the stable release channel:
-- macOS: if ~/Developer/agy-studio/.git or ~/.local/share/agy-studio/.git exists, cd there and run `bash ./install.sh --channel stable`; otherwise run `curl -fsSL https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.sh | bash`.
-- Windows 10/11 (PowerShell): if %LOCALAPPDATA%\agy-studio\.git exists, cd there and run `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Channel stable`; otherwise run `irm https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.ps1 | iex`.
-After install, run `node studio/cli.mjs doctor` to verify (never edit app binaries or ~/.gemini/config/config.json; if doctor reports pending_restart, ask me to restart Antigravity manually once).
-```
-
-#### Options, Diagnostics & Uninstall
-
-| Command / Flag | Purpose |
-| :--- | :--- |
-| `node studio/cli.mjs plan` / `--plan` / `-Plan` | Preview every managed path and untouched host file with zero disk changes |
-| `--with-rules` / `-WithRules` | Opt in to the optional `maga-fast-io` rules plugin (never edits `~/.gemini/AGENTS.md`) |
-| `--no-auto-relaunch` / `-NoAutoRelaunch` | Persistently disable cold-boot relaunch (attach only via shortcut / manual CDP launch) |
-| `--channel edge` / `-Channel edge` | Track bleeding-edge `main` instead of the latest stable Release tag |
-| `node studio/cli.mjs doctor` | Verify daemon health, client attachment, plugin sync, and proxy environment |
-| `bash ./uninstall.sh` / `.\uninstall.ps1` | Cleanly remove the runtime layer, managed plugins, and daemon while preserving all chats & personal settings |
+For prebuilt no-`npm` Release archives, optional flags (`--with-rules`, `--no-auto-relaunch`), `doctor` diagnostics, and uninstall details, see [INSTALL.md](./INSTALL.md).
 
 </details>
 

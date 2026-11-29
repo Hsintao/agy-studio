@@ -197,6 +197,7 @@ test('packRelease builds zero-npm-install macOS tarball with valid SHA-256, zero
       assert.equal(existsSync(path.join(extractedRoot, 'remote', 'pwa', 'dist', f)), true, `tarball missing remote/pwa/dist/${f}`);
     }
     assert.equal(existsSync(path.join(extractedRoot, 'install.sh')), true);
+    assert.equal(existsSync(path.join(extractedRoot, 'INSTALL.md')), true);
     assert.equal(existsSync(path.join(extractedRoot, 'docs', 'INSTALL_AGENT.md')), true);
 
     // Verify packaged user/custom.js matches a clean build (no personal prefs baked in)
@@ -449,7 +450,7 @@ test('static guard: production code never writes ~/.gemini/config/config.json or
   assert.equal(cliSrc.includes('project4kMode'), false, 'studio/cli.mjs must not silently write undeclared project4kMode');
 });
 
-test('install-manifest.mjs stays in sync with READMEs, docs/INSTALL_AGENT.md, and studio/cli.mjs plan', async () => {
+test('install-manifest.mjs stays in sync with INSTALL.md, READMEs, and studio/cli.mjs plan', async () => {
   const { INSTALL_MANIFEST, buildInstallPlan } = await import(
     pathToFileURL(path.join(REPO, 'studio', 'install-manifest.mjs')).href
   );
@@ -467,31 +468,40 @@ test('install-manifest.mjs stays in sync with READMEs, docs/INSTALL_AGENT.md, an
   assert.deepEqual(planJson.plugins.optionalEnabled, ['maga-fast-io']);
   assert.equal(buildInstallPlan({ platform: 'darwin' }).options.withRules, false);
 
+  const installDoc = readFileSync(path.join(REPO, 'INSTALL.md'), 'utf8');
+  const installAgentStub = readFileSync(path.join(REPO, 'docs', 'INSTALL_AGENT.md'), 'utf8');
   const readmeEn = readFileSync(path.join(REPO, 'README.md'), 'utf8');
   const readmeZh = readFileSync(path.join(REPO, 'README.zh-CN.md'), 'utf8');
-  const installAgent = readFileSync(path.join(REPO, 'docs', 'INSTALL_AGENT.md'), 'utf8');
 
-  for (const doc of [readmeEn, readmeZh]) {
-    for (const pluginName of [...INSTALL_MANIFEST.managedPluginsDefault, ...INSTALL_MANIFEST.managedPluginsOptional]) {
-      assert.ok(doc.includes(pluginName), `README missing manifest plugin ${pluginName}`);
-    }
-    assert.match(doc, /~\/\.gemini\/config\/config\.json/);
-    assert.match(doc, /antigravity_state\.pbtxt/);
-    assert.match(doc, /~\/\.gemini\/AGENTS\.md/);
-    assert.match(doc, /--plan/);
-    assert.match(doc, /-Plan/);
-    assert.match(doc, /--with-rules/);
-    assert.match(doc, /-WithRules/);
-    assert.match(doc, /--no-auto-relaunch/);
-    assert.match(doc, /-NoAutoRelaunch/);
-    assert.match(doc, /com\.antigravity\.anti-claude\.daemon\.plist/);
-    assert.match(doc, /AGYStudioDaemon/);
+  for (const pluginName of [...INSTALL_MANIFEST.managedPluginsDefault, ...INSTALL_MANIFEST.managedPluginsOptional]) {
+    assert.ok(installDoc.includes(pluginName), `INSTALL.md missing manifest plugin ${pluginName}`);
   }
-  assert.match(installAgent, /Rule #0/i);
-  assert.match(installAgent, /STOP and do NOT attempt to execute/i);
-  assert.match(installAgent, /maga-fast-io/);
-  assert.match(installAgent, /--no-auto-relaunch/);
-  assert.match(installAgent, /-NoAutoRelaunch/);
+  assert.match(installDoc, /~\/\.gemini\/config\/config\.json/);
+  assert.match(installDoc, /antigravity_state\.pbtxt/);
+  assert.match(installDoc, /~\/\.gemini\/AGENTS\.md/);
+  assert.match(installDoc, /--plan/);
+  assert.match(installDoc, /-Plan/);
+  assert.match(installDoc, /--with-rules/);
+  assert.match(installDoc, /-WithRules/);
+  assert.match(installDoc, /--no-auto-relaunch/);
+  assert.match(installDoc, /-NoAutoRelaunch/);
+  assert.match(installDoc, /com\.antigravity\.anti-claude\.daemon\.plist/);
+  assert.match(installDoc, /AGYStudioDaemon/);
+  assert.match(installDoc, /Method 1/);
+  assert.match(installDoc, /Method 2/);
+  assert.match(installDoc, /Method 3/);
+  assert.match(installDoc, /Never Self-Terminate Antigravity/i);
+  assert.equal(/STOP and do NOT attempt to execute/i.test(installDoc), false);
+
+  assert.match(installAgentStub, /INSTALL\.md/);
+  for (const doc of [readmeEn, readmeZh]) {
+    assert.match(doc, /https:\/\/raw\.githubusercontent\.com\/LiWithDream\/agy-studio\/main\/INSTALL\.md/);
+    assert.match(doc, /\[INSTALL\.md\]\(\.\/INSTALL\.md\)/);
+    assert.match(doc, /install\.sh/);
+    assert.match(doc, /install\.ps1/);
+  }
+  assert.match(readmeEn, /Paste This into Antigravity or Claude Code/);
+  assert.match(readmeZh, /把下面这句话发给 Antigravity 或 Claude Code/);
 });
 
 test('studio-prefs applies one-time pendingHostSeed via host setPrefValue and clears it; resetAll preserves orchestratorModel', async () => {

@@ -1,6 +1,6 @@
 /**
  * Single Source of Truth for AGY Studio Install Surface, Boundaries & Dry-Run Plan (`--plan` / `-Plan`).
- * Drives CLI plan output, installer scripts (`install.sh`, `install.ps1`), and README transparency drift tests.
+ * Drives CLI plan output, installer scripts (`install.sh`, `install.ps1`), and `INSTALL.md` drift tests.
  */
 
 export const MANAGED_PLUGINS_DEFAULT = Object.freeze([
@@ -89,7 +89,6 @@ export const INSTALL_MANIFEST = Object.freeze({
   ]),
   runtimeNotes: Object.freeze([
     'Attaches to Antigravity Desktop at runtime via local CDP (--remote-debugging-port=0).',
-    'Never runs inside Antigravity Desktop agent chat; run in your system Terminal / PowerShell.',
     'Cold-boot auto-relaunch only touches fresh launches (<= 35s old, graceful close) and can be disabled persistently with --no-auto-relaunch / -NoAutoRelaunch.',
     'Cleanly reversible anytime via bash ./uninstall.sh (macOS) or .\\uninstall.ps1 (Windows).',
   ]),
