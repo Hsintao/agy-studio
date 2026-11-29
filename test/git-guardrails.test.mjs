@@ -7,6 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  MAGA_FORCED_POLICY,
   PROTECTED_BRANCHES,
   evaluateHookPayload,
   extractGitInvocations,
@@ -15,6 +16,7 @@ import {
   splitShellSegments,
   tokenizeSegment,
 } from '../.githooks/guard-main-branch.mjs';
+import { evaluateHookPayloadWithOptions } from '../studio/plugin/maga-git-workflow/hooks/git-guard.mjs';
 import { checkStaleMerge } from '../.githooks/guard-stale-merge.mjs';
 import {
   checkReleaseTagPush,
@@ -1236,4 +1238,134 @@ test('studio/smoke-live evaluates doctor + CDP invariants across OSes and format
   const descFlag = capturedArgs.find((a) => a.startsWith('description='));
   assert.ok(descFlag);
   assert.equal(descFlag.slice('description='.length).length, 140);
+});
+
+test('local repo guardrail scopes forcedPolicy strictly to owning repo and never leaks onto foreign repos', () => {
+  const ownRepo = createTempRepo('main');
+  const foreignRepo = createTempRepo('main');
+  const wtParent = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-own-wt-')));
+  const ownWt = path.join(wtParent, 'feat-own');
+  const stateDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-scope-state-')));
+  const localHookDir = path.join(ownRepo, '.agents', 'hooks');
+  const localHookScript = path.join(localHookDir, 'guard-main-branch.mjs');
+  const gitGuardUrl = new URL('../studio/plugin/maga-git-workflow/hooks/git-guard.mjs', import.meta.url).href;
+  const githookUrl = new URL('../.githooks/guard-main-branch.mjs', import.meta.url).href;
+
+  try {
+    git(ownRepo, ['worktree', 'add', '-b', 'feat/own', ownWt, 'main']);
+    const localOpts = {
+      isLocalRepoHook: true,
+      forcedPolicy: MAGA_FORCED_POLICY,
+      localRepoRoot: ownRepo,
+    };
+
+    // 1. Owning repo primary checkout remains strictly enforced
+    const ownEditDeny = evaluateHookPayloadWithOptions(
+      {
+        hookEventName: 'PreToolUse',
+        cwd: ownRepo,
+        toolCall: { name: 'edit_file', args: { Path: path.join(ownRepo, 'README.md') } },
+      },
+      localOpts
+    );
+    assert.equal(ownEditDeny.decision, 'deny');
+    assert.match(ownEditDeny.reason, /npm run wt:new/);
+
+    // 2. Owning repo linked sibling worktree is allowed
+    const ownWtAllow = evaluateHookPayloadWithOptions(
+      {
+        hookEventName: 'PreToolUse',
+        cwd: ownRepo,
+        toolCall: { name: 'edit_file', args: { Path: path.join(ownWt, 'README.md') } },
+      },
+      localOpts
+    );
+    assert.deepEqual(ownWtAllow, { decision: 'allow' });
+
+    // 3. Foreign repo edits, branch checkout, commit & SessionStart are NOT hijacked by owning repo's forcedPolicy
+    const foreignEdit = evaluateHookPayloadWithOptions(
+      {
+        hookEventName: 'PreToolUse',
+        cwd: ownRepo,
+        toolCall: { name: 'edit_file', args: { Path: path.join(foreignRepo, 'README.md') } },
+      },
+      localOpts
+    );
+    assert.deepEqual(foreignEdit, { decision: 'allow' });
+
+    const foreignCheckout = evaluateHookPayloadWithOptions(
+      {
+        hookEventName: 'PreToolUse',
+        cwd: ownRepo,
+        toolCall: { name: 'run_command', args: { CommandLine: `cd "${foreignRepo}" && git checkout -b fix/demo` } },
+      },
+      localOpts
+    );
+    assert.deepEqual(foreignCheckout, { decision: 'allow' });
+
+    const foreignSession = evaluateHookPayloadWithOptions(
+      {
+        hookEventName: 'SessionStart',
+        cwd: foreignRepo,
+      },
+      localOpts
+    );
+    assert.deepEqual(foreignSession, {});
+
+    // 4. Chained command touching foreign repo AND owning repo still blocks owning repo violation
+    const mixedCmd = evaluateHookPayloadWithOptions(
+      {
+        hookEventName: 'PreToolUse',
+        cwd: ownRepo,
+        toolCall: {
+          name: 'run_command',
+          args: { CommandLine: `git -C "${foreignRepo}" checkout -b fix/ok && git -C "${ownRepo}" commit --allow-empty -m "bad"` },
+        },
+      },
+      localOpts
+    );
+    assert.equal(mixedCmd.decision, 'deny');
+
+    // 5. Real subprocess execution via <ownRepo>/.agents/hooks/guard-main-branch.mjs auto-scopes via hook path
+    fs.mkdirSync(localHookDir, { recursive: true });
+    fs.writeFileSync(
+      localHookScript,
+      `import { MAGA_FORCED_POLICY } from ${JSON.stringify(githookUrl)};\n` +
+        `import { runGuardCli } from ${JSON.stringify(gitGuardUrl)};\n` +
+        `runGuardCli({ isLocalRepoHook: true, forcedPolicy: MAGA_FORCED_POLICY });\n`,
+      'utf8'
+    );
+    const subEnv = { ...process.env, ANTI_CLAUDE_STATE_DIR: stateDir };
+    const subForeign = JSON.parse(
+      execFileSync(process.execPath, [localHookScript], {
+        input: JSON.stringify({
+          hookEventName: 'PreToolUse',
+          cwd: ownRepo,
+          toolCall: { name: 'run_command', args: { CommandLine: `git -C "${foreignRepo}" checkout -b fix/sub` } },
+        }),
+        env: subEnv,
+        encoding: 'utf8',
+      })
+    );
+    assert.deepEqual(subForeign, { decision: 'allow' });
+
+    const subOwn = JSON.parse(
+      execFileSync(process.execPath, [localHookScript], {
+        input: JSON.stringify({
+          hookEventName: 'PreToolUse',
+          cwd: ownRepo,
+          toolCall: { name: 'run_command', args: { CommandLine: `git -C "${ownRepo}" checkout -b fix/sub` } },
+        }),
+        env: subEnv,
+        encoding: 'utf8',
+      })
+    );
+    assert.equal(subOwn.decision, 'deny');
+  } finally {
+    gitResult(ownRepo, ['worktree', 'remove', '--force', ownWt]);
+    fs.rmSync(wtParent, { recursive: true, force: true });
+    fs.rmSync(stateDir, { recursive: true, force: true });
+    fs.rmSync(ownRepo, { recursive: true, force: true });
+    fs.rmSync(foreignRepo, { recursive: true, force: true });
+  }
 });

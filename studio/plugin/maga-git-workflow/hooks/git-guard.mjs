@@ -309,9 +309,37 @@ export function readWorkflowPolicy({ stateDir = '' } = {}) {
   }
 }
 
+const LOCAL_AGENTS_HOOK_PATH_RE = /(?:^|[\\/])\.agents[\\/]hooks[\\/]/i;
+
+function resolveLocalHookCommonDirKey(opts = {}) {
+  if (!opts?.isLocalRepoHook) return '';
+  if (typeof opts._resolvedLocalHookCommonDirKey === 'string') {
+    return opts._resolvedLocalHookCommonDirKey;
+  }
+  if (typeof opts.localRepoCommonDir === 'string' && opts.localRepoCommonDir.trim()) {
+    return normalizePolicyKey(opts.localRepoCommonDir.trim());
+  }
+  let candidateDir =
+    typeof opts.localRepoRoot === 'string' && opts.localRepoRoot.trim() ? opts.localRepoRoot.trim() : '';
+  if (!candidateDir && typeof opts.hookScriptPath === 'string' && LOCAL_AGENTS_HOOK_PATH_RE.test(opts.hookScriptPath)) {
+    candidateDir = path.dirname(path.resolve(opts.hookScriptPath));
+  }
+  if (!candidateDir) return '';
+  const ctx = resolveGitContext(candidateDir);
+  return ctx?.commonDirKey || '';
+}
+
+function isForeignRepoForLocalHook(ctx, opts = {}) {
+  const localKey = resolveLocalHookCommonDirKey(opts);
+  if (!localKey || !ctx) return false;
+  if (ctx.commonDirKey) return ctx.commonDirKey !== localKey;
+  if (ctx.mainRoot) return normalizePolicyKey(path.join(ctx.mainRoot, '.git')) !== localKey;
+  return false;
+}
+
 export function resolveEffectiveProjectPolicy(ctx, policy, opts = {}) {
   const forced = opts?.forcedPolicy;
-  if (forced && typeof forced === 'object') {
+  if (forced && typeof forced === 'object' && !isForeignRepoForLocalHook(ctx, opts)) {
     const mode = VALID_MODE_SET.has(forced.mode) ? forced.mode : 'worktree-only';
     const prot = getProtectedBranchesForRepo(ctx?.commonDir || '', forced.protectedBranches || null);
     return {
@@ -925,7 +953,7 @@ function evaluateShellTamperCommand(commandLine, initialCwd, payload, policy, op
       for (const probeDir of probeDirs) {
         const detailed = resolveGitContextDetailed(probeDir);
         const ctx = detailed.ctx || (detailed.error ? buildFailClosedFallbackCtx(probeDir, detailed) : null);
-        if (!ctx) continue;
+        if (!ctx || isForeignRepoForLocalHook(ctx, opts)) continue;
         const eff = resolveEffectiveProjectPolicy(ctx, policy, opts);
         const hasLocal = shouldDeferToLocalGuardrail(ctx, opts);
         if (eff.mode !== 'protect-main' && eff.mode !== 'worktree-only' && !hasLocal) continue;
@@ -959,7 +987,7 @@ function evaluateShellTamperCommand(commandLine, initialCwd, payload, policy, op
       for (const probeDir of probeDirs) {
         const detailed = resolveGitContextDetailed(probeDir);
         const ctx = detailed.ctx || (detailed.error ? buildFailClosedFallbackCtx(probeDir, detailed) : null);
-        if (!ctx) continue;
+        if (!ctx || isForeignRepoForLocalHook(ctx, opts)) continue;
         const eff = resolveEffectiveProjectPolicy(ctx, policy, opts);
         const hasLocal = shouldDeferToLocalGuardrail(ctx, opts);
         const locksExists =
@@ -1014,6 +1042,9 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
     if (!detailed.ctx && detailed.error) {
       // Fail-closed only if policy for this path resolves or directory policy is enforced
       const fallbackCtx = buildFailClosedFallbackCtx(inv.targetDir, detailed);
+      if (isForeignRepoForLocalHook(fallbackCtx, opts)) {
+        continue;
+      }
       const effErr = resolveEffectiveProjectPolicy(fallbackCtx, policy, opts);
       if (effErr.mode === 'protect-main' || effErr.mode === 'worktree-only') {
         return makeDeny(
@@ -1025,7 +1056,7 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
     }
     const ctx = detailed.ctx;
 
-    if (ctx && shouldDeferToLocalGuardrail(ctx, opts)) {
+    if (ctx && (shouldDeferToLocalGuardrail(ctx, opts) || isForeignRepoForLocalHook(ctx, opts))) {
       continue;
     }
 
@@ -1139,10 +1170,13 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
     return { result: {}, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
   }
 
-  const policy = opts.forcedPolicy ? null : readWorkflowPolicy({ stateDir: opts.stateDir });
+  const evalOpts = opts?.isLocalRepoHook
+    ? { ...opts, _resolvedLocalHookCommonDirKey: resolveLocalHookCommonDirKey(opts) }
+    : opts;
+  const policy = evalOpts.forcedPolicy ? null : readWorkflowPolicy({ stateDir: evalOpts.stateDir });
   const eventName = String(payload.hookEventName || '');
   const args = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
-  const baseCwd = resolvePayloadCwd(payload, args, opts);
+  const baseCwd = resolvePayloadCwd(payload, args, evalOpts);
 
   if (eventName === 'SessionStart') {
     const detailed = resolveGitContextDetailed(baseCwd);
@@ -1150,16 +1184,16 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
     if (!ctx) {
       return { result: {}, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
     }
-    if (shouldDeferToLocalGuardrail(ctx, opts)) {
+    if (shouldDeferToLocalGuardrail(ctx, evalOpts) || isForeignRepoForLocalHook(ctx, evalOpts)) {
       return { result: {}, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
     }
-    const eff = resolveEffectiveProjectPolicy(ctx, policy, opts);
+    const eff = resolveEffectiveProjectPolicy(ctx, policy, evalOpts);
     if (eff.mode === 'observe') {
       return { result: {}, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
     }
 
     const prot = eff.protectedBranches;
-    const wtCmd = buildWtCommandHint(ctx, opts);
+    const wtCmd = buildWtCommandHint(ctx, evalOpts);
     let msg = '';
 
     if (eff.mode === 'worktree-only') {
@@ -1226,7 +1260,10 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
     if (!detailed.ctx) {
       if (detailed.error) {
         const probeCtx = buildFailClosedFallbackCtx(targetDir, detailed);
-        const effErr = resolveEffectiveProjectPolicy(probeCtx, policy, opts);
+        if (isForeignRepoForLocalHook(probeCtx, evalOpts)) {
+          return { result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
+        }
+        const effErr = resolveEffectiveProjectPolicy(probeCtx, policy, evalOpts);
         if (effErr.mode === 'protect-main' || effErr.mode === 'worktree-only') {
           return makeDeny(
             `Blocked by AGY Studio Git Workflow (${effErr.mode}): ${detailed.error}.`,
@@ -1238,8 +1275,11 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
     }
 
     const ctx = detailed.ctx;
-    const eff = resolveEffectiveProjectPolicy(ctx, policy, opts);
-    const hasLocal = shouldDeferToLocalGuardrail(ctx, opts);
+    if (isForeignRepoForLocalHook(ctx, evalOpts)) {
+      return { result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
+    }
+    const eff = resolveEffectiveProjectPolicy(ctx, policy, evalOpts);
+    const hasLocal = shouldDeferToLocalGuardrail(ctx, evalOpts);
 
     if ((eff.mode === 'protect-main' || eff.mode === 'worktree-only' || hasLocal) && isRepoHooksTamperPath(absPath, ctx.mainRoot)) {
       return makeDeny(
@@ -1361,7 +1401,7 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
 
   if (toolName === 'run_command') {
     const commandLine = String(args.CommandLine || args.command || '');
-    return evaluateRunCommandDetailed(commandLine, payload, policy, opts);
+    return evaluateRunCommandDetailed(commandLine, payload, policy, evalOpts);
   }
 
   return { result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
@@ -1378,6 +1418,10 @@ export function evaluateHookPayload(payload, opts = {}) {
 export function runGuardCli(opts = {}) {
   let raw = '';
   let resolvedMode = 'observe';
+  const cliOpts =
+    opts?.isLocalRepoHook && !opts.hookScriptPath && process.argv[1]
+      ? { ...opts, hookScriptPath: process.argv[1] }
+      : opts;
   try {
     raw = fs.readFileSync(0, 'utf8').trim();
     const payload = raw ? JSON.parse(raw) : {};
@@ -1387,7 +1431,7 @@ export function runGuardCli(opts = {}) {
       recordCandidateDir,
       recordProtectedBranches,
       denyEvent,
-    } = evaluateHookPayloadDetailed(payload, opts);
+    } = evaluateHookPayloadDetailed(payload, cliOpts);
 
     if (result?.decision === 'deny' && denyEvent) {
       resolvedMode = denyEvent.mode || 'observe';
