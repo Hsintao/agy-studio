@@ -121,7 +121,7 @@ export function normalizeCmpPath(rawPath, platform = process.platform) {
   if (!s) return '';
   const isWinStyle = platform === 'win32' || /^[A-Za-z]:[\\/]/.test(s);
   let resolved = s;
-  if (!isWinStyle && path.isAbsolute(s)) {
+  if (platform === process.platform && path.isAbsolute(s)) {
     resolved = getRealPathPreserveCase(s);
   }
   const slash = resolved.replace(/\\/g, '/').replace(/\/+$/, '');
@@ -149,8 +149,11 @@ export function toRepoRelativePath(absOrRelPath, worktreePath, repoRoot, platfor
     const rawNorm = normalizeCmpPath(raw, platform);
     if (rawNorm === baseNorm) return '.';
     if (rawNorm.startsWith(`${baseNorm}/`)) {
-      const origSlash = raw.replace(/\\/g, '/');
-      const baseSlash = (!isWinAbs && path.isAbsolute(base) ? getRealPathPreserveCase(base) : base)
+      const origSlash = (platform === process.platform && path.isAbsolute(raw) ? getRealPathPreserveCase(raw) : raw).replace(
+        /\\/g,
+        '/'
+      );
+      const baseSlash = (platform === process.platform && path.isAbsolute(base) ? getRealPathPreserveCase(base) : base)
         .replace(/\\/g, '/')
         .replace(/\/+$/, '');
       if (origSlash.length > baseSlash.length + 1) {

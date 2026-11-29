@@ -11,9 +11,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const realpathNative = fs.realpathSync.native || fs.realpathSync;
 
 let JSDOM = null;
 try {
@@ -81,7 +82,7 @@ function gitSync(cwd, args) {
 }
 
 function makeHermeticGitWorkspace() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-inbox-test-'));
+  const root = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'agy-inbox-test-')));
   const repoDir = path.join(root, 'demo-repo');
   const wtAlpha = path.join(root, 'wt-alpha');
   const wtBeta = path.join(root, 'wt-beta');
@@ -715,7 +716,7 @@ test('Primary-checkout locks.json verifier, live input cap (200), concurrency ca
       'utf8'
     );
     const loaded = loadPrimaryRepoLocks(env.wtAlpha);
-    assert.equal(fs.realpathSync(loaded.mainRoot), fs.realpathSync(env.repoDir));
+    assert.equal(realpathNative(loaded.mainRoot), realpathNative(env.repoDir));
 
     // Drifted file in worktree copy must NOT match; primary paramLock & bannedPattern MUST match
     const driftedRes = verifyWaitingStepAgainstLocks({ toolName: 'edit_file', targetPath: 'drifted-only.txt' }, env.wtAlpha);
