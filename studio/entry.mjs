@@ -61,6 +61,8 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
     defaultPrefs: STUDIO_DEFAULT_PREFS,
     effortEffects,
     cfgMods: CFG_MODS,
+    pendingHostSeed:
+      (typeof ctx !== 'undefined' && ctx && ctx.boot && ctx.boot.pendingHostSeed) || null,
   });
 
   const kernel = createMagaKernel();

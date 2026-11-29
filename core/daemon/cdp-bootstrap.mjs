@@ -412,6 +412,7 @@ export function startMacCdpBootstrap() {
   const computeNextDelay = (procs) => {
     const activeConfig = getActiveConfig();
     if (!activeConfig.enabled || attachedTargets.size > 0) return 15000;
+    if (activeConfig.autoRelaunch === false) return 6000;
     if (procs.some((p) => p.hasCdp)) return 6000;
     if (procs.length === 0) {
       emptyStreak = Math.min(emptyStreak + 1, 6);
@@ -433,6 +434,10 @@ export function startMacCdpBootstrap() {
     }
     if (attachedTargets.size > 0) {
       scheduleNext(15000);
+      return;
+    }
+    if (activeConfig.autoRelaunch === false && readPort(portFile) <= 0) {
+      scheduleNext(6000);
       return;
     }
     const now = Date.now();
@@ -458,6 +463,10 @@ export function startMacCdpBootstrap() {
           if (readPort(portFile) > 0 && attachedTargets.size === 0) {
             runtimeState.syncFn?.().catch(() => {});
           }
+          return;
+        }
+        if (activeConfig.autoRelaunch === false) {
+          nextDelay = 6000;
           return;
         }
 

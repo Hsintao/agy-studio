@@ -123,13 +123,14 @@ Options:
 
     $UserHome = if ($env:USERPROFILE) { $env:USERPROFILE } else { $env:HOME }
     $PrefsFile = Join-Path $UserHome '.gemini\antigravity\anti-claude\studio-prefs.json'
+    $DaemonOptsFile = Join-Path $UserHome '.gemini\antigravity\anti-claude\daemon-options.json'
 
     if ($DryRunArg) {
       Write-Output "[dry-run] node=$NodeBin"
       Write-Output "[dry-run] targetDir=$TargetDir"
       Write-Output "[dry-run] exec: `"$NodeBin`" studio/cli.mjs rollback && `"$NodeBin`" install.mjs uninstall"
       if ($PurgeArg) {
-        Write-Output "[dry-run] exec: Remove-Item -Force `"$PrefsFile`""
+        Write-Output "[dry-run] exec: Remove-Item -Force `"$PrefsFile`", `"$DaemonOptsFile`""
       } else {
         Write-Output "[dry-run] preserve: `"$PrefsFile`""
       }
@@ -144,9 +145,15 @@ Options:
       Pop-Location
     }
 
-    if ($PurgeArg -and (Test-Path -LiteralPath $PrefsFile -PathType Leaf)) {
-      Remove-Item -LiteralPath $PrefsFile -Force
-      Write-Output "Removed $PrefsFile"
+    if ($PurgeArg) {
+      if (Test-Path -LiteralPath $PrefsFile -PathType Leaf) {
+        Remove-Item -LiteralPath $PrefsFile -Force
+        Write-Output "Removed $PrefsFile"
+      }
+      if (Test-Path -LiteralPath $DaemonOptsFile -PathType Leaf) {
+        Remove-Item -LiteralPath $DaemonOptsFile -Force
+        Write-Output "Removed $DaemonOptsFile"
+      }
     }
 
     Write-Output "AGY Studio uninstalled cleanly. Antigravity application files remain untouched."

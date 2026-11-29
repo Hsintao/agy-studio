@@ -13,8 +13,9 @@ import {
   sanitizeStudioPrefs,
 } from '../shared/prefs-schema.mjs';
 
-export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEffects, cfgMods } = {}) {
+export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEffects, cfgMods, pendingHostSeed } = {}) {
   const PREFS_CACHE_KEY = 'agy_studio_prefs_cache_v1';
+  const HOST_SEED_APPLIED_KEY = 'agy_host_seed_applied_v1';
   const MODEL_CATALOG_CACHE_KEY = 'agy_studio_model_catalog_v1';
   const EFFORT_STORAGE_KEY = 'agy-capsule.effort-bar.v1';
   const MODS_STORAGE_KEY = 'ag_claude_ux_modules_v1';
@@ -53,12 +54,11 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     claudeUxProjects: true,
     claudeUxCustomizations: true,
   };
-  const DEFAULT_HOST_ORCHESTRATOR_MODEL = 1532; // Gemini 4 Neon (High)
-
   let disposed = false;
   let applyingSidecar = false;
   let saveTimer = 0;
   let retryTimer = 0;
+  let hostSeedTimer = 0;
   let cachedHostPrefStore = null;
   let toastListenersBound = false;
   const listeners = new Set();
@@ -289,8 +289,6 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
       setBaseModule(k, defVal);
     }
     setCjkScale('95');
-    await setHostPref('orchestratorModel', DEFAULT_HOST_ORCHESTRATOR_MODEL);
-    await setHostPref('orchestratorExecutorModel', 0);
     await setHostPref('verboseConversationSteps', false);
     notify('reset-all');
     return true;
@@ -347,6 +345,71 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
       hydrateTimer = 0;
       hydrateFromDaemon();
     }, 350);
+  }
+
+  // One-time fresh-install host preference seed applied via Antigravity's native React prefStore
+  // (never by editing ~/.gemini/config/config.json on disk).
+  let hostSeedAttempts = 0;
+  function getHostSeedToken() {
+    return String((pendingHostSeed && pendingHostSeed.createdAt) || '1');
+  }
+  function markHostSeedAppliedLocal(seedToken) {
+    try {
+      if (typeof localStorage === 'object' && localStorage) {
+        localStorage.setItem(HOST_SEED_APPLIED_KEY, seedToken);
+      }
+    } catch {}
+  }
+  function wasHostSeedAppliedLocal(seedToken) {
+    try {
+      return typeof localStorage === 'object' && localStorage && localStorage.getItem(HOST_SEED_APPLIED_KEY) === seedToken;
+    } catch {
+      return false;
+    }
+  }
+  function clearPendingHostSeedRemote() {
+    if (!disposed && typeof window === 'object' && typeof window.__agProjectCall === 'function') {
+      window.__agProjectCall('clearPendingHostSeed', {}, 4000).catch(() => {});
+    }
+  }
+  function applyPendingHostSeedOnce() {
+    if (disposed || !pendingHostSeed || typeof pendingHostSeed !== 'object') return;
+    if (typeof pendingHostSeed.verboseConversationSteps !== 'boolean') return;
+    const seedToken = getHostSeedToken();
+    if (wasHostSeedAppliedLocal(seedToken)) {
+      clearPendingHostSeedRemote();
+      return;
+    }
+    const store = discoverHostPrefStore();
+    if (!store) {
+      if (hostSeedAttempts < 8) {
+        hostSeedAttempts += 1;
+        hostSeedTimer = setTimeout(() => {
+          hostSeedTimer = 0;
+          applyPendingHostSeedOnce();
+        }, 600);
+      }
+      return;
+    }
+    if (getHostPref('verboseConversationSteps') === pendingHostSeed.verboseConversationSteps) {
+      markHostSeedAppliedLocal(seedToken);
+      clearPendingHostSeedRemote();
+      return;
+    }
+    Promise.resolve(setHostPref('verboseConversationSteps', pendingHostSeed.verboseConversationSteps))
+      .then((ok) => {
+        if (ok) {
+          markHostSeedAppliedLocal(seedToken);
+          clearPendingHostSeedRemote();
+        }
+      })
+      .catch(() => {});
+  }
+  if (typeof window === 'object' && window && pendingHostSeed && typeof pendingHostSeed.verboseConversationSteps === 'boolean') {
+    hostSeedTimer = setTimeout(() => {
+      hostSeedTimer = 0;
+      applyPendingHostSeedOnce();
+    }, 450);
   }
 
   /* ---- Anti-Claude Base Bridge ---- */
@@ -733,6 +796,10 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     if (hydrateTimer) {
       clearTimeout(hydrateTimer);
       hydrateTimer = 0;
+    }
+    if (hostSeedTimer) {
+      clearTimeout(hostSeedTimer);
+      hostSeedTimer = 0;
     }
     if (toastListenersBound && typeof window === 'object' && window?.removeEventListener) {
       window.removeEventListener(EFFORT_EVENT, onSidecarEffortEvent);

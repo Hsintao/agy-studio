@@ -8,7 +8,11 @@ set -euo pipefail
 #   3) Remote pipe (`curl -fsSL ... | bash`) cloning to $AGY_STUDIO_INSTALL_DIR
 
 DRY_RUN=0
+SHOW_PLAN=0
+WITH_RULES=0
 NO_RULES=0
+NO_AUTO_RELAUNCH=0
+AUTO_RELAUNCH=0
 PREVIEW=0
 FORCE=0
 CHANNEL_RAW="${AGY_STUDIO_CHANNEL:-}"
@@ -24,10 +28,14 @@ usage() {
 Usage: install.sh [options]
 
 Options:
+  --plan                Print every path/plugin managed and never touched, without modifying files
   --dry-run             Print resolved Node binary, mode, channel, and commands without modifying files
   --channel <name>      Release channel when syncing git clones: stable (default, latest Release tag) or edge (main)
   --dir <path>          Target directory when cloning via curl | bash (default: ~/.local/share/agy-studio)
-  --no-rules            Skip syncing 7-line phase-sync rules into ~/.gemini/AGENTS.md
+  --with-rules          Enable optional fast-io rules plugin (~/.gemini/config/plugins/maga-fast-io)
+  --no-rules            Disable/remove optional fast-io plugin and strip any legacy ~/.gemini/AGENTS.md block
+  --no-auto-relaunch    Persistently disable daemon cold-boot auto-relaunch (manual --remote-debugging-port=0 only)
+  --auto-relaunch       Re-enable daemon cold-boot auto-relaunch (clears a previous --no-auto-relaunch)
   --preview             Allow preview install from a non-main branch or linked worktree
   --force               Allow install from a dirty working tree (auto-stashes during channel switch)
   -h, --help            Show this help message
@@ -36,12 +44,30 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --plan)
+      SHOW_PLAN=1
+      shift
+      ;;
     --dry-run)
       DRY_RUN=1
       shift
       ;;
+    --with-rules)
+      WITH_RULES=1
+      shift
+      ;;
     --no-rules)
       NO_RULES=1
+      shift
+      ;;
+    --no-auto-relaunch)
+      NO_AUTO_RELAUNCH=1
+      AUTO_RELAUNCH=0
+      shift
+      ;;
+    --auto-relaunch)
+      AUTO_RELAUNCH=1
+      NO_AUTO_RELAUNCH=0
       shift
       ;;
     --preview)
@@ -171,8 +197,16 @@ else
 fi
 
 CLI_ARGS=("install")
+if [[ "$WITH_RULES" -eq 1 && "$NO_RULES" -eq 0 ]]; then
+  CLI_ARGS+=("--with-rules")
+fi
 if [[ "$NO_RULES" -eq 1 ]]; then
   CLI_ARGS+=("--no-rules")
+fi
+if [[ "$NO_AUTO_RELAUNCH" -eq 1 ]]; then
+  CLI_ARGS+=("--no-auto-relaunch")
+elif [[ "$AUTO_RELAUNCH" -eq 1 ]]; then
+  CLI_ARGS+=("--auto-relaunch")
 fi
 if [[ "$PREVIEW" -eq 1 ]]; then
   CLI_ARGS+=("--preview")
@@ -270,6 +304,50 @@ sync_git_channel() {
   fi
 }
 
+if [[ "$SHOW_PLAN" -eq 1 ]]; then
+  if [[ -f "$TARGET_DIR/studio/cli.mjs" ]]; then
+    PLAN_ARGS=("plan" "--platform" "darwin" "--channel" "$CHANNEL" "--mode" "$MODE" "--dir" "$TARGET_DIR")
+    if [[ "$WITH_RULES" -eq 1 && "$NO_RULES" -eq 0 ]]; then PLAN_ARGS+=("--with-rules"); fi
+    if [[ "$NO_RULES" -eq 1 ]]; then PLAN_ARGS+=("--no-rules"); fi
+    if [[ "$NO_AUTO_RELAUNCH" -eq 1 ]]; then PLAN_ARGS+=("--no-auto-relaunch"); fi
+    "$NODE_BIN" "$TARGET_DIR/studio/cli.mjs" "${PLAN_ARGS[@]}"
+  else
+    FAST_IO_STATUS="off (opt-in)"
+    if [[ "$WITH_RULES" -eq 1 && "$NO_RULES" -eq 0 ]]; then FAST_IO_STATUS="enabled"; fi
+    RELAUNCH_STATUS="enabled"
+    if [[ "$NO_AUTO_RELAUNCH" -eq 1 ]]; then RELAUNCH_STATUS="disabled (shortcut/manual CDP only)"; fi
+    cat <<EOF
+AGY Studio Install Plan (darwin, channel=$CHANNEL, mode=$MODE)
+Install directory: $TARGET_DIR
+Options: fast-io plugin=$FAST_IO_STATUS | auto-relaunch=$RELAUNCH_STATUS
+
+Will create / manage:
+  + ~/.gemini/antigravity/anti-claude/ — AGY Studio runtime bundles (custom.js/css), prefs, and local state
+  + ~/Library/LaunchAgents/com.antigravity.anti-claude.daemon.plist — User-level LaunchAgent running core/daemon.mjs on loopback CDP
+  + ~/.gemini/config/plugins/maga-{opus-gate,auto-compact,git-workflow,anchors}/ — 4 managed Antigravity hook/skill plugins (synced idempotently)
+EOF
+    if [[ "$WITH_RULES" -eq 1 && "$NO_RULES" -eq 0 ]]; then
+      echo "  + ~/.gemini/config/plugins/maga-fast-io/ — Optional fast-io & progress rhythm rules plugin (--with-rules / -WithRules)"
+    fi
+    cat <<'EOF'
+
+Will NEVER modify:
+  - /Applications/Antigravity.app · Antigravity.exe · app.asar — 0 bytes modified; official signatures and auto-updates stay intact
+  - ~/.gemini/config/config.json — Strictly read-only (never writes userSettings or permission grants)
+  - ~/.gemini/antigravity/antigravity_state.pbtxt — Strictly read-only on install and upgrade
+  - ~/.gemini/AGENTS.md — Untouched on fresh install (optional fast-io rules install as plugin maga-fast-io; legacy block auto-stripped on upgrade/uninstall)
+  - ~/.gemini/antigravity/conversations/*.db — Read-only local telemetry; zero remote upload and zero CoT exfiltration
+
+Runtime & restart notes:
+  * Attaches to Antigravity Desktop at runtime via local CDP (--remote-debugging-port=0).
+  * Never runs inside Antigravity Desktop agent chat; run in your system Terminal / PowerShell.
+  * Cold-boot auto-relaunch only touches fresh launches (<= 35s old, graceful close) and can be disabled persistently with --no-auto-relaunch / -NoAutoRelaunch.
+  * Cleanly reversible anytime via bash ./uninstall.sh (macOS) or .\uninstall.ps1 (Windows).
+EOF
+  fi
+  exit 0
+fi
+
 if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "[dry-run] os=Darwin"
   echo "[dry-run] channel=$CHANNEL"
@@ -347,4 +425,8 @@ else
   "$NODE_BIN" studio/cli.mjs "${CLI_ARGS[@]}"
 fi
 
-echo "Done. Run 'node \"$TARGET_DIR/studio/cli.mjs\" doctor' to verify live status."
+if [[ "$NO_AUTO_RELAUNCH" -eq 1 ]]; then
+  echo "Done. Auto-relaunch is disabled; launch Antigravity with --remote-debugging-port=0 when you want AGY Studio attached. Run 'node \"$TARGET_DIR/studio/cli.mjs\" doctor' to verify."
+else
+  echo "Done. Restart Antigravity once if it is already open without CDP (subsequent cold launches attach automatically). Run 'node \"$TARGET_DIR/studio/cli.mjs\" doctor' to verify."
+fi

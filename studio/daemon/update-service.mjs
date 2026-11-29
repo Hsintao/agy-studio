@@ -700,17 +700,21 @@ export async function startStudioUpdate(payload = {}, opts = {}) {
   }
 
   const agentsMdPath = path.join(ctx.home, '.gemini', 'AGENTS.md');
-  let preserveNoRules = false;
+  const fastIoPluginDir = path.join(ctx.home, '.gemini', 'config', 'plugins', 'maga-fast-io');
+  let hasFastIo = false;
   try {
-    if (!ctx.fsImpl.existsSync(agentsMdPath)) {
-      preserveNoRules = true;
-    } else {
-      const agentsText = ctx.fsImpl.readFileSync(agentsMdPath, 'utf8');
-      preserveNoRules = !agentsText.includes(FAST_IO_BEGIN);
-    }
+    const hasPlugin =
+      ctx.fsImpl.existsSync(path.join(fastIoPluginDir, 'plugin.json')) &&
+      ctx.fsImpl.existsSync(path.join(fastIoPluginDir, 'rules', 'AGENTS.md'));
+    const hasLegacyBlock =
+      ctx.fsImpl.existsSync(agentsMdPath) &&
+      ctx.fsImpl.readFileSync(agentsMdPath, 'utf8').includes(FAST_IO_BEGIN);
+    hasFastIo = Boolean(hasPlugin || hasLegacyBlock);
   } catch {
-    preserveNoRules = false;
+    hasFastIo = false;
   }
+  const preserveWithRules = hasFastIo;
+  const preserveNoRules = !hasFastIo;
 
   const nowMs = ctx.now();
   const jobId = `${nowMs}-${crypto.randomBytes(3).toString('hex')}`;
@@ -735,6 +739,7 @@ export async function startStudioUpdate(payload = {}, opts = {}) {
     archiveUrl: checkRes.check.archiveUrl || '',
     sha256Url: checkRes.check.sha256Url || '',
     archiveName: checkRes.check.archiveName || '',
+    preserveWithRules,
     preserveNoRules,
     plistPath: ctx.plistPath,
     taskName: ctx.taskName,

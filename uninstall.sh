@@ -104,13 +104,14 @@ else
 fi
 
 PREFS_FILE="$HOME/.gemini/antigravity/anti-claude/studio-prefs.json"
+DAEMON_OPTS_FILE="$HOME/.gemini/antigravity/anti-claude/daemon-options.json"
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "[dry-run] node=$NODE_BIN"
   echo "[dry-run] targetDir=$TARGET_DIR"
   echo "[dry-run] exec: \"$NODE_BIN\" studio/cli.mjs rollback && \"$NODE_BIN\" install.mjs uninstall"
   if [[ "$PURGE" -eq 1 ]]; then
-    echo "[dry-run] exec: rm -f \"$PREFS_FILE\""
+    echo "[dry-run] exec: rm -f \"$PREFS_FILE\" \"$DAEMON_OPTS_FILE\""
   else
     echo "[dry-run] preserve: \"$PREFS_FILE\""
   fi
@@ -121,9 +122,15 @@ cd "$TARGET_DIR"
 "$NODE_BIN" studio/cli.mjs rollback
 "$NODE_BIN" install.mjs uninstall
 
-if [[ "$PURGE" -eq 1 && -f "$PREFS_FILE" ]]; then
-  rm -f "$PREFS_FILE"
-  echo "Removed $PREFS_FILE"
+if [[ "$PURGE" -eq 1 ]]; then
+  if [[ -f "$PREFS_FILE" ]]; then
+    rm -f "$PREFS_FILE"
+    echo "Removed $PREFS_FILE"
+  fi
+  if [[ -f "$DAEMON_OPTS_FILE" ]]; then
+    rm -f "$DAEMON_OPTS_FILE"
+    echo "Removed $DAEMON_OPTS_FILE"
+  fi
 fi
 
 echo "AGY Studio uninstalled cleanly. /Applications/Antigravity.app remains untouched."

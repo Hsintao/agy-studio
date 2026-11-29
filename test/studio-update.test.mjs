@@ -820,6 +820,7 @@ test('startStudioUpdate enforces single-flight lock, preserves --no-rules, and g
     assert.equal(fs.existsSync(spawned[0].args[0]), true, 'worker copied to tmpDir');
     const jobJson = JSON.parse(fs.readFileSync(spawned[0].args[1], 'utf8'));
     assert.equal(jobJson.preserveNoRules, true);
+    assert.equal(jobJson.preserveWithRules, false);
     assert.equal(jobJson.toVersion, '1.7.0');
 
     // Second concurrent call -> single-flight lock rejects
@@ -1181,6 +1182,80 @@ test('hashLockfileDeps ignores root package version bumps while detecting real d
       'dependency version change must trigger npm ci'
     );
   } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('startStudioUpdate preserves maga-fast-io opt-in plugin via preserveWithRules even without legacy AGENTS.md block', async () => {
+  serviceMod.clearUpdateCheckCache();
+  const tmp = makeTempDir('maga-upd-fastio-');
+  const homeDir = path.join(tmp, 'home');
+  const stateDir = path.join(tmp, 'state');
+  const tmpWorkerDir = path.join(tmp, 'wtmp');
+  const repoRoot = path.join(tmp, 'prebuilt');
+  const fastIoDir = path.join(homeDir, '.gemini', 'config', 'plugins', 'maga-fast-io');
+  fs.mkdirSync(path.join(fastIoDir, 'rules'), { recursive: true });
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.writeFileSync(path.join(fastIoDir, 'plugin.json'), '{"name":"maga-fast-io"}\n', 'utf8');
+  fs.writeFileSync(path.join(fastIoDir, 'rules', 'AGENTS.md'), '# fast-io\n', 'utf8');
+  fs.writeFileSync(path.join(homeDir, '.gemini', 'AGENTS.md'), '# Personal rules only\n', 'utf8');
+  createFakeRepoFiles(repoRoot, { version: '1.6.0', prebuilt: true });
+
+  const fetchNew = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      tag_name: 'v1.7.0',
+      draft: false,
+      prerelease: false,
+      html_url: 'https://github.com/LiWithDream/agy-studio/releases/tag/v1.7.0',
+      body: '- Fast IO plugin preservation',
+      assets: [
+        {
+          name: 'agy-studio-v1.7.0-macos.tar.gz',
+          browser_download_url:
+            'https://github.com/LiWithDream/agy-studio/releases/download/v1.7.0/agy-studio-v1.7.0-macos.tar.gz',
+        },
+        {
+          name: 'agy-studio-v1.7.0-macos.tar.gz.sha256',
+          browser_download_url:
+            'https://github.com/LiWithDream/agy-studio/releases/download/v1.7.0/agy-studio-v1.7.0-macos.tar.gz.sha256',
+        },
+      ],
+    }),
+  });
+
+  const spawned = [];
+  try {
+    const startRes = await serviceMod.startStudioUpdate(
+      {},
+      {
+        repoRoot,
+        stateDir,
+        home: homeDir,
+        tmpDir: tmpWorkerDir,
+        platform: 'darwin',
+        nodeBin: process.execPath,
+        fetchImpl: fetchNew,
+        spawnImpl: (bin, args, opts) => {
+          spawned.push({ bin, args, opts });
+          return { pid: 999992, unref: () => {} };
+        },
+        isPidAliveFn: () => true,
+        now: () => 200000,
+        readDeployMetaFn: () => ({ present: false, meta: null }),
+      }
+    );
+    assert.equal(startRes.ok, true);
+    const jobJson = JSON.parse(fs.readFileSync(spawned[0].args[1], 'utf8'));
+    assert.equal(jobJson.preserveWithRules, true);
+    assert.equal(jobJson.preserveNoRules, false);
+
+    // Also verify update-worker source passes --with-rules when preserveWithRules is set
+    const workerSrc = fs.readFileSync(path.join(REPO, 'studio', 'daemon', 'update-worker.mjs'), 'utf8');
+    assert.match(workerSrc, /if\s*\(job\.preserveWithRules\)\s*args\.push\('--with-rules'\)/);
+  } finally {
+    serviceMod.clearUpdateCheckCache();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

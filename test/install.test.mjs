@@ -75,11 +75,12 @@ function run(h, args, env = {}) {
   return { status: r.status, out: parseTrailingJson(r.stdout || ''), stdout: r.stdout, stderr: r.stderr };
 }
 
-test('fresh install deploys standalone user layer and uninstall removes state cleanly', () => {
+test('fresh install deploys standalone user layer without mutating host config/pbtxt and uninstall removes state cleanly', () => {
   const h = makeHome({ withPreExistingUserFiles: false });
   try {
     const before = {
       pbtxt: h.read('.gemini/antigravity/antigravity_state.pbtxt'),
+      configJson: h.read('.gemini/config/config.json'),
       agents: h.read('.gemini/AGENTS.md')
     };
     const inst = run(h, ['install']);
@@ -87,18 +88,58 @@ test('fresh install deploys standalone user layer and uninstall removes state cl
     assert.equal(inst.out.status, 'ok', JSON.stringify(inst.out));
     assert.equal(h.exists('.gemini/antigravity/theme-patch'), false, 'no external theme-patch directory created');
     assert.match(h.readUser('custom.js'), /__agClaudeUxDispose/);
-    assert.match(h.read('.gemini/antigravity/antigravity_state.pbtxt'), /PRODUCT_SKIN_DEVELOPER/);
-    assert.equal(JSON.parse(h.read('.gemini/config/config.json')).userSettings.verboseConversationSteps, true);
-    assert.equal(h.read('.gemini/AGENTS.md'), before.agents, 'install.mjs leaves ~/.gemini/AGENTS.md untouched (fast-io synced via studio/cli.mjs)');
+    assert.equal(
+      h.read('.gemini/antigravity/antigravity_state.pbtxt'),
+      before.pbtxt,
+      'install.mjs never writes antigravity_state.pbtxt'
+    );
+    assert.equal(
+      h.read('.gemini/config/config.json'),
+      before.configJson,
+      'install.mjs never writes ~/.gemini/config/config.json'
+    );
+    assert.equal(h.read('.gemini/AGENTS.md'), before.agents, 'install.mjs leaves ~/.gemini/AGENTS.md untouched');
 
     const un = run(h, ['uninstall']);
     assert.equal(un.status, 0, un.stderr);
     assert.equal(h.read('.gemini/antigravity/antigravity_state.pbtxt'), before.pbtxt);
+    assert.equal(h.read('.gemini/config/config.json'), before.configJson);
+    assert.equal(h.read('.gemini/AGENTS.md'), before.agents);
+    assert.equal(h.exists('.gemini/antigravity/anti-claude'), false);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('uninstall still restores legacy pre-v2.0 pbtxt and config.json step-unlock records', () => {
+  const h = makeHome({ withPreExistingUserFiles: false });
+  try {
+    const inst = run(h, ['install']);
+    assert.equal(inst.status, 0, inst.stderr);
+
+    // Simulate a legacy pre-v2.0 install that had mutated pbtxt & config.json and recorded rollback metadata
+    const statePath = path.join(h.home, '.gemini', 'antigravity', 'anti-claude', 'install-state.json');
+    const st = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    st.settings = {
+      pbtxt: { changed: true, before: 'PRODUCT_SKIN_NON_TECHNICAL' },
+      verbose: { changed: true, hadKey: true, before: false },
+    };
+    fs.writeFileSync(statePath, JSON.stringify(st, null, 2));
+    fs.writeFileSync(
+      path.join(h.home, '.gemini', 'antigravity', 'antigravity_state.pbtxt'),
+      'foo: 1\nproduct_skin: PRODUCT_SKIN_DEVELOPER\n'
+    );
+    fs.writeFileSync(
+      path.join(h.home, '.gemini', 'config', 'config.json'),
+      JSON.stringify({ userSettings: { verboseConversationSteps: true, other: 1 } })
+    );
+
+    const un = run(h, ['uninstall']);
+    assert.equal(un.status, 0, un.stderr);
+    assert.match(h.read('.gemini/antigravity/antigravity_state.pbtxt'), /PRODUCT_SKIN_NON_TECHNICAL/);
     const cfg = JSON.parse(h.read('.gemini/config/config.json'));
     assert.equal(cfg.userSettings.verboseConversationSteps, false);
     assert.equal(cfg.userSettings.other, 1);
-    assert.equal(h.read('.gemini/AGENTS.md'), before.agents);
-    assert.equal(h.exists('.gemini/antigravity/anti-claude'), false);
   } finally {
     h.cleanup();
   }

@@ -1,7 +1,11 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
+  [switch]$Plan,
   [switch]$DryRun,
+  [switch]$WithRules,
   [switch]$NoRules,
+  [switch]$NoAutoRelaunch,
+  [switch]$AutoRelaunch,
   [switch]$NoShortcut,
   [switch]$Preview,
   [switch]$Force,
@@ -17,8 +21,12 @@ $ExitState = @{ Code = 0 }
 try {
   & {
     param(
+      [bool]$PlanArg,
       [bool]$DryRunArg,
+      [bool]$WithRulesArg,
       [bool]$NoRulesArg,
+      [bool]$NoAutoRelaunchArg,
+      [bool]$AutoRelaunchArg,
       [bool]$NoShortcutArg,
       [bool]$PreviewArg,
       [bool]$ForceArg,
@@ -37,10 +45,14 @@ try {
 Usage: install.ps1 [options]
 
 Options:
+  -Plan            Print every path/plugin managed and never touched, without modifying files
   -DryRun          Print resolved Node binary, mode, channel, and commands without modifying files
   -Channel <name>  Release channel when syncing git clones: stable (default, latest Release tag) or edge (main)
   -Dir <path>      Target directory when cloning via irm | iex (default: %LOCALAPPDATA%\agy-studio)
-  -NoRules         Skip syncing 7-line phase-sync rules into ~\.gemini\AGENTS.md
+  -WithRules       Enable optional fast-io rules plugin (%USERPROFILE%\.gemini\config\plugins\maga-fast-io)
+  -NoRules         Disable/remove optional fast-io plugin and strip any legacy ~\.gemini\AGENTS.md block
+  -NoAutoRelaunch  Persistently disable daemon cold-boot auto-relaunch (shortcut / manual CDP only)
+  -AutoRelaunch    Re-enable daemon cold-boot auto-relaunch (clears a previous -NoAutoRelaunch)
   -NoShortcut      Skip creating the Start Menu "Antigravity (AGY Studio)" shortcut
   -Preview         Allow preview install from a non-main branch or linked worktree (--preview)
   -Force           Allow install from a dirty working tree (auto-stashes during channel switch)
@@ -210,7 +222,10 @@ Options:
 
     $CliArgs = New-Object System.Collections.Generic.List[string]
     $CliArgs.Add('install')
+    if ($WithRulesArg -and -not $NoRulesArg) { $CliArgs.Add('--with-rules') }
     if ($NoRulesArg) { $CliArgs.Add('--no-rules') }
+    if ($NoAutoRelaunchArg) { $CliArgs.Add('--no-auto-relaunch') }
+    elseif ($AutoRelaunchArg) { $CliArgs.Add('--auto-relaunch') }
     if ($NoShortcutArg) { $CliArgs.Add('--no-shortcut') }
     if ($PreviewArg) { $CliArgs.Add('--preview') }
     if ($ForceArg) { $CliArgs.Add('--force') }
@@ -313,6 +328,60 @@ process.exit(1);
         Invoke-NativeStep 'git fetch tag' $GitExe @('-C', $GitTargetDir, 'fetch', '--prune', 'origin', $refSpec)
         Invoke-NativeStep 'git checkout tag' $GitExe @('-C', $GitTargetDir, 'checkout', '--detach', "refs/tags/$stableTag")
       }
+    }
+
+    if ($PlanArg) {
+      $cliPath = Join-Path $TargetDir 'studio\cli.mjs'
+      if (Test-Path -LiteralPath $cliPath -PathType Leaf) {
+        $planArgs = New-Object System.Collections.Generic.List[string]
+        $planArgs.Add($cliPath)
+        $planArgs.Add('plan')
+        $planArgs.Add('--platform')
+        $planArgs.Add('win32')
+        $planArgs.Add('--channel')
+        $planArgs.Add($ChannelVal)
+        $planArgs.Add('--mode')
+        $planArgs.Add($Mode)
+        $planArgs.Add('--dir')
+        $planArgs.Add($TargetDir)
+        if ($WithRulesArg -and -not $NoRulesArg) { $planArgs.Add('--with-rules') }
+        if ($NoRulesArg) { $planArgs.Add('--no-rules') }
+        if ($NoAutoRelaunchArg) { $planArgs.Add('--no-auto-relaunch') }
+        if ($NoShortcutArg) { $planArgs.Add('--no-shortcut') }
+        Invoke-NativeStep 'studio/cli.mjs plan' $NodeBin ($planArgs.ToArray())
+      } else {
+        $fastIoText = if ($WithRulesArg -and -not $NoRulesArg) { 'enabled' } else { 'off (opt-in)' }
+        $relaunchText = if ($NoAutoRelaunchArg) { 'disabled (shortcut/manual CDP only)' } else { 'enabled' }
+        $shortcutText = if ($NoShortcutArg) { 'skipped' } else { 'enabled' }
+        Write-Output "AGY Studio Install Plan (win32, channel=$ChannelVal, mode=$Mode)"
+        Write-Output "Install directory: $TargetDir"
+        Write-Output "Options: fast-io plugin=$fastIoText | auto-relaunch=$relaunchText | start-menu shortcut=$shortcutText"
+        Write-Output ""
+        Write-Output "Will create / manage:"
+        Write-Output "  + %USERPROFILE%\.gemini\antigravity\anti-claude\ — AGY Studio runtime bundles (custom.js/css), prefs, and local state"
+        Write-Output "  + Scheduled Task AGYStudioDaemon (Startup .vbs fallback on restricted GPOs) — User-level headless background daemon running core/daemon.mjs"
+        Write-Output "  + %USERPROFILE%\.gemini\config\plugins\maga-{opus-gate,auto-compact,git-workflow,anchors}\ — 4 managed Antigravity hook/skill plugins (synced idempotently)"
+        if (-not $NoShortcutArg) {
+          Write-Output "  + %APPDATA%\Microsoft\Windows\Start Menu\Programs\Antigravity (AGY Studio).lnk — Optional launcher shortcut passing --remote-debugging-port=0 (skip via -NoShortcut)"
+        }
+        if ($WithRulesArg -and -not $NoRulesArg) {
+          Write-Output "  + %USERPROFILE%\.gemini\config\plugins\maga-fast-io\ — Optional fast-io & progress rhythm rules plugin (--with-rules / -WithRules)"
+        }
+        Write-Output ""
+        Write-Output "Will NEVER modify:"
+        Write-Output "  - /Applications/Antigravity.app · Antigravity.exe · app.asar — 0 bytes modified; official signatures and auto-updates stay intact"
+        Write-Output "  - ~/.gemini/config/config.json — Strictly read-only (never writes userSettings or permission grants)"
+        Write-Output "  - ~/.gemini/antigravity/antigravity_state.pbtxt — Strictly read-only on install and upgrade"
+        Write-Output "  - ~/.gemini/AGENTS.md — Untouched on fresh install (optional fast-io rules install as plugin maga-fast-io; legacy block auto-stripped on upgrade/uninstall)"
+        Write-Output "  - ~/.gemini/antigravity/conversations/*.db — Read-only local telemetry; zero remote upload and zero CoT exfiltration"
+        Write-Output ""
+        Write-Output "Runtime & restart notes:"
+        Write-Output "  * Attaches to Antigravity Desktop at runtime via local CDP (--remote-debugging-port=0)."
+        Write-Output "  * Never runs inside Antigravity Desktop agent chat; run in your system Terminal / PowerShell."
+        Write-Output "  * Cold-boot auto-relaunch only touches fresh launches (<= 35s old, graceful close) and can be disabled persistently with --no-auto-relaunch / -NoAutoRelaunch."
+        Write-Output "  * Cleanly reversible anytime via bash ./uninstall.sh (macOS) or .\uninstall.ps1 (Windows)."
+      }
+      return
     }
 
     if ($DryRunArg) {
@@ -421,8 +490,12 @@ process.exit(1);
       Pop-Location
     }
 
-    Write-Output "Done. Run 'node `"$TargetDir\studio\cli.mjs`" doctor' to verify live status."
-  } ([bool]$DryRun) ([bool]$NoRules) ([bool]$NoShortcut) ([bool]$Preview) ([bool]$Force) $Channel $Dir $RepoUrl ([bool]$Help) $ScriptSource $ExitState
+    if ($NoAutoRelaunchArg) {
+      Write-Output "Done. Auto-relaunch is disabled; launch Antigravity from the Start Menu 'Antigravity (AGY Studio)' shortcut (or with --remote-debugging-port=0). Run 'node `"$TargetDir\studio\cli.mjs`" doctor' to verify live status."
+    } else {
+      Write-Output "Done. Antigravity restarts once (or restart it manually once if already open) so AGY Studio can attach via CDP. Run 'node `"$TargetDir\studio\cli.mjs`" doctor' to verify live status."
+    }
+  } ([bool]$Plan) ([bool]$DryRun) ([bool]$WithRules) ([bool]$NoRules) ([bool]$NoAutoRelaunch) ([bool]$AutoRelaunch) ([bool]$NoShortcut) ([bool]$Preview) ([bool]$Force) $Channel $Dir $RepoUrl ([bool]$Help) $ScriptSource $ExitState
 } catch {
   if ($ScriptSource) {
     [Console]::Error.WriteLine($_.Exception.Message)
