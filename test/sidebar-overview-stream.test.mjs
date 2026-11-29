@@ -526,10 +526,198 @@ test('typography.css enforces borderless leading-triangle action rows & zero par
   const css = readFileSync(path.join(REPO, 'studio', 'styles', 'typography.css'), 'utf8');
   assert.doesNotMatch(css, /:has\s*\(/);
   assert.match(css, /button\[data-maga-action-card="1"\]/);
+  assert.match(css, /\[role="button"\]\[data-maga-action-card="1"\]/);
   assert.match(css, /\[data-maga-action-card-wrap="1"\]\s*\{[^}]*border:\s*0 !important/);
   assert.match(css, /button\[data-testid="worked-for-collapsible"\]\[data-ag-has-summary="1"\]\[aria-expanded="false"\] > span:not\(\.ag-worked-inline-summary\)/);
   assert.match(css, /content:\s*'▸'/);
   assert.match(css, /\[data-maga-running="1"\]::before/);
+  assert.match(css, /\[data-step-rows="true"\] > \[data-step-index\] > div > div > div\[role="button"\]\[aria-expanded\]/);
+  assert.match(css, /\[data-maga-step-trigger="1"\]/);
+  assert.match(css, /\[data-maga-step-static="1"\]/);
+  assert.match(css, /align-self:\s*flex-start !important/);
+  assert.match(css, /\[data-maga-step-trigger="1"\] > div:last-of-type > svg:last-of-type/);
+  assert.match(css, /button\[data-testid="progress-updates-collapsible"\]/);
+  assert.match(css, /\[data-step-rows="true"\] > div\.relative > button\[aria-expanded\]:not\(\[data-testid="thinking-collapsible-trigger"\]\)/);
+});
+
+test('step-stream unifies standalone l4 div[role="button"] command steps, summaries, running orbit, and guardrails', async () => {
+  const { createStepStreamModule } = await import(
+    pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'step-stream.mjs')).href
+  );
+  const { JSDOM } = await import('jsdom');
+  const dom = new JSDOM(
+    `<!doctype html><html><body>
+      <div id="pane-root">
+        <div id="antigravity.agentSidePanelInputBox">
+          <button id="cancel-btn" data-testid="input-cancel-button" type="button">Stop</button>
+        </div>
+        <div data-testid="agent-response">
+          <div id="worked-single-cmd-wrap">
+            <button id="btn-worked-single-cmd" type="button" data-testid="worked-for-collapsible" aria-expanded="false">
+              <span>已工作 6s</span>
+            </button>
+            <div id="worked-single-cmd-panel">
+              <div id="single-cmd-rows" data-step-rows="true" class="flex flex-col gap-0.5">
+                <div class="flex flex-row" data-step-index="41">
+                  <div class="min-w-0 grow">
+                    <div class="flex flex-col">
+                      <div id="standalone-l4-ran" tabindex="0" role="button" aria-expanded="false" class="group flex w-full min-w-0 items-center min-h-8 py-1 px-2 select-none cursor-pointer rounded-lg hover:bg-muted">
+                        <div class="flex min-w-0 items-center gap-x-1">
+                          <span class="truncate"><span class="shimmer-text-mask"><span class="shimmer-text-content"><span>
+                            <div class="flex flex-row items-center gap-1 overflow-hidden whitespace-nowrap text-muted-foreground">
+                              <span class="text-muted-foreground">已运行</span>
+                              <span class="truncate text-muted-foreground">核验 .githooks 主分支守卫逻辑</span>
+                            </div>
+                          </span></span></span></span>
+                        </div>
+                        <div class="flex items-center shrink-0"><svg class="ml-1 h-3.5 w-3.5"></svg></div>
+                      </div>
+                      <div id="standalone-l4-expanded-out">
+                        <div class="select-text"><p>stdout line inside expanded command</p></div>
+                        <div class="flex flex-col">
+                          <div id="nested-inside-supp" role="button" aria-expanded="false">Nested details</div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="mixed-rows" data-step-rows="true" class="flex flex-col gap-0.5">
+            <div class="relative">
+              <button id="tg-btn" type="button" data-testid="tool-group-collapsible" aria-expanded="true">已探索文件、已运行命令</button>
+              <div id="tg-panel">
+                <div class="flex flex-row" data-step-index="50">
+                  <div class="min-w-0 grow">
+                    <div class="flex flex-col">
+                      <div id="substep-inside-tg" role="button" aria-expanded="false" class="group flex w-full min-w-0 items-center min-h-8 py-1 px-2 cursor-pointer rounded-lg">
+                        <div><span>已运行</span><span>内部子命令</span></div>
+                        <div><svg></svg></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="flex flex-row" data-step-index="51">
+              <div class="min-w-0 grow">
+                <div class="debug-wrap">
+                  <div class="flex flex-col">
+                    <div id="wrapped-l4-en" role="button" aria-expanded="false" class="group flex w-full min-w-0 items-center min-h-8 py-1 px-2 cursor-pointer rounded-lg">
+                      <div class="flex min-w-0 items-center gap-x-1">
+                        <span class="truncate"><div><span>Ran</span><span>Check git status</span></div></span>
+                      </div>
+                      <div class="flex items-center shrink-0"><svg></svg></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="flex flex-row" data-step-index="52">
+              <div class="min-w-0 grow">
+                <div class="flex flex-col">
+                  <div id="static-l4-row" class="group flex w-full min-w-0 items-center min-h-8 py-1 px-2 select-none">
+                    <div class="flex min-w-0 items-center gap-x-1">
+                      <span class="truncate"><span class="shimmer-text-mask"><span>已检查只读配置</span></span></span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="flex flex-row" data-step-index="53">
+              <div class="min-w-0 grow">
+                <div class="flex flex-col">
+                  <div id="running-l4-cmd" role="button" aria-expanded="false" class="group flex w-full min-w-0 items-center min-h-8 py-1 px-2 cursor-pointer rounded-lg">
+                    <div class="flex min-w-0 items-center gap-x-1">
+                      <span class="truncate"><span class="shimmer-text-mask"><span><div><span id="run-verb">Running</span><span id="run-summary">Verify build suite</span></div></span></span></span>
+                    </div>
+                    <div id="run-chev-wrap" class="flex items-center shrink-0"><svg></svg></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </body></html>`,
+    { url: 'http://127.0.0.1/', pretendToBeVisual: true }
+  );
+
+  await withDomGlobals(dom, async () => {
+    const doc = dom.window.document;
+    const btnWorked = doc.getElementById('btn-worked-single-cmd');
+    btnWorked.addEventListener('click', () => {
+      const next = btnWorked.getAttribute('aria-expanded') === 'true' ? 'false' : 'true';
+      btnWorked.setAttribute('aria-expanded', next);
+    });
+
+    const rt = {
+      FEAT: { stepUnfold: true, collapseAnim: true, runningTimer: true, codeFold: true },
+      L: (_zh, en) => en,
+      frame: (fn) => setTimeout(fn, 0),
+      isTrustedClick: (e) => Boolean(e && e.__testTrusted),
+      state: { disposed: false },
+      setLeafText: (el, txt) => {
+        if (el.textContent !== txt) el.textContent = txt;
+      },
+      syncAttrTargetSet: (attr, nextSet) => {
+        doc.querySelectorAll(`[${attr}]`).forEach((el) => {
+          if (!nextSet.has(el)) el.removeAttribute(attr);
+        });
+        for (const el of nextSet) el.setAttribute(attr, '1');
+      },
+    };
+    const mod = createStepStreamModule(rt);
+    mod.sync();
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Top-level standalone l4 triggers (direct and extra-wrapped) + static row get tagged
+    assert.equal(doc.getElementById('standalone-l4-ran').getAttribute('data-maga-step-trigger'), '1');
+    assert.equal(doc.getElementById('wrapped-l4-en').getAttribute('data-maga-step-trigger'), '1');
+    assert.equal(doc.getElementById('running-l4-cmd').getAttribute('data-maga-step-trigger'), '1');
+    assert.equal(doc.getElementById('static-l4-row').getAttribute('data-maga-step-static'), '1');
+    assert.equal(doc.getElementById('single-cmd-rows').getAttribute('data-maga-has-tools'), '1');
+
+    // Guardrails: nested supplementaryView triggers and tool-group sub-steps are NEVER tagged
+    assert.equal(doc.getElementById('nested-inside-supp').hasAttribute('data-maga-step-trigger'), false);
+    assert.equal(doc.getElementById('substep-inside-tg').hasAttribute('data-maga-step-trigger'), false);
+    assert.equal(doc.getElementById('substep-inside-tg').hasAttribute('data-maga-action-card'), false);
+
+    // Actively running standalone l4 command receives orbiting dots + elapsed timer before chevron wrap
+    const runningEl = doc.getElementById('running-l4-cmd');
+    assert.equal(runningEl.getAttribute('data-maga-running'), '1');
+    assert.ok(runningEl.querySelector(':scope > .ag-orbit-dots'), 'running standalone step gets orbit spinner');
+    const timerEl = runningEl.querySelector(':scope > .ag-elapsed-timer');
+    assert.ok(timerEl, 'running standalone step gets elapsed timer');
+    assert.equal(timerEl.nextElementSibling, doc.getElementById('run-chev-wrap'));
+
+    // Transitioning English split spans ("Ran" + "Check..." with zero raw whitespace) clears running state cleanly
+    doc.getElementById('run-verb').textContent = 'Ran';
+    mod.sync();
+    assert.equal(runningEl.hasAttribute('data-maga-running'), false);
+    assert.equal(runningEl.querySelector(':scope > .ag-orbit-dots'), null);
+
+    // Once turn finishes, pure-tool worked block containing ONLY a standalone l4 command compresses with space-joined summary
+    // (and expanded command stdout with .select-text does NOT falsely classify it as prose)
+    doc.getElementById('cancel-btn').remove();
+    mod.sync();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(doc.getElementById('worked-single-cmd-wrap').getAttribute('data-ag-inline-kind'), 'tools');
+    assert.equal(btnWorked.getAttribute('aria-expanded'), 'false');
+    assert.equal(
+      btnWorked.querySelector('.ag-worked-inline-summary')?.textContent,
+      '已运行 核验 .githooks 主分支守卫逻辑 · 6s'
+    );
+
+    mod.dispose();
+    assert.equal(doc.querySelector('[data-maga-step-trigger]'), null);
+    assert.equal(doc.querySelector('[data-maga-step-static]'), null);
+  });
 });
 
 test('built user/custom.js enforces sidebar 4/8 cap with native Pinned preservation & rich project overview cards', async () => {

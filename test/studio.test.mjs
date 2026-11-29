@@ -2016,6 +2016,15 @@ test('Stage 3: eliminates all global CSS :has() rules and applies safe containme
       <div id="steps-row" data-step-rows="true">
         <button data-testid="tool-group-collapsible"><span data-testid="tool-group-elapsed">2s</span></button>
       </div>
+      <div id="steps-row-standalone" data-step-rows="true">
+        <div class="flex flex-row" data-step-index="7">
+          <div class="min-w-0 grow">
+            <div class="flex flex-col">
+              <div role="button" aria-expanded="false"><div><span>已运行</span><span>单条命令</span></div><div><svg></svg></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
       <div class="rounded-xl border"><div class="border-b"><svg id="q-svg"><path d="M477.92-295.77z"></path></svg></div></div>
       <div data-testid="aux-pane-split">
         <div></div>
@@ -2051,6 +2060,7 @@ test('Stage 3: eliminates all global CSS :has() rules and applies safe containme
     assert.equal(doc.getElementById('ed-wrap').getAttribute('data-maga-editor-wrap'), '1');
     assert.equal(doc.getElementById('ag-live-metrics-tooltip').getAttribute('data-ag-ux-tt'), '1');
     assert.equal(doc.getElementById('steps-row').getAttribute('data-maga-has-tools'), '1');
+    assert.equal(doc.getElementById('steps-row-standalone').getAttribute('data-maga-has-tools'), '1');
     assert.equal(doc.querySelector('[data-testid="tool-group-collapsible"]').getAttribute('data-maga-native-elapsed'), '1');
     assert.equal(doc.getElementById('q-svg').getAttribute('data-maga-q-icon'), '1');
     assert.equal(doc.getElementById('hole-host').getAttribute('data-maga-has-browser-hole'), '1');

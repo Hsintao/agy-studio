@@ -30,6 +30,32 @@ export function createStepStreamModule(rt) {
     return p.classList.contains('flex') ? p.nextElementSibling : btn.nextElementSibling;
   }
 
+  const STANDALONE_STEP_TRIGGER_SEL =
+    '[data-step-rows="true"] > [data-step-index] > div > div > div[role="button"][aria-expanded], [data-maga-step-trigger="1"]';
+
+  function readStepRowText(el) {
+    if (!el) return '';
+    if (el.getAttribute && el.getAttribute('role') === 'button') {
+      const titleRoot = el.querySelector(':scope > div:first-of-type') || el;
+      const chunks = [];
+      const walk = (node) => {
+        if (!node) return;
+        if (node.nodeType === 3) {
+          const t = (node.nodeValue || '').replace(/\s+/g, ' ').trim();
+          if (t) chunks.push(t);
+          return;
+        }
+        if (node.nodeType === 1 && String(node.tagName || '').toLowerCase() !== 'svg') {
+          for (let ch = node.firstChild; ch; ch = ch.nextSibling) walk(ch);
+        }
+      };
+      walk(titleRoot);
+      const joined = chunks.join(' ').replace(/\s+/g, ' ').trim();
+      if (joined) return joined;
+    }
+    return (el.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+
   function panelHasIntermediateProse(panel) {
     if (!panel || !panel.querySelectorAll) return false;
     const nodes = panel.querySelectorAll(
@@ -37,7 +63,7 @@ export function createStepStreamModule(rt) {
     );
     for (const el of nodes) {
       if (!(el.textContent || '').trim()) continue;
-      const btnAncestor = el.closest('button');
+      const btnAncestor = el.closest('button, [role="button"]');
       if (btnAncestor && panel.contains(btnAncestor)) continue;
       const sys = el.closest('[data-testid="system-message-row"]');
       if (sys && panel.contains(sys)) continue;
@@ -45,6 +71,10 @@ export function createStepStreamModule(rt) {
       if (thinkPanel && panel.contains(thinkPanel)) continue;
       const toolPanel = el.closest('[data-testid="tool-group-collapsible"] + div');
       if (toolPanel && panel.contains(toolPanel)) continue;
+      const stepPanel = el.closest(
+        '[data-maga-step-trigger="1"] + div, [data-step-rows="true"] > [data-step-index] > div > div > div[role="button"][aria-expanded] + div'
+      );
+      if (stepPanel && panel.contains(stepPanel)) continue;
       return true;
     }
     return false;
@@ -52,14 +82,19 @@ export function createStepStreamModule(rt) {
 
   function extractWorkedToolsSummary(panel) {
     if (!panel || !panel.querySelectorAll) return '';
-    let els = Array.from(panel.querySelectorAll('[data-testid="tool-group-collapsible"]'));
+    let els = Array.from(
+      panel.querySelectorAll(`[data-testid="tool-group-collapsible"], ${STANDALONE_STEP_TRIGGER_SEL}`)
+    ).filter((el) => {
+      const toolPanel = el.closest('[data-testid="tool-group-collapsible"] + div');
+      return !(toolPanel && panel.contains(toolPanel));
+    });
     if (!els.length) {
       els = Array.from(panel.querySelectorAll('[data-testid="system-message-row"] button'));
     }
     const seen = new Set();
     const parts = [];
     for (const el of els) {
-      let txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      let txt = readStepRowText(el);
       txt = txt.replace(/\s*\d+[ms](?:\s+\d+s)?$/, '').trim();
       if (!txt || seen.has(txt)) continue;
       seen.add(txt);
@@ -169,7 +204,7 @@ export function createStepStreamModule(rt) {
   }
 
   const PAST_LABEL_RE =
-    /^(?:Explored|Ran\b|Edited\b|Done\b|Read\b|Searched|Listed|Viewed|Checked|Found\b|Created|Updated|Deleted|Wrote\b|Written|Built\b|Tested|Installed|Fetched|Analyzed|Reviewed|Thought\b|Worked\b|Completed|Finished|Failed|Stopped|Cancelled|Canceled|Skipped|已探索|已运行|已编辑|已完成|已读取|已搜索|已查看|已检查|已创建|已更新|已删除|已写入|已构建|已测试|已失败|已取消|完成了|思考了)/i;
+    /^(?:Explored|Ran\b|Edited\b|Done\b|Read\b|Searched|Listed|Viewed|Checked|Found\b|Created|Updated|Deleted|Wrote\b|Written|Built\b|Tested|Installed|Fetched|Analyzed|Reviewed|Thought\b|Worked\b|Completed|Finished|Failed|Stopped|Cancelled|Canceled|Rejected|Interrupted|Skipped|已探索|已运行|已编辑|已完成|已读取|已搜索|已查看|已检查|已创建|已更新|已删除|已写入|已构建|已测试|已失败|已取消|已拒绝|已中断|完成了|思考了)/i;
 
   const isTrustedClick = typeof rt.isTrustedClick === 'function' ? rt.isTrustedClick : (e) => Boolean(e && e.isTrusted);
   const onDocClick = (e) => {
@@ -280,15 +315,18 @@ export function createStepStreamModule(rt) {
       (span && (span.getAttribute('data-ag-orig-title') || span.getAttribute('title'))) ||
       el.getAttribute('data-ag-orig-aria-label') ||
       el.getAttribute('aria-label') ||
-      el.textContent ||
-      '';
+      readStepRowText(el);
     return !PAST_LABEL_RE.test(raw.trim());
   }
 
   function syncRunningToolIndicators(panesArg) {
     if (rtState.disposed) return;
     const candidates = FEAT.runningTimer
-      ? Array.from(document.querySelectorAll('button[data-testid="tool-group-collapsible"], [data-testid="ephemeral-tool-status"]'))
+      ? Array.from(
+          document.querySelectorAll(
+            `button[data-testid="tool-group-collapsible"], [data-testid="ephemeral-tool-status"], ${STANDALONE_STEP_TRIGGER_SEL}`
+          )
+        ).filter((el) => !el.closest('[data-testid="tool-group-collapsible"] + div'))
       : [];
     const panes = panesArg || collectPanes();
     const globalGenerating =
@@ -353,8 +391,14 @@ export function createStepStreamModule(rt) {
             timerEl = document.createElement('span');
             timerEl.className = 'ag-elapsed-timer';
             const chevron = el.querySelector(':scope > svg');
+            const trailingWrap =
+              !chevron && el.tagName !== 'BUTTON' && el.lastElementChild && el.lastElementChild.tagName === 'DIV'
+                ? el.lastElementChild
+                : null;
             if (chevron) {
               el.insertBefore(timerEl, chevron);
+            } else if (trailingWrap && trailingWrap.querySelector('svg')) {
+              el.insertBefore(timerEl, trailingWrap);
             } else {
               el.appendChild(timerEl);
             }
@@ -714,9 +758,55 @@ export function createStepStreamModule(rt) {
     });
     syncAttrTargetSet('data-maga-q-icon', qIcons);
 
+    const stepTriggers = new Set();
+    const stepStatics = new Set();
+    const STEP_EXCLUDE_ANCESTOR_SEL =
+      '[data-markdown-root], [data-testid="planner-response-text"], [data-testid="changed-files-card"], [data-testid="system-message-row"], [data-testid="tool-group-collapsible"] + div, .context-scope-mention, [data-maga-own]';
+    document.querySelectorAll('[data-step-rows="true"] > [data-step-index]').forEach((stepEl) => {
+      if (
+        stepEl.querySelector(
+          '[data-testid="planner-response-text"], [data-markdown-root], [data-testid="changed-files-card"], [data-testid="system-message-row"]'
+        )
+      ) {
+        return;
+      }
+      let matchedTrigger = false;
+      const roleBtns = stepEl.querySelectorAll('div[role="button"][aria-expanded]');
+      for (const el of roleBtns) {
+        if (el.hasAttribute('data-maga-own')) continue;
+        if (el.matches('[role="combobox"], [aria-haspopup]')) continue;
+        if (el.closest(STEP_EXCLUDE_ANCESTOR_SEL)) continue;
+        if (el.querySelector('pre, table')) continue;
+        const p = el.parentElement;
+        if (!p || p.tagName !== 'DIV' || p.firstElementChild !== el) continue;
+        const nestedExpandedPanel = el.closest('[role="button"][aria-expanded] + div');
+        if (nestedExpandedPanel && stepEl.contains(nestedExpandedPanel)) continue;
+        stepTriggers.add(el);
+        matchedTrigger = true;
+        break;
+      }
+      if (!matchedTrigger && !stepEl.querySelector('button, [role="button"]')) {
+        const staticRows = stepEl.querySelectorAll('div.flex-col > div.group.select-none');
+        for (const el of staticRows) {
+          if (el.hasAttribute('data-maga-own')) continue;
+          if (el.closest(STEP_EXCLUDE_ANCESTOR_SEL)) continue;
+          if (el.querySelector('pre, table')) continue;
+          const p = el.parentElement;
+          if (!p || p.firstElementChild !== el) continue;
+          if (!el.querySelector('.shimmer-text-mask')) continue;
+          stepStatics.add(el);
+          break;
+        }
+      }
+    });
+    syncAttrTargetSet('data-maga-step-trigger', stepTriggers);
+    syncAttrTargetSet('data-maga-step-static', stepStatics);
+
     const hasToolsRows = new Set();
     document.querySelectorAll('[data-step-rows="true"]').forEach((row) => {
-      if (row.querySelector('[data-testid="tool-group-collapsible"]')) hasToolsRows.add(row);
+      if (row.querySelector('[data-testid="tool-group-collapsible"], [data-maga-step-trigger="1"]')) {
+        hasToolsRows.add(row);
+      }
     });
     syncAttrTargetSet('data-maga-has-tools', hasToolsRows);
 
@@ -731,12 +821,13 @@ export function createStepStreamModule(rt) {
     const actionCardWraps = new Set();
     const CHROME_RE = /\b(?:border|rounded-(?:md|lg|xl)|bg-(?:muted|secondary|card|accent|background|zinc|neutral|stone|slate))\b/;
     const ACTION_CARD_RE = /(?:^|\b)(?:Ran|Running)\b|已运行|正在运行|Exited with code/i;
-    document.querySelectorAll('[data-testid="agent-response"] button').forEach((btn) => {
-      if (btn.hasAttribute('data-maga-own')) return;
+    document.querySelectorAll('[data-testid="agent-response"] :is(button, [role="button"])').forEach((btn) => {
+      if (btn.hasAttribute('data-maga-own') || stepTriggers.has(btn)) return;
       const tid = btn.getAttribute('data-testid');
       if (
         tid === 'worked-for-collapsible' ||
         tid === 'tool-group-collapsible' ||
+        tid === 'progress-updates-collapsible' ||
         tid === 'step-plan-chip' ||
         tid === 'changed-files-card-review' ||
         tid === 'markdown-table-menu' ||
@@ -747,7 +838,7 @@ export function createStepStreamModule(rt) {
       if (btn.matches('[role="combobox"], [aria-haspopup]')) return;
       if (
         btn.closest(
-          '[data-markdown-root], [data-testid="planner-response-text"], .context-scope-mention, [data-maga-own], [data-testid="changed-files-card"]'
+          '[data-markdown-root], [data-testid="planner-response-text"], .context-scope-mention, [data-maga-own], [data-testid="changed-files-card"], [data-testid="tool-group-collapsible"] + div'
         )
       ) {
         return;
@@ -758,7 +849,7 @@ export function createStepStreamModule(rt) {
       const pCls = p && typeof p.className === 'string' ? p.className : '';
       const hasCardChrome = CHROME_RE.test(cls) || CHROME_RE.test(pCls);
       if (!hasCardChrome) return;
-      const txt = (btn.textContent || '').trim();
+      const txt = readStepRowText(btn);
       if (!txt || txt.length > 240 || !ACTION_CARD_RE.test(txt)) return;
       actionCards.add(btn);
       if (
@@ -889,10 +980,10 @@ export function createStepStreamModule(rt) {
       teardownWorkedInlineState();
     }
     if (FEAT.collapseAnim) captureOpenToolPanels();
+    syncCustomDomFlags();
     syncRunningToolIndicators(panes);
     syncInlinePillBoundaries();
     syncCodeBlocks();
-    syncCustomDomFlags();
   }
 
   function dispose() {
@@ -908,6 +999,8 @@ export function createStepStreamModule(rt) {
     document.querySelectorAll('.ag-collapse-ghost, .ag-orbit-dots, .ag-elapsed-timer').forEach((el) => el.remove());
     document.querySelectorAll('[data-maga-action-card]').forEach((el) => el.removeAttribute('data-maga-action-card'));
     document.querySelectorAll('[data-maga-action-card-wrap]').forEach((el) => el.removeAttribute('data-maga-action-card-wrap'));
+    document.querySelectorAll('[data-maga-step-trigger]').forEach((el) => el.removeAttribute('data-maga-step-trigger'));
+    document.querySelectorAll('[data-maga-step-static]').forEach((el) => el.removeAttribute('data-maga-step-static'));
     document.querySelectorAll('[data-maga-running]').forEach((el) => el.removeAttribute('data-maga-running'));
     teardownWorkedInlineState();
   }
