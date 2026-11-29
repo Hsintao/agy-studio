@@ -686,3 +686,40 @@
   color: var(--muted-foreground, #787774) !important;
   text-align: center !important;
 }
+
+#agy-autonomy-menu .agy-am-inbox-btn {
+  width: 100% !important;
+  margin-top: 2px !important;
+  padding: 6px 8px !important;
+  border-radius: 8px !important;
+  border: 1px solid rgba(31, 30, 29, 0.1) !important;
+  background: transparent !important;
+  cursor: pointer !important;
+  font-weight: 500 !important;
+  transition: background 120ms ease, border-color 120ms ease !important;
+}
+
+#agy-autonomy-menu .agy-am-inbox-btn:hover {
+  background: rgba(31, 30, 29, 0.05) !important;
+}
+
+#agy-autonomy-menu .agy-am-inbox-btn.has-items {
+  border-color: rgba(217, 119, 87, 0.36) !important;
+  background: rgba(217, 119, 87, 0.1) !important;
+  color: #B44D2D !important;
+  font-weight: 600 !important;
+}
+
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-menu .agy-am-inbox-btn {
+  border-color: rgba(255, 255, 255, 0.11) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-menu .agy-am-inbox-btn:hover {
+  background: rgba(255, 255, 255, 0.07) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-menu .agy-am-inbox-btn.has-items {
+  border-color: rgba(225, 132, 99, 0.42) !important;
+  background: rgba(225, 132, 99, 0.16) !important;
+  color: #F3B39B !important;
+}

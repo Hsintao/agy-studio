@@ -31,6 +31,10 @@ import {
   formatReceiptMarkdown,
   sanitizeReceiptForRemote,
 } from '../../../studio/daemon/receipt-service.mjs';
+import {
+  buildDecisionInbox,
+  sanitizeInboxForRemote,
+} from '../../../studio/daemon/inbox-service.mjs';
 import { collectUsageStatsAsync } from '../../../studio/daemon/usage-service.mjs';
 import { isCascadeWriteActiveOrRecent } from './cascade-lock.mjs';
 
@@ -540,4 +544,57 @@ export async function getRemoteConversationReceipt(params = {}, opts = {}) {
     ...sanitized,
     markdown,
   };
+}
+
+export async function getRemoteDecisionInbox(params = {}, opts = {}) {
+  const projectId = typeof params?.projectId === 'string' ? params.projectId.trim() : '';
+  if (projectId && !REMOTE_PROJECT_ID_RE.test(projectId)) {
+    throw Object.assign(new Error('invalid_project_id'), { code: 'invalid_project_id' });
+  }
+
+  const nativeProjectsDir = opts.nativeProjectsDir || NATIVE_PROJECTS_DIR;
+  const authorizedDirs = Array.isArray(opts.authorizedDirs)
+    ? opts.authorizedDirs
+    : getAuthorizedProjectDirs({ nativeProjectsDir });
+
+  let liveConversations = Array.isArray(opts.liveConversations) ? opts.liveConversations : undefined;
+  if (!liveConversations && typeof opts.getLiveConversations === 'function') {
+    try {
+      const list = await opts.getLiveConversations();
+      if (Array.isArray(list)) liveConversations = list;
+    } catch {}
+  }
+
+  const rawInbox = await (opts.buildDecisionInbox || buildDecisionInbox)(
+    {
+      // Remote clients never force-bypass the daemon-wide 20s Git Layer cache
+      force: false,
+      ...(projectId ? { projectId } : {}),
+      ...(liveConversations ? { liveConversations } : {}),
+    },
+    {
+      authorizedDirs,
+      nativeProjectsDir,
+      ...(opts.convWtDir ? { convWtDir: opts.convWtDir } : {}),
+      ...(opts.brainDir ? { brainDir: opts.brainDir } : {}),
+      ...(opts.conversationsDir ? { conversationsDir: opts.conversationsDir } : {}),
+      ...(opts.antigravityDir ? { antigravityDir: opts.antigravityDir } : {}),
+      ...(opts.stateDir ? { stateDir: opts.stateDir } : {}),
+      ...(opts.opusOpts?.proposalsDir ? { proposalsDir: opts.opusOpts.proposalsDir } : {}),
+      ...(opts.pluginDataDir ? { pluginDataDir: opts.pluginDataDir } : {}),
+      ...(opts.quotaOpts?.quotaStateFile ? { quotaStateFile: opts.quotaOpts.quotaStateFile } : {}),
+      ...(opts.inspectBgState ? { inspectBgState: opts.inspectBgState } : {}),
+      ...(opts.scanGitLayer ? { scanGitLayer: opts.scanGitLayer } : {}),
+      ...(opts.skipGitScan ? { skipGitScan: true } : {}),
+      ...(opts.stallThresholdMs ? { stallThresholdMs: opts.stallThresholdMs } : {}),
+      ...(opts.now ? { now: opts.now } : {}),
+    }
+  );
+
+  if (!rawInbox?.ok) {
+    const code = String(rawInbox?.error || 'inbox_failed');
+    throw Object.assign(new Error(code), { code });
+  }
+
+  return sanitizeInboxForRemote(rawInbox, opts.homeDir ? { homeDir: opts.homeDir } : {});
 }

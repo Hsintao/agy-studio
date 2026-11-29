@@ -14,6 +14,7 @@ import { createAnchorsPillRuntime } from './modules/anchors-pill.mjs';
 import { cleanupLegacyRow1Pills, createAutonomyPillRuntime } from './modules/autonomy-pill.mjs';
 import { createProjectUsageRuntime } from './modules/project-usage.mjs';
 import { createReceiptDrawerRuntime } from './modules/receipt-drawer.mjs';
+import { createDecisionInboxRuntime } from './modules/decision-inbox.mjs';
 import { createResumeBannerRuntime } from './modules/resume-banner.mjs';
 import { createScrollbarClampRuntime } from './modules/scrollbar-clamp.mjs';
 import { createStudioPrefsRuntime } from './modules/studio-prefs.mjs';
@@ -76,6 +77,7 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   const projectUsage = createProjectUsageRuntime({ motionThemes, studioPrefs });
   const receiptDrawer = createReceiptDrawerRuntime();
   let autonomyPill = null;
+  let decisionInbox = null;
   const onAutonomySignalChange = () => {
     autonomyPill?.sync?.();
     kernel.markDirty('composer', false);
@@ -91,6 +93,11 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   });
   const autoCompact = createAutoCompactRuntime({ studioPrefs, onStateChange: onAutonomySignalChange });
   const anchorsPill = createAnchorsPillRuntime({ studioPrefs, onStateChange: onAutonomySignalChange });
+  decisionInbox = createDecisionInboxRuntime({
+    openSubagent: subagentFooter.openSubagent,
+    openReceipt: (params) => receiptDrawer.open(params),
+    openReviewMenu: ({ section = 'review' } = {}) => autonomyPill?.openMenu?.({ section }),
+  });
   autonomyPill = createAutonomyPillRuntime({
     studioPrefs,
     motionThemes,
@@ -98,6 +105,7 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
     reviewController: opusGatePill,
     compactController: autoCompact,
     handoffController: anchorsPill,
+    onOpenInbox: () => decisionInbox?.open?.(),
   });
   const scrollbarClamp = createScrollbarClampRuntime();
   const studioSettings = createStudioSettingsRuntime({
@@ -153,6 +161,7 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   kernel.register({ id: 'overview-usage', ...usage });
   kernel.register({ id: 'project-usage', ...projectUsage });
   kernel.register({ id: 'receipt-drawer', ...receiptDrawer });
+  kernel.register({ id: 'decision-inbox', ...decisionInbox });
   kernel.register({ id: 'studio-settings', ...studioSettings });
 
   const offPrefsSync = studioPrefs.subscribe((_, reason) => {
