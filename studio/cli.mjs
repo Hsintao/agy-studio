@@ -48,6 +48,7 @@ import {
   verifyGitWorkflowHookNodeRuntime,
 } from './daemon/git-workflow-service.mjs';
 import {
+  inspectLegacyLocalAnchorsFile,
   isAnchorsPluginInstalled,
   syncAnchorsPlugin,
   verifyAnchorsHookNodeRuntime,
@@ -280,6 +281,13 @@ export async function runDoctor() {
     gitWorkflowHookNode: verifyGitWorkflowHookNodeRuntime(),
     anchorsPluginInstalled: isAnchorsPluginInstalled(),
     anchorsHookNode: verifyAnchorsHookNodeRuntime(),
+    ...(inspectLegacyLocalAnchorsFile(REPO_ROOT)
+      ? {
+          legacyLocalAnchorsFile: inspectLegacyLocalAnchorsFile(REPO_ROOT),
+          legacyLocalAnchorsHint:
+            'Retired Pillar 2 rule file detected (.agents/rules/anchors.local.md). Review and remove it if no longer needed so Antigravity stops re-reading stale rules.',
+        }
+      : {}),
     gitWorkflowStaleProjects: findStalePolicyProjects(loadGitWorkflowPolicy()),
     proxyDiagnostics: collectProxyDiagnostics(),
     usageSummary: {

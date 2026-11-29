@@ -11,6 +11,7 @@ import { createOverviewUsageRuntime } from './modules/overview-usage.mjs';
 import { createOpusGatePillRuntime } from './modules/opus-gate-pill.mjs';
 import { createAutoCompactRuntime } from './modules/auto-compact.mjs';
 import { createAnchorsPillRuntime } from './modules/anchors-pill.mjs';
+import { cleanupLegacyRow1Pills, createAutonomyPillRuntime } from './modules/autonomy-pill.mjs';
 import { createProjectUsageRuntime } from './modules/project-usage.mjs';
 import { createReceiptDrawerRuntime } from './modules/receipt-drawer.mjs';
 import { createResumeBannerRuntime } from './modules/resume-banner.mjs';
@@ -74,16 +75,30 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   const usage = createOverviewUsageRuntime({ motionThemes, studioPrefs });
   const projectUsage = createProjectUsageRuntime({ motionThemes, studioPrefs });
   const receiptDrawer = createReceiptDrawerRuntime();
-  const resumeBanner = createResumeBannerRuntime({ studioPrefs });
+  let autonomyPill = null;
+  const onAutonomySignalChange = () => {
+    autonomyPill?.sync?.();
+    kernel.markDirty('composer', false);
+  };
+  const resumeBanner = createResumeBannerRuntime({ studioPrefs, onStateChange: onAutonomySignalChange });
   const subagentFooter = createSubagentFooterRuntime({ motionThemes, shortenModelName, shortenEffortBadge, studioPrefs });
   const opusGatePill = createOpusGatePillRuntime({
     studioPrefs,
-    motionThemes,
     openSubagent: subagentFooter.openSubagent,
     isSubagentOpen: subagentFooter.isSubagentOpen,
+    onStateChange: onAutonomySignalChange,
+    onManualTrigger: ({ section = 'review' } = {}) => autonomyPill?.openMenu?.({ section }),
   });
-  const autoCompact = createAutoCompactRuntime({ studioPrefs });
-  const anchorsPill = createAnchorsPillRuntime({ studioPrefs });
+  const autoCompact = createAutoCompactRuntime({ studioPrefs, onStateChange: onAutonomySignalChange });
+  const anchorsPill = createAnchorsPillRuntime({ studioPrefs, onStateChange: onAutonomySignalChange });
+  autonomyPill = createAutonomyPillRuntime({
+    studioPrefs,
+    motionThemes,
+    resumeController: resumeBanner,
+    reviewController: opusGatePill,
+    compactController: autoCompact,
+    handoffController: anchorsPill,
+  });
   const scrollbarClamp = createScrollbarClampRuntime();
   const studioSettings = createStudioSettingsRuntime({
     studioPrefs,
@@ -117,11 +132,15 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
     });
   }
 
+  // Remove any stale legacy Row-1 pill DOM nodes before the first kernel write (hot-reload safety)
+  cleanupLegacyRow1Pills();
+
   kernel.register({ id: 'subagent-footer', ...subagentFooter });
   kernel.register({ id: 'resume-banner', ...resumeBanner });
   kernel.register({ id: 'opus-gate-pill', ...opusGatePill });
   kernel.register({ id: 'auto-compact', ...autoCompact });
   kernel.register({ id: 'anchors-pill', ...anchorsPill });
+  kernel.register({ id: 'autonomy-pill', ...autonomyPill });
   kernel.register({ id: 'scrollbar-clamp', ...scrollbarClamp });
   kernel.register({
     id: 'capsule-picker',

@@ -12,7 +12,6 @@
   "oversizeRatchet": {
     "user/custom.css": 8950,
     "remote/pwa/src/styles.css": 3342,
-    "install.mjs": 2406,
-    "studio/styles/footer-capsules.css": 2160
+    "install.mjs": 2406
   }
 }

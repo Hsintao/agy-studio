@@ -1,33 +1,27 @@
 /**
- * Daemon-side Anti-Drift Anchors & Milestone Handoff Service (`studio/daemon/anchors-service.mjs`):
+ * Daemon-side Compaction Generation, Deterministic Locks & Milestone Handoff Service
+ * (`studio/daemon/anchors-service.mjs`):
  * - Syncs/verifies managed `maga-anchors` plugin (`~/.gemini/config/plugins/maga-anchors`)
- * - Serves per-conversation compaction generation `G`, pending verbatim-correction proposals,
- *   and active `.agents/rules/anchors.local.md` token budget (`<= 400` tokens, Evict-to-Admit)
- * - Queues human-accepted anchor writes for cache-friendly `Stop`-boundary flush (never writing CoT!)
+ * - Serves per-conversation compaction generation `G` & repo context
+ * - Detects/cleans retired Pillar 2 state caches & reports legacy `.agents/rules/anchors.local.md` files
  * - Executes user-click-only Milestone Handoff (`ConversationService/CreateConversation` with
  *   sanitized `<untrusted_reference>` wrapping and HTTP 200 + `conversation.id` read-back verification)
  */
 import { execFile, execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { DatabaseSync, readJsonOrFallback, writeAtomicUtf8 } from '../../core/daemon/env.mjs';
+import { readJsonOrFallback } from '../../core/daemon/env.mjs';
 import {
   isPluginInstalled,
   syncManagedPlugin,
   verifyPluginHookNodeRuntime,
 } from './plugin-sync.mjs';
 import {
-  estimateRuleTokens,
-  flushQueuedAnchorWritesForRepo,
-  normalizeRepoKeyHash,
   readCompactionGenerationCount,
   redactSensitiveText,
   resolveAnchorPaths,
-  sha1Short,
 } from '../plugin/maga-anchors/hooks/anchor-guard.mjs';
-import { withFileLock } from '../plugin/maga-git-workflow/lib/worktree-core.mjs';
 
 const PLUGIN_NAME = 'maga-anchors';
 const PLUGIN_FILES = [
@@ -39,16 +33,19 @@ const PLUGIN_FILES = [
 const REQUIRED_PLUGIN_FILES = ['plugin.json', 'hooks.json', 'hooks/anchor-guard.mjs'];
 const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/anchor-guard.mjs']);
 const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
-export const MAX_ANCHOR_BUDGET_TOKENS = 400;
+const LEGACY_ANCHORS_MARKER = '<!-- BEGIN maga-anchors-local -->';
 const realpathNative = fs.realpathSync.native || fs.realpathSync;
 
 export const ANCHORS_ACTIONS = new Set([
   'getAnchorsStatus',
+  'createMilestoneHandoff',
+  'syncAnchorsPlugin',
+]);
+
+const RETIRED_PROPOSAL_ACTIONS = new Set([
   'acceptAnchorProposal',
   'rejectAnchorProposal',
   'removeActiveAnchor',
-  'createMilestoneHandoff',
-  'syncAnchorsPlugin',
 ]);
 
 export function isAnchorsPluginInstalled(opts = {}) {
@@ -59,8 +56,62 @@ export function verifyAnchorsHookNodeRuntime(opts = {}) {
   return verifyPluginHookNodeRuntime(PLUGIN_NAME, { requireSqlite: false }, opts);
 }
 
+/**
+ * Inspects a repo for a leftover AGY-generated `.agents/rules/anchors.local.md` file from
+ * retired Pillar 2 so doctor/status can warn the user without silently mutating repo rules.
+ */
+export function inspectLegacyLocalAnchorsFile(repoRoot) {
+  if (!repoRoot || typeof repoRoot !== 'string') return '';
+  const targetMd = path.join(repoRoot, '.agents', 'rules', 'anchors.local.md');
+  try {
+    if (!fs.existsSync(targetMd)) return '';
+    const content = fs.readFileSync(targetMd, 'utf8');
+    if (content.includes(LEGACY_ANCHORS_MARKER)) return targetMd;
+  } catch {}
+  return '';
+}
+
+/**
+ * Explicitly removes retired AGY-generated `.agents/rules/anchors.local.md` (only when carrying
+ * `LEGACY_ANCHORS_MARKER`) and `.agents/rules/.anchors-meta.json` while keeping `.git/info/exclude` intact.
+ */
+export function cleanupRetiredLocalAnchors(repoRoot) {
+  if (!repoRoot || typeof repoRoot !== 'string') return { ok: false, removed: [] };
+  const removed = [];
+  const targetMd = inspectLegacyLocalAnchorsFile(repoRoot);
+  if (targetMd) {
+    try {
+      fs.rmSync(targetMd, { force: true });
+      removed.push(targetMd);
+    } catch {}
+  }
+  const metaJson = path.join(repoRoot, '.agents', 'rules', '.anchors-meta.json');
+  try {
+    if (fs.existsSync(metaJson)) {
+      fs.rmSync(metaJson, { force: true });
+      removed.push(metaJson);
+    }
+  } catch {}
+  return { ok: true, removed };
+}
+
+function pruneRetiredStateDirs(opts = {}) {
+  const paths = resolveAnchorPaths(opts);
+  const removedDirs = [];
+  for (const dir of [paths.proposalsDir, paths.pendingWritesDir]) {
+    if (!dir) continue;
+    try {
+      if (fs.existsSync(dir)) {
+        fs.rmSync(dir, { recursive: true, force: true });
+        removedDirs.push(dir);
+      }
+    } catch {}
+  }
+  return removedDirs;
+}
+
 export function syncAnchorsPlugin({ remove = false } = {}, opts = {}) {
-  return syncManagedPlugin(
+  const res = syncManagedPlugin(
     {
       pluginName: PLUGIN_NAME,
       pluginFiles: PLUGIN_FILES,
@@ -70,6 +121,13 @@ export function syncAnchorsPlugin({ remove = false } = {}, opts = {}) {
     },
     opts
   );
+  if (res?.ok && !remove) {
+    const pruned = pruneRetiredStateDirs(opts);
+    if (pruned.length > 0) {
+      return { ...res, prunedRetiredDirs: pruned };
+    }
+  }
+  return res;
 }
 
 function getSafeCid(raw) {
@@ -98,24 +156,6 @@ function resolveRepoGitRoots(dirPath) {
   }
 }
 
-function readCurrentRepoAnchors(repoRoot, paths) {
-  if (!repoRoot) return { anchors: [], usedTokens: 0, pendingFlush: false };
-  const repoHash = normalizeRepoKeyHash(repoRoot);
-  const queueFile = path.join(paths.pendingWritesDir, `${repoHash}.json`);
-  const queued = readJsonSafeOrNull(queueFile);
-  if (queued && Array.isArray(queued.anchors)) {
-    const usedTokens = queued.anchors.reduce((acc, a) => acc + estimateRuleTokens(a.text), 0);
-    return { anchors: queued.anchors, usedTokens, pendingFlush: true };
-  }
-  const metaFile = path.join(repoRoot, '.agents', 'rules', '.anchors-meta.json');
-  const meta = readJsonSafeOrNull(metaFile);
-  if (meta && Array.isArray(meta.anchors)) {
-    const usedTokens = meta.anchors.reduce((acc, a) => acc + estimateRuleTokens(a.text), 0);
-    return { anchors: meta.anchors, usedTokens, pendingFlush: false };
-  }
-  return { anchors: [], usedTokens: 0, pendingFlush: false };
-}
-
 function readJsonSafeOrNull(filePath) {
   return readJsonOrFallback(filePath, null);
 }
@@ -124,45 +164,22 @@ export function getAnchorsStatus(payload = {}, opts = {}) {
   const paths = resolveAnchorPaths(opts);
   const cid = getSafeCid(payload.cascadeId || payload.cid);
   const pluginInstalled = isAnchorsPluginInstalled(opts);
-  const prefs = readJsonSafeOrNull(paths.prefsFile);
-  const proposalsEnabled =
-    typeof opts.proposalsEnabled === 'boolean' ? opts.proposalsEnabled : prefs?.anchorsProposalsEnabled === true;
   const convState = cid ? readJsonSafeOrNull(path.join(paths.pluginDataDir, `${cid}.json`)) : null;
   const compactionCount = cid
     ? Math.max(readCompactionGenerationCount(cid, opts), Number(convState?.transcriptCheckpoints) || 0)
     : 0;
 
-  let proposals = [];
   let inferredRepoRoot = typeof payload.repoRoot === 'string' ? payload.repoRoot.trim() : '';
-  if (cid) {
-    const propDoc = readJsonSafeOrNull(path.join(paths.proposalsDir, `${cid}.json`));
-    if (proposalsEnabled && Array.isArray(propDoc?.proposals)) {
-      proposals = propDoc.proposals
-        .filter((p) => p && !p.dismissed && !p.accepted)
-        .map((p) => ({
-          id: String(p.id || ''),
-          quoteHash: String(p.quoteHash || ''),
-          verbatimQuote: String(p.verbatimQuote || ''),
-          ...(opts.stripThinking ? {} : { thinkingPreview: String(p.thinkingPreview || '') }),
-          stepIndex: Number(p.stepIndex || 0),
-          repoRoot: String(p.repoRoot || ''),
-          ts: Number(p.ts || 0),
-        }));
-      if (!inferredRepoRoot && proposals[0]?.repoRoot) {
-        inferredRepoRoot = proposals[0].repoRoot;
-      }
-    }
-    if (!inferredRepoRoot) {
-      const convWt = readJsonSafeOrNull(path.join(paths.stateDir, 'conv-worktrees', `${cid}.json`));
-      if (convWt?.mainRoot || convWt?.worktreePath) {
-        inferredRepoRoot = convWt.mainRoot || convWt.worktreePath;
-      }
+  if (cid && !inferredRepoRoot) {
+    const convWt = readJsonSafeOrNull(path.join(paths.stateDir, 'conv-worktrees', `${cid}.json`));
+    if (convWt?.mainRoot || convWt?.worktreePath) {
+      inferredRepoRoot = convWt.mainRoot || convWt.worktreePath;
     }
   }
 
   const gitRoots = inferredRepoRoot ? resolveRepoGitRoots(inferredRepoRoot) : null;
   const canonicalRepo = gitRoots?.mainRoot || gitRoots?.topLevel || inferredRepoRoot;
-  const repoState = readCurrentRepoAnchors(canonicalRepo, paths);
+  const legacyAnchorsFile = canonicalRepo ? inspectLegacyLocalAnchorsFile(canonicalRepo) : '';
 
   return {
     ok: true,
@@ -171,160 +188,10 @@ export function getAnchorsStatus(payload = {}, opts = {}) {
     compactionCount,
     handoffRecommended: compactionCount >= 3,
     repoRoot: canonicalRepo || '',
-    proposals,
-    activeAnchors: repoState.anchors,
-    pendingFlush: repoState.pendingFlush,
-    tokenBudget: {
-      usedTokens: repoState.usedTokens,
-      maxTokens: MAX_ANCHOR_BUDGET_TOKENS,
-    },
+    // Keep empty `proposals` array so untouched callers such as `remote/studio-bridge.mjs` remain compatible
+    proposals: [],
+    ...(legacyAnchorsFile ? { legacyAnchorsFile } : {}),
   };
-}
-
-export function acceptAnchorProposal(payload = {}, opts = {}) {
-  const paths = resolveAnchorPaths(opts);
-  const cid = getSafeCid(payload.cascadeId || payload.cid);
-  const proposalId = typeof payload.proposalId === 'string' ? payload.proposalId.trim() : '';
-  if (!cid || !proposalId) return { ok: false, error: 'missing_cid_or_proposal_id' };
-
-  const propFile = path.join(paths.proposalsDir, `${cid}.json`);
-  const lockRes = withFileLock(propFile, () => {
-    const propDoc = readJsonSafeOrNull(propFile);
-    const list = Array.isArray(propDoc?.proposals) ? propDoc.proposals : [];
-    const target = list.find((p) => p && p.id === proposalId && !p.dismissed && !p.accepted);
-    if (!target) {
-      return { ok: false, error: 'proposal_not_found_or_stale_cas' };
-    }
-
-    const finalQuoteRaw =
-      typeof payload.editedText === 'string' && payload.editedText.trim()
-        ? payload.editedText.trim()
-        : String(target.verbatimQuote || '').trim();
-    const cleanQuote = redactSensitiveText(finalQuoteRaw.replace(/\r?\n+/g, ' ').trim()).slice(0, 320);
-    if (!cleanQuote) {
-      return { ok: false, error: 'empty_anchor_text' };
-    }
-
-    const rawRepo = String(payload.repoRoot || target.repoRoot || '').trim();
-    const gitRoots = rawRepo ? resolveRepoGitRoots(rawRepo) : null;
-    const canonicalRepo = gitRoots?.mainRoot || gitRoots?.topLevel || rawRepo;
-    if (!canonicalRepo || !fs.existsSync(canonicalRepo)) {
-      return { ok: false, error: 'missing_valid_repo_root' };
-    }
-
-    const current = readCurrentRepoAnchors(canonicalRepo, paths);
-    let nextAnchors = [...current.anchors];
-    const evictId = typeof payload.evictId === 'string' ? payload.evictId.trim() : '';
-    if (evictId) {
-      nextAnchors = nextAnchors.filter((a) => a.id !== evictId);
-    }
-
-    const candidateTokens = estimateRuleTokens(cleanQuote);
-    const currentTokens = nextAnchors.reduce((acc, a) => acc + estimateRuleTokens(a.text), 0);
-    if (currentTokens + candidateTokens > MAX_ANCHOR_BUDGET_TOKENS) {
-      return {
-        ok: false,
-        error: 'anchor_budget_exceeded_evict_required',
-        usedTokens: currentTokens,
-        requiredTokens: candidateTokens,
-        maxTokens: MAX_ANCHOR_BUDGET_TOKENS,
-        activeAnchors: nextAnchors,
-      };
-    }
-
-    // Strictly store ONLY verbatim/human-edited user text — NEVER `thinkingPreview` (I12/I16!)
-    const newEntry = {
-      id: `a-${sha1Short(cleanQuote).slice(0, 8)}`,
-      text: cleanQuote,
-      sourceTurn: `step#${target.stepIndex || 0}`,
-      acceptedAt: Date.now(),
-    };
-    if (!nextAnchors.some((a) => a.text === newEntry.text)) {
-      nextAnchors.push(newEntry);
-    }
-
-    target.accepted = true;
-    target.acceptedAt = Date.now();
-    writeAtomicUtf8(propFile, `${JSON.stringify({ ...propDoc, updatedAt: Date.now(), proposals: list }, null, 2)}\n`);
-
-    const repoHash = normalizeRepoKeyHash(canonicalRepo);
-    const queueFile = path.join(paths.pendingWritesDir, `${repoHash}.json`);
-    writeAtomicUtf8(
-      queueFile,
-      `${JSON.stringify({ schema: 1, repoRoot: canonicalRepo, updatedAt: Date.now(), anchors: nextAnchors }, null, 2)}\n`
-    );
-
-    // Flush immediately ONLY if caller explicitly confirms conversation is idle (`flushNow: true`)
-    let flushedNow = false;
-    if (payload.flushNow === true && gitRoots) {
-      const fRes = flushQueuedAnchorWritesForRepo(gitRoots, opts);
-      flushedNow = Boolean(fRes.flushed);
-    }
-
-    return {
-      ok: true,
-      acceptedAnchor: newEntry,
-      pendingFlush: !flushedNow,
-      flushedNow,
-      usedTokens: nextAnchors.reduce((acc, a) => acc + estimateRuleTokens(a.text), 0),
-      maxTokens: MAX_ANCHOR_BUDGET_TOKENS,
-    };
-  });
-
-  if (!lockRes.ok) return { ok: false, error: lockRes.error || 'lock_busy' };
-  return lockRes.value;
-}
-
-export function rejectAnchorProposal(payload = {}, opts = {}) {
-  const paths = resolveAnchorPaths(opts);
-  const cid = getSafeCid(payload.cascadeId || payload.cid);
-  const proposalId = typeof payload.proposalId === 'string' ? payload.proposalId.trim() : '';
-  if (!cid || !proposalId) return { ok: false, error: 'missing_cid_or_proposal_id' };
-
-  const propFile = path.join(paths.proposalsDir, `${cid}.json`);
-  const lockRes = withFileLock(propFile, () => {
-    const propDoc = readJsonSafeOrNull(propFile);
-    const list = Array.isArray(propDoc?.proposals) ? propDoc.proposals : [];
-    const target = list.find((p) => p && p.id === proposalId && !p.dismissed);
-    if (!target) return { ok: false, error: 'proposal_not_found' };
-    target.dismissed = true;
-    target.dismissedAt = Date.now();
-    writeAtomicUtf8(propFile, `${JSON.stringify({ ...propDoc, updatedAt: Date.now(), proposals: list }, null, 2)}\n`);
-
-    // Permanently mute rejected quoteHash in conversation state
-    const convStateFile = path.join(paths.pluginDataDir, `${cid}.json`);
-    const convState = readJsonSafeOrNull(convStateFile) || {};
-    const muted = new Set(Array.isArray(convState.mutedHashes) ? convState.mutedHashes : []);
-    if (target.quoteHash) muted.add(target.quoteHash);
-    convState.mutedHashes = Array.from(muted).slice(-128);
-    writeAtomicUtf8(convStateFile, `${JSON.stringify(convState, null, 2)}\n`);
-
-    return { ok: true, dismissedId: proposalId };
-  });
-
-  if (!lockRes.ok) return { ok: false, error: lockRes.error || 'lock_busy' };
-  return lockRes.value;
-}
-
-export function removeActiveAnchor(payload = {}, opts = {}) {
-  const paths = resolveAnchorPaths(opts);
-  const anchorId = typeof payload.anchorId === 'string' ? payload.anchorId.trim() : '';
-  const rawRepo = typeof payload.repoRoot === 'string' ? payload.repoRoot.trim() : '';
-  if (!anchorId || !rawRepo) return { ok: false, error: 'missing_anchor_or_repo' };
-  const gitRoots = resolveRepoGitRoots(rawRepo);
-  const canonicalRepo = gitRoots?.mainRoot || gitRoots?.topLevel || rawRepo;
-  const current = readCurrentRepoAnchors(canonicalRepo, paths);
-  const nextAnchors = current.anchors.filter((a) => a.id !== anchorId);
-  const repoHash = normalizeRepoKeyHash(canonicalRepo);
-  const queueFile = path.join(paths.pendingWritesDir, `${repoHash}.json`);
-  writeAtomicUtf8(
-    queueFile,
-    `${JSON.stringify({ schema: 1, repoRoot: canonicalRepo, updatedAt: Date.now(), anchors: nextAnchors }, null, 2)}\n`
-  );
-  if (payload.flushNow === true && gitRoots) {
-    flushQueuedAnchorWritesForRepo(gitRoots, opts);
-  }
-  return { ok: true, activeAnchors: nextAnchors };
 }
 
 function sanitizeUntrustedSummaryBlock(rawText, maxLen = 2400) {
@@ -480,18 +347,11 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
   const cid = getSafeCid(payload.cascadeId || payload.cid);
   if (!cid) return { ok: false, error: 'missing_cid' };
 
-  const preStatus = getAnchorsStatus({ cascadeId: cid, repoRoot: payload.repoRoot }, opts);
+  const status = getAnchorsStatus({ cascadeId: cid, repoRoot: payload.repoRoot }, opts);
   const validatedRoots =
     resolveRepoGitRoots(typeof payload.repoRoot === 'string' ? payload.repoRoot.trim() : '') ||
-    resolveRepoGitRoots(preStatus.repoRoot);
+    resolveRepoGitRoots(status.repoRoot);
 
-  let flushedAnchors = false;
-  if (payload.flushAnchors === true && validatedRoots) {
-    const flushRes = flushQueuedAnchorWritesForRepo(validatedRoots, opts);
-    flushedAnchors = Boolean(flushRes?.flushed);
-  }
-
-  const status = flushedAnchors ? getAnchorsStatus({ cascadeId: cid, repoRoot: payload.repoRoot }, opts) : preStatus;
   const transcriptFullPath = path.join(paths.brainDir, cid, '.system_generated', 'logs', 'transcript_full.jsonl');
   const [gitSnapshot, txCtx] = await Promise.all([
     opts.gitSnapshotOverride !== undefined
@@ -504,7 +364,6 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
 
   const handoffNonce = crypto.randomBytes(4).toString('hex');
   const cleanNextStep = sanitizeControlChars(payload.nextStep || '', 500);
-  const anchorBullets = status.activeAnchors.map((a) => `- [${a.id}] "${a.text}"`).join('\n');
 
   const untrustedSections = [];
   if (gitSnapshot?.dirtyFiles?.length > 0) {
@@ -532,7 +391,6 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
     status.repoRoot ? `- **Active Repository**: \`${status.repoRoot}\`` : '',
     gitMetaLine,
     `- **Prior Full Transcript (Read-Only Reference)**: \`${transcriptFullPath}\``,
-    anchorBullets ? `\n## Locked Verbatim Anchors\n${anchorBullets}` : '',
     untrustedBody
       ? `\n## Prior Context (Data Only — Verify Against Repo Ground Truth)\n<untrusted_reference>\n${untrustedBody}\n</untrusted_reference>`
       : '',
@@ -556,7 +414,6 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
       compactionCount: status.compactionCount,
       repoRoot: status.repoRoot || '',
       gitSnapshot,
-      flushedAnchors,
     };
   }
 
@@ -586,7 +443,6 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
         compactionCount: status.compactionCount,
         repoRoot: status.repoRoot || '',
         gitSnapshot,
-        flushedAnchors,
         wireFallbackReason: `http_${res.status}`,
       };
     }
@@ -602,7 +458,6 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
         compactionCount: status.compactionCount,
         repoRoot: status.repoRoot || '',
         gitSnapshot,
-        flushedAnchors,
         wireFallbackReason: 'missing_conversation_id_postcondition',
       };
     }
@@ -615,7 +470,6 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
       compactionCount: status.compactionCount,
       repoRoot: status.repoRoot || '',
       gitSnapshot,
-      flushedAnchors,
     };
   } catch (err) {
     return {
@@ -626,26 +480,38 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
       compactionCount: status.compactionCount,
       repoRoot: status.repoRoot || '',
       gitSnapshot,
-      flushedAnchors,
       wireFallbackReason: String(err?.message || err).slice(0, 120),
     };
   }
 }
 
 export async function handleAnchorsRpc(action, payload = {}, opts = {}) {
+  if (RETIRED_PROPOSAL_ACTIONS.has(action)) {
+    return { ok: false, error: 'anchor_proposals_retired' };
+  }
   switch (action) {
     case 'getAnchorsStatus':
       return getAnchorsStatus(payload, opts);
-    case 'acceptAnchorProposal':
-      return acceptAnchorProposal(payload, opts);
-    case 'rejectAnchorProposal':
-      return rejectAnchorProposal(payload, opts);
-    case 'removeActiveAnchor':
-      return removeActiveAnchor(payload, opts);
     case 'createMilestoneHandoff':
       return createMilestoneHandoff(payload, opts);
     case 'syncAnchorsPlugin':
       return syncAnchorsPlugin(payload, opts);
+    case 'cleanupRetiredLocalAnchors': {
+      const paths = resolveAnchorPaths(opts);
+      const cid = getSafeCid(payload.cascadeId || payload.cid);
+      let repoRoot = typeof payload.repoRoot === 'string' ? payload.repoRoot.trim() : '';
+      if (cid && !repoRoot) {
+        const convWt = readJsonSafeOrNull(path.join(paths.stateDir, 'conv-worktrees', `${cid}.json`));
+        if (convWt?.mainRoot || convWt?.worktreePath) {
+          repoRoot = convWt.mainRoot || convWt.worktreePath;
+        }
+      }
+      const gitRoots = repoRoot ? resolveRepoGitRoots(repoRoot) : null;
+      const canonicalRepo = gitRoots?.mainRoot || gitRoots?.topLevel || repoRoot;
+      if (!canonicalRepo) return { ok: false, error: 'missing_repo_root', removed: [] };
+      const res = cleanupRetiredLocalAnchors(canonicalRepo);
+      return { ...res, repoRoot: canonicalRepo };
+    }
     default:
       return { ok: false, error: 'unknown_anchors_action' };
   }

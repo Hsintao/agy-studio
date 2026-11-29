@@ -6,7 +6,12 @@
  * 3. Antigravity host native React `prefStore` (`orchestratorModel`, `orchestratorExecutorModel`, `verboseConversationSteps`)
  */
 
-import { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } from '../shared/prefs-schema.mjs';
+import {
+  DEFAULT_STUDIO_PREFS,
+  buildAutonomyProfilePatch,
+  resolveAutonomyProfileState,
+  sanitizeStudioPrefs,
+} from '../shared/prefs-schema.mjs';
 
 export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEffects, cfgMods } = {}) {
   const PREFS_CACHE_KEY = 'agy_studio_prefs_cache_v1';
@@ -231,9 +236,27 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     return state;
   }
 
+  function applyAutonomyProfile(profile, opts = {}) {
+    const profilePatch = buildAutonomyProfilePatch(profile, state);
+    return patch(profilePatch, { ...opts, reason: opts.reason || 'profile' });
+  }
+
+  function resetAutonomyProfile(opts = {}) {
+    return applyAutonomyProfile(state.autonomyProfile || 'guarded', {
+      ...opts,
+      reason: opts.reason || 'profile-reset',
+    });
+  }
+
+  function getAutonomyProfileState() {
+    return resolveAutonomyProfileState(state);
+  }
+
   function replaceAll(nextRaw, { reason = 'replace' } = {}) {
     const nextTs = Math.max(Date.now(), (state.updatedAt || 0) + 1);
-    const next = sanitizeLocal(Object.assign({}, DEFAULTS, nextRaw || {}, { updatedAt: nextTs }));
+    // Pass raw object directly (without pre-spreading DEFAULTS) so legacy payloads missing
+    // `autonomyProfile` undergo exact-match inference instead of being forced to `guarded`.
+    const next = sanitizeLocal(Object.assign({}, nextRaw || {}, { updatedAt: nextTs }));
     state = next;
     writeLocalCache(state);
     applyDomEffects(state);
@@ -659,7 +682,9 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     const incomingStudio =
       raw.studioPrefs && typeof raw.studioPrefs === 'object'
         ? raw.studioPrefs
-        : typeof raw.showEffortBar === 'boolean' || typeof raw.hideThinkingProse === 'boolean'
+        : typeof raw.showEffortBar === 'boolean' ||
+            typeof raw.hideThinkingProse === 'boolean' ||
+            typeof raw.autonomyProfile === 'string'
           ? raw
           : null;
     if (!incomingStudio) return { ok: false, error: 'missing_studio_prefs' };
@@ -722,6 +747,9 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
   const api = {
     get,
     patch,
+    applyAutonomyProfile,
+    resetAutonomyProfile,
+    getAutonomyProfileState,
     replaceAll,
     reset,
     resetAll,

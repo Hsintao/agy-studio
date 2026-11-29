@@ -1,0 +1,637 @@
+/**
+ * Hermetic regression suite for AGY Studio v2.0 Pillar 1B:
+ * - 3-tier Autonomy Profiles (`solo` / `guarded` / `fleet`) & lossless legacy studio-prefs.json migration
+ * - 4-in-1 Unified Row-1 Capsule (`#agy-autonomy-pill` + `#agy-autonomy-menu`), priority order,
+ *   Row-1 non-button container invariant, responsive dock tiers & Wave 2 `inboxCount` extension slot
+ * - Settings subtraction refactor (L1 top 3-card selector + collapsed Advanced Overrides drawer)
+ * - Pillar 2 heuristic anchor-proposal retirement with Pillar 1 (`G` + Handoff) & Pillar 3 (`locks.json` + loop) intact
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(TEST_DIR, '..');
+
+let JSDOM = null;
+try {
+  ({ JSDOM } = await import('jsdom'));
+} catch {}
+const skipDom = !JSDOM;
+
+const {
+  AUTONOMY_PROFILE_KEYS,
+  AUTONOMY_PROFILE_PRESETS,
+  DEFAULT_STUDIO_PREFS,
+  buildAutonomyProfilePatch,
+  diffAutonomyProfileOverrides,
+  resolveAutonomyProfileState,
+  sanitizeStudioPrefs,
+} = await import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'shared', 'prefs-schema.mjs')).href);
+
+const { loadStudioPrefs, saveStudioPrefs } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'core', 'daemon', 'prefs-bundle.mjs')).href
+);
+
+const { createStudioPrefsRuntime } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'studio-prefs.mjs')).href
+);
+
+const {
+  AUTONOMY_MENU_ID,
+  AUTONOMY_PILL_ID,
+  LEGACY_ROW1_NODE_IDS,
+  cleanupLegacyRow1Pills,
+  createAutonomyPillRuntime,
+  resolveAutonomyPillViewModel,
+} = await import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'autonomy-pill.mjs')).href);
+
+const { createFooterUnifiedRuntime } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'footer-unified.mjs')).href
+);
+
+const { OWN_FOOTER_PILL_IDS, OWN_HOST_IDS, OWN_ROW1_PILL_IDS } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'studio', 'core', 'dom.mjs')).href
+);
+
+const { createStudioSettingsRuntime } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'studio-settings.mjs')).href
+);
+
+const { renderL1, renderL2Models, renderL2Stream } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'settings', 'views.mjs')).href
+);
+
+async function withMockDom(dom, fn) {
+  const keys = ['window', 'document', 'location', 'localStorage', 'HTMLElement', 'Element', 'Node', 'Event', 'CustomEvent', 'KeyboardEvent'];
+  const saved = new Map();
+  for (const k of keys) {
+    saved.set(k, Object.getOwnPropertyDescriptor(globalThis, k));
+    Object.defineProperty(globalThis, k, { value: dom.window[k], configurable: true, writable: true });
+  }
+  try {
+    return await fn();
+  } finally {
+    for (const [k, desc] of saved) {
+      if (desc) Object.defineProperty(globalThis, k, desc);
+      else delete globalThis[k];
+    }
+    dom.window.close();
+  }
+}
+
+test('Autonomy Profile presets: solo/guarded/fleet map cleanly, preserve user opusGateModel, and seed fleet highWaterPct only from 0', () => {
+  assert.equal(DEFAULT_STUDIO_PREFS.autonomyProfile, 'guarded');
+  assert.equal('anchorsProposalsEnabled' in DEFAULT_STUDIO_PREFS, false, 'retired anchorsProposalsEnabled removed from schema');
+  assert.deepEqual(Object.keys(AUTONOMY_PROFILE_PRESETS).sort(), ['fleet', 'guarded', 'solo']);
+  assert.deepEqual([...AUTONOMY_PROFILE_KEYS], [
+    'opusGateMode',
+    'autoCompactMode',
+    'autoCompactTriggers',
+  ]);
+
+  // Guarded matches existing defaults 100% with zero custom overrides
+  const defSanitized = sanitizeStudioPrefs({});
+  assert.equal(defSanitized.autonomyProfile, 'guarded');
+  assert.deepEqual(resolveAutonomyProfileState(defSanitized), {
+    baseProfile: 'guarded',
+    effectiveProfile: 'guarded',
+    isCustom: false,
+    overriddenKeys: [],
+  });
+
+  // Turning off resumeBannerEnabled or anchorsMode (uniform across presets) does not trigger false Custom badge
+  const quietSafety = sanitizeStudioPrefs({ resumeBannerEnabled: false, anchorsMode: 'off' });
+  assert.equal(resolveAutonomyProfileState(quietSafety).isCustom, false);
+
+  // Solo patch: Review Gate off, Auto-Compact semi (longTimer only), without clobbering Resume/Anchors kill-switches
+  const soloPatch = buildAutonomyProfilePatch('solo', quietSafety);
+  assert.equal(soloPatch.autonomyProfile, 'solo');
+  assert.equal(soloPatch.opusGateMode, 'off');
+  assert.equal(soloPatch.autoCompactMode, 'semi');
+  assert.deepEqual(soloPatch.autoCompactTriggers, { longTimer: true, modelRequest: false, highWater: false });
+  assert.equal('anchorsMode' in soloPatch, false, 'switching profile preserves explicit anchorsMode kill-switch');
+  assert.equal('resumeBannerEnabled' in soloPatch, false, 'switching profile preserves explicit resume toggle');
+  assert.equal('opusGateModel' in soloPatch, false, 'switching profile never clobbers chosen reviewer model');
+  assert.equal('autoCompactHighWaterPct' in soloPatch, false);
+
+  // Fleet patch: auto review + auto compact + highWater true, seeds highWaterPct=80 only when currently 0
+  const fleetFromZero = buildAutonomyProfilePatch('fleet', { ...defSanitized, autoCompactHighWaterPct: 0 });
+  assert.equal(fleetFromZero.autonomyProfile, 'fleet');
+  assert.equal(fleetFromZero.opusGateMode, 'auto');
+  assert.equal(fleetFromZero.autoCompactMode, 'auto');
+  assert.deepEqual(fleetFromZero.autoCompactTriggers, { longTimer: true, modelRequest: true, highWater: true });
+  assert.equal(fleetFromZero.autoCompactHighWaterPct, 80);
+
+  const fleetFromCustom75 = buildAutonomyProfilePatch('fleet', { ...defSanitized, autoCompactHighWaterPct: 75 });
+  assert.equal('autoCompactHighWaterPct' in fleetFromCustom75, false, 'preserves user-chosen non-zero highWaterPct');
+});
+
+test('Lossless migration of legacy studio-prefs.json & custom override tracking across daemon and runtime', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-autonomy-prefs-'));
+  const prefsFile = path.join(dir, 'studio-prefs.json');
+
+  try {
+    // 1. Exact-match legacy Solo config (no autonomyProfile field, stale anchorsProposalsEnabled)
+    fs.writeFileSync(
+      prefsFile,
+      JSON.stringify({
+        schema: 1,
+        opusGateMode: 'off',
+        opusGateModel: 'carbon',
+        autoCompactMode: 'semi',
+        autoCompactTriggers: { longTimer: true, modelRequest: false, highWater: false },
+        anchorsMode: 'semi',
+        anchorsProposalsEnabled: true,
+        resumeBannerEnabled: true,
+      }),
+      'utf8'
+    );
+    const loadedSolo = loadStudioPrefs({ studioPrefsFile: prefsFile });
+    assert.equal(loadedSolo.autonomyProfile, 'solo');
+    assert.equal(loadedSolo.opusGateModel, 'carbon');
+    assert.equal('anchorsProposalsEnabled' in loadedSolo, false);
+    assert.equal(resolveAutonomyProfileState(loadedSolo).isCustom, false);
+
+    // 2. Exact-match legacy Fleet config
+    fs.writeFileSync(
+      prefsFile,
+      JSON.stringify({
+        opusGateMode: 'auto',
+        autoCompactMode: 'auto',
+        autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: true },
+        autoCompactHighWaterPct: 85,
+        anchorsMode: 'semi',
+        resumeBannerEnabled: true,
+      }),
+      'utf8'
+    );
+    const loadedFleet = loadStudioPrefs({ studioPrefsFile: prefsFile });
+    assert.equal(loadedFleet.autonomyProfile, 'fleet');
+    assert.equal(loadedFleet.autoCompactHighWaterPct, 85);
+    assert.equal(resolveAutonomyProfileState(loadedFleet).isCustom, false);
+
+    // 3. Mixed legacy custom config -> inferred base 'guarded', preserves ALL custom values, reports isCustom: true
+    fs.writeFileSync(
+      prefsFile,
+      JSON.stringify({
+        opusGateMode: 'off',
+        opusGateModel: 'carbon',
+        autoCompactMode: 'auto',
+        autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: false },
+        anchorsMode: 'off',
+        resumeBannerEnabled: false,
+      }),
+      'utf8'
+    );
+    const loadedCustom = loadStudioPrefs({ studioPrefsFile: prefsFile });
+    assert.equal(loadedCustom.autonomyProfile, 'guarded');
+    assert.equal(loadedCustom.opusGateMode, 'off', 'never silently discards legacy opusGateMode');
+    assert.equal(loadedCustom.autoCompactMode, 'auto', 'never silently discards legacy autoCompactMode');
+    assert.equal(loadedCustom.anchorsMode, 'off', 'never silently discards legacy anchorsMode');
+    assert.equal(loadedCustom.resumeBannerEnabled, false, 'never silently discards legacy resumeBannerEnabled');
+    const stCustom = resolveAutonomyProfileState(loadedCustom);
+    assert.equal(stCustom.effectiveProfile, 'custom');
+    assert.equal(stCustom.isCustom, true);
+    assert.deepEqual(stCustom.overriddenKeys.sort(), ['autoCompactMode', 'opusGateMode']);
+
+    // 4. Saving an unrelated field (motionLevel) does NOT clobber custom autonomy overrides
+    const saved = saveStudioPrefs({ motionLevel: 'reduced' }, { studioPrefsFile: prefsFile });
+    assert.equal(saved.ok, true);
+    assert.equal(saved.prefs.motionLevel, 'reduced');
+    assert.equal(saved.prefs.opusGateMode, 'off');
+    assert.equal(saved.prefs.autoCompactMode, 'auto');
+    assert.equal(saved.prefs.anchorsMode, 'off');
+
+    // 5. Daemon replace:true with legacy Solo JSON infers solo cleanly without pre-clobbering to guarded
+    const replaced = saveStudioPrefs(
+      {
+        replace: true,
+        prefs: {
+          opusGateMode: 'off',
+          autoCompactMode: 'semi',
+          autoCompactTriggers: { longTimer: true, modelRequest: false, highWater: false },
+          anchorsMode: 'semi',
+          resumeBannerEnabled: true,
+        },
+      },
+      { studioPrefsFile: prefsFile }
+    );
+    assert.equal(replaced.prefs.autonomyProfile, 'solo');
+    assert.equal(diffAutonomyProfileOverrides(replaced.prefs).length, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('resolveAutonomyPillViewModel enforces strict priority order, custom dot metadata & Wave 2 inboxCount slot', () => {
+  const basePrefs = sanitizeStudioPrefs({ autonomyProfile: 'guarded' });
+
+  // 1. Reviewing beats everything (resume + review + compact + handoff)
+  const vmRev = resolveAutonomyPillViewModel({
+    cid: 'c1',
+    prefs: basePrefs,
+    isZh: true,
+    inboxCount: 3,
+    resume: { available: true, reasonText: 'aborted' },
+    review: {
+      activeReview: { id: 'sub-1', model: 'opus', calls: 2, outTok: 400, linkedOpen: false, tip: 'reviewing' },
+      proposal: { kind: 'risk', reason: 'x' },
+    },
+    compact: { available: true, request: { id: 'ac1', ctxPct: 62 }, ctxPct: 62 },
+    handoff: { enabled: true, compactionCount: 4 },
+  });
+  assert.equal(vmRev.state, 'reviewing');
+  assert.equal(vmRev.reviewing, true);
+  assert.equal(vmRev.canDismiss, false);
+  assert.equal(vmRev.inboxCount, 3);
+  assert.equal(vmRev.badgeText, '3');
+
+  // 2. Resume beats review / compact / handoff
+  const vmRes = resolveAutonomyPillViewModel({
+    cid: 'c1',
+    prefs: basePrefs,
+    isZh: false,
+    resume: { available: true, reasonText: 'Previous run stopped' },
+    review: { proposal: { kind: 'risk', reason: 'diff' }, defaultModel: 'opus' },
+    compact: { available: true, request: { id: 'ac1', ctxPct: 60 }, ctxPct: 60 },
+    handoff: { enabled: true, compactionCount: 3 },
+  });
+  assert.equal(vmRes.state, 'resume');
+  assert.equal(vmRes.tone, 'warn');
+  assert.equal(vmRes.canDismiss, true);
+  assert.equal(vmRes.dismissTarget, 'resume');
+  assert.equal(vmRes.badgeText, '+3', 'shows count of additional ready contextual items');
+
+  // 3. Review beats compact & handoff
+  const vmProp = resolveAutonomyPillViewModel({
+    cid: 'c1',
+    prefs: basePrefs,
+    isZh: false,
+    review: { proposal: { kind: 'plan', reason: 'Plan ready', quotaBlocked: false, model: 'carbon' }, defaultModel: 'carbon' },
+    compact: { available: true, request: { id: 'ac1', ctxPct: 58 }, ctxPct: 58 },
+    handoff: { enabled: true, compactionCount: 3 },
+  });
+  assert.equal(vmProp.state, 'review');
+  assert.equal(vmProp.reviewerModel, 'carbon');
+  assert.equal(vmProp.dismissTarget, 'review');
+
+  // 4. Compact beats handoff
+  const vmAc = resolveAutonomyPillViewModel({
+    cid: 'c1',
+    prefs: basePrefs,
+    isZh: true,
+    compact: { available: true, request: { id: 'ac1', ctxPct: 64 }, ctxPct: 64 },
+    handoff: { enabled: true, compactionCount: 3 },
+  });
+  assert.equal(vmAc.state, 'compact');
+  assert.equal(vmAc.label, '建议压缩 (64%)');
+  assert.equal(vmAc.tightLabel, '64%');
+
+  // 5. Handoff (G >= 3) beats idle
+  const vmH = resolveAutonomyPillViewModel({
+    cid: 'c1',
+    prefs: basePrefs,
+    isZh: false,
+    handoff: { enabled: true, compactionCount: 3 },
+  });
+  assert.equal(vmH.state, 'handoff');
+  assert.equal(vmH.label, 'G3 · Handoff');
+  assert.equal(vmH.tightLabel, 'G3');
+
+  // 6. Idle profile + Wave 2 inboxCount badge (default 0 -> hidden; >0 -> badge)
+  const vmIdle0 = resolveAutonomyPillViewModel({
+    cid: 'c1',
+    prefs: sanitizeStudioPrefs(buildAutonomyProfilePatch('fleet')),
+    isZh: false,
+  });
+  assert.equal(vmIdle0.state, 'idle');
+  assert.equal(vmIdle0.label, 'Fleet');
+  assert.equal(vmIdle0.inboxCount, 0);
+  assert.equal(vmIdle0.badgeText, '');
+
+  const vmIdleInbox = resolveAutonomyPillViewModel({
+    cid: 'c1',
+    prefs: sanitizeStudioPrefs({ ...basePrefs, opusGateMode: 'off' }),
+    isZh: true,
+    inboxCount: 4,
+  });
+  assert.equal(vmIdleInbox.state, 'idle');
+  assert.equal(vmIdleInbox.isCustom, true);
+  assert.equal(vmIdleInbox.inboxCount, 4);
+  assert.equal(vmIdleInbox.badgeText, '4');
+});
+
+test('Unified #agy-autonomy-pill DOM invariants, Popover actions, Wave 2 inboxCount event & Row-1 overflow tier downgrade', { skip: skipDom }, async () => {
+  assert.deepEqual(Array.from(OWN_ROW1_PILL_IDS), [AUTONOMY_PILL_ID]);
+  assert.equal(OWN_FOOTER_PILL_IDS.has(AUTONOMY_PILL_ID), true);
+  assert.equal(OWN_HOST_IDS.has(AUTONOMY_PILL_ID), true);
+  assert.equal(OWN_HOST_IDS.has(AUTONOMY_MENU_ID), true);
+
+  const dom = new JSDOM(
+    `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
+      <div id="antigravity.agentSidePanelInputBox">
+        <div data-lexical-editor="true"></div>
+        <div class="agy-composer-footer">
+          <div class="left-group">
+            <div id="agy-resume-pill">stale-res</div>
+            <div id="agy-opus-gate-pill">stale-og</div>
+            <div id="agy-auto-compact-pill">stale-ac</div>
+            <div id="agy-anchors-pill">stale-anc</div>
+            <button id="native-add-ctx" type="button">+</button>
+          </div>
+          <div class="right-group"><button type="button">Turbo</button><button type="button">Send</button></div>
+        </div>
+      </div>
+    </body></html>`,
+    { url: 'http://127.0.0.1/c/conv-auto-ui-1' }
+  );
+
+  await withMockDom(dom, async () => {
+    const actionLog = [];
+    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { autonomyProfile: 'guarded', opusGateModel: 'opus' } });
+    const mockResume = {
+      available: true,
+      getSignal: (cid) => (mockResume.available && cid === 'conv-auto-ui-1' ? { available: true, cid, lastIdx: 7, reason: 'error', reasonText: '执行遇到错误', tip: '继续' } : { available: false }),
+      triggerResume: (cid, idx) => {
+        actionLog.push(['resume', cid, idx]);
+        mockResume.available = false;
+      },
+      dismissResume: (cid) => {
+        actionLog.push(['dismiss-resume', cid]);
+        mockResume.available = false;
+      },
+    };
+    const mockReview = {
+      getSignal: () => ({
+        enabled: true,
+        mode: studioPrefs.get().opusGateMode,
+        defaultModel: studioPrefs.get().opusGateModel,
+        activeReview: null,
+        proposal: {
+          kind: 'risk',
+          kindLabel: '高风险变更',
+          formattedReason: '涉及核心文件',
+          quotaBlocked: false,
+          model: studioPrefs.get().opusGateModel,
+        },
+        computePoolState: (m) => ({
+          spec: m === 'carbon' ? { shortLabel: 'Carbon High', poolLabel: 'Gemini' } : { shortLabel: 'Opus High', poolLabel: 'Claude' },
+          fiveHourPct: m === 'carbon' ? 92 : 65,
+          weeklyPct: 80,
+          quotaBlocked: false,
+        }),
+      }),
+      runReview: (kind, model) => actionLog.push(['review', kind, model]),
+      dismissProposal: (cid, prop) => actionLog.push(['dismiss-review', cid, prop?.diffHash || '']),
+    };
+    const mockCompact = {
+      getSignal: () => ({
+        available: true,
+        request: { id: 'ac-9', ctxPct: 61 },
+        ctxPct: 61,
+        label: '建议压缩 (61%)',
+        tip: '趁热执行 /compact',
+        inFlight: false,
+      }),
+      triggerCompact: (cid, req) => actionLog.push(['compact', cid, req.id]),
+      dismissCompact: (cid, req) => actionLog.push(['dismiss-compact', cid, req?.id || '']),
+    };
+    const mockHandoff = {
+      getSignal: () => ({
+        enabled: true,
+        compactionCount: 3,
+        recommended: true,
+        repoRoot: '/tmp/repo',
+        projectName: 'AGY',
+        composerDraft: '',
+        nextStep: '',
+        inFlight: false,
+        feedback: null,
+        legacyAnchorsFile: '/tmp/repo/.agents/rules/anchors.local.md',
+      }),
+      setNextStep: () => {},
+      executeHandoff: ({ copyOnly }) => actionLog.push(['handoff', copyOnly ? 'copy' : 'launch']),
+      cleanupLegacyAnchors: (cid) => {
+        actionLog.push(['cleanup-legacy-anchors', cid]);
+        return Promise.resolve(true);
+      },
+    };
+
+    const rt = createAutonomyPillRuntime({
+      studioPrefs,
+      resumeController: mockResume,
+      reviewController: mockReview,
+      compactController: mockCompact,
+      handoffController: mockHandoff,
+    });
+    const footerRt = createFooterUnifiedRuntime();
+
+    try {
+      // Mount cleans all 4 stale legacy Row-1 pills
+      rt.mount();
+      rt.sync();
+      for (const legacyId of LEGACY_ROW1_NODE_IDS) {
+        assert.equal(document.getElementById(legacyId), null, `legacy node #${legacyId} removed`);
+      }
+
+      const leftGroup = document.querySelector('.left-group');
+      const nativeAdd = document.getElementById('native-add-ctx');
+      const pill = document.getElementById(AUTONOMY_PILL_ID);
+      assert.ok(pill);
+      assert.equal(pill.tagName, 'DIV');
+      assert.equal(pill.getAttribute('data-maga-own'), '1');
+      assert.equal(leftGroup.querySelector(':scope > button:first-of-type'), nativeAdd);
+      assert.equal(pill.getAttribute('data-state'), 'resume');
+
+      // Wave 2 inboxCount extension slot reacts to setInboxCount & window event
+      window.dispatchEvent(new CustomEvent('agy:autonomy-inbox-count', { detail: { count: 2 } }));
+      assert.equal(pill.getAttribute('data-inbox-count'), '2');
+      assert.equal(pill.getAttribute('data-has-inbox'), '1');
+      assert.equal(pill.querySelector('.agy-auto-badge')?.textContent, '2');
+      assert.equal(pill.querySelector('.agy-auto-badge')?.hidden, false);
+
+      // Open unified popover -> switch profile to Fleet -> switch reviewer model to Carbon -> execute Resume
+      pill.getBoundingClientRect = () => ({ left: 20, top: 640, right: 160, bottom: 668, width: 140, height: 28 });
+      pill.querySelector('.agy-auto-main').click();
+      const menu = document.getElementById(AUTONOMY_MENU_ID);
+      assert.equal(menu?.getAttribute('data-open'), 'true');
+      assert.equal(menu.getAttribute('data-maga-own'), '1');
+
+      menu.querySelector('[data-agy-auto-profile="fleet"]').click();
+      assert.equal(studioPrefs.get().autonomyProfile, 'fleet');
+      assert.equal(studioPrefs.get().opusGateMode, 'auto');
+      assert.equal(studioPrefs.get().autoCompactMode, 'auto');
+      assert.equal(studioPrefs.get().autoCompactHighWaterPct, 80);
+
+      menu.querySelector('[data-agy-auto-model="carbon"]').click();
+      assert.equal(studioPrefs.get().opusGateModel, 'carbon');
+      assert.match(menu.querySelector('.agy-am-quota')?.textContent || '', /5h 92%/);
+
+      menu.querySelector('[data-agy-auto-action="resume"]').click();
+      assert.deepEqual(actionLog[0], ['resume', 'conv-auto-ui-1', 7]);
+      assert.notEqual(menu.getAttribute('data-open'), 'true');
+
+      // Opt-in legacy anchors.local.md cleanup card in popover
+      rt.openMenu({ anchorEl: pill });
+      const cleanLegacyBtn = menu.querySelector('[data-agy-auto-action="cleanup-legacy-anchors"]');
+      assert.ok(cleanLegacyBtn, 'opt-in legacy anchors cleanup action renders when legacyAnchorsFile is present');
+      cleanLegacyBtn.click();
+      assert.deepEqual(actionLog[1], ['cleanup-legacy-anchors', 'conv-auto-ui-1']);
+      rt.closeMenu();
+
+      // Pill × dismiss forwards exact rendered proposal / compactRequest payload
+      mockResume.getSignal = () => ({ available: false });
+      mockReview.getSignal = () => ({
+        enabled: true,
+        mode: 'semi',
+        defaultModel: 'opus',
+        activeReview: null,
+        proposal: {
+          kind: 'risk',
+          diffHash: 'sha-exact-42',
+          kindLabel: '高风险变更',
+          formattedReason: '涉及核心文件',
+          quotaBlocked: false,
+          model: 'opus',
+        },
+        computePoolState: () => ({ spec: { shortLabel: 'Opus High', poolLabel: 'Claude' }, fiveHourPct: 65, weeklyPct: 80, quotaBlocked: false }),
+      });
+      rt.sync();
+      assert.equal(pill.getAttribute('data-state'), 'review');
+      pill.querySelector('.agy-auto-dismiss').click();
+      assert.deepEqual(actionLog[2], ['dismiss-review', 'conv-auto-ui-1', 'sha-exact-42']);
+
+      mockReview.getSignal = () => ({
+        enabled: true,
+        mode: 'semi',
+        defaultModel: 'opus',
+        activeReview: null,
+        proposal: null,
+        computePoolState: () => ({ spec: { shortLabel: 'Opus High', poolLabel: 'Claude' }, fiveHourPct: 65, weeklyPct: 80, quotaBlocked: false }),
+      });
+      rt.sync();
+      assert.equal(pill.getAttribute('data-state'), 'compact');
+      pill.querySelector('.agy-auto-dismiss').click();
+      assert.deepEqual(actionLog[3], ['dismiss-compact', 'conv-auto-ui-1', 'ac-9']);
+
+      // Row-1 overflow check in footer-unified downgrades dock tier cleanly when narrow
+      const footer = document.querySelector('.agy-composer-footer');
+      const rightGroup = footer.querySelector('.right-group');
+      footer.getBoundingClientRect = () => ({ width: 380, height: 60, top: 0, left: 0, right: 380, bottom: 60 });
+      nativeAdd.getBoundingClientRect = () => ({ width: 28, height: 28, top: 0, left: 0, right: 28, bottom: 28 });
+      rightGroup.getBoundingClientRect = () => ({ width: 220, height: 28, top: 0, left: 160, right: 380, bottom: 28 });
+      pill.getBoundingClientRect = () => {
+        const t = footer.getAttribute('data-agy-dock-tier');
+        const w = t === 'icon' ? 32 : t === 'tight' ? 80 : 155;
+        return { width: w, height: 28, top: 0, left: 34, right: 34 + w, bottom: 28 };
+      };
+      footerRt.sync();
+      assert.equal(footer.getAttribute('data-agy-dock-tier'), 'tight', 'footer-unified steps down tier to prevent Row-1 overlap');
+
+      // Switching conversation cid closes menu and clears prior chat signals
+      rt.openMenu({ anchorEl: pill });
+      assert.equal(menu.getAttribute('data-open'), 'true');
+      window.history.replaceState({}, '', '/c/conv-auto-ui-2');
+      rt.sync();
+      assert.notEqual(menu.getAttribute('data-open'), 'true', 'route change closes popover without cross-chat bleed');
+    } finally {
+      footerRt.dispose();
+      rt.dispose();
+      studioPrefs.dispose();
+    }
+  });
+});
+
+test('Studio Settings subtraction refactor: L1 top 3-card Profile selector, collapsed Advanced Overrides, Custom badge/reset & denoised L2 pages', { skip: skipDom }, async () => {
+  const dom = new JSDOM(
+    `<!doctype html><html data-ag-ux-lang="en"><body>
+      <div id="ag-claude-ux-settings-panel"></div>
+    </body></html>`,
+    { url: 'http://127.0.0.1/c/conv-settings-test' }
+  );
+
+  await withMockDom(dom, async () => {
+    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { autonomyProfile: 'guarded', opusGateModel: 'opus' } });
+    const settingsRt = createStudioSettingsRuntime({ studioPrefs });
+    try {
+      settingsRt.sync();
+      const root = document.getElementById('agy-maga-settings-root');
+      assert.ok(root);
+
+      // 1. Top of L1 renders 3 profile cards (Solo / Guarded / Fleet) with Guarded active and Advanced Overrides collapsed
+      const cards = root.querySelectorAll('[data-ms-profile]');
+      assert.equal(cards.length, 3);
+      assert.equal(root.querySelector('[data-ms-profile="guarded"]').getAttribute('aria-checked'), 'true');
+      assert.equal(root.querySelector('[data-ms-action="toggle-autonomy-advanced"]').getAttribute('aria-expanded'), 'false');
+      assert.equal(root.querySelector('[data-ms-adv-body="1"]'), null, 'Advanced Overrides is collapsed by default');
+      assert.equal(root.querySelector('[data-ms-profile-custom="1"]'), null, 'no custom badge on clean preset');
+
+      // 2. Clicking Solo card applies solo preset atomically
+      root.querySelector('[data-ms-profile="solo"]').click();
+      assert.equal(studioPrefs.get().autonomyProfile, 'solo');
+      assert.equal(studioPrefs.get().opusGateMode, 'off');
+      assert.equal(root.querySelector('[data-ms-profile="solo"]').getAttribute('aria-checked'), 'true');
+
+      // 3. Expanding Advanced Overrides exposes fine-grained toggles (and zero retired anchorsProposalsEnabled)
+      const tick = () => new Promise((r) => setTimeout(r, 0));
+      root.querySelector('[data-ms-action="toggle-autonomy-advanced"]').click();
+      await tick();
+      assert.equal(root.querySelector('[data-ms-action="toggle-autonomy-advanced"]').getAttribute('aria-expanded'), 'true');
+      const advBody = root.querySelector('[data-ms-adv-body="1"]');
+      assert.ok(advBody);
+      assert.equal(advBody.querySelector('[data-ms-key="anchorsProposalsEnabled"]'), null, 'retired Pillar 2 toggle must not exist');
+
+      // 4. Tweaking opusGateMode inside Advanced Overrides surfaces Custom badge & Reset button without losing base profile
+      advBody.querySelector('[data-ms-seg-key="opusGateMode"][data-ms-seg-val="semi"]').click();
+      await tick();
+      assert.equal(studioPrefs.get().autonomyProfile, 'solo');
+      assert.equal(studioPrefs.get().opusGateMode, 'semi');
+      assert.ok(root.querySelector('[data-ms-profile-custom="1"]'), 'Custom override badge appears on manual tweak');
+
+      // 5. Clicking Reset restores Solo preset cleanly
+      root.querySelector('[data-ms-action="reset-autonomy-profile"]').click();
+      await tick();
+      assert.equal(studioPrefs.get().opusGateMode, 'off');
+      assert.equal(root.querySelector('[data-ms-profile-custom="1"]'), null);
+
+      // 6. Bilingual ZH rendering check
+      document.documentElement.setAttribute('data-ag-ux-lang', 'zh');
+      const zhHtml = renderL1(studioPrefs.get(), { modules: {} }, { families: [], executors: [] }, {
+        studioPrefs,
+        state: { autonomyAdvancedOpen: false },
+        L: (zh) => zh,
+      });
+      assert.match(zhHtml, /自治档位/);
+      assert.match(zhHtml, /高级自治覆盖/);
+
+      // 7. L2 Models & L2 Stream subtraction: no redundant autonomy controls or retired proposals toggle
+      const l2ModelsHtml = renderL2Models(studioPrefs.get(), { families: [], executors: [] }, {
+        studioPrefs,
+        state: { fxStudioTab: 'capsule' },
+        L: (_zh, en) => en,
+        renderCapsulePreviewHtml: () => '',
+      });
+      assert.doesNotMatch(l2ModelsHtml, /data-ms-nav="models-opus-gate"/);
+
+      const l2StreamHtml = renderL2Stream(studioPrefs.get(), { modules: { claudeUxCodeFold: true } }, {
+        studioPrefs,
+        L: (_zh, en) => en,
+      });
+      assert.doesNotMatch(l2StreamHtml, /data-ms-nav="stream-auto-compact"/);
+      assert.doesNotMatch(l2StreamHtml, /anchorsProposalsEnabled/);
+      assert.doesNotMatch(l2StreamHtml, /data-ms-seg-key="anchorsMode"/);
+      assert.doesNotMatch(l2StreamHtml, /data-ms-key="resumeBannerEnabled"/);
+    } finally {
+      settingsRt.dispose();
+      studioPrefs.dispose();
+    }
+  });
+});
+
+test('cleanupLegacyRow1Pills safely returns 0 on null/empty document', () => {
+  assert.equal(cleanupLegacyRow1Pills(null), 0);
+});

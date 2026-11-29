@@ -196,7 +196,7 @@ Long sessions usually break in three places: cold-cache recomputation after long
 </table>
 
 - **Compact while prompt cache is hot (`Auto-Compact`)**: Before long scheduled waits or when context fills up, prompts gently in the dock by default (or runs automatically) to execute `/compact` before your prompt cache expires — saving recomputation while protecting unsent drafts.
-- **Compaction Handoff + Deterministic Locks**: Tracks compaction generation (`G3`) in the dock and packages your Git snapshot and key progress into a fresh chat with one click; when a repository opts into `.agents/locks.json`, pre-edit confirmation guards critical files and experiment parameters (zero noise when absent; heuristic anchor proposals remain off by default under Experimental Settings).
+- **Compaction Handoff + Deterministic Locks**: Tracks compaction generation (`G3`) in the dock and packages your Git snapshot and key progress into a fresh chat with one click; when a repository opts into `.agents/locks.json`, pre-edit confirmation guards critical files and experiment parameters (zero noise when absent).
 - **Silent breakpoint recovery (`Resume`)**: Distinguishes genuine abnormal drops (errors, aborts, step caps) from normal subagent, timer, or question waits — click `Resume` in the dock to continue cleanly without cluttering the chat with synthetic nudge prompts.
 
 ---

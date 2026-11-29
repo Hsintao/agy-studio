@@ -4824,17 +4824,18 @@ test('resume-banner suppresses pill during waiting states, clears stale cache, r
       },
     });
 
-    // 1. Initial idle + interrupted -> mounts Resume pill
+    // 1. Initial idle + interrupted -> exposes active resume signal (headless, zero legacy #agy-resume-pill)
     rt.sync();
     await tick(10);
-    assert.ok(env.doc.getElementById('agy-resume-pill'), 'pill mounts on genuine idle interruption');
+    assert.equal(env.doc.getElementById('agy-resume-pill'), null, 'legacy standalone #agy-resume-pill must not mount');
+    assert.equal(rt.getSignal('conv-wait-guard').available, true, 'resume signal active on genuine idle interruption');
 
-    // 2. Waiting via [data-testid="idle-status-text"] suppresses pill immediately
+    // 2. Waiting via [data-testid="idle-status-text"] suppresses signal immediately
     idleWaitNode.offsetParent = {};
     rt.sync();
-    assert.equal(env.doc.getElementById('agy-resume-pill'), null, 'pill hidden while idle-status-text is visible');
+    assert.equal(rt.getSignal('conv-wait-guard').available, false, 'signal hidden while idle-status-text is visible');
 
-    // 3. Running child subagent in metrics suppresses pill
+    // 3. Running child subagent in metrics suppresses signal
     idleWaitNode.offsetParent = null;
     env.win.__ag_last_metrics = {
       cascadeId: 'conv-wait-guard',
@@ -4842,9 +4843,9 @@ test('resume-banner suppresses pill during waiting states, clears stale cache, r
       stats: { turns: 1, calls: 2, children: [{ id: 'sub1', running: true, killed: false }] },
     };
     rt.sync();
-    assert.equal(env.doc.getElementById('agy-resume-pill'), null, 'pill hidden while metrics shows running subagent');
+    assert.equal(rt.getSignal('conv-wait-guard').available, false, 'signal hidden while metrics shows running subagent');
 
-    // 4. Live React store notFullyIdle / backgroundTaskCount suppresses pill, and subscription fires markDirty
+    // 4. Live React store notFullyIdle / backgroundTaskCount suppresses signal, and subscription fires markDirty
     env.win.__ag_last_metrics = null;
     storeState = {
       trajectorySummaries: {
@@ -4859,9 +4860,9 @@ test('resume-banner suppresses pill during waiting states, clears stale cache, r
     };
     for (const fn of storeListeners) fn();
     assert.ok(dirtyCalls >= 1, 'store subscription notifies kernel');
-    assert.equal(env.doc.getElementById('agy-resume-pill'), null, 'pill hidden while live store reports waiting');
+    assert.equal(rt.getSignal('conv-wait-guard').available, false, 'signal hidden while live store reports waiting');
 
-    // 5. Transition busy -> idle: clears stale cache, does not flash stale pill, settles & retries on active:true -> mounts new pill
+    // 5. Transition busy -> idle: clears stale cache, does not flash stale signal, settles & retries on active:true -> activates signal
     rpcQueue = [
       { ok: true, interrupted: false, active: true, reason: 'running', lastIdx: 41 },
       { ok: true, interrupted: true, reason: 'canceled', lastIdx: 42 },
@@ -4883,16 +4884,16 @@ test('resume-banner suppresses pill during waiting states, clears stale cache, r
       },
     };
     for (const fn of storeListeners) fn();
-    assert.equal(env.doc.getElementById('agy-resume-pill'), null, 'must not flash stale pill before new settle fetch');
+    assert.equal(rt.getSignal('conv-wait-guard').available, false, 'must not flash stale signal before new settle fetch');
 
     // Wait for 350ms settleTimer + 750ms bounded retry
     await tick(420);
     assert.equal(rpcCalls.length, callsBeforeSettle + 1, 'settle fetch fires after busy -> idle');
-    assert.equal(env.doc.getElementById('agy-resume-pill'), null, 'active:true response keeps pill hidden');
+    assert.equal(rt.getSignal('conv-wait-guard').available, false, 'active:true response keeps signal hidden');
 
     await tick(820);
     assert.equal(rpcCalls.length, callsBeforeSettle + 2, 'bounded retry fires when first settle saw active:true');
-    assert.ok(env.doc.getElementById('agy-resume-pill'), 'pill mounts after bounded retry receives interrupted:true');
+    assert.equal(rt.getSignal('conv-wait-guard').available, true, 'signal activates after bounded retry receives interrupted:true');
 
     // 6. pendingForce preserves forced refetch when an earlier fetch is still inFlight
     env.loc.pathname = '/c/conv-pending-force';
@@ -4930,7 +4931,7 @@ test('resume-banner suppresses pill during waiting states, clears stale cache, r
     resolveFirst({ ok: true, interrupted: false, reason: 'done', lastIdx: 54 });
     await tick(30);
     assert.equal(forceStep, 2, 'pendingForce triggers queued forced refetch after first resolves');
-    assert.ok(env.doc.getElementById('agy-resume-pill'), 'pill mounts from queued forced refetch result');
+    assert.equal(rt.getSignal('conv-pending-force').available, true, 'signal activates from queued forced refetch result');
 
     rt.dispose();
     assert.equal(storeListeners.size, 0, 'dispose unsubscribes from live store');
@@ -5075,7 +5076,7 @@ test('resume-banner ignores stale A->B->A responses using reqGen token', async (
     // 3. Stale first response for conv-A resolves with interrupted:true — must be ignored and must not clear inFlight
     pending[0].resolve({ ok: true, interrupted: true, reason: 'canceled', lastIdx: 1 });
     await tick(10);
-    assert.equal(env.doc.getElementById('agy-resume-pill'), null, 'stale first A response must be ignored');
+    assert.equal(rt.getSignal('conv-A').available, false, 'stale first A response must be ignored');
 
     // 4. Forced refresh while reqGen 3 is still inFlight must queue via pendingForce (proving inFlight stayed true)
     let forcedCount = 0;
@@ -5090,7 +5091,7 @@ test('resume-banner ignores stale A->B->A responses using reqGen token', async (
     pending[2].resolve({ ok: true, interrupted: false, reason: 'done', lastIdx: 98 });
     await tick(20);
     assert.equal(forcedCount, 1, 'pendingForce runs once reqGen 3 settles');
-    assert.ok(env.doc.getElementById('agy-resume-pill'), 'pill mounts from queued forced refetch after reqGen 3');
+    assert.equal(rt.getSignal('conv-A').available, true, 'signal activates from queued forced refetch after reqGen 3');
 
     rt.dispose();
   });
@@ -5118,15 +5119,9 @@ test('OWN_FOOTER_PILL_IDS stays aligned with CSS exclusions and allows auto-comp
     footer.className = 'agy-composer-footer';
     const leftGroup = env.createEl('div');
     leftGroup.append(env.createEl('button'));
-    const compactPill = env.createEl('div');
-    compactPill.id = 'agy-auto-compact-pill';
-    leftGroup.append(compactPill);
-    const opusPill = env.createEl('div');
-    opusPill.id = 'agy-opus-gate-pill';
-    leftGroup.append(opusPill);
-    const resumePill = env.createEl('div');
-    resumePill.id = 'agy-resume-pill';
-    leftGroup.append(resumePill);
+    const autonomyPill = env.createEl('div');
+    autonomyPill.id = 'agy-autonomy-pill';
+    leftGroup.append(autonomyPill);
     footer.append(leftGroup);
     mainBox.append(footer);
     env.doc.body.append(mainBox);
