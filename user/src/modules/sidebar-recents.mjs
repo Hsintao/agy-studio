@@ -985,6 +985,7 @@ export function createSidebarRecentsModule(rt) {
         const ta = document.createElement('textarea');
         ta.value = str;
         ta.setAttribute('readonly', '');
+        ta.setAttribute('data-maga-own', '1');
         ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;';
         document.body.appendChild(ta);
         try {
