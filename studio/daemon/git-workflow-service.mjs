@@ -23,11 +23,18 @@ import {
 import { resolveLocalProjectDir } from '../../core/daemon/projects.mjs';
 import { getAuthorizedProjectDirs, isAuthorizedProjectDir } from '../../core/daemon/worktrees.mjs';
 import {
+  VALID_REPO_PROFILES,
   VALID_WORKFLOW_MODES,
   hasValidLocalGuardrail,
   readWorkflowPolicy,
   resolveEffectiveProjectPolicy,
 } from '../plugin/maga-git-workflow/hooks/git-guard.mjs';
+import {
+  inferWorkflowModeFromProfile,
+  isValidRepoProfile,
+  resolveEffectiveProfileForEntry,
+  sanitizeExcludeList,
+} from '../plugin/maga-git-workflow/lib/repo-profile.mjs';
 import {
   normalizePolicyKey,
   resolveCommonGitDirAsync,
@@ -43,6 +50,9 @@ const PLUGIN_FILES = [
   'hooks/git-guard.mjs',
   'lib/shell-parser.mjs',
   'lib/worktree-core.mjs',
+  'lib/repo-profile.mjs',
+  'lib/secret-scanner.mjs',
+  'lib/t0-guards.mjs',
   'bin/wt.mjs',
 ];
 const REQUIRED_PLUGIN_FILES = [
@@ -51,6 +61,9 @@ const REQUIRED_PLUGIN_FILES = [
   'hooks/git-guard.mjs',
   'lib/shell-parser.mjs',
   'lib/worktree-core.mjs',
+  'lib/repo-profile.mjs',
+  'lib/secret-scanner.mjs',
+  'lib/t0-guards.mjs',
   'bin/wt.mjs',
 ];
 const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/git-guard.mjs', 'bin/wt.mjs']);
@@ -146,15 +159,24 @@ function sanitizeLocalOnlyPaths(rawList) {
 
 function normalizeProjectPolicyEntry(key, val) {
   if (!val || typeof val !== 'object') return null;
-  if (!VALID_WORKFLOW_MODES.includes(val.mode)) return null;
+  const derivedMode = VALID_WORKFLOW_MODES.includes(val.mode)
+    ? val.mode
+    : isValidRepoProfile(val.profile)
+      ? inferWorkflowModeFromProfile(val.profile)
+      : '';
+  if (!derivedMode) return null;
   const cleanLocalOnly = sanitizeLocalOnlyPaths(val.localOnlyPaths);
+  const cleanSanitizeExclude = sanitizeExcludeList(val.sanitizeExclude);
+  const profile = resolveEffectiveProfileForEntry(val, derivedMode);
   return {
-    mode: val.mode,
+    mode: derivedMode,
+    profile,
     displayRoot: typeof val.displayRoot === 'string' ? val.displayRoot : '',
     commonDir: typeof val.commonDir === 'string' ? val.commonDir : key,
     ...(Array.isArray(val.protectedBranches) ? { protectedBranches: val.protectedBranches.filter(Boolean) } : {}),
     ...(typeof val.blockPushTags === 'boolean' ? { blockPushTags: val.blockPushTags } : {}),
     ...(cleanLocalOnly && cleanLocalOnly.length > 0 ? { localOnlyPaths: cleanLocalOnly } : {}),
+    ...(cleanSanitizeExclude.length > 0 ? { sanitizeExclude: cleanSanitizeExclude } : {}),
     updatedAt: Number(val.updatedAt) > 0 ? Number(val.updatedAt) : Date.now(),
   };
 }
@@ -287,8 +309,10 @@ export async function getGitWorkflowStatus(payload = {}, opts = {}) {
       dirPath: gitCtx.mainRoot,
       commonDir: gitCtx.commonDir,
       mode: localGuardrailActive ? 'worktree-only' : eff.mode,
+      profile: localGuardrailActive ? 'live-daemon' : eff.profile,
       source: localGuardrailActive ? 'local-guardrail' : eff.source,
       overrideMode: overrideEntry?.mode || '',
+      overrideProfile: overrideEntry?.profile || '',
       localGuardrailActive,
       protectedBranches: Array.from(eff.protectedBranches),
     });
@@ -305,8 +329,10 @@ export async function getGitWorkflowStatus(payload = {}, opts = {}) {
       dirPath: entry.displayRoot || key,
       commonDir: entry.commonDir || key,
       mode: entry.mode,
+      profile: resolveEffectiveProfileForEntry(entry, entry.mode),
       source: 'project',
       overrideMode: entry.mode,
+      overrideProfile: entry.profile || '',
       localGuardrailActive: false,
       protectedBranches: Array.isArray(entry.protectedBranches) ? entry.protectedBranches : ['main', 'master'],
     });
@@ -347,11 +373,16 @@ export async function setGitWorkflowPolicy(payload = {}, opts = {}) {
     }
     const gitCtx = await resolveCommonGitDirAsync(absProj);
     if (!gitCtx) return { ok: false, error: 'not_git_repo' };
-    const nextMode = String(payload.mode || '').trim();
+    const rawProfile = typeof payload.profile === 'string' ? payload.profile.trim() : '';
+    if (rawProfile && rawProfile !== 'default' && !isValidRepoProfile(rawProfile)) {
+      return { ok: false, error: 'invalid_repo_profile' };
+    }
+    const rawMode = String(payload.mode || '').trim();
+    const nextMode = rawMode || (rawProfile && rawProfile !== 'default' ? inferWorkflowModeFromProfile(rawProfile) : rawProfile);
     if (nextMode && nextMode !== 'default' && !VALID_WORKFLOW_MODES.includes(nextMode)) {
       return { ok: false, error: 'invalid_workflow_mode' };
     }
-    projectChange = { gitCtx, nextMode };
+    projectChange = { gitCtx, nextMode, nextProfile: rawProfile && rawProfile !== 'default' ? rawProfile : '' };
   } else if (typeof payload.commonDirKey === 'string' && payload.commonDirKey.trim() && (payload.mode === 'default' || !payload.mode)) {
     projectChange = { deleteKey: payload.commonDirKey.trim() };
   } else if (!updatesGlobal) {
@@ -388,13 +419,21 @@ export async function setGitWorkflowPolicy(payload = {}, opts = {}) {
         const nextLocalOnly = Array.isArray(payload.localOnlyPaths)
           ? sanitizeLocalOnlyPaths(payload.localOnlyPaths)
           : sanitizeLocalOnlyPaths(prevEntry.localOnlyPaths);
+        const nextSanitizeExclude = Array.isArray(payload.sanitizeExclude)
+          ? sanitizeExcludeList(payload.sanitizeExclude)
+          : sanitizeExcludeList(prevEntry.sanitizeExclude);
+        const resolvedProfile =
+          projectChange.nextProfile ||
+          resolveEffectiveProfileForEntry({ profile: prevEntry.profile, mode: nextMode }, nextMode);
         draft.projects[gitCtx.commonDirKey] = {
           mode: nextMode,
+          profile: resolvedProfile,
           displayRoot: gitCtx.mainRoot,
           commonDir: gitCtx.commonDir,
           ...(Array.isArray(prevEntry.protectedBranches) ? { protectedBranches: prevEntry.protectedBranches } : {}),
           ...(typeof prevEntry.blockPushTags === 'boolean' ? { blockPushTags: prevEntry.blockPushTags } : {}),
           ...(nextLocalOnly && nextLocalOnly.length > 0 ? { localOnlyPaths: nextLocalOnly } : {}),
+          ...(nextSanitizeExclude.length > 0 ? { sanitizeExclude: nextSanitizeExclude } : {}),
           updatedAt: Date.now(),
         };
       }

@@ -37,8 +37,25 @@ import {
   stripUnquotedGroupDelimiters,
   tokenizeSegment,
 } from '../lib/shell-parser.mjs';
+import {
+  VALID_REPO_PROFILES,
+  inferRepoProfileFromMode,
+  inferWorkflowModeFromProfile,
+  isGitIgnoredUntrackedSlowPath,
+  isValidRepoProfile,
+  resolveEffectiveProfileForEntry,
+  sanitizeExcludeList,
+} from '../lib/repo-profile.mjs';
+import {
+  formatSecretScanDenyReason,
+  hasCommitNoVerifyFlag,
+  hasPushNoVerifyFlag,
+  scanGitCommitBoundary,
+  scanGitPushBoundary,
+} from '../lib/secret-scanner.mjs';
+import { evaluateT0CommandGuards, recordForceAskTelemetry } from '../lib/t0-guards.mjs';
 
-export { extractGitInvocations, splitShellSegments, tokenizeSegment };
+export { VALID_REPO_PROFILES, extractGitInvocations, splitShellSegments, tokenizeSegment };
 
 export const PROTECTED_BRANCHES = DEFAULT_PROTECTED_BRANCHES;
 export const VALID_WORKFLOW_MODES = ['observe', 'protect-main', 'worktree-only'];
@@ -379,17 +396,22 @@ export function resolveEffectiveProjectPolicy(ctx, policy, opts = {}) {
   const mode =
     matchedEntry && VALID_MODE_SET.has(matchedEntry.mode)
       ? matchedEntry.mode
-      : VALID_MODE_SET.has(policy?.defaultMode)
-        ? policy.defaultMode
-        : 'observe';
+      : matchedEntry && isValidRepoProfile(matchedEntry.profile)
+        ? inferWorkflowModeFromProfile(matchedEntry.profile)
+        : VALID_MODE_SET.has(policy?.defaultMode)
+          ? policy.defaultMode
+          : 'observe';
 
+  const profile = resolveEffectiveProfileForEntry(matchedEntry, mode);
   const prot = getProtectedBranchesForRepo(ctx?.commonDir || '', matchedEntry?.protectedBranches || null);
   return {
     mode,
+    profile,
     blockForcePushProtected: policy?.blockForcePushProtected !== false,
     blockPushTags: typeof matchedEntry?.blockPushTags === 'boolean' ? matchedEntry.blockPushTags : policy?.blockPushTags === true,
     protectedBranches: prot,
     localOnlyPaths: Array.isArray(matchedEntry?.localOnlyPaths) ? matchedEntry.localOnlyPaths : [],
+    sanitizeExclude: sanitizeExcludeList(matchedEntry?.sanitizeExclude),
     source,
     entry: matchedEntry,
   };
@@ -928,7 +950,25 @@ function evaluateShellTamperCommand(commandLine, initialCwd, payload, policy, op
     if (!mutating && redirectTargets.length === 0) continue;
 
     const expandedText = expandShellArg(cleanedSegText, shellVars, opts);
-    const rawCandidates = [...redirectTargets, ...cmdTokens.slice(1)];
+    const segBin = path.basename(String(cmdTokens[0] || '')).replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase();
+    let mutatedArgs = cmdTokens.slice(1);
+    if (segBin === 'cp' || segBin === 'copy' || segBin === 'copy-item' || segBin === 'cpi') {
+      // For copy commands, only destination path(s) are mutated — copying a protected file as source is read-only.
+      const posArgs = [];
+      let explicitDest = '';
+      for (let i = 1; i < cmdTokens.length; i += 1) {
+        const tok = cmdTokens[i];
+        if (tok === '-t' || tok === '--target-directory') {
+          explicitDest = cmdTokens[i + 1] || '';
+          i += 1;
+          continue;
+        }
+        if (tok.startsWith('-')) continue;
+        posArgs.push(tok);
+      }
+      mutatedArgs = explicitDest ? [explicitDest] : posArgs.length >= 2 ? [posArgs[posArgs.length - 1]] : posArgs;
+    }
+    const rawCandidates = [...redirectTargets, ...mutatedArgs];
     const resolvedCandidates = [];
     for (const raw of rawCandidates) {
       const expanded = expandShellArg(raw, shellVars, opts);
@@ -942,8 +982,8 @@ function evaluateShellTamperCommand(commandLine, initialCwd, payload, policy, op
 
     // 1. Policy file (`git-workflow-policy.json*`) & live plugin (`maga-git-workflow`) tamper in ALL tiers
     if (
-      /git-workflow-policy\.json/.test(expandedText) ||
-      resolvedCandidates.some((c) => isPolicyOrPluginTamperPath(c.absPath, opts)) ||
+      resolvedCandidates.some((c) => /git-workflow-policy\.json/i.test(c.expanded) || isPolicyOrPluginTamperPath(c.absPath, opts)) ||
+      (inlineScript && /git-workflow-policy\.json/.test(expandedText)) ||
       (isPolicyOrPluginTamperPath(currentDir, opts) && (mutating || redirectTargets.length > 0)) ||
       resolvedCandidates.some(
         (c) =>
@@ -1040,6 +1080,26 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
     if (tamperDeny) return tamperDeny;
   }
 
+  // T0 Irreversible Blast-Radius Guards (run once in global plugin only — skip in repo-local wrappers to prevent double prompt/telemetry)
+  if (!opts.skipT0Guards && !opts.isLocalRepoHook) {
+    const t0Hit = evaluateT0CommandGuards(commandLine, initialCwd, payload, opts);
+    if (t0Hit) {
+      return {
+        result: { decision: t0Hit.decision, reason: t0Hit.reason },
+        resolvedCtx: null,
+        recordCandidateDir: '',
+        recordProtectedBranches: null,
+        denyEvent: null,
+        forceAskEvent: {
+          cid: resolveConversationId(payload),
+          ruleId: t0Hit.ruleId,
+          tool: 'run_command',
+          repo: initialCwd,
+        },
+      };
+    }
+  }
+
   // Hot-path: skip tokenization & git spawns unless `git` token appears
   if (!/\bgit\b/.test(commandLine)) {
     return {
@@ -1055,7 +1115,8 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
   let lastTrackedCtx = null;
   let lastTrackedProtected = null;
 
-  for (const inv of invocations) {
+  for (let invIdx = 0; invIdx < invocations.length; invIdx += 1) {
+    const inv = invocations[invIdx];
     const detailed = resolveGitContextDetailed(inv.targetDir);
     if (!detailed.ctx && detailed.error) {
       // Fail-closed only if policy for this path resolves or directory policy is enforced
@@ -1083,6 +1144,12 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
 
     if (inv.subcommand === 'push') {
       const { isForce, hasTagsFlag, refspecs } = analyzePushArgs(inv.subArgs);
+      if (process.env.MAGA_ALLOW_NO_VERIFY !== '1' && hasPushNoVerifyFlag(inv.subArgs)) {
+        return makeDeny(
+          "Blocked by AGY Studio Git Guardrail: never pass '--no-verify' to 'git push'. Fix hook/secret issues or ask the user for an explicit override.",
+          { ctx, eff, tool: 'run_command', payload }
+        );
+      }
       if (hasTagsFlag && eff.blockPushTags) {
         return makeDeny(
           "Blocked by AGY Studio Git Guardrail: never run 'git push --tags'. Push explicit tags instead: git push origin vX.Y.Z.",
@@ -1101,11 +1168,46 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
           { ctx, eff, tool: 'run_command', payload }
         );
       }
+
+      if (!opts.skipSecretScan) {
+        const pushScan = scanGitPushBoundary(ctx, { sanitizeExclude: eff.sanitizeExclude });
+        if (!pushScan.ok) {
+          return makeDeny(formatSecretScanDenyReason('push', pushScan.findings), {
+            ctx,
+            eff,
+            tool: 'run_command',
+            payload,
+          });
+        }
+      }
       continue;
     }
 
     if (inv.subcommand === 'commit') {
       if (!ctx) continue;
+
+      if (process.env.MAGA_ALLOW_NO_VERIFY !== '1' && hasCommitNoVerifyFlag(inv.subArgs)) {
+        return makeDeny(
+          "Blocked by AGY Studio Git Guardrail: never pass '--no-verify' / '-n' to 'git commit'. Fix hook/secret issues instead.",
+          { ctx, eff, tool: 'run_command', payload }
+        );
+      }
+
+      if (!opts.skipSecretScan) {
+        const prevSameRepo = invocations.slice(0, invIdx).filter((p) => {
+          const pCtx = resolveGitContext(p.targetDir);
+          return pCtx && pCtx.commonDirKey === ctx.commonDirKey;
+        });
+        const commitScan = scanGitCommitBoundary(inv, prevSameRepo, ctx, { sanitizeExclude: eff.sanitizeExclude });
+        if (!commitScan.ok) {
+          return makeDeny(formatSecretScanDenyReason('commit', commitScan.findings), {
+            ctx,
+            eff,
+            tool: 'run_command',
+            payload,
+          });
+        }
+      }
 
       if (eff.mode === 'observe') {
         if (ctx.isLinkedWorktree && ctx.branch && !prot.has(ctx.branch)) {
@@ -1356,7 +1458,10 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
 
     if (eff.mode === 'worktree-only') {
       if (!ctx.isLinkedWorktree) {
-        if (isPrimaryLocalOnlyPath(absPath, ctx.mainRoot, eff.localOnlyPaths)) {
+        if (
+          isPrimaryLocalOnlyPath(absPath, ctx.mainRoot, eff.localOnlyPaths) ||
+          isGitIgnoredUntrackedSlowPath(absPath, ctx.topLevel, ctx.commonDir, isFileTrackedInRepo)
+        ) {
           return finalizeAllow({ result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null });
         }
         const onProtected = Boolean(ctx.branch && prot.has(ctx.branch));
@@ -1402,7 +1507,10 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
 
     // eff.mode === 'protect-main'
     if (ctx.branch && prot.has(ctx.branch)) {
-      if (isPrimaryLocalOnlyPath(absPath, ctx.mainRoot, eff.localOnlyPaths)) {
+      if (
+        isPrimaryLocalOnlyPath(absPath, ctx.mainRoot, eff.localOnlyPaths) ||
+        isGitIgnoredUntrackedSlowPath(absPath, ctx.topLevel, ctx.commonDir, isFileTrackedInRepo)
+      ) {
         return finalizeAllow({ result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null });
       }
       const unbornCheck = isUnbornHead(ctx.topLevel);
@@ -1462,11 +1570,21 @@ export function runGuardCli(opts = {}) {
       recordCandidateDir,
       recordProtectedBranches,
       denyEvent,
+      forceAskEvent,
     } = evaluateHookPayloadDetailed(payload, cliOpts);
 
     if (result?.decision === 'deny' && denyEvent) {
       resolvedMode = denyEvent.mode || 'observe';
       recordGuardDenyEvent(denyEvent, { stateDir: opts.stateDir });
+    } else if (result?.decision === 'force_ask') {
+      recordForceAskTelemetry(
+        forceAskEvent || {
+          cid: resolveConversationId(payload),
+          ruleId: 'locks_or_guard',
+          tool: String(payload?.toolCall?.name || ''),
+        },
+        { stateDir: opts.stateDir }
+      );
     }
 
     process.stdout.write(`${JSON.stringify(result || {})}\n`);

@@ -1258,7 +1258,7 @@ export function createAutonomyPillRuntime({
     const profileMeta = {
       solo: [tr('专注', 'Solo'), tr('最小打扰 · 保留续跑与交接', 'Minimal · Resume & handoff')],
       guarded: [tr('护航', 'Guarded'), tr('低摩擦提示 · 默认推荐', 'Balanced · Non-blocking')],
-      fleet: [tr('舰队', 'Fleet'), tr('多线并行 · 自动复核与热压缩', 'Parallel · Auto review & compact')],
+      fleet: [tr('舰队', 'Fleet'), tr('多线并行 · 非阻断复核与热压缩', 'Parallel · Non-blocking review & compact')],
     };
     for (const key of ['solo', 'guarded', 'fleet']) {
       const btn = parts.profileBtns[key];

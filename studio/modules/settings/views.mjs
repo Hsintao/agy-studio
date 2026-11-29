@@ -139,7 +139,7 @@ export function renderAutonomyProfileSection(p, { state, L }) {
       name: L('Fleet · 舰队', 'Fleet'),
       tag: '',
       desc: L('多仓重度并行，自动复核与热瘦身', 'Multi-repo parallel · Auto review & compact'),
-      traits: L('配额自动审查 · 80% 热压缩', 'Auto review · 80% compact'),
+      traits: L('非阻断审查 · 80% 热压缩', 'Non-blocking review · 80% compact'),
     },
   ];
 
