@@ -1230,6 +1230,18 @@ test('Decision Inbox & Windows anti-flicker invariants: persistent backdrop acro
       await rt.refresh({ force: false, silent: true });
       assert.equal(host.querySelector('.agy-inbox-backdrop'), backdrop);
       assert.equal(host.querySelector('.agy-inbox-modal'), modalBeforeSilent, 'unchanged silent poll must skip modal rebuild');
+
+      // Drag-selecting inside modal and releasing onto backdrop must NOT close modal
+      const titleEl = host.querySelector('.agy-inbox-title');
+      assert.ok(titleEl);
+      titleEl.dispatchEvent(new dom.window.MouseEvent('mousedown', { button: 0, bubbles: true }));
+      backdrop.dispatchEvent(new dom.window.MouseEvent('click', { button: 0, bubbles: true }));
+      assert.equal(host.getAttribute('data-open'), 'true', 'drag-out from modal to backdrop must not close inbox');
+
+      // Direct primary click on backdrop closes modal cleanly
+      backdrop.dispatchEvent(new dom.window.MouseEvent('mousedown', { button: 0, bubbles: true }));
+      backdrop.dispatchEvent(new dom.window.MouseEvent('click', { button: 0, bubbles: true }));
+      assert.notEqual(host.getAttribute('data-open'), 'true', 'direct click on backdrop closes inbox');
     } finally {
       rt.dispose();
     }

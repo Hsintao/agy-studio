@@ -454,6 +454,20 @@ export function createAutonomyPillRuntime({
     }
   }
 
+  function scheduleDeferredMenuRefresh() {
+    clearDeferredRefreshTimer();
+    deferredRefreshTimer = setTimeout(() => {
+      deferredRefreshTimer = 0;
+      if (!disposed && menuOpen && !pointerDownInMenu) {
+        const cardsRebuilt = renderMenuContents({ force: false });
+        if (cardsRebuilt) {
+          const pill = document.getElementById(PILL_ID);
+          if (pill) positionMenu(pill);
+        }
+      }
+    }, 0);
+  }
+
   function notifyFailure(msg) {
     if (!msg) return;
     try {
@@ -808,8 +822,18 @@ export function createAutonomyPillRuntime({
 
     if (!menuEl.__agyAutonomyBound) {
       menuEl.__agyAutonomyBound = true;
-      menuEl.addEventListener('mousedown', () => {
-        pointerDownInMenu = true;
+      menuEl.addEventListener('mousedown', (e) => {
+        if (e.button === 0) pointerDownInMenu = true;
+      });
+      menuEl.addEventListener('focusout', (e) => {
+        if (disposed || !menuOpen) return;
+        if (!pendingMenuRefresh && !menuParts?.actionsWrap?.contains?.(e.target)) return;
+        if (pointerDownInMenu) {
+          pendingMenuRefresh = true;
+          return;
+        }
+        pendingMenuRefresh = false;
+        scheduleDeferredMenuRefresh();
       });
       menuEl.addEventListener('click', handleMenuDelegatedClick);
     }
@@ -1183,7 +1207,36 @@ export function createAutonomyPillRuntime({
         parts.actionsWrap.contains(document.activeElement) &&
         Boolean(document.activeElement?.matches?.('input, textarea, select'));
       if (editingInput) {
-        // Keep active handoff input untouched while user types
+        // Keep active handoff input untouched while user types, but sync interactive button/feedback state in-place
+        const launchBtn = parts.actionsWrap.querySelector('[data-agy-auto-action="handoff-launch"]');
+        if (launchBtn) {
+          const handoffInFlight = Boolean(snap.handoff?.inFlight);
+          launchBtn.disabled = Boolean(handoffInFlight || isRunning);
+          setLeafText(
+            launchBtn,
+            handoffInFlight
+              ? tr('正在新建并交接…', 'Handing off…')
+              : isRunning
+                ? tr('等待回复完成', 'Wait for reply')
+                : tr('一键新建并交接', 'Start Handoff')
+          );
+        }
+        const copyBtn = parts.actionsWrap.querySelector('[data-agy-auto-action="handoff-copy"]');
+        if (copyBtn) copyBtn.disabled = Boolean(snap.handoff?.inFlight);
+        const handoffCard = launchBtn?.closest?.('.agy-am-card') || null;
+        if (handoffCard) {
+          const existingFb = handoffCard.querySelector('.agy-am-feedback');
+          const fbText = snap.handoff?.feedback?.text || '';
+          if (fbText) {
+            const fbEl = existingFb || makeEl('div', 'agy-am-feedback');
+            setLeafText(fbEl, fbText);
+            setAttr(fbEl, 'data-tone', snap.handoff?.feedback?.tone || 'ok');
+            if (!existingFb) handoffCard.appendChild(fbEl);
+          } else if (existingFb) {
+            existingFb.remove();
+          }
+        }
+        pendingMenuRefresh = true;
       } else if (!force && pointerDownInMenu) {
         pendingMenuRefresh = true;
       } else {
@@ -1534,17 +1587,7 @@ export function createAutonomyPillRuntime({
     pointerDownInMenu = false;
     if (pendingMenuRefresh && menuOpen && !disposed) {
       pendingMenuRefresh = false;
-      clearDeferredRefreshTimer();
-      deferredRefreshTimer = setTimeout(() => {
-        deferredRefreshTimer = 0;
-        if (!disposed && menuOpen && !pointerDownInMenu) {
-          const cardsRebuilt = renderMenuContents({ force: false });
-          if (cardsRebuilt) {
-            const pill = document.getElementById(PILL_ID);
-            if (pill) positionMenu(pill);
-          }
-        }
-      }, 0);
+      scheduleDeferredMenuRefresh();
     }
   };
   const onDocKey = (e) => {
