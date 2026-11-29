@@ -11,3 +11,9 @@
 - [ ] Added a scoped entry (`[cross]`, `[mac]`, `[win]`, or `[remote]`) under `## [Unreleased]` in `CHANGELOG.md`
 - [ ] Ran `npm run probe:host` (required only if touching host selectors, React fiber lookups, or RPC/SQLite/Protobuf contracts)
 - [ ] Kept new modules `< 2,000` lines, added zero CSS `:has(...)` rules, and left generated build bundles untracked
+
+## Windows Live / VM Pre-Release Smoke (when touching UI, installer, hooks, or daemon)
+- [ ] Empty Pinned/Coordinator sidebar (`pinnedCount=0, coordCount=0`) during active streaming conversation: zero 360px blank-gap flickering
+- [ ] Local project folder / file picker opens in the foreground above Antigravity
+- [ ] `#agy-receipt-drawer`, `#agy-decision-inbox`, `#agy-fork-race-modal`, and `#agy-maga-settings-drawer` respect `--ag-win-top-bar` (`30px`) and do not obscure window controls
+- [ ] In-app self-update completes cleanly (including paths with spaces / non-ASCII characters)

@@ -180,7 +180,8 @@ function stripHeredocBodies(cmd) {
   return out.join('\n');
 }
 
-function splitCommandSegments(cmd) {
+function splitCommandSegments(cmd, platform = process.platform) {
+  const isWin = platform === 'win32';
   const segs = [];
   const src = stripHeredocBodies(cmd);
   let cur = '';
@@ -194,14 +195,20 @@ function splitCommandSegments(cmd) {
     }
     if (quote === '"') {
       cur += ch;
-      if (ch === '\\' && i + 1 < src.length) {
+      if (!isWin && ch === '\\' && i + 1 < src.length) {
+        cur += src[++i];
+      } else if (isWin && ch === '`' && i + 1 < src.length) {
         cur += src[++i];
       } else if (ch === '"') {
         quote = '';
       }
       continue;
     }
-    if (ch === '\\' && i + 1 < src.length) {
+    if (!isWin && ch === '\\' && i + 1 < src.length) {
+      cur += ch + src[++i];
+      continue;
+    }
+    if (isWin && ch === '`' && i + 1 < src.length) {
       cur += ch + src[++i];
       continue;
     }
@@ -216,7 +223,16 @@ function splitCommandSegments(cmd) {
       i += 1;
       continue;
     }
-    if (ch === ';' || ch === '|' || ch === '&' || ch === '\n' || ch === '\r' || ch === '(' || ch === ')' || ch === '{' || ch === '}') {
+    if (ch === '&') {
+      const prev = i > 0 ? src[i - 1] : '';
+      const next = src[i + 1] || '';
+      if (prev !== '>' && prev !== '<' && next !== '>') {
+        segs.push(cur);
+        cur = '';
+        continue;
+      }
+    }
+    if (ch === ';' || ch === '|' || ch === '\n' || ch === '\r' || ch === '(' || ch === ')' || ch === '{' || ch === '}') {
       segs.push(cur);
       cur = '';
       continue;
@@ -227,7 +243,8 @@ function splitCommandSegments(cmd) {
   return segs;
 }
 
-function tokenizeSegment(seg) {
+function tokenizeSegment(seg, platform = process.platform) {
+  const isWin = platform === 'win32';
   const tokens = [];
   const src = String(seg || '');
   let cur = '';
@@ -243,13 +260,17 @@ function tokenizeSegment(seg) {
     }
     if (quote === '"') {
       inTok = true;
-      if (ch === '\\' && i + 1 < src.length) {
+      if (!isWin && ch === '\\' && i + 1 < src.length) {
         const next = src[i + 1];
         if (next === '"' || next === '\\' || next === '$' || next === '`' || next === '\n') {
           cur += next;
           i += 1;
           continue;
         }
+      }
+      if (isWin && ch === '`' && i + 1 < src.length) {
+        cur += src[++i];
+        continue;
       }
       if (ch === '"') quote = '';
       else cur += ch;
@@ -263,7 +284,12 @@ function tokenizeSegment(seg) {
       }
       continue;
     }
-    if (ch === '\\' && i + 1 < src.length) {
+    if (!isWin && ch === '\\' && i + 1 < src.length) {
+      inTok = true;
+      cur += src[++i];
+      continue;
+    }
+    if (isWin && ch === '`' && i + 1 < src.length) {
       inTok = true;
       cur += src[++i];
       continue;
@@ -280,13 +306,18 @@ function tokenizeSegment(seg) {
   return tokens;
 }
 
-function resolveCdTarget(baseDir, rawTarget) {
+function resolveCdTarget(baseDir, rawTarget, platform = process.platform) {
   const s = String(rawTarget || '').trim();
   if (!s || s === '-') return baseDir;
   let expanded = s;
   if (expanded === '~') expanded = os.homedir();
-  else if (expanded.startsWith('~/') || expanded.startsWith(`~${path.sep}`)) {
+  else if (expanded.startsWith('~/') || expanded.startsWith('~\\') || expanded.startsWith(`~${path.sep}`)) {
     expanded = path.join(os.homedir(), expanded.slice(2));
+  }
+  if (platform === 'win32') {
+    if (/^[A-Za-z]:$/.test(expanded)) return `${expanded}\\`;
+    if (/^[A-Za-z]:[\\/]/.test(expanded)) return path.win32.normalize(expanded);
+    if (/^[A-Za-z]:[\\/]/.test(String(baseDir || ''))) return path.win32.resolve(baseDir, expanded);
   }
   return path.resolve(baseDir || process.cwd(), expanded);
 }
@@ -294,14 +325,20 @@ function resolveCdTarget(baseDir, rawTarget) {
 /**
  * Inspect a shell command string for high-impact landing operations (`git merge`, `git push`, `npm run deploy`).
  */
-export function detectLandingAction(commandLine, fallbackCwd = '') {
+export function detectLandingAction(commandLine, fallbackCwd = '', platform = process.platform) {
   const raw = String(commandLine || '');
   if (!raw.trim()) return null;
-  let curDir = fallbackCwd ? resolveAbsPath(fallbackCwd) || fallbackCwd : '';
-  const segs = splitCommandSegments(raw);
+  const isWin = platform === 'win32';
+  let curDir =
+    isWin && /^[A-Za-z]:[\\/]/.test(String(fallbackCwd || ''))
+      ? path.win32.normalize(fallbackCwd)
+      : fallbackCwd
+        ? resolveAbsPath(fallbackCwd) || fallbackCwd
+        : '';
+  const segs = splitCommandSegments(raw, platform);
 
   for (const seg of segs) {
-    let tokens = tokenizeSegment(seg);
+    let tokens = tokenizeSegment(seg, platform);
     let idx = 0;
     while (idx < tokens.length && ENV_ASSIGN_RE.test(tokens[idx])) idx += 1;
     while (idx < tokens.length && (tokens[idx] === 'env' || tokens[idx] === 'command' || tokens[idx] === 'exec')) {
@@ -314,20 +351,34 @@ export function detectLandingAction(commandLine, fallbackCwd = '') {
     tokens = tokens.slice(idx);
     if (tokens.length === 0) continue;
 
-    const cmdBase = path.basename(tokens[0]);
-    if (cmdBase === 'cd' || cmdBase === 'pushd') {
+    const rawBase = isWin ? path.win32.basename(tokens[0]) : path.basename(tokens[0]);
+    const cmdBase = isWin ? rawBase.replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase() : rawBase;
+    const isDirCmd =
+      cmdBase === 'cd' ||
+      cmdBase === 'pushd' ||
+      (isWin && (cmdBase === 'chdir' || cmdBase === 'set-location' || cmdBase === 'sl' || cmdBase === 'push-location'));
+    if (isDirCmd) {
       let arg = '';
       for (let i = 1; i < tokens.length; i++) {
-        if (tokens[i] === '--' && i + 1 < tokens.length) {
+        const tok = tokens[i];
+        const lowerTok = isWin ? tok.toLowerCase() : tok;
+        if (tok === '--' && i + 1 < tokens.length) {
           arg = tokens[i + 1];
           break;
         }
-        if (!tokens[i].startsWith('-')) {
-          arg = tokens[i];
+        if (isWin && (lowerTok.startsWith('-path:') || lowerTok.startsWith('-literalpath:'))) {
+          arg = tok.slice(tok.indexOf(':') + 1);
+          break;
+        }
+        if (isWin && (lowerTok === '/d' || lowerTok === '-path' || lowerTok === '-literalpath')) {
+          continue;
+        }
+        if (!tok.startsWith('-')) {
+          arg = tok;
           break;
         }
       }
-      if (arg) curDir = resolveCdTarget(curDir, arg);
+      if (arg) curDir = resolveCdTarget(curDir, arg, platform);
       continue;
     }
 
@@ -338,19 +389,19 @@ export function detectLandingAction(commandLine, fallbackCwd = '') {
       for (let i = 1; i < tokens.length; i++) {
         const tok = tokens[i];
         if (tok === '-C' && i + 1 < tokens.length) {
-          repoDir = resolveCdTarget(curDir, tokens[++i]);
+          repoDir = resolveCdTarget(curDir, tokens[++i], platform);
           continue;
         }
         if (tok.startsWith('-C') && tok.length > 2) {
-          repoDir = resolveCdTarget(curDir, tok.slice(2));
+          repoDir = resolveCdTarget(curDir, tok.slice(2), platform);
           continue;
         }
         if (tok === '--work-tree' && i + 1 < tokens.length) {
-          repoDir = resolveCdTarget(curDir, tokens[++i]);
+          repoDir = resolveCdTarget(curDir, tokens[++i], platform);
           continue;
         }
         if (tok.startsWith('--work-tree=')) {
-          repoDir = resolveCdTarget(curDir, tok.slice('--work-tree='.length));
+          repoDir = resolveCdTarget(curDir, tok.slice('--work-tree='.length), platform);
           continue;
         }
         if (GIT_GLOBAL_VALUE_FLAGS.has(tok) && i + 1 < tokens.length) {
@@ -363,8 +414,9 @@ export function detectLandingAction(commandLine, fallbackCwd = '') {
         break;
       }
       if (!sub) continue;
+      const subNorm = isWin ? sub.toLowerCase() : sub;
       const subArgs = tokens.slice(subStart);
-      if (sub === 'merge') {
+      if (subNorm === 'merge') {
         if (subArgs.includes('--abort') || subArgs.includes('--quit')) continue;
         let sourceRef = '';
         for (let j = 0; j < subArgs.length; j++) {
@@ -385,7 +437,7 @@ export function detectLandingAction(commandLine, fallbackCwd = '') {
         }
         return { action: 'merge', repoDir, sourceRef, label: 'git merge' };
       }
-      if (sub === 'push') {
+      if (subNorm === 'push') {
         if (subArgs.includes('--dry-run') || subArgs.includes('-n')) continue;
         return { action: 'push', repoDir, sourceRef: '', label: 'git push' };
       }
@@ -398,22 +450,24 @@ export function detectLandingAction(commandLine, fallbackCwd = '') {
       for (let i = 1; i < tokens.length; i++) {
         const tok = tokens[i];
         if ((tok === '--prefix' || tok === '-C' || tok === '--cwd') && i + 1 < tokens.length) {
-          deployDir = resolveCdTarget(curDir, tokens[++i]);
+          deployDir = resolveCdTarget(curDir, tokens[++i], platform);
           continue;
         }
         if (tok.startsWith('--prefix=')) {
-          deployDir = resolveCdTarget(curDir, tok.slice('--prefix='.length));
+          deployDir = resolveCdTarget(curDir, tok.slice('--prefix='.length), platform);
           continue;
         }
         if (tok === '--') break;
         if (tok.startsWith('-')) continue;
         pos.push(tok);
       }
-      if ((pos[0] === 'run' && pos[1] === 'deploy') || pos[0] === 'deploy') {
+      const p0 = isWin ? (pos[0] || '').toLowerCase() : pos[0];
+      const p1 = isWin ? (pos[1] || '').toLowerCase() : pos[1];
+      if ((p0 === 'run' && p1 === 'deploy') || p0 === 'deploy') {
         const label =
-          cmdBase === 'npm' && pos[0] === 'run'
+          cmdBase === 'npm' && p0 === 'run'
             ? 'npm run deploy'
-            : `${cmdBase} ${pos[0] === 'run' ? 'run deploy' : 'deploy'}`;
+            : `${cmdBase} ${p0 === 'run' ? 'run deploy' : 'deploy'}`;
         return { action: 'deploy', repoDir: deployDir, sourceRef: '', label };
       }
     }

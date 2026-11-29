@@ -215,6 +215,158 @@ export function renameWithWinRetry(
   }
 }
 
+/**
+ * Copy a file or directory recursively via readdirSync + copyFileSync (avoids Node 22 fs.cpSync EIO on Windows non-ASCII paths).
+ */
+export function copyPathRecursiveSync(src, dst, { force = true, filter = null, fsImpl = fs } = {}) {
+  const realpathNative =
+    (fsImpl.realpathSync && (fsImpl.realpathSync.native || fsImpl.realpathSync)) ||
+    ((p) => path.resolve(p));
+  const normCmp = (p) => (process.platform === 'win32' ? String(p).toLowerCase() : String(p));
+  const safeReal = (p) => {
+    try {
+      return realpathNative(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  const resolveWithExistingAncestor = (p) => {
+    const abs = path.resolve(p);
+    if (fsImpl.existsSync?.(abs)) return safeReal(abs);
+    const tail = [];
+    let cur = abs;
+    while (cur) {
+      if (fsImpl.existsSync?.(cur)) {
+        return path.join(safeReal(cur), ...tail);
+      }
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      tail.unshift(path.basename(cur));
+      cur = parent;
+    }
+    return abs;
+  };
+  const assertNotSelfDescendant = (srcDir, dstDir) => {
+    const srcKey = normCmp(resolveWithExistingAncestor(srcDir));
+    const prefix = srcKey.endsWith(path.sep) ? srcKey : `${srcKey}${path.sep}`;
+    const dstKey = normCmp(resolveWithExistingAncestor(dstDir));
+    if (dstKey === srcKey || dstKey.startsWith(prefix)) {
+      throw new Error(`cannot_copy_dir_into_self: ${srcDir} -> ${dstDir}`);
+    }
+  };
+
+  const copyFileNode = (srcFile, dstFile) => {
+    if (!force && fsImpl.existsSync?.(dstFile)) return;
+    fsImpl.mkdirSync(path.dirname(dstFile), { recursive: true });
+    const flags = force ? 0 : (fs.constants?.COPYFILE_EXCL ?? 1);
+    try {
+      fsImpl.copyFileSync(srcFile, dstFile, flags);
+    } catch (err) {
+      if (!force && err?.code === 'EEXIST') return;
+      throw err;
+    }
+  };
+
+  const copyDirNode = (srcDir, dstDir, visitedDirs) => {
+    assertNotSelfDescendant(srcDir, dstDir);
+    const dirKey = normCmp(safeReal(srcDir));
+    if (visitedDirs.has(dirKey)) return;
+    visitedDirs.add(dirKey);
+    try {
+      fsImpl.mkdirSync(dstDir, { recursive: true });
+      const entries = fsImpl.readdirSync(srcDir, { withFileTypes: true });
+      for (const ent of entries) {
+        const name = typeof ent === 'string' ? ent : ent?.name;
+        if (!name) continue;
+        copyNode(path.join(srcDir, name), path.join(dstDir, name), visitedDirs);
+      }
+    } finally {
+      visitedDirs.delete(dirKey);
+    }
+  };
+
+  const copyNode = (curSrc, curDst, visitedDirs) => {
+    if (typeof filter === 'function' && !filter(curSrc, curDst)) return;
+    const lst = fsImpl.lstatSync(curSrc);
+    if (!lst.isDirectory() && fsImpl.existsSync?.(curDst) && normCmp(safeReal(curSrc)) === normCmp(safeReal(curDst))) {
+      return;
+    }
+    if (lst.isSymbolicLink()) {
+      if (!force && fsImpl.existsSync?.(curDst)) return;
+      if (typeof fsImpl.readlinkSync === 'function' && typeof fsImpl.symlinkSync === 'function') {
+        try {
+          const linkTarget = fsImpl.readlinkSync(curSrc);
+          let winSymType;
+          if (process.platform === 'win32') {
+            try {
+              if (fsImpl.statSync(curSrc).isDirectory()) winSymType = 'dir';
+            } catch {}
+          }
+          if (force) {
+            try {
+              fsImpl.lstatSync(curDst);
+              fsImpl.rmSync(curDst, { recursive: true, force: true });
+            } catch {}
+          }
+          fsImpl.mkdirSync(path.dirname(curDst), { recursive: true });
+          if (winSymType) fsImpl.symlinkSync(linkTarget, curDst, winSymType);
+          else fsImpl.symlinkSync(linkTarget, curDst);
+          return;
+        } catch {
+          /* Fall through to dereferenced copy (e.g. Windows EPERM without symlink privilege) */
+        }
+      }
+      const st = fsImpl.statSync(curSrc);
+      if (st.isDirectory()) copyDirNode(curSrc, curDst, visitedDirs);
+      else if (st.isFile()) copyFileNode(curSrc, curDst);
+      return;
+    }
+    if (lst.isDirectory()) {
+      copyDirNode(curSrc, curDst, visitedDirs);
+      return;
+    }
+    if (lst.isFile()) {
+      copyFileNode(curSrc, curDst);
+    }
+  };
+
+  copyNode(src, dst, new Set());
+}
+
+/**
+ * Determine whether a module was invoked directly as CLI entrypoint, normalizing Windows 8.3 short paths and drive-letter case.
+ */
+export function isDirectEntryExecution(
+  importMetaUrl,
+  argv1 = process.argv[1],
+  { platform = process.platform, realpathFn = null, resolveFn = null } = {}
+) {
+  if (!argv1 || !importMetaUrl) return false;
+  try {
+    const realpathNative = realpathFn || fs.realpathSync.native || fs.realpathSync;
+    const resolvePath = resolveFn || (platform === 'win32' ? path.win32.resolve : path.resolve);
+    const norm = (p) => (platform === 'win32' ? String(p).toLowerCase() : String(p));
+    const canonical = (p) => {
+      try {
+        return norm(realpathNative(p));
+      } catch {
+        return norm(resolvePath(p));
+      }
+    };
+    let metaPath = String(importMetaUrl);
+    if (metaPath.startsWith('file:')) {
+      const raw = fileURLToPath(metaPath);
+      metaPath =
+        platform === 'win32' && /^\/[A-Za-z]:\//.test(raw)
+          ? raw.slice(1).replace(/\//g, '\\')
+          : raw;
+    }
+    return canonical(metaPath) === canonical(resolvePath(argv1));
+  } catch {
+    return false;
+  }
+}
+
 let logTeeInstalled = false;
 
 /** Tee console output to STATE_DIR/daemon.log on Windows (conhost --headless sets stdout.isTTY=true). */

@@ -146,9 +146,35 @@ test('pure helpers: compareSemver, parseSha256File, isAllowedDownloadUrl, parseR
   assert.equal(winNpm.shell, false);
 
   const fakeWinFallbackFs = { existsSync: () => false };
-  const winCmdNpm = workerMod.resolveNpmInvocation('C:\\Program Files\\nodejs\\node.exe', 'win32', fakeWinFallbackFs);
-  assert.equal(winCmdNpm.bin, 'npm.cmd');
-  assert.equal(winCmdNpm.shell, true);
+  const winCmdMissing = workerMod.resolveNpmInvocation('C:\\Program Files\\nodejs\\node.exe', 'win32', fakeWinFallbackFs);
+  assert.equal(winCmdMissing.bin, 'cmd.exe');
+  assert.deepEqual(winCmdMissing.prefixArgs, ['/d', '/c', 'npm.cmd']);
+  assert.equal(winCmdMissing.shell, false);
+
+  const fakeWinSiblingCmdFs = {
+    existsSync: (p) => p === 'C:\\Program Files (x86)\\nodejs\\npm.cmd',
+  };
+  const winCmdSibling = workerMod.resolveNpmInvocation('C:\\Program Files (x86)\\nodejs\\node.exe', 'win32', fakeWinSiblingCmdFs);
+  assert.equal(winCmdSibling.bin, 'cmd.exe');
+  assert.deepEqual(winCmdSibling.prefixArgs, ['/d', '/c', 'C:\\Program Files (x86)\\nodejs\\npm.cmd']);
+  assert.equal(winCmdSibling.shell, false);
+
+  const winCmdSpec = workerMod.formatNpmExecSpec('C:\\Program Files (x86)\\nodejs\\node.exe', ['ci', '--no-audit'], {
+    platform: 'win32',
+    fsImpl: fakeWinSiblingCmdFs,
+  });
+  assert.equal(winCmdSpec.bin, 'cmd.exe');
+  assert.equal(winCmdSpec.shell, false);
+  assert.equal(winCmdSpec.windowsVerbatimArguments, true);
+  assert.deepEqual(winCmdSpec.args, ['/d', '/s', '/c', '""C:\\Program Files (x86)\\nodejs\\npm.cmd" ci --no-audit"']);
+
+  const fakeWinExeFs = {
+    existsSync: (p) => p === 'C:\\Users\\alice\\AppData\\Local\\Volta\\bin\\npm.exe',
+  };
+  const winExeNpm = workerMod.resolveNpmInvocation('C:\\Users\\alice\\AppData\\Local\\Volta\\bin\\node.exe', 'win32', fakeWinExeFs);
+  assert.equal(winExeNpm.bin, 'C:\\Users\\alice\\AppData\\Local\\Volta\\bin\\npm.exe');
+  assert.deepEqual(winExeNpm.prefixArgs, []);
+  assert.equal(winExeNpm.shell, false);
 
   const posixNpm = workerMod.resolveNpmInvocation('/opt/homebrew/bin/node', 'darwin', fakeWinFs);
   assert.equal(posixNpm.bin, '/opt/homebrew/bin/node');
@@ -746,6 +772,111 @@ test('update-worker git-stable & git-edge flows: conditional npm ci, fast-forwar
     );
     assert.equal(edgeRes.phase, 'succeeded');
     assert.equal(JSON.parse(fs.readFileSync(path.join(cloneDir, 'package.json'), 'utf8')).version, '1.8.0');
+
+    // Windows git-stable & git-edge: must stop daemon BEFORE git checkout/npm ci, and restart daemon on npm ci failure rollback
+    git(cloneDir, ['checkout', '--detach', prevSha]);
+    const winEvents = [];
+    const winStopSig = path.join(stateDir, 'win-git-stop.signal');
+    let winCheckoutSeen = false;
+    const winGitExec = (bin, args, opts) => {
+      if (bin === 'git') {
+        if (args.includes('checkout') && !winCheckoutSeen) {
+          winCheckoutSeen = true;
+          winEvents.push(`git:${args.slice(2).join(' ')}`);
+        }
+        return execFileSync(bin, args, opts);
+      }
+      if (bin === 'schtasks') {
+        winEvents.push(`schtasks:${args.join(' ')}`);
+        assert.equal(fs.existsSync(winStopSig), true, 'stopSignalFile must exist before schtasks /End');
+        assert.equal(winCheckoutSeen, false, 'Windows daemon must be stopped BEFORE git checkout');
+        return '';
+      }
+      winEvents.push(`cmd:${path.basename(bin)}:${args.join(' ')}`);
+      const isCliInstall = args.some((a) => String(a).includes('cli.mjs'));
+      const isNpmCmd =
+        !isCliInstall &&
+        (args.includes('ci') ||
+          args.includes('install') ||
+          args.some((a) => /\bnpm\.cmd\b.*\b(?:ci|install)\b/i.test(String(a))));
+      if (bin === 'cmd.exe') {
+        assert.equal(opts?.windowsVerbatimArguments, true, 'cmd.exe npm.cmd invocation must set windowsVerbatimArguments');
+      }
+      if (isNpmCmd) {
+        throw new Error('simulated_win_npm_ci_failure');
+      }
+      return '{"ok":true}';
+    };
+    const winStableFail = await workerMod.runUpdateJob(
+      {
+        jobId: 'win-git-st-fail',
+        repoRoot: cloneDir,
+        stateDir,
+        platform: 'win32',
+        nodeBin: process.execPath,
+        installMode: 'git-stable',
+        fromVersion: '1.6.0',
+        toVersion: '1.8.0',
+        targetTag: 'v1.8.0',
+        taskName: 'AGYStudioDaemon',
+        pidFile: path.join(stateDir, 'missing.pid'),
+        stopSignalFile: winStopSig,
+        statusFile,
+      },
+      { execFileSyncFn: winGitExec }
+    );
+    assert.equal(winStableFail.phase, 'failed');
+    assert.equal(winStableFail.rolledBack, true);
+    assert.equal(git(cloneDir, ['rev-parse', 'HEAD']), prevSha, 'Windows git-stable failure must roll back HEAD');
+    assert.equal(winEvents.some((e) => e.startsWith('schtasks:/End /TN AGYStudioDaemon')), true);
+    assert.equal(
+      winEvents.some((e) => e.includes('cli.mjs install')),
+      true,
+      'Windows rollback after stopping daemon must invoke cli.mjs install to restart daemon'
+    );
+
+    // Windows git-edge stops daemon before merge & succeeds
+    fs.rmSync(winStopSig, { force: true });
+    git(cloneDir, ['checkout', '-B', 'main', prevSha]);
+    let winMergeSeen = false;
+    const winEdgeEvents = [];
+    const winEdgeExec = (bin, args, opts) => {
+      if (bin === 'git') {
+        if (args.includes('merge')) {
+          winMergeSeen = true;
+          winEdgeEvents.push('git:merge');
+        }
+        return execFileSync(bin, args, opts);
+      }
+      if (bin === 'schtasks') {
+        winEdgeEvents.push('schtasks:/End');
+        assert.equal(winMergeSeen, false, 'Windows git-edge must stop daemon BEFORE git merge');
+        return '';
+      }
+      winEdgeEvents.push(`cmd:${args.join(' ')}`);
+      return '{"ok":true}';
+    };
+    const winEdgeOk = await workerMod.runUpdateJob(
+      {
+        jobId: 'win-git-edge-ok',
+        repoRoot: cloneDir,
+        stateDir,
+        platform: 'win32',
+        nodeBin: process.execPath,
+        installMode: 'git-edge',
+        fromVersion: '1.6.0',
+        toVersion: '1.8.0',
+        taskName: 'AGYStudioDaemon',
+        pidFile: path.join(stateDir, 'missing.pid'),
+        stopSignalFile: winStopSig,
+        statusFile,
+      },
+      { execFileSyncFn: winEdgeExec }
+    );
+    assert.equal(winEdgeOk.phase, 'succeeded');
+    assert.equal(fs.existsSync(winStopSig), true, 'Windows git-edge must emit cooperative stop signal');
+    assert.equal(winEdgeEvents.includes('schtasks:/End'), true);
+    assert.equal(winEdgeEvents.indexOf('schtasks:/End') < winEdgeEvents.indexOf('git:merge'), true);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

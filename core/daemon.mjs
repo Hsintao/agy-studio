@@ -18,6 +18,7 @@ import {
   VERIFY_ONCE,
   attachedTargets,
   installWinHeadlessLogTee,
+  isDirectEntryExecution,
   runtimeState,
   skippedNonHostTargets
 } from './daemon/env.mjs';
@@ -111,13 +112,7 @@ export {
   getCachedBootPayload
 };
 
-const isMainModule = (() => {
-  try {
-    return Boolean(process.argv[1]) && fs.realpathSync(process.argv[1]) === fs.realpathSync(__filename);
-  } catch {
-    return false;
-  }
-})();
+const isMainModule = isDirectEntryExecution(import.meta.url);
 
 if (isMainModule) {
   if (!RUN_ONCE) installWinHeadlessLogTee();

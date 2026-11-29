@@ -143,11 +143,17 @@ export function resolveNpmInvocation(nodeBin, platform = process.platform, fsImp
     if (fsImpl.existsSync(winCli)) {
       return { bin: safeNode, prefixArgs: [winCli], shell: false };
     }
+    const npmExe = path.win32.join(nodeDir, 'npm.exe');
+    if (fsImpl.existsSync(npmExe)) {
+      return { bin: npmExe, prefixArgs: [], shell: false };
+    }
     const npmCmd = path.win32.join(nodeDir, 'npm.cmd');
+    const resolvedCmd = fsImpl.existsSync(npmCmd) ? npmCmd : 'npm.cmd';
     return {
-      bin: fsImpl.existsSync(npmCmd) ? npmCmd : 'npm.cmd',
-      prefixArgs: [],
-      shell: true,
+      bin: 'cmd.exe',
+      prefixArgs: ['/d', '/c', resolvedCmd],
+      cmdTarget: resolvedCmd,
+      shell: false,
     };
   }
 
@@ -165,6 +171,27 @@ export function resolveNpmInvocation(nodeBin, platform = process.platform, fsImp
     bin: fsImpl.existsSync(siblingNpm) ? siblingNpm : 'npm',
     prefixArgs: [],
     shell: false,
+  };
+}
+
+export function formatNpmExecSpec(nodeBin, npmArgs = [], { platform = process.platform, fsImpl = fs } = {}) {
+  const inv = resolveNpmInvocation(nodeBin, platform, fsImpl);
+  const safeArgs = Array.isArray(npmArgs) ? npmArgs.map((a) => String(a)) : [];
+  if (platform === 'win32' && inv.bin === 'cmd.exe' && inv.cmdTarget) {
+    const quoteCmdArg = (s) => (/[\s&<>()@^|"]/.test(s) ? `"${String(s).replace(/"/g, '')}"` : String(s));
+    const inner = [quoteCmdArg(inv.cmdTarget), ...safeArgs.map(quoteCmdArg)].join(' ');
+    return {
+      bin: 'cmd.exe',
+      args: ['/d', '/s', '/c', `"${inner}"`],
+      shell: false,
+      windowsVerbatimArguments: true,
+    };
+  }
+  return {
+    bin: inv.bin,
+    args: [...inv.prefixArgs, ...safeArgs],
+    shell: Boolean(inv.shell),
+    windowsVerbatimArguments: false,
   };
 }
 
@@ -304,6 +331,12 @@ function stopDaemonForUpdate(job, { fsImpl, execFileSyncFn, sleepFn, killProbe }
     while (Date.now() < deadline) {
       if (!readPidAlive(job.pidFile, fsImpl, killProbe).alive) break;
       sleepFn(150);
+    }
+    const postWait = readPidAlive(job.pidFile, fsImpl, killProbe);
+    if (postWait.alive && postWait.pid > 0) {
+      try {
+        killProbe(postWait.pid);
+      } catch {}
     }
   }
 }
@@ -535,6 +568,7 @@ export async function runUpdateJob(job, deps = {}) {
     let prevSha = '';
     let prevBranch = '';
     let prevLockHash = '';
+    let daemonStopped = false;
     let checkedOut = false;
     let installStarted = false;
 
@@ -560,11 +594,15 @@ export async function runUpdateJob(job, deps = {}) {
           execFileSyncFn
         );
         setPhase('applying');
+        stopDaemonForUpdate(job, { fsImpl, execFileSyncFn, sleepFn, killProbe });
+        daemonStopped = true;
         runGit(job.repoRoot, ['checkout', '--detach', `refs/tags/${job.targetTag}`], execFileSyncFn);
         checkedOut = true;
       } else {
         runGit(job.repoRoot, ['fetch', '--prune', 'origin', 'main'], execFileSyncFn);
         setPhase('applying');
+        stopDaemonForUpdate(job, { fsImpl, execFileSyncFn, sleepFn, killProbe });
+        daemonStopped = true;
         runGit(job.repoRoot, ['merge', '--ff-only', 'origin/main'], execFileSyncFn);
         checkedOut = true;
       }
@@ -573,15 +611,16 @@ export async function runUpdateJob(job, deps = {}) {
       const hasEsbuild = fsImpl.existsSync(path.join(job.repoRoot, 'node_modules', 'esbuild'));
       if (!hasEsbuild || (nextLockHash && nextLockHash !== prevLockHash)) {
         setPhase('installing');
-        const npmCmd = resolveNpmInvocation(job.nodeBin, platform, fsImpl);
         const npmSub = fsImpl.existsSync(lockPath) ? 'ci' : 'install';
+        const npmSpec = formatNpmExecSpec(job.nodeBin, [npmSub, '--no-audit', '--no-fund'], { platform, fsImpl });
         execFileSyncFn(
-          npmCmd.bin,
-          [...npmCmd.prefixArgs, npmSub, '--no-audit', '--no-fund'],
+          npmSpec.bin,
+          npmSpec.args,
           {
             cwd: job.repoRoot,
             windowsHide: true,
-            shell: Boolean(npmCmd.shell),
+            shell: Boolean(npmSpec.shell),
+            windowsVerbatimArguments: Boolean(npmSpec.windowsVerbatimArguments),
             encoding: 'utf8',
             stdio: ['ignore', 'pipe', 'pipe'],
             timeout: 180000,
@@ -609,12 +648,26 @@ export async function runUpdateJob(job, deps = {}) {
           } else {
             runGit(job.repoRoot, ['checkout', '--detach', prevSha], execFileSyncFn);
           }
-          if (installStarted) {
-            try {
-              runCliInstall(job, { execFileSyncFn });
-            } catch {}
-          }
           rolledBack = true;
+        } catch {}
+      }
+      if ((installStarted || daemonStopped) && fsImpl.existsSync(job.repoRoot)) {
+        try {
+          if (!fsImpl.existsSync(path.join(job.repoRoot, 'node_modules', 'esbuild'))) {
+            const npmSub = fsImpl.existsSync(lockPath) ? 'ci' : 'install';
+            const npmSpec = formatNpmExecSpec(job.nodeBin, [npmSub, '--no-audit', '--no-fund'], { platform, fsImpl });
+            execFileSyncFn(npmSpec.bin, npmSpec.args, {
+              cwd: job.repoRoot,
+              windowsHide: true,
+              shell: Boolean(npmSpec.shell),
+              windowsVerbatimArguments: Boolean(npmSpec.windowsVerbatimArguments),
+              encoding: 'utf8',
+              stdio: ['ignore', 'pipe', 'pipe'],
+              timeout: 180000,
+            });
+          }
+          runCliInstall(job, { execFileSyncFn });
+          if (!checkedOut) rolledBack = true;
         } catch {}
       }
       setPhase('failed', {
@@ -635,11 +688,18 @@ export async function runUpdateJob(job, deps = {}) {
 }
 
 const isMainModule = (() => {
+  if (!process.argv[1]) return false;
+  const realpathNative = fs.realpathSync.native || fs.realpathSync;
+  const norm = (p) => (process.platform === 'win32' ? String(p).toLowerCase() : String(p));
+  const canon = (p) => {
+    try {
+      return norm(realpathNative(p));
+    } catch {
+      return norm(path.resolve(p));
+    }
+  };
   try {
-    return (
-      Boolean(process.argv[1]) &&
-      path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))
-    );
+    return canon(fileURLToPath(import.meta.url)) === canon(path.resolve(process.argv[1]));
   } catch {
     return false;
   }

@@ -93,6 +93,7 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
 
   function countActiveStoreKeptItems(state) {
     const ts = state && state.trajectorySummaries;
+    const hasStore = Boolean(ts && typeof ts === 'object');
     const summaries = (ts && ts.summaries) || {};
     const indexes = (ts && ts.indexes) || {};
     const toIds = (col) => {
@@ -112,7 +113,7 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
     for (const id of toIds(indexes.coordinator)) {
       if (id && !(summaries[id] && summaries[id].annotations && summaries[id].annotations.archived)) coordCount += 1;
     }
-    return { pinnedCount: pinnedIds.size, coordCount, total: pinnedIds.size + coordCount };
+    return { hasStore, pinnedCount: pinnedIds.size, coordCount, total: pinnedIds.size + coordCount };
   }
 
   function estimatePinnedBootstrapHeight(cutIdx, storeKept) {
@@ -222,6 +223,10 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
         if (sbParent.getAttribute('data-ag-sb-unified') !== 'pinned') sbParent.setAttribute('data-ag-sb-unified', 'pinned');
         if (sbParent.style.getPropertyValue('--ag-sb-pinned-height') !== nextPinnedPx) sbParent.style.setProperty('--ag-sb-pinned-height', nextPinnedPx);
         schedulePinnedMeasureRetry();
+      } else if (storeKept.hasStore && storeKept.total === 0 && sbParent.getAttribute('data-ag-sb-unified') === 'pinned') {
+        clearPinnedMeasureRetry();
+        sbParent.setAttribute('data-ag-sb-unified', 'empty');
+        if (sbParent.style.getPropertyValue('--ag-sb-pinned-height') !== '0px') sbParent.style.setProperty('--ag-sb-pinned-height', '0px');
       }
       return;
     }
@@ -237,7 +242,18 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
           KEPT_HDR_RE.test(String(sh.getAttribute('data-title') || '').trim()) ||
           KEPT_HDR_RE.test(String(sh.textContent || '').trim()))
       );
+    const hasPinnedHdr = indexed.some((x) => {
+      const sh = x.el.querySelector('[data-testid="section-header"]');
+      return isKeptSectionHeader(sh);
+    });
+    const hasPinnedRowInDom = indexed.some((x) =>
+      Boolean(x.el.querySelector('[data-testid="conversation-row-sidebar"][data-pinned="true"]'))
+    );
+    const hasDomKept = hasPinnedHdr || hasPinnedRowInDom;
+    const confirmedStoreEmpty = storeKept.hasStore && storeKept.total === 0;
+
     let cutItem = indexed.find((x) => Boolean(x.el.querySelector('[data-testid="sidebar-add-project-button"]')));
+    const cutIsProjectsHeader = Boolean(cutItem);
     if (!cutItem) {
       cutItem = indexed.find((x) => {
         const sh = x.el.querySelector('[data-testid="section-header"]');
@@ -246,26 +262,35 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
     }
 
     if (cutItem) {
+      const isStickyFallback =
+        !cutIsProjectsHeader &&
+        String(cutItem.el?.style?.position || '').toLowerCase() === 'sticky';
       const measuredH = cutItem.idx === 0 ? 0 : Math.max(0, Math.round(parseVirtualTranslateY(cutItem.el)));
       let pinnedH = measuredH;
-      if (measuredH > 0) {
+      let effectiveCutIdx = cutItem.idx;
+      if (confirmedStoreEmpty && !hasDomKept) {
+        pinnedH = 0;
+        effectiveCutIdx = 0;
         clearPinnedMeasureRetry();
-      } else if (cutItem.idx > 0 || storeKept.total > 0) {
+      } else if (measuredH > 0) {
+        clearPinnedMeasureRetry();
+      } else if (
+        storeKept.total > 0 ||
+        hasDomKept ||
+        (cutItem.idx > 0 && !isStickyFallback && !storeKept.hasStore)
+      ) {
         pinnedH = estimatePinnedBootstrapHeight(cutItem.idx, storeKept);
         schedulePinnedMeasureRetry();
       } else {
+        pinnedH = 0;
+        if (isStickyFallback && !hasDomKept) effectiveCutIdx = 0;
         clearPinnedMeasureRetry();
       }
-      const nextCutStr = String(cutItem.idx);
+      const nextCutStr = String(effectiveCutIdx);
       const nextPinnedStr = String(pinnedH);
       if (list.dataset.agCutIdx !== nextCutStr) list.dataset.agCutIdx = nextCutStr;
       if (list.dataset.agPinnedH !== nextPinnedStr) list.dataset.agPinnedH = nextPinnedStr;
     }
-
-    const hasPinnedHdr = indexed.some((x) => {
-      const sh = x.el.querySelector('[data-testid="section-header"]');
-      return isKeptSectionHeader(sh);
-    });
 
     if (list.dataset.agCutIdx === undefined && !hasPinnedHdr) {
       /* Structure did not match any known section header — do NOT lock scrollTop or hide native list */

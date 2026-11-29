@@ -13,6 +13,7 @@ const REPO_ROOT = path.resolve(path.dirname(__filename), '..');
 
 execFileSync('git', ['config', 'core.hooksPath', '.githooks'], {
   cwd: REPO_ROOT,
+  windowsHide: true,
   stdio: 'inherit',
 });
 

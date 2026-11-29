@@ -72,12 +72,185 @@ jobs:
         if: runner.os == 'macOS'
         run: bash -n install.sh uninstall.sh && bash install.sh --dry-run
 
-      - name: Smoke check Windows installer syntax
+      - name: Run Windows non-ASCII + space path regression matrix
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $base = Join-Path $env:RUNNER_TEMP '测试 用户 (x64)'
+          $tmpDir = Join-Path $base 'temp'
+          $homeDir = Join-Path $base 'home'
+          $localApp = Join-Path $homeDir 'AppData\Local'
+          $roamApp = Join-Path $homeDir 'AppData\Roaming'
+          $stateDir = Join-Path $base 'state'
+          New-Item -ItemType Directory -Force -Path $tmpDir, $homeDir, $localApp, $roamApp, $stateDir | Out-Null
+
+          $saved = @{
+            TEMP = $env:TEMP
+            TMP = $env:TMP
+            HOME = $env:HOME
+            USERPROFILE = $env:USERPROFILE
+            LOCALAPPDATA = $env:LOCALAPPDATA
+            APPDATA = $env:APPDATA
+            ANTI_CLAUDE_STATE_DIR = $env:ANTI_CLAUDE_STATE_DIR
+          }
+          try {
+            $env:TEMP = $tmpDir
+            $env:TMP = $tmpDir
+            $env:HOME = $homeDir
+            $env:USERPROFILE = $homeDir
+            $env:LOCALAPPDATA = $localApp
+            $env:APPDATA = $roamApp
+            $env:ANTI_CLAUDE_STATE_DIR = $stateDir
+
+            node --test test/audit-regressions.test.mjs test/install.test.mjs test/install-kit.test.mjs test/studio-update.test.mjs test/windows.test.mjs
+            if ($LASTEXITCODE -ne 0) {
+              throw "Non-ASCII + space Windows test matrix failed with exit code $LASTEXITCODE"
+            }
+          } finally {
+            foreach ($k in $saved.Keys) {
+              if ($null -eq $saved[$k]) {
+                Remove-Item "Env:$k" -ErrorAction SilentlyContinue
+              } else {
+                Set-Item "Env:$k" $saved[$k]
+              }
+            }
+            Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Smoke check Windows installer, prebuilt archive & CLI entrypoints
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           [void][scriptblock]::Create((Get-Content -Raw install.ps1))
           [void][scriptblock]::Create((Get-Content -Raw uninstall.ps1))
+
+          $pickerScriptsJson = node --input-type=module -e "import { buildWinFilePickerPsScript, buildWinFolderPickerPsScript } from './core/daemon/projects.mjs'; console.log(JSON.stringify({ file: buildWinFilePickerPsScript(), folder: buildWinFolderPickerPsScript() }));"
+          if ($LASTEXITCODE -ne 0) { throw "Failed to emit WinForms picker scripts" }
+          $pickerScripts = $pickerScriptsJson | ConvertFrom-Json
+          [void][scriptblock]::Create($pickerScripts.file)
+          [void][scriptblock]::Create($pickerScripts.folder)
+
+          $unpackRoot = Join-Path $env:RUNNER_TEMP '测试 解压 (win)'
+          $unpackHome = Join-Path $env:RUNNER_TEMP '测试 沙盒 (home)'
+          $saved = @{
+            HOME = $env:HOME
+            USERPROFILE = $env:USERPROFILE
+            LOCALAPPDATA = $env:LOCALAPPDATA
+            APPDATA = $env:APPDATA
+            ANTI_CLAUDE_STATE_DIR = $env:ANTI_CLAUDE_STATE_DIR
+            ANTI_CLAUDE_NO_NETWORK = $env:ANTI_CLAUDE_NO_NETWORK
+            ANTI_CLAUDE_NO_LAUNCHD = $env:ANTI_CLAUDE_NO_LAUNCHD
+            ANTI_CLAUDE_NO_CDP = $env:ANTI_CLAUDE_NO_CDP
+            ANTI_CLAUDE_NO_FONTS = $env:ANTI_CLAUDE_NO_FONTS
+            ANTI_CLAUDE_NO_CLI = $env:ANTI_CLAUDE_NO_CLI
+            FAKE_VERIFY_OK = $env:FAKE_VERIFY_OK
+          }
+          try {
+            npm run release:pack:win
+            if ($LASTEXITCODE -ne 0) { throw "release:pack:win failed with exit code $LASTEXITCODE" }
+
+            $zipFile = Get-ChildItem -Path 'dist' -Filter 'agy-studio-v*-windows.zip' | Select-Object -First 1
+            if (-not $zipFile) { throw "Missing dist/agy-studio-v*-windows.zip artifact" }
+
+            Remove-Item -LiteralPath $unpackRoot, $unpackHome -Recurse -Force -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Force -Path $unpackRoot, (Join-Path $unpackHome 'AppData\Local'), (Join-Path $unpackHome 'AppData\Roaming'), (Join-Path $unpackHome 'state') | Out-Null
+            Expand-Archive -LiteralPath $zipFile.FullName -DestinationPath $unpackRoot -Force
+
+            $cliFound = Get-ChildItem -Path $unpackRoot -Filter 'cli.mjs' -Recurse | Where-Object { $_.FullName -match '[\\/]studio[\\/]cli\.mjs$' } | Select-Object -First 1
+            if (-not $cliFound) { throw "Extracted prebuilt root missing studio/cli.mjs" }
+            $prebuiltRoot = Split-Path -Parent (Split-Path -Parent $cliFound.FullName)
+            $cliPath = $cliFound.FullName
+
+            $env:HOME = $unpackHome
+            $env:USERPROFILE = $unpackHome
+            $env:LOCALAPPDATA = Join-Path $unpackHome 'AppData\Local'
+            $env:APPDATA = Join-Path $unpackHome 'AppData\Roaming'
+            $env:ANTI_CLAUDE_STATE_DIR = Join-Path $unpackHome 'state'
+            $env:ANTI_CLAUDE_NO_NETWORK = '1'
+            $env:ANTI_CLAUDE_NO_LAUNCHD = '1'
+            $env:ANTI_CLAUDE_NO_CDP = '1'
+            $env:ANTI_CLAUDE_NO_FONTS = '1'
+            $env:ANTI_CLAUDE_NO_CLI = '1'
+            $env:FAKE_VERIFY_OK = '1'
+
+            Push-Location $prebuiltRoot
+            try {
+              $planOut = (& pwsh -NoProfile -File .\install.ps1 -Plan | Out-String)
+              if ($LASTEXITCODE -ne 0) { throw "install.ps1 -Plan failed ($LASTEXITCODE)" }
+              if ($planOut -notmatch 'AGY Studio Install Plan \(win32' -or $planOut -notmatch 'mode=prebuilt') {
+                throw "Unexpected install.ps1 -Plan output: $planOut"
+              }
+
+              $dryOut = (& pwsh -NoProfile -File .\install.ps1 -DryRun | Out-String)
+              if ($LASTEXITCODE -ne 0) { throw "install.ps1 -DryRun failed ($LASTEXITCODE)" }
+              if ($dryOut -notmatch '\[dry-run\] os=Windows' -or $dryOut -notmatch '\[dry-run\] mode=prebuilt') {
+                throw "Unexpected install.ps1 -DryRun output: $dryOut"
+              }
+
+              $instJson = (& node .\install.mjs install --no-auto-update --no-agents-rule --no-step-unlock --no-shortcut | Out-String)
+              if ($LASTEXITCODE -ne 0) { throw "install.mjs install failed ($LASTEXITCODE)" }
+              $instObj = $instJson | ConvertFrom-Json
+              if (-not $instObj.ok) { throw "install.mjs install did not return ok=true" }
+
+              $lowerCli = $cliPath.Substring(0, 1).ToLowerInvariant() + $cliPath.Substring(1)
+              $doctorJson = (& node $lowerCli doctor | Out-String)
+              $doctorRc = $LASTEXITCODE
+              $global:LASTEXITCODE = 0
+              if ($doctorRc -ne 0 -and $doctorRc -ne 1) { throw "studio/cli.mjs doctor crashed with exit code $doctorRc" }
+              $doctorObj = $doctorJson | ConvertFrom-Json
+              if ($null -eq $doctorObj.baseDoctor -or $null -eq $doctorObj.studio -or $null -eq $doctorObj.cdpStatus) {
+                throw "studio/cli.mjs doctor JSON missing expected fields"
+              }
+
+              $planJson = (& node $lowerCli plan --json | Out-String)
+              if ($LASTEXITCODE -ne 0) { throw "lowercase drive plan --json failed ($LASTEXITCODE)" }
+              $planObj = $planJson | ConvertFrom-Json
+              if ($planObj.platform -ne 'win32') { throw "Unexpected plan platform: $($planObj.platform)" }
+
+              $shortCli = (& cmd.exe /d /c "for %I in (`"$cliPath`") do @echo %~sI" | Select-Object -First 1)
+              $global:LASTEXITCODE = 0
+              if ($shortCli -and (Test-Path -LiteralPath $shortCli.Trim() -PathType Leaf)) {
+                $shortPlanJson = (& node $shortCli.Trim() plan --json | Out-String)
+                if ($LASTEXITCODE -ne 0) { throw "8.3 short path plan --json failed ($LASTEXITCODE)" }
+                $shortPlanObj = $shortPlanJson | ConvertFrom-Json
+                if ($shortPlanObj.platform -ne 'win32') { throw "Unexpected 8.3 short path plan platform" }
+              }
+
+              $fakeNodeDir = Join-Path $unpackRoot 'fake node (x64)'
+              New-Item -ItemType Directory -Force -Path $fakeNodeDir | Out-Null
+              Set-Content -LiteralPath (Join-Path $fakeNodeDir 'npm.cmd') -Value "@echo off`r`necho NPM_CMD_SPACE_OK" -Encoding ASCII
+              $workerUrl = [System.Uri]::new((Join-Path $prebuiltRoot 'studio\daemon\update-worker.mjs')).AbsoluteUri
+              $npmSmokeOut = node --input-type=module -e "import { execFileSync } from 'node:child_process'; import { formatNpmExecSpec } from '$workerUrl'; const spec = formatNpmExecSpec(process.argv[1], ['--version'], { platform: 'win32' }); console.log(execFileSync(spec.bin, spec.args, { shell: spec.shell, windowsVerbatimArguments: spec.windowsVerbatimArguments, encoding: 'utf8', windowsHide: true }));" (Join-Path $fakeNodeDir 'node.exe')
+              if ($LASTEXITCODE -ne 0 -or $npmSmokeOut -notmatch 'NPM_CMD_SPACE_OK') {
+                throw "formatNpmExecSpec spaced+parens npm.cmd smoke failed: $npmSmokeOut"
+              }
+
+              $workerPath = Join-Path $prebuiltRoot 'studio\daemon\update-worker.mjs'
+              $lowerWorker = $workerPath.Substring(0, 1).ToLowerInvariant() + $workerPath.Substring(1)
+              & node $lowerWorker (Join-Path $unpackRoot 'missing-job.json') 2>$null
+              $workerRc = $LASTEXITCODE
+              $global:LASTEXITCODE = 0
+              if ($workerRc -ne 1) {
+                throw "Expected lowercase-drive update-worker missing-job exit code 1, got $workerRc"
+              }
+
+              $uninstJson = (& node .\install.mjs uninstall | Out-String)
+              if ($LASTEXITCODE -ne 0) { throw "install.mjs uninstall failed ($LASTEXITCODE)" }
+              $uninstObj = $uninstJson | ConvertFrom-Json
+              if (-not $uninstObj.ok) { throw "install.mjs uninstall did not return ok=true" }
+            } finally {
+              Pop-Location
+            }
+          } finally {
+            foreach ($k in $saved.Keys) {
+              if ($null -eq $saved[$k]) {
+                Remove-Item "Env:$k" -ErrorAction SilentlyContinue
+              } else {
+                Set-Item "Env:$k" $saved[$k]
+              }
+            }
+            Remove-Item -LiteralPath $unpackRoot, $unpackHome, 'dist', 'studio/prebuilt' -Recurse -Force -ErrorAction SilentlyContinue
+          }
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

@@ -34,6 +34,7 @@ import {
   PENDING_HOST_SEED_FILE,
   RESERVED_AGENT_NAMES,
   attachedTargets,
+  copyPathRecursiveSync,
   readJsonOrFallback,
   setBounded,
   writeAtomicUtf8
@@ -131,7 +132,7 @@ async function importLocalSkillNative() {
     destDir = path.join(GLOBAL_SKILLS_DIR, destName);
   }
   if (!isPathInsideDir(GLOBAL_SKILLS_DIR, destDir)) return { ok: false, error: 'invalid_skill_path' };
-  fs.cpSync(srcDir, destDir, { recursive: true });
+  copyPathRecursiveSync(srcDir, destDir);
   return { ok: true, canceled: false, folderName: destName, dirPath: destDir, skillMdPath: path.join(destDir, 'SKILL.md') };
 }
 

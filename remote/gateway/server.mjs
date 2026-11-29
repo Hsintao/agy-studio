@@ -485,8 +485,18 @@ export async function createGatewayServer(options = {}) {
 }
 
 const isMainModule = (() => {
+  if (!process.argv[1]) return false;
+  const realpathNative = fs.realpathSync.native || fs.realpathSync;
+  const norm = (p) => (process.platform === 'win32' ? String(p).toLowerCase() : String(p));
+  const canon = (p) => {
+    try {
+      return norm(realpathNative(p));
+    } catch {
+      return norm(path.resolve(p));
+    }
+  };
   try {
-    return Boolean(process.argv[1]) && fs.realpathSync(process.argv[1]) === fs.realpathSync(__filename);
+    return canon(fileURLToPath(import.meta.url)) === canon(path.resolve(process.argv[1]));
   } catch {
     return false;
   }
