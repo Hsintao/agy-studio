@@ -46,7 +46,7 @@
   </tr>
 </table>
 
-<img src="./docs/images/compare-vanilla-vs-studio-v2.webp" alt="原版 Antigravity Desktop 2.0 与 AGY Studio v2.0 整窗前后对比：右侧空白面板升级为上下文与双池配额用量舱，底栏升级为两行操控台并默认展开带物理本征思考条与 3D Orchestrator 开关的模型菜单，顶栏补齐项目分支芯片，左侧栏补齐 5 态语义图标与公平上限" width="100%" />
+<img src="./docs/images/zh/compare-vanilla-vs-studio-v2.webp" alt="原版 Antigravity Desktop 2.0 与 AGY Studio v2.0 整窗前后对比：右侧空白面板升级为上下文与双池配额用量舱，底栏升级为两行操控台并默认展开带物理本征思考条与 3D Orchestrator 开关的模型菜单，顶栏补齐项目分支芯片，左侧栏补齐 5 态语义图标与公平上限" width="100%" />
 
 <sub><i><b>原版 Antigravity → AGY Studio v2.0 整窗一览</b>：右侧 ~75% 空白面板升级为上下文 / 双池配额 / 用量舱，底栏升级为两行操控台并亮出带物理本征思考条与 3D Orchestrator 的模型菜单，静态顶栏变为可交互项目与分支芯片，左侧栏补齐 5 态语义图标、公平上限与原生中文（画面指标为演示数据）。</i></sub>
 
@@ -77,11 +77,11 @@
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="./docs/images/quota-pools-v2.png" alt="工作区 AGENTS.md 环境卡、3 段上下文条、双池 5h / 周额度时间窗进度游标与底栏 tok/s · TTFT 透视" width="100%" />
+      <img src="./docs/images/zh/quota-pools-v2.png" alt="工作区 AGENTS.md 环境卡、3 段上下文条、双池 5h / 周额度时间窗进度游标与底栏 tok/s · TTFT 透视" width="100%" />
       <br /><sub><i>AGENTS.md 环境卡、3 段上下文条与带时间窗进度游标的双池 5h / 周额度</i></sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="./docs/images/demo-overview-usage-v2.webp" alt="点击时间柱联动拆解各模型开销演示" width="100%" />
+      <img src="./docs/images/zh/demo-overview-usage-v2.webp" alt="点击时间柱联动拆解各模型开销演示" width="100%" />
       <br /><sub><i>点击日 / 周 / 月任意时间柱，联动拆解该时段各模型 Token 开销</i></sub>
     </td>
   </tr>
@@ -93,9 +93,9 @@
 
 原版切换模型与路由不仅要在一长串 `Model (Low / Medium / High)` 里翻找，开启路由还要层层点进「路由 → 主模型 → 执行模型 + 思考度」三级菜单；窗口一窄底栏按钮还会挤在一起。AGY Studio 把高频操控收进一枚冷静的**两行底部操控台**：
 
-<img src="./docs/images/demo-dock-tour-v2.webp" alt="AGY Studio v2.0 底部操控台 4 站 Zoom-In 巡游演示：依次聚焦 Guarded 自治策略与 Cmd+J 收件箱、Gemini 4 Neon 物理本征思考条与 3D Orchestrator 开关、182.9k/512k G2 上下文与双池配额弹窗及实时 tok/s 速率，以及 Subagents 一键 50/50 对称分屏" width="100%" />
+<img src="./docs/images/zh/demo-dock-tour-v2.webp" alt="AGY Studio v2.0 底部操控台 4 站 Zoom-In 巡游演示：依次聚焦护航/舰队自治策略与 Cmd+J 收件箱、Gemini 4 物理本征思考条与 3D Orchestrator 开关、182.9k/512k G2 上下文与双池配额弹窗及实时 tok/s 速率，以及子代理一键 50/50 对称分屏" width="100%" />
 
-<p align="center"><sub><i>底部两行操控台一镜巡游：<code>Guarded 3</code> 自治与收件箱 → <code>Gemini 4 Neon</code> 物理本征思考条与 3D 总路由 → <code>182.9k/512k G2</code> 上下文/双池配额弹窗与 <code>tok/s</code> → <code>Subagents 2</code> 一键 50/50 分屏。</i></sub></p>
+<p align="center"><sub><i>底部两行操控台一镜巡游：<code>护航 / 舰队 3</code> 自治与收件箱 → <code>Gemini 4</code> 物理本征思考条与 3D 总路由 → <code>182.9k/512k G2</code> 上下文/双池配额弹窗与 <code>tok/s</code> → <code>子代理 2</code> 一键 50/50 分屏。</i></sub></p>
 
 - **总路由一键开关、持久执行模型与新对话 Agent 选择**：模型菜单顶部内置 **Orchestrator 总路由一键开关**，直接取代原版繁琐的三级路由嵌套；所选轻量执行模型**跨重启持久化保留**，新建对话时菜单顶部还直接内置**自定义 Agent 选择器**。
 - **模型家族折叠、隐藏不用模型与默认档位**：把十余行平铺的 `Low / Medium / High` 收纳为干净的模型家族 + 顶部连续思考强度滑轨；支持**一键隐藏不常用模型**、清除 `New / Leaving Soon` 营销角标，并可**按模型家族自定义默认思考档位**（如切到 Neon 自动落在 High；动效主题可精简或关闭）。
@@ -105,7 +105,7 @@
 <summary><b>展开对比：原版三级路由嵌套与 15+ 平铺列表 → AGY Studio 一键总路由与自定义 Agent</b></summary>
 <br />
 <p align="center">
-  <img src="./docs/images/demo-model-menu-v2.webp" alt="对比原版三级路由嵌套与平铺列表，AGY Studio 总路由一键开关、持久执行模型、干净模型家族分组（已隐藏不用模型与营销角标）及新对话自定义 Agent 选择器演示" width="76%" />
+  <img src="./docs/images/zh/demo-model-menu-v2.webp" alt="对比原版三级路由嵌套与平铺列表，AGY Studio 总路由一键开关、持久执行模型、干净模型家族分组（已隐藏不用模型与营销角标）及新对话自定义 Agent 选择器演示" width="76%" />
 </p>
 </details>
 
@@ -118,11 +118,11 @@
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="./docs/images/sidebar-states-v2.png" alt="左侧栏 5 态语义图标、子代理待处理冒泡提醒及顶栏项目分支导航" width="100%" />
+      <img src="./docs/images/zh/sidebar-states-v2.png" alt="左侧栏 5 态语义图标、子代理待处理冒泡提醒及顶栏项目分支导航" width="100%" />
       <br /><sub><i>5 态语义运行图标、子代理审批冒泡提醒与顶栏项目导航条</i></sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="./docs/images/settings-live-v2.png" alt="AGY Studio v2.0 设置抽屉：侧栏 4/8 公平上限、防跳动冷却排序、隐藏模型与 >40 行折叠、内置简体中文 + 95% 字高校准与 JSON 导入导出及一键自更新" width="100%" />
+      <img src="./docs/images/zh/settings-live-v2.png" alt="AGY Studio v2.0 设置抽屉：侧栏 4/8 公平上限、防跳动冷却排序、隐藏模型与 >40 行折叠、内置简体中文 + 95% 字高校准与 JSON 导入导出及一键自更新" width="100%" />
       <br /><sub><i>侧栏 4/8 上限、防跳动排序、内置中文 95% 字高校准与 JSON 导入导出 / 自更新</i></sub>
     </td>
   </tr>
@@ -142,7 +142,7 @@
 - **三种步骤流模式 + Thought 正文开关 + 长代码吸顶复制**：提供 **`保留简报`（默认）/ `紧凑折叠` / `全量详细`** 三种模式（设置内带实时样例预览），默认保留模型写给你的阶段性说明、将纯工具读写压成安静单行摘要；支持一键隐藏冗长英文 Thought 正文（需要看推理细节随时再开）；超过 40 行的代码块自动折叠预览，并保持语言标签与复制按钮吸顶。
 - **原气泡就地编辑，确认前完好保留对照**：点击旧消息即可直接在原气泡内修改提问，**在你点下「重发」前下方所有回复完好留在屏幕上供你参考**，可独立开关「同步撤回文件改动」，按 `Esc` 随时无损取消。
 
-<img src="./docs/images/demo-stream-edit-v2.webp" alt="自动保留阶段思路说明、长代码折叠与原气泡内就地修改提问演示" width="100%" />
+<img src="./docs/images/zh/demo-stream-edit-v2.webp" alt="自动保留阶段思路说明、长代码折叠与原气泡内就地修改提问演示" width="100%" />
 
 ---
 
@@ -152,7 +152,7 @@
 
 当日常单会话已经透明顺手，进入**多仓库、多子代理、多方案并行**时，真正的瓶颈会变成「漏看审批、模型口头报通过、手动折腾 Worktree、长任务断线失忆」。AGY Studio v2.0 在同一套桌面界面之上，补齐四大零侵入工程控制面能力：
 
-<img src="./docs/images/demo-cockpit-v2.webp" alt="AGY Studio v2.0 工程控制面全流程演示：按下 Cmd+J 呼出全局决策收件箱，键盘定位到可合入分支，核验实跑测试退出码与审查结论并一键安全合入主干" width="100%" />
+<img src="./docs/images/zh/demo-cockpit-v2.webp" alt="AGY Studio v2.0 工程控制面全流程演示：按下 Cmd+J 呼出全局决策收件箱，键盘定位到可合入分支，核验实跑测试退出码与审查结论并一键安全合入主干" width="100%" />
 
 <p align="center"><sub><i>任意界面按 <code>⌘J</code> 呼出全局决策队列 → 跨仓巡检锁确认、子代理审批与可合入分支 → 核对实跑测试退出码与审查结论 → 冲突预检后一键安全合入 <code>main</code>（绝不自动 push）。</i></sub></p>
 
@@ -162,7 +162,7 @@
 
 不用再在左侧文件夹里逐个翻找“哪个子代理卡住了、哪个分支能合并”。在任意界面按下 **`⌘J`**（Windows 为 `Ctrl+J`），即可呼出由本地后台实时聚合的跨仓决策队列——**零 Token 消耗、无需 LLM 参与**：
 
-<img src="./docs/images/demo-decision-inbox-v2.webp" alt="Cmd+J 全局决策与合入收件箱键盘流演示：j/k 浏览锁确认、子代理冒泡审批、待办审查与可合入工作树，按 m 展开内联安全合入确认" width="100%" />
+<img src="./docs/images/zh/demo-decision-inbox-v2.webp" alt="Cmd+J 全局决策与合入收件箱键盘流演示：j/k 浏览锁确认、子代理冒泡审批、待办审查与可合入工作树，按 m 展开内联安全合入确认" width="100%" />
 
 - **六类关键事项同屏聚合**：统一汇总参数锁确认（`.agents/locks.json`）、原生工具审批、后台子代理冒泡提问、多 Worktree 文件改动碰撞告警、待办跨模型复核与干净可合入分支，支持按 `全部 / 阻塞决策 / 告警与审查 / 可合入` 一键筛选。
 - **纯键盘高频巡航，绝不误操作**：`j/k` 上下切换、`Enter`/`a` 直达并挂载原生审批卡（绝不盲点隐藏按钮）、`r` 打开完整交付回执、`m` 直接在弹窗内完成冲突预检并安全合入主干（合入前校验分支最新提交，失败自动回滚）。
@@ -176,7 +176,7 @@
 
 模型嘴上说“测试全过”不能当验收依据。AGY Studio 直接从实际执行过的命令退出码、Git 差异状态、跨模型审查结论与本地 Token 台账中生成客观的**确定性交付回执**，杜绝口头幻觉：
 
-<img src="./docs/images/demo-evidence-receipt-v2.webp" alt="确定性交付回执抽屉演示：对比改后未复测琥珀告警与实跑 rc=0 测试通过证明、Diff 统计、审查结论、一键复制 PR 回执与后台安全合入确认" width="100%" />
+<img src="./docs/images/zh/demo-evidence-receipt-v2.webp" alt="确定性交付回执抽屉演示：对比改后未复测琥珀告警与实跑 rc=0 测试通过证明、Diff 统计、审查结论、一键复制 PR 回执与后台安全合入确认" width="100%" />
 
 - **用实跑退出码揪出“假通过”**：明确区分 `✓ 已通过测试验证`、`✕ 测试失败`、`⚠ 改后未复测`（精准揪出测试跑完后又顺手改代码的情况）与 `○ 未运行测试`；同时识破管道 / `||` / `;` 把真实报错掩码成 `0` 的伪成功，并严格按当前 Worktree 路径隔离统计。
 - **一键复制 PR 验收单 + 后台安全合入**：一键导出结构化 Markdown 验收报告直接贴进 PR；确认无误后在后台先做无副作用冲突预检，再按仓库原有 Git 钩子执行 `Merge (--no-ff)` 或 `Squash` 合入主干，失败自动原子回滚并可选清理 Worktree（绝不自动 `git push`）。
@@ -189,7 +189,7 @@
 
 遇到架构选型纠结或棘手 Bug，不必赌单一模型一次写对，也不用手动 `git stash` 和建分支。AGY Studio 会连同你**尚未提交的本地改动**一起拍下只读无损快照（绝不污染当前工作区），一键分叉出 **2–3 个独立 Worktree** 分配不同模型同题竞速，在竞技场里直接拿实跑回执分高下：
 
-<img src="./docs/images/demo-fork-race-v2.webp" alt="Worktree Fork & Race 赛马竞技场演示：并排对照 Claude Opus 5.5 测试通过方案与 Gemini 4 Neon 改后未复测方案，一键合入胜者并自动清理败者工作树" width="100%" />
+<img src="./docs/images/zh/demo-fork-race-v2.webp" alt="Worktree Fork & Race 赛马竞技场演示：并排对照 Claude Opus 5.5 测试通过方案与 Gemini 4 Neon 改后未复测方案，一键合入胜者并自动清理败者工作树" width="100%" />
 
 - **分支、上下文与模型完全隔离**：自动生成干净的交接简报，依次在各独立 Worktree 中切换并校验各自指定模型，避免各路方案互相串改文件或串用模型。
 - **客观回执记分牌**：同屏并排对照各方案的实跑测试结论、代码 Diff 体量、审查印章、耗时、Token 开销与缓存命中率，告别凭感觉挑方案。
@@ -203,7 +203,7 @@
 
 长线 AI 开发里最消耗精力的四个隐性故障——**任务中途断掉、缓存过期重付全额 Token、反复压缩后上下文失忆、关键改动缺少第二双眼睛把关**——现在全部由底栏一枚安静胶囊统一兜底，并收敛为三档一键切换的自治策略：
 
-<img src="./docs/images/demo-autonomy-capsule-v2.webp" alt="三档自治兜底底栏胶囊演示：一键切换 Solo / Guarded / Fleet 策略、切换 Carbon High / Opus High 审查模型并查看实时配额，以及 G3 无损里程碑换窗" width="100%" />
+<img src="./docs/images/zh/demo-autonomy-capsule-v2.webp" alt="三档自治兜底底栏胶囊演示：一键切换 Solo / Guarded / Fleet 策略、切换 Carbon High / Opus High 审查模型并查看实时配额，以及 G3 无损里程碑换窗" width="100%" />
 
 - **崩溃 / 超时一键无痕续跑（`Resume`）**：检测到对话因网络波动、超时或异常意外中断时，底栏自动亮起一键续跑——点一下即在后台静默提交续跑指令，无需手打“继续”，也不在对话流里留冗余气泡，仅留极简 `▸ Resumed` 分割线。
 - **长等待前趁热压缩（`Auto-Compact`）**：当任务设了 `≥ 5 分钟` 定时等待且上下文已偏高时，在当前回合结束瞬间、Prompt Cache 尚未过期前趁热触发 `/compact`（`Solo / Guarded` 默认在底栏一键确认，`Fleet` 在空闲无草稿时自动执行），省掉醒来后冷缓存全量重读的巨额消耗，亦支持纯高水位线保护。
@@ -224,7 +224,7 @@
 
 同一仓库开多场对话如果共用一个本地目录，前脚切了分支，后脚改动就会写串。AGY Studio 从目录底层物理隔离并行工作线，并把 Git 改动、交付回执、赛马入口与冷启动建议直接送到输入框手边：
 
-<img src="./docs/images/demo-git-worktree-v2.webp" alt="项目详情页独立 Worktree、Race 与 Receipt 触发入口、未提交改动一键插入 @limiter.ts 及内联 Commit 差异查看演示" width="100%" />
+<img src="./docs/images/zh/demo-git-worktree-v2.webp" alt="项目详情页独立 Worktree、Race 与 Receipt 触发入口、未提交改动一键插入 @limiter.ts 及内联 Commit 差异查看演示" width="100%" />
 
 - **对话级 Git Worktree 与零污染分级护栏**：在项目页或顶栏随时新建、切换独立 Worktree；按仓库自由设定 `observe` / `protect-main` / `worktree-only` 三级保护，自带禁止强推受保护主干、可选禁全量 `git push --tags` 与 24 小时拦截日志——所有策略仅存本机用户目录，不污染业务仓库。
 - **AI 历史对话冷启动建议（不耗 Antigravity 主额度）**：在项目详情页基于最近对话与分支状态自动生成 3 条续接建议，点一下即可自动切换对应 Worktree 并预填精炼交接上下文（使用你自己的 Gemini API Key，如 Google AI Studio 免费额度或 Google AI Ultra 月度 API 赠金，仅发送脱水摘要，不占用桌面主额度）。
@@ -234,7 +234,7 @@
 <summary><b>查看全局 Projects 项目墙总览</b></summary>
 <br />
 <p align="center">
-  <img src="./docs/images/projects-hub-v2.png" alt="AGY Studio 全局 Projects 项目墙总览：6 个仓库、实时状态徽章与 30 天用量热力条" width="96%" />
+  <img src="./docs/images/zh/projects-hub-v2.png" alt="AGY Studio 全局 Projects 项目墙总览：6 个仓库、实时状态徽章与 30 天用量热力条" width="96%" />
 </p>
 </details>
 
