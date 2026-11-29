@@ -18,7 +18,6 @@
  * - `sanitizeInboxForRemote()` rebuilds every item from scratch via explicit allowlist, strips absolute paths,
  *   redacts secrets/commands/sensitive filenames, and NEVER exposes `land` or `dismiss` actions (Invariant I11).
  */
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -47,6 +46,7 @@ import {
   readAuthorizedProjectCatalog,
   resetInboxGitCache,
   scanInboxGitLayerAsync,
+  sha1Short,
   verifyWaitingStepAgainstLocks,
 } from './inbox-git-scan.mjs';
 import { dismissOpusGateProposal, loadQuotaState, resolveReviewerSpec } from './opus-gate-service.mjs';
@@ -71,10 +71,6 @@ const UNBOUND_WORKTREE_COOLDOWN_MS = 60 * 1000;
 const DISMISSAL_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_DISMISSAL_ENTRIES = 200;
 const SAFE_ITEM_ID_RE = /^[A-Za-z0-9._:-]{4,160}$/;
-
-function sha1Short(text, len = 16) {
-  return crypto.createHash('sha1').update(String(text || ''), 'utf8').digest('hex').slice(0, len);
-}
 
 function parseTimestampMs(raw) {
   if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return Math.floor(raw);

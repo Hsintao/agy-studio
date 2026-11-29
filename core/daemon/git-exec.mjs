@@ -11,6 +11,25 @@ import { setBounded } from './env.mjs';
 const overviewGitCache = new Map();
 const overviewGitInFlight = new Map();
 
+export function hasIndexLock(gitDir) {
+  if (!gitDir) return false;
+  try {
+    return fs.existsSync(path.join(gitDir, 'index.lock'));
+  } catch {
+    return false;
+  }
+}
+
+export function hasInProgressGitOp(gitDir) {
+  if (!gitDir) return '';
+  for (const marker of ['MERGE_HEAD', 'REBASE_HEAD', 'CHERRY_PICK_HEAD', 'BISECT_LOG', 'SQUASH_MSG']) {
+    try {
+      if (fs.existsSync(path.join(gitDir, marker))) return marker;
+    } catch {}
+  }
+  return '';
+}
+
 export function execGitAsync(absDir, args, timeoutMs = 1200) {
   return new Promise((resolve) => {
     execFile(

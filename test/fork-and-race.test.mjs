@@ -909,3 +909,89 @@ test('Desktop-only RPC isolation, Windows path filter safety, Pure-DOM/zero-:has
     dom.window.close();
   }
 });
+
+test('Fork & Race modal blocks drag-out backdrop close and handoff-launch treats post-scope timeout as uncertain without rollback', async () => {
+  const dom = new JSDOM('<!doctype html><html data-ag-ux-lang="zh-CN"><body></body></html>', {
+    url: 'http://127.0.0.1/',
+  });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevCE = globalThis.CustomEvent;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.CustomEvent = dom.window.CustomEvent;
+
+  try {
+    const arena = createForkRaceRuntime({
+      rpcCall: async (action) => {
+        if (action === 'listRaces') return { ok: true, races: [] };
+        return { ok: false };
+      },
+    });
+    arena.open({ repoRoot: '/tmp/repo', mode: 'new' });
+    await new Promise((r) => setTimeout(r, 20));
+
+    const host = dom.window.document.getElementById(FORK_RACE_MODAL_ID);
+    const backdrop = host.querySelector('.agy-race-backdrop');
+    const dialog = host.querySelector('.agy-race-dialog');
+    assert.ok(backdrop && dialog);
+
+    // Drag-out from dialog onto backdrop must NOT close the modal
+    dialog.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }));
+    backdrop.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    assert.equal(dom.window.__agyForkRace.isOpen(), true, 'drag-out from race dialog to backdrop must not close arena');
+
+    // Direct backdrop click closes cleanly
+    backdrop.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }));
+    backdrop.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    assert.equal(dom.window.__agyForkRace.isOpen(), false, 'direct backdrop click closes race arena');
+    arena.dispose();
+
+    // P2-4: launchHandoffConversation returns uncertain (skipping rollback) when navTimeoutMs fires after scopeGuard passed
+    const rollbackCalls = [];
+    const storeState = {
+      newConvoResourceSelector: {
+        isMagicWorkspaceSelected: false,
+        isPseudoProjectSelected: false,
+        lastSelectedProjectId: 'p1',
+      },
+      trajectorySummaries: { summaries: { 'orig-cid': { title: 'orig' } } },
+    };
+    const helper = createHandoffLaunchHelper({
+      rtState: { disposed: false },
+      resolveProjectsStoreAndBindings: () => ({
+        store: { getState: () => storeState },
+        bindings: { router: { state: { location: { pathname: '/c/orig-cid' } } } },
+      }),
+      collectNativeProjects: () => [{ id: 'p1', name: 'Demo', folderUris: ['file:///tmp/repo'] }],
+      getActiveCascadeId: () => 'orig-cid',
+      openConversationFromProject: (cid) => rollbackCalls.push(cid),
+      startNewChatInProject: (_proj, _prompt, _m, _media, _rb, launchOpts) => {
+        // Scope passes synchronously (simulating submit already started), but onOutcome never fires before timeout
+        const sg = launchOpts.scopeGuard();
+        assert.equal(sg.ok, true);
+      },
+      decodeFileUriToPath: (u) => String(u || '').replace(/^file:\/\//, ''),
+      findInputContextOnBox: () => null,
+      hooks: {},
+    });
+
+    const res = await helper.launchMilestoneHandoffChat({
+      projectId: 'p1',
+      repoRoot: '/tmp/repo-wt/race-a',
+      prompt: 'race task prompt',
+      expectedFromCid: 'orig-cid',
+      navTimeoutMs: 120,
+      skipRunningCheck: true,
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.status, 'uncertain');
+    assert.equal(res.phase, 'submit_timeout');
+    assert.equal(rollbackCalls.length, 0, 'must not roll back to source after scopeGuard passed');
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.CustomEvent = prevCE;
+    dom.window.close();
+  }
+});

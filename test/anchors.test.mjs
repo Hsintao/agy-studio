@@ -1337,3 +1337,38 @@ test('Context ring G-badge expands pill width, isolates routes (New Chat / cross
     dom.window.close();
   }
 });
+
+test('anchors-service resolves primary repos, nested subdirs, and linked worktrees via pure FS without execFileSync', async () => {
+  const src = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'daemon', 'anchors-service.mjs'), 'utf8');
+  assert.equal(/\bexecFileSync\b/.test(src), false, 'anchors-service.mjs must not block daemon event loop with execFileSync');
+
+  const repo = createTempGitRepo();
+  const stateDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-anc-fs-')));
+  const wtParent = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-anc-wt-')));
+  const wtDir = path.join(wtParent, 'feat-wt');
+  const nestedInRepo = path.join(repo, 'src', 'deep');
+  const nestedInWt = path.join(wtDir, 'pkg', 'sub');
+  const nonGitDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-anc-nogit-')));
+  try {
+    fs.mkdirSync(nestedInRepo, { recursive: true });
+    execFileSync('git', ['-C', repo, 'worktree', 'add', '-b', 'feat/fs-root', wtDir], { stdio: 'ignore' });
+    fs.mkdirSync(nestedInWt, { recursive: true });
+
+    const stMain = getAnchorsStatus({ cascadeId: 'conv-fs-1', repoRoot: nestedInRepo }, { stateDir, brainDir: path.join(stateDir, 'brain'), pluginsDir: path.join(stateDir, 'plugins') });
+    assert.equal(stMain.repoRoot, repo);
+
+    const stWt = getAnchorsStatus({ cascadeId: 'conv-fs-2', repoRoot: nestedInWt }, { stateDir, brainDir: path.join(stateDir, 'brain'), pluginsDir: path.join(stateDir, 'plugins') });
+    assert.equal(stWt.repoRoot, repo);
+
+    const stNoGit = getAnchorsStatus({ cascadeId: 'conv-fs-3', repoRoot: nonGitDir }, { stateDir, brainDir: path.join(stateDir, 'brain'), pluginsDir: path.join(stateDir, 'plugins') });
+    assert.equal(stNoGit.repoRoot, nonGitDir);
+  } finally {
+    try {
+      execFileSync('git', ['-C', repo, 'worktree', 'remove', '--force', wtDir], { stdio: 'ignore' });
+    } catch {}
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(stateDir, { recursive: true, force: true });
+    fs.rmSync(wtParent, { recursive: true, force: true });
+    fs.rmSync(nonGitDir, { recursive: true, force: true });
+  }
+});

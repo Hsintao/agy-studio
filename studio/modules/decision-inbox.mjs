@@ -16,6 +16,7 @@ import {
   collectActiveConversationCidsFromList,
   isLiveConversationActive,
 } from '../shared/live-conversations.mjs';
+import { bindBackdropDismiss, defaultCommitMessage, dom, fmtRelTime } from '../shared/modal-kit.mjs';
 
 export const DECISION_INBOX_ID = 'agy-decision-inbox';
 export const INBOX_COUNT_EVENT = 'agy:autonomy-inbox-count';
@@ -80,43 +81,6 @@ const FILTER_TABS = [
   { id: 'alerts', zh: '告警与审查', en: 'Alerts & Review' },
   { id: 'landable', zh: '可合入', en: 'Landable' },
 ];
-
-function dom(tag, props = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [k, v] of Object.entries(props || {})) {
-    if (v === null || v === undefined || v === false) continue;
-    if (k === 'className') node.className = String(v);
-    else if (k === 'text') node.textContent = String(v);
-    else if (k === 'checked') node.checked = Boolean(v);
-    else if (k === 'disabled') node.disabled = Boolean(v);
-    else if (k === 'value') node.value = String(v);
-    else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
-    else node.setAttribute(k, String(v));
-  }
-  for (const child of children.flat()) {
-    if (child === null || child === undefined || child === false) continue;
-    node.appendChild(typeof child === 'string' ? document.createTextNode(child) : child);
-  }
-  return node;
-}
-
-function fmtRelTime(tsMs) {
-  const ts = Number(tsMs || 0);
-  if (!ts) return '';
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return L(`${diffSec}秒前`, `${diffSec}s ago`);
-  if (diffSec < 3600) return L(`${Math.floor(diffSec / 60)}分钟前`, `${Math.floor(diffSec / 60)}m ago`);
-  if (diffSec < 86400) return L(`${Math.floor(diffSec / 3600)}小时前`, `${Math.floor(diffSec / 3600)}h ago`);
-  return L(`${Math.floor(diffSec / 86400)}天前`, `${Math.floor(diffSec / 86400)}d ago`);
-}
-
-function defaultCommitMessage(rs, mode) {
-  if (!rs?.branch) return '';
-  const base = rs.baseBranch || 'main';
-  return mode === 'squash'
-    ? `feat: squash-merge ${rs.branch} into ${base}`
-    : `Merge branch '${rs.branch}' into ${base}`;
-}
 
 function formatLandError(res) {
   const code = String(res?.error || 'land_failed');
@@ -224,6 +188,7 @@ export function createDecisionInboxRuntime({
   let disposed = false;
   let hostEl = null;
   let backdropEl = null;
+  let backdropGuard = null;
   let reqSeq = 0;
   let lastLangZh = isZhUi();
   let lastEmittedCount = -1;
@@ -234,9 +199,16 @@ export function createDecisionInboxRuntime({
   let routeRetryTimer = 0;
   let deferredRenderTimer = 0;
   let pointerDownInInbox = false;
-  let pointerDownInsideModal = false;
   let pendingSilentRender = false;
   let previousFocusEl = null;
+
+  function clearBackdrop() {
+    if (backdropGuard) {
+      backdropGuard.dispose();
+      backdropGuard = null;
+    }
+    backdropEl = null;
+  }
 
   function readLiveConversations() {
     return typeof getLiveConversations === 'function' ? getLiveConversations() : collectDefaultLiveConversations();
@@ -589,14 +561,13 @@ export function createDecisionInboxRuntime({
     state.landErrorCode = '';
     state.landRecommendedMode = '';
     pointerDownInInbox = false;
-    pointerDownInsideModal = false;
     pendingSilentRender = false;
     clearDeferredRenderTimer();
+    clearBackdrop();
     if (hostEl) {
       setAttr(hostEl, 'data-open', 'false');
       hostEl.textContent = '';
     }
-    backdropEl = null;
     if (previousFocusEl && previousFocusEl.isConnected && typeof previousFocusEl.focus === 'function') {
       try {
         previousFocusEl.focus();
@@ -1143,7 +1114,7 @@ export function createDecisionInboxRuntime({
     setAttr(host, 'data-open', state.open ? 'true' : 'false');
     if (!state.open) {
       host.textContent = '';
-      backdropEl = null;
+      clearBackdrop();
       return;
     }
 
@@ -1295,18 +1266,13 @@ export function createDecisionInboxRuntime({
     );
 
     if (!backdropEl || backdropEl.parentElement !== host) {
-      backdropEl = dom('div', {
-        className: 'agy-inbox-backdrop',
-        onMousedown: (ev) => {
-          if (ev.button === 0) {
-            pointerDownInInbox = true;
-            pointerDownInsideModal = ev.target !== backdropEl;
-          }
-        },
-        onClick: (ev) => {
-          const startedInModal = pointerDownInsideModal;
-          pointerDownInsideModal = false;
-          if (!startedInModal && ev.target === backdropEl && !state.landing) close();
+      clearBackdrop();
+      backdropEl = dom('div', { className: 'agy-inbox-backdrop' });
+      backdropGuard = bindBackdropDismiss(backdropEl, {
+        canClose: () => !state.landing,
+        onClose: () => close(),
+        onPointerDown: () => {
+          pointerDownInInbox = true;
         },
       });
       host.replaceChildren(backdropEl);
@@ -1428,8 +1394,7 @@ export function createDecisionInboxRuntime({
       void refresh({ force: false, silent: true });
     }
   };
-  const onWindowPointerRelease = (ev) => {
-    if (ev?.type === 'blur') pointerDownInsideModal = false;
+  const onWindowPointerRelease = () => {
     if (!pointerDownInInbox) return;
     pointerDownInInbox = false;
     if (pendingSilentRender && state.open && !disposed) {
@@ -1508,9 +1473,8 @@ export function createDecisionInboxRuntime({
       clearRouteRetryTimer();
       clearDeferredRenderTimer();
       pointerDownInInbox = false;
-      pointerDownInsideModal = false;
       pendingSilentRender = false;
-      backdropEl = null;
+      clearBackdrop();
       if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
         document.removeEventListener('keydown', onKeyDown, true);
       }

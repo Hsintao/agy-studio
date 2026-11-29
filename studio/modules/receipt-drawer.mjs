@@ -10,6 +10,8 @@
 import { markOwn, setAttr } from '../core/dom.mjs';
 import { isZhUi, L } from '../core/env.mjs';
 import { collectLiveActiveConversationCids } from '../shared/live-conversations.mjs';
+import { bindBackdropDismiss, defaultCommitMessage, dom, fmtRelTime } from '../shared/modal-kit.mjs';
+import { fmtTokens } from './usage-card-core.mjs';
 
 export const RECEIPT_DRAWER_ID = 'agy-receipt-drawer';
 
@@ -43,51 +45,6 @@ const WARNING_LABELS = {
   test_still_running: ['存在仍在运行中的测试任务', 'A test command is still running'],
 };
 
-function dom(tag, props = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [k, v] of Object.entries(props || {})) {
-    if (v === null || v === undefined || v === false) continue;
-    if (k === 'className') node.className = String(v);
-    else if (k === 'text') node.textContent = String(v);
-    else if (k === 'checked') node.checked = Boolean(v);
-    else if (k === 'disabled') node.disabled = Boolean(v);
-    else if (k === 'value') node.value = String(v);
-    else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
-    else node.setAttribute(k, String(v));
-  }
-  for (const child of children.flat()) {
-    if (child === null || child === undefined || child === false) continue;
-    node.appendChild(typeof child === 'string' ? document.createTextNode(child) : child);
-  }
-  return node;
-}
-
-function fmtTokens(n) {
-  const v = Number(n || 0);
-  if (!Number.isFinite(v) || v <= 0) return '0';
-  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
-  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}k`;
-  return String(Math.round(v));
-}
-
-function fmtRelTime(tsMs) {
-  const ts = Number(tsMs || 0);
-  if (!ts) return '';
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return L(`${diffSec}秒前`, `${diffSec}s ago`);
-  if (diffSec < 3600) return L(`${Math.floor(diffSec / 60)}分钟前`, `${Math.floor(diffSec / 60)}m ago`);
-  if (diffSec < 86400) return L(`${Math.floor(diffSec / 3600)}小时前`, `${Math.floor(diffSec / 3600)}h ago`);
-  return L(`${Math.floor(diffSec / 86400)}天前`, `${Math.floor(diffSec / 86400)}d ago`);
-}
-
-function defaultCommitMessage(receipt, mode) {
-  if (!receipt?.branch) return '';
-  const base = receipt.baseBranch || 'main';
-  return mode === 'squash'
-    ? `feat: squash-merge ${receipt.branch} into ${base}`
-    : `Merge branch '${receipt.branch}' into ${base}`;
-}
-
 async function copyClipboardText(text) {
   try {
     if (navigator?.clipboard?.writeText) {
@@ -115,8 +72,17 @@ export function createReceiptDrawerRuntime({ rpcCall } = {}) {
   let disposed = false;
   let hostEl = null;
   let backdropEl = null;
+  let backdropGuard = null;
   let reqSeq = 0;
   let lastLangZh = isZhUi();
+
+  function clearBackdrop() {
+    if (backdropGuard) {
+      backdropGuard.dispose();
+      backdropGuard = null;
+    }
+    backdropEl = null;
+  }
 
   const state = {
     open: false,
@@ -387,7 +353,7 @@ export function createReceiptDrawerRuntime({ rpcCall } = {}) {
       render();
       return;
     }
-    close();
+    if (!state.landing) close();
   }
 
   function onOpenEvent(ev) {
@@ -776,7 +742,7 @@ export function createReceiptDrawerRuntime({ rpcCall } = {}) {
     setAttr(el, 'data-open', state.open ? 'true' : 'false');
     if (!state.open) {
       el.textContent = '';
-      backdropEl = null;
+      clearBackdrop();
       return;
     }
     const prevBodyScroll = el.querySelector('.agy-rcpt-body')?.scrollTop || 0;
@@ -868,11 +834,11 @@ export function createReceiptDrawerRuntime({ rpcCall } = {}) {
     );
 
     if (!backdropEl || backdropEl.parentElement !== el) {
-      backdropEl = dom('div', {
-        className: 'agy-rcpt-backdrop',
-        onClick: () => {
-          if (!state.landing) close();
-        },
+      clearBackdrop();
+      backdropEl = dom('div', { className: 'agy-rcpt-backdrop' });
+      backdropGuard = bindBackdropDismiss(backdropEl, {
+        canClose: () => !state.landing,
+        onClose: () => close(),
       });
       el.replaceChildren(backdropEl);
     }
@@ -906,11 +872,11 @@ export function createReceiptDrawerRuntime({ rpcCall } = {}) {
       disposed = true;
       document.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('agy:open-receipt', onOpenEvent);
+      clearBackdrop();
       if (hostEl) {
         hostEl.remove();
         hostEl = null;
       }
-      backdropEl = null;
       if (typeof window !== 'undefined' && window.__agyReceiptDrawer === publicApi) {
         window.__agyReceiptDrawer = null;
       }
