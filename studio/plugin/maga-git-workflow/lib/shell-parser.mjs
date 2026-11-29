@@ -185,10 +185,17 @@ export function splitShellSegmentsWithOps(commandLine, platform = process.platfo
       continue;
     }
 
-    if (ch === '&' && next === '&') {
-      flush('&&');
-      i += 1;
-      continue;
+    if (ch === '&') {
+      if (next === '&') {
+        flush('&&');
+        i += 1;
+        continue;
+      }
+      const prev = i > 0 ? commandLine[i - 1] : '';
+      if (prev !== '>' && prev !== '<' && next !== '>') {
+        flush('&');
+        continue;
+      }
     }
 
     if (ch === '|') {

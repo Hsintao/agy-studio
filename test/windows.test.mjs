@@ -36,8 +36,12 @@ const {
   stableWinNodePath,
 } = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'win-service.mjs')).href);
 
-const { installWinHeadlessLogTee, renameWithWinRetry } = await import(
+const { copyPathRecursiveSync, installWinHeadlessLogTee, isDirectEntryExecution, renameWithWinRetry } = await import(
   pathToFileURL(path.join(REPO, 'core', 'daemon', 'env.mjs')).href
+);
+
+const { buildWinFilePickerPsScript, buildWinFolderPickerPsScript } = await import(
+  pathToFileURL(path.join(REPO, 'core', 'daemon', 'projects.mjs')).href
 );
 
 const {
@@ -77,6 +81,14 @@ const { buildPinnedOpusGateHooksJson } = await import(
 
 const { evaluateHookEvent } = await import(
   pathToFileURL(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'gate-check.mjs')).href
+);
+
+const { detectLandingAction } = await import(
+  pathToFileURL(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'lib', 'git-landing.mjs')).href
+);
+
+const { renameWithWinRetry: renameAnchorWithWinRetry } = await import(
+  pathToFileURL(path.join(REPO, 'studio', 'plugin', 'maga-anchors', 'hooks', 'anchor-guard.mjs')).href
 );
 
 const { evaluateDeployGuard } = await import(pathToFileURL(path.join(REPO, 'studio', 'deploy-meta.mjs')).href);
@@ -1264,4 +1276,307 @@ test('cdp-probe and capture-chrome-fixture sanitize untrusted fields and skip no
   assert.deepEqual(sanitized.bgSidebars[0].classes, ['bg-sidebar', 'flex-col']);
   assert.equal(sanitized.bgSidebars[0].parentChain[0].overflowX, 'visible');
   assert.equal(sanitized.bgSidebars[0].parentChain[0].transition, 'all');
+});
+
+test('copyPathRecursiveSync copies nested non-ASCII/space dirs, honors force/filter/self-guard, and replaces all cpSync in source', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-copy-rec-'));
+  try {
+    const src = path.join(root, '源 目录 (x64)');
+    const nested = path.join(src, 'sub', '深层 文件夹');
+    fs.mkdirSync(nested, { recursive: true });
+    fs.writeFileSync(path.join(src, 'root.txt'), 'v2-root\n', 'utf8');
+    fs.writeFileSync(path.join(nested, 'keep.txt'), 'v2-keep\n', 'utf8');
+    fs.writeFileSync(path.join(nested, 'skip.log'), 'skip-me\n', 'utf8');
+
+    const dst = path.join(root, '目标 目录 (out)');
+    fs.mkdirSync(dst, { recursive: true });
+    fs.writeFileSync(path.join(dst, 'root.txt'), 'existing-root\n', 'utf8');
+
+    copyPathRecursiveSync(src, dst, {
+      force: false,
+      filter: (s) => !s.endsWith('.log'),
+    });
+    assert.equal(fs.readFileSync(path.join(dst, 'root.txt'), 'utf8'), 'existing-root\n', 'force=false preserves existing file');
+    assert.equal(fs.readFileSync(path.join(dst, 'sub', '深层 文件夹', 'keep.txt'), 'utf8'), 'v2-keep\n');
+    assert.equal(fs.existsSync(path.join(dst, 'sub', '深层 文件夹', 'skip.log')), false, 'filter excludes .log');
+
+    copyPathRecursiveSync(src, dst, { force: true });
+    assert.equal(fs.readFileSync(path.join(dst, 'root.txt'), 'utf8'), 'v2-root\n', 'force=true overwrites existing file');
+
+    copyPathRecursiveSync(path.join(dst, 'root.txt'), path.join(dst, 'root.txt'), { force: true });
+    assert.equal(fs.readFileSync(path.join(dst, 'root.txt'), 'utf8'), 'v2-root\n', 'self-copy of file is safe no-op');
+
+    assert.throws(() => copyPathRecursiveSync(src, path.join(src, 'child')), /cannot_copy_dir_into_self/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+
+  // Static repo-wide guard: zero fs.cpSync / cpSync / fs.promises.cp in production modules
+  const tracked = execFileSync('git', ['-C', REPO, 'ls-files'], { encoding: 'utf8' })
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter((rel) => rel && !rel.startsWith('test/') && /\.(?:mjs|js|cjs)$/.test(rel));
+  for (const rel of tracked) {
+    const body = fs.readFileSync(path.join(REPO, rel), 'utf8');
+    assert.equal(/\b(?:cpSync|promises\.cp)\s*\(/.test(body), false, `Disallowed cpSync/promises.cp found in ${rel}`);
+  }
+});
+
+test('Windows WinForms file/folder picker PowerShell scripts host dialogs under TopMost hidden owner Form', () => {
+  const filePs = buildWinFilePickerPsScript();
+  const folderPs = buildWinFolderPickerPsScript();
+  for (const [label, ps] of [['OpenFileDialog', filePs], ['FolderBrowserDialog', folderPs]]) {
+    assert.match(ps, /\$owner\s*=\s*New-Object\s+System\.Windows\.Forms\.Form/, `${label} creates owner Form`);
+    assert.match(ps, /\$owner\.TopMost\s*=\s*\$true/, `${label} sets TopMost`);
+    assert.match(ps, /\$owner\.ShowInTaskbar\s*=\s*\$false/, `${label} hides from taskbar`);
+    assert.match(ps, /\$owner\.Opacity\s*=\s*0/, `${label} hides carrier window`);
+    assert.match(ps, /\$owner\.Show\(\)/, `${label} shows carrier`);
+    assert.match(ps, /\$owner\.Activate\(\)/, `${label} activates carrier`);
+    assert.match(ps, /\$dlg\.ShowDialog\(\$owner\)/, `${label} passes owner to ShowDialog`);
+    assert.match(ps, /\$dlg\.Dispose\(\);\s*\$owner\.Dispose\(\)/, `${label} disposes dialog and owner`);
+  }
+  assert.match(filePs, /OpenFileDialog/);
+  assert.match(filePs, /\$dlg\.Multiselect\s*=\s*\$true/);
+  assert.match(folderPs, /FolderBrowserDialog/);
+});
+
+test('Windows 30px top-bar clearance applies to all fixed fullscreen drawers and modals without :has()', async () => {
+  const { JSDOM } = await import('jsdom');
+  const styleFiles = [
+    'studio/styles/receipt-drawer.css',
+    'studio/styles/decision-inbox.css',
+    'studio/styles/fork-race.css',
+    'studio/styles/studio-settings.css',
+  ];
+  const cssByRel = Object.fromEntries(
+    styleFiles.map((rel) => [rel, fs.readFileSync(path.join(REPO, rel), 'utf8')])
+  );
+  for (const [rel, css] of Object.entries(cssByRel)) {
+    assert.equal(css.includes(':has('), false, `${rel} must contain zero :has() rules`);
+  }
+
+  const extractRuleBlock = (css, selectorPrefix) => {
+    const escaped = selectorPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const m = css.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`));
+    assert.ok(m, `Missing CSS rule block for ${selectorPrefix}`);
+    return m[1];
+  };
+
+  for (const [rel, selectors] of [
+    ['studio/styles/receipt-drawer.css', ['#agy-receipt-drawer', '#agy-receipt-drawer .agy-rcpt-backdrop']],
+    ['studio/styles/decision-inbox.css', ['#agy-decision-inbox', '#agy-decision-inbox .agy-inbox-backdrop']],
+    ['studio/styles/fork-race.css', ['#agy-fork-race-modal', '#agy-fork-race-modal .agy-race-backdrop']],
+  ]) {
+    for (const sel of selectors) {
+      const block = extractRuleBlock(cssByRel[rel], sel);
+      assert.equal(/\binset\s*:\s*0\b/.test(block), false, `${sel} in ${rel} must not use bare inset: 0`);
+      assert.match(block, /top:\s*var\(--ag-win-top-bar,\s*0px\)\s*!important/, `${sel} must offset top by --ag-win-top-bar`);
+    }
+  }
+  assert.match(
+    extractRuleBlock(cssByRel['studio/styles/decision-inbox.css'], '#agy-decision-inbox .agy-inbox-modal'),
+    /--ag-win-top-bar/
+  );
+  assert.match(
+    extractRuleBlock(cssByRel['studio/styles/fork-race.css'], '#agy-fork-race-modal .agy-race-dialog'),
+    /--ag-win-top-bar/
+  );
+
+  // JSDOM CSSOM verification under win32 + --ag-win-top-bar: 30px
+  const dom = new JSDOM(
+    `<!doctype html><html data-agy-platform="win32" style="--ag-win-top-bar: 30px">
+      <head><style>${styleFiles.map((f) => cssByRel[f]).join('\n')}</style></head>
+      <body>
+        <div id="agy-receipt-drawer" data-open="true"><div class="agy-rcpt-backdrop"><div class="agy-rcpt-sheet"></div></div></div>
+        <div id="agy-decision-inbox" data-open="true"><div class="agy-inbox-backdrop"><div class="agy-inbox-modal"></div></div></div>
+        <div id="agy-fork-race-modal" data-open="true"><div class="agy-race-backdrop"><div class="agy-race-dialog"></div></div></div>
+        <div id="agy-maga-settings-drawer" data-open="1"></div>
+      </body>
+    </html>`,
+    { url: 'http://127.0.0.1/' }
+  );
+  const { document, getComputedStyle } = dom.window;
+  for (const sel of [
+    '#agy-receipt-drawer',
+    '#agy-receipt-drawer .agy-rcpt-backdrop',
+    '#agy-decision-inbox',
+    '#agy-decision-inbox .agy-inbox-backdrop',
+    '#agy-fork-race-modal',
+    '#agy-fork-race-modal .agy-race-backdrop',
+    '#agy-maga-settings-drawer',
+  ]) {
+    const el = document.querySelector(sel);
+    assert.ok(el, `Element ${sel} present`);
+    const topVal = getComputedStyle(el).top;
+    assert.notEqual(topVal, '0px', `${sel} computed top must not collapse to 0px on win32`);
+    assert.match(topVal, /--ag-win-top-bar|30px|78px/, `${sel} computed top must reference --ag-win-top-bar (got ${topVal})`);
+  }
+});
+
+test('isDirectEntryExecution and all 17 CLI entrypoints handle Windows 8.3 short paths and drive-letter case safely', () => {
+  // Unit test with injected Win32 short path <-> long path & mixed drive-letter casing
+  const shortCli = 'C:\\PROGRA~1\\agy-studio\\studio\\cli.mjs';
+  const longCliUpper = 'C:\\Program Files\\agy-studio\\studio\\cli.mjs';
+  const longCliLower = 'c:\\program files\\agy-studio\\studio\\cli.mjs';
+  const mapReal = (p) => {
+    const k = String(p).toLowerCase();
+    if (k === shortCli.toLowerCase() || k === longCliLower) return longCliUpper;
+    return p;
+  };
+  assert.equal(
+    isDirectEntryExecution('file:///C:/Program%20Files/agy-studio/studio/cli.mjs', shortCli, {
+      platform: 'win32',
+      realpathFn: mapReal,
+    }),
+    true
+  );
+  assert.equal(
+    isDirectEntryExecution('file:///C:/Program%20Files/agy-studio/studio/cli.mjs', longCliLower, {
+      platform: 'win32',
+      realpathFn: mapReal,
+    }),
+    true
+  );
+  assert.equal(
+    isDirectEntryExecution('file:///C:/Program%20Files/agy-studio/studio/cli.mjs', 'C:\\Other\\script.mjs', {
+      platform: 'win32',
+      realpathFn: mapReal,
+    }),
+    false
+  );
+  assert.equal(isDirectEntryExecution('file:///C:/a.mjs', '', { platform: 'win32' }), false);
+
+  // Static guard across all 17 direct CLI / hook entrypoints
+  const entryFiles = [
+    '.githooks/guard-main-branch.mjs',
+    '.githooks/guard-release-tag.mjs',
+    '.githooks/guard-stale-merge.mjs',
+    'cli/statusline.mjs',
+    'core/daemon.mjs',
+    'install.mjs',
+    'remote/gateway/server.mjs',
+    'studio/capture-chrome-fixture.mjs',
+    'studio/cli.mjs',
+    'studio/daemon/update-worker.mjs',
+    'studio/pack-release.mjs',
+    'studio/plugin/maga-anchors/hooks/anchor-guard.mjs',
+    'studio/plugin/maga-auto-compact/hooks/compact-check.mjs',
+    'studio/plugin/maga-git-workflow/hooks/git-guard.mjs',
+    'studio/plugin/maga-opus-gate/hooks/gate-check.mjs',
+    'studio/probe-host.mjs',
+    'studio/smoke-live.mjs',
+  ];
+  assert.equal(entryFiles.length, 17);
+  for (const rel of entryFiles) {
+    const src = fs.readFileSync(path.join(REPO, rel), 'utf8');
+    assert.equal(
+      /path\.resolve\(process\.argv\[1\]\)\s*===|fs\.realpathSync\(process\.argv\[1\]\)\s*===|realpathSync\(process\.argv\[1\]\)\s*===/.test(src),
+      false,
+      `${rel} must not use raw path.resolve or non-native realpathSync for isMain check`
+    );
+    const usesShared = /isDirectEntryExecution\s*\(/.test(src);
+    const usesInlineNativeCase = /realpathSync\.native/.test(src) && /\.toLowerCase\(\)/.test(src);
+    assert.equal(
+      usesShared || usesInlineNativeCase,
+      true,
+      `${rel} must normalize 8.3 short paths (realpathSync.native) and drive-letter case (.toLowerCase())`
+    );
+  }
+});
+
+test('detectLandingAction handles Windows unquoted backslashes, .exe/.cmd, single &, cd /d, and PowerShell Set-Location', () => {
+  assert.deepEqual(
+    detectLandingAction('cd C:\\Users\\alice\\repo && git.exe merge --no-ff feat/x', 'C:\\Users\\alice', 'win32'),
+    { action: 'merge', repoDir: 'C:\\Users\\alice\\repo', sourceRef: 'feat/x', label: 'git merge' }
+  );
+  assert.deepEqual(
+    detectLandingAction('cd /d D:\\Work\\repo & "C:\\Program Files\\nodejs\\npm.cmd" run deploy', 'C:\\Users\\alice', 'win32'),
+    { action: 'deploy', repoDir: 'D:\\Work\\repo', sourceRef: '', label: 'npm run deploy' }
+  );
+  assert.deepEqual(
+    detectLandingAction('cd /d D:\\Work\\repo & C:\\nodejs\\npm.cmd run deploy', 'C:\\Users\\alice', 'win32'),
+    { action: 'deploy', repoDir: 'D:\\Work\\repo', sourceRef: '', label: 'npm run deploy' }
+  );
+  assert.deepEqual(
+    detectLandingAction('Set-Location -Path "C:\\Users\\中文\\repo"; GIT.EXE push origin main', 'C:\\Users\\中文', 'win32'),
+    { action: 'push', repoDir: 'C:\\Users\\中文\\repo', sourceRef: '', label: 'git push' }
+  );
+  assert.deepEqual(
+    detectLandingAction('Push-Location D:\\Proj && npm.cmd deploy', 'C:\\Users\\alice', 'win32'),
+    { action: 'deploy', repoDir: 'D:\\Proj', sourceRef: '', label: 'npm deploy' }
+  );
+  assert.equal(detectLandingAction('git.exe commit -m "git push && npm.cmd run deploy"', 'C:\\repo', 'win32'), null);
+});
+
+test('shell-parser splits cmd.exe single & segments without breaking redirects or quoted strings', () => {
+  assert.deepEqual(splitShellSegments('echo ok & git checkout main', 'win32'), ['echo ok', 'git checkout main']);
+  assert.deepEqual(splitShellSegments('echo ok&git checkout main', 'win32'), ['echo ok', 'git checkout main']);
+
+  const cmdInv = extractGitInvocations('cmd.exe /c "echo ok & git checkout main"', 'C:\\repo', 'win32');
+  assert.equal(cmdInv.length, 1);
+  assert.equal(cmdInv[0].subcommand, 'checkout');
+  assert.deepEqual(cmdInv[0].subArgs, ['main']);
+
+  const psCallInv = extractGitInvocations('& "C:\\Program Files\\Git\\cmd\\git.exe" push origin main', 'C:\\repo', 'win32');
+  assert.equal(psCallInv.length, 1);
+  assert.equal(psCallInv[0].subcommand, 'push');
+
+  assert.deepEqual(splitShellSegments('git status 2>&1', 'win32'), ['git status 2>&1']);
+  assert.deepEqual(splitShellSegments('git status &> out.log', 'darwin'), ['git status &> out.log']);
+  assert.deepEqual(splitShellSegments('git commit -m "a & b"', 'win32'), ['git commit -m "a & b"']);
+});
+
+test('anchor-guard renameWithWinRetry retries EPERM/EBUSY/EACCES on win32 and fails fast on non-retryable errors', () => {
+  let tries = 0;
+  const slept = [];
+  renameAnchorWithWinRetry('tmp.json', 'dest.json', {
+    platform: 'win32',
+    maxAttempts: 5,
+    backoffMs: 10,
+    sleepFn: (ms) => slept.push(ms),
+    renameFn: () => {
+      tries += 1;
+      const codes = ['EPERM', 'EBUSY', 'EACCES'];
+      if (tries <= codes.length) {
+        const err = new Error(`locked_${codes[tries - 1]}`);
+        err.code = codes[tries - 1];
+        throw err;
+      }
+    },
+  });
+  assert.equal(tries, 4);
+  assert.equal(slept.length, 3);
+
+  assert.throws(
+    () =>
+      renameAnchorWithWinRetry('tmp.json', 'dest.json', {
+        platform: 'win32',
+        maxAttempts: 4,
+        sleepFn: () => {},
+        renameFn: () => {
+          const err = new Error('missing');
+          err.code = 'ENOENT';
+          throw err;
+        },
+      }),
+    /missing/
+  );
+
+  let exhaustedTries = 0;
+  assert.throws(
+    () =>
+      renameAnchorWithWinRetry('tmp.json', 'dest.json', {
+        platform: 'win32',
+        maxAttempts: 3,
+        sleepFn: () => {},
+        renameFn: () => {
+          exhaustedTries += 1;
+          const err = new Error('always_busy');
+          err.code = 'EBUSY';
+          throw err;
+        },
+      }),
+    /always_busy/
+  );
+  assert.equal(exhaustedTries, 3);
 });

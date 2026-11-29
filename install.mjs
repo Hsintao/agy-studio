@@ -31,7 +31,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { renameWithWinRetry } from './core/daemon/env.mjs';
+import { copyPathRecursiveSync, isDirectEntryExecution, renameWithWinRetry } from './core/daemon/env.mjs';
 import {
   buildWinStartupVbs,
   disableWinCoreDaemon,
@@ -433,7 +433,7 @@ function findAgyCliBinary() {
   if (NO_CLI) return null;
   const cmd = process.platform === 'win32' ? 'where' : 'which';
   try {
-    const out = execFileSync(cmd, ['agy'], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const out = execFileSync(cmd, ['agy'], { encoding: 'utf8', timeout: 2000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
     const first = out.split(/\r?\n/)[0]?.trim();
     if (first && fs.existsSync(first)) return first;
   } catch {}
@@ -588,13 +588,13 @@ function migrateLegacyV2State() {
   if (!fs.existsSync(STATE_DIR)) {
     fs.mkdirSync(path.dirname(STATE_DIR), { recursive: true });
     try {
-      fs.renameSync(LEGACY_V2_STATE_DIR, STATE_DIR);
+      renameWithWinRetry(LEGACY_V2_STATE_DIR, STATE_DIR);
     } catch {
-      fs.cpSync(LEGACY_V2_STATE_DIR, STATE_DIR, { recursive: true });
+      copyPathRecursiveSync(LEGACY_V2_STATE_DIR, STATE_DIR);
       fs.rmSync(LEGACY_V2_STATE_DIR, { recursive: true, force: true });
     }
   } else {
-    fs.cpSync(LEGACY_V2_STATE_DIR, STATE_DIR, { recursive: true, force: false });
+    copyPathRecursiveSync(LEGACY_V2_STATE_DIR, STATE_DIR, { force: false });
     fs.rmSync(LEGACY_V2_STATE_DIR, { recursive: true, force: true });
   }
   legacyState.migratedFrom = legacyState.migratedFrom || 'claude-ux';
@@ -714,7 +714,7 @@ function retireLegacyThemePatch(state) {
     if (hasUnmigratedContent) {
       const ts = new Date().toISOString().replace(/[:.]/g, '-');
       const archiveDir = path.join(AGY_DIR, `theme-patch-backup-${ts}`);
-      fs.cpSync(LEGACY_THEME_PATCH_DIR, archiveDir, { recursive: true });
+      copyPathRecursiveSync(LEGACY_THEME_PATCH_DIR, archiveDir);
       if (!fs.existsSync(archiveDir)) {
         return out;
       }
@@ -795,7 +795,7 @@ export function validateSourceRoot(root = __dirname) {
       continue;
     }
     try {
-      execFileSync(process.execPath, ['--check', abs], { stdio: 'pipe' });
+      execFileSync(process.execPath, ['--check', abs], { stdio: 'pipe', windowsHide: true });
     } catch (err) {
       problems.push(`${targetRel}: ${String(err.stderr || err.message).split('\n')[0]}`);
     }
@@ -813,11 +813,11 @@ export function validateSourceRoot(root = __dirname) {
 function pullSelfRepoIfGit() {
   if (!fs.existsSync(path.join(__dirname, '.git'))) return { pulled: false, reason: 'not_git_checkout' };
   try {
-    const headShort = () => execFileSync('git', ['-C', __dirname, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim();
-    const headFull = () => execFileSync('git', ['-C', __dirname, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    const headShort = () => execFileSync('git', ['-C', __dirname, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
+    const headFull = () => execFileSync('git', ['-C', __dirname, 'rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
     const beforeHead = headShort();
     const beforeFullHead = headFull();
-    execFileSync('git', ['-C', __dirname, 'pull', '--ff-only', '--quiet'], { stdio: 'pipe', timeout: 20000 });
+    execFileSync('git', ['-C', __dirname, 'pull', '--ff-only', '--quiet'], { stdio: 'pipe', timeout: 20000, windowsHide: true });
     const afterHead = headShort();
     return { pulled: true, updated: beforeHead !== afterHead, beforeHead, beforeFullHead, afterHead };
   } catch (err) {
@@ -828,7 +828,7 @@ function pullSelfRepoIfGit() {
 function rollbackSelfRepo(targetSha) {
   if (!targetSha || !/^[0-9a-f]{7,40}$/i.test(targetSha)) return false;
   try {
-    execFileSync('git', ['-C', __dirname, 'reset', '--hard', targetSha], { stdio: 'pipe', timeout: 10000 });
+    execFileSync('git', ['-C', __dirname, 'reset', '--hard', targetSha], { stdio: 'pipe', timeout: 10000, windowsHide: true });
     return true;
   } catch {
     return false;
@@ -1212,7 +1212,7 @@ function preservePreviousLocalSaves(saveDir) {
     for (const name of entries) {
       const src = path.join(LOCAL_SAVE_DIR, name);
       const dst = path.join(targetSubdir, name);
-      fs.cpSync(src, dst, { recursive: true });
+      copyPathRecursiveSync(src, dst);
       preserved.push(dst);
     }
   } catch {}
@@ -1302,6 +1302,7 @@ function runLiveVerify() {
     stdout = execFileSync(process.execPath, [CORE_DAEMON_SCRIPT, '--verify-once', '--user-dir', USER_DIR], {
       encoding: 'utf8',
       timeout: 20000,
+      windowsHide: true,
       env,
       stdio: ['ignore', 'pipe', 'pipe']
     });
@@ -1330,6 +1331,7 @@ function runLiveTeardownOnce() {
     fs.writeFileSync(path.join(tmpTeardownDir, 'config.json'), JSON.stringify({ enabled: false }), 'utf8');
     execFileSync(process.execPath, [CORE_DAEMON_SCRIPT, '--once', '--user-dir', tmpTeardownDir], {
       timeout: 8000,
+      windowsHide: true,
       stdio: 'ignore'
     });
     return { ok: true };
@@ -2352,13 +2354,7 @@ async function main(argv) {
   );
 }
 
-const isMain = (() => {
-  try {
-    return Boolean(process.argv[1]) && fs.realpathSync(process.argv[1]) === fs.realpathSync(__filename);
-  } catch {
-    return false;
-  }
-})();
+const isMain = isDirectEntryExecution(import.meta.url);
 
 if (isMain) {
   try {

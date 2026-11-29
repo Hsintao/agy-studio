@@ -826,7 +826,23 @@ function parseCliArgs(argv) {
   return out;
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  const realpathNative = fs.realpathSync.native || fs.realpathSync;
+  const norm = (p) => (process.platform === 'win32' ? String(p).toLowerCase() : String(p));
+  const canon = (p) => {
+    try {
+      return norm(realpathNative(p));
+    } catch {
+      return norm(path.resolve(p));
+    }
+  };
+  try {
+    return canon(fileURLToPath(import.meta.url)) === canon(path.resolve(process.argv[1]));
+  } catch {
+    return false;
+  }
+})();
 if (isMain) {
   const cli = parseCliArgs(process.argv.slice(2));
   if (cli.request) {

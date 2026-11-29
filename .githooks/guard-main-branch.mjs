@@ -52,9 +52,17 @@ export function evaluateHookPayloadDetailed(payload) {
 
 function isDirectExecution() {
   if (!process.argv[1]) return false;
+  const realpathNative = fs.realpathSync.native || fs.realpathSync;
+  const norm = (p) => (process.platform === 'win32' ? String(p).toLowerCase() : String(p));
+  const canon = (p) => {
+    try {
+      return norm(realpathNative(p));
+    } catch {
+      return norm(path.resolve(p));
+    }
+  };
   try {
-    if (import.meta.url === pathToFileURL(process.argv[1]).href) return true;
-    return fs.realpathSync(fileURLToPath(import.meta.url)) === fs.realpathSync(path.resolve(process.argv[1]));
+    return canon(fileURLToPath(import.meta.url)) === canon(path.resolve(process.argv[1]));
   } catch {
     return false;
   }

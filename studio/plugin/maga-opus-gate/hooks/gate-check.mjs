@@ -1237,9 +1237,18 @@ function parseCliArgs(argv) {
 }
 
 function isDirectCli() {
+  if (!process.argv[1]) return false;
+  const realpathNative = fs.realpathSync.native || fs.realpathSync;
+  const norm = (p) => (process.platform === 'win32' ? String(p).toLowerCase() : String(p));
+  const canon = (p) => {
+    try {
+      return norm(realpathNative(p));
+    } catch {
+      return norm(path.resolve(p));
+    }
+  };
   try {
-    if (!process.argv[1]) return false;
-    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+    return canon(fileURLToPath(import.meta.url)) === canon(path.resolve(process.argv[1]));
   } catch {
     return false;
   }

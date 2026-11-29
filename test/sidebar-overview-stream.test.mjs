@@ -1070,3 +1070,105 @@ test('step-stream syncCustomDomFlags caches settled steps on 300-step threads an
     mod.dispose();
   });
 });
+
+test('sidebar hide-native-projects stays empty across multi-round virtual-list collapse when pinned/coordinator count is 0', async () => {
+  const { createSidebarHideNativeProjects } = await import(
+    pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'sidebar', 'hide-native-projects.mjs')).href
+  );
+  const { JSDOM } = await import('jsdom');
+  const dom = new JSDOM(
+    `<!doctype html><html><body><div id="root">
+      <div class="sb-parent">
+        <div data-testid="conversation-list-sidebar">
+          <div class="vlist">
+            <div data-index="0" style="position: absolute; transform: translateY(0px);">
+              <div data-testid="section-header"><span>Projects</span><button data-testid="sidebar-add-project-button"></button></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <section id="ag-claude-sidebar-projects"></section>
+    </div></body></html>`,
+    { url: 'http://127.0.0.1/', pretendToBeVisual: true }
+  );
+
+  await withDomGlobals(dom, async () => {
+    const doc = dom.window.document;
+    const sbParent = doc.querySelector('.sb-parent');
+    const scrollBox = doc.querySelector('[data-testid="conversation-list-sidebar"]');
+    const vList = scrollBox.firstElementChild;
+    const storeState = {
+      trajectorySummaries: {
+        summaries: { c1: { annotations: { title: 'Chat 1', pinned: false } } },
+        indexes: { pinned: [], coordinator: [], sidebar: ['c1'] },
+      },
+    };
+    let scheduledRetryCount = 0;
+    let useNullBindings = false;
+    const mod = createSidebarHideNativeProjects(
+      {
+        FEAT: { hideSidebarProjects: false },
+        L: (_zh, en) => en,
+        state: { disposed: false },
+        frame: (fn) => fn(),
+        later: () => {
+          scheduledRetryCount += 1;
+          return scheduledRetryCount;
+        },
+        cancelLater: () => {},
+        syncAttrTargetSet: () => {},
+        hooks: {
+          isSidebarProjectsCapActive: () => true,
+          syncSidebarProjects: () => {},
+        },
+      },
+      {
+        findSidebarBindings: () =>
+          useNullBindings
+            ? null
+            : {
+                store: { getState: () => storeState },
+              },
+        getSidebarListHost: (sb) => ({ host: sb?.parentElement || null, container: doc.body }),
+        getActiveCascadeId: () => '',
+        syncRecentSection: () => {},
+      }
+    );
+
+    // 1. Initial render with idx=0 (sidebar-add-project-button) collapses wrapper to empty
+    mod.syncSidebarHideNativeProjects();
+    assert.equal(sbParent.getAttribute('data-ag-sb-unified'), 'empty');
+    assert.equal(sbParent.style.getPropertyValue('--ag-sb-pinned-height'), '0px');
+
+    // 2. Simulate viewport collapse: TanStack Virtual unmounts idx=0..9 and leaves only sticky section-header at idx=10
+    vList.innerHTML =
+      '<div data-index="10" style="position: sticky; top: 0px;"><div data-testid="section-header" data-title="对话"><span>对话</span></div></div>';
+
+    for (let round = 0; round < 5; round += 1) {
+      mod.syncSidebarHideNativeProjects();
+      assert.equal(sbParent.getAttribute('data-ag-sb-unified'), 'empty', `round ${round} must remain empty`);
+      assert.equal(sbParent.style.getPropertyValue('--ag-sb-pinned-height'), '0px');
+      assert.equal(scheduledRetryCount, 0, 'must not schedule bootstrap measure retry when empty');
+    }
+    assert.equal(vList.querySelector('[data-index="10"]').getAttribute('data-ag-sb-hide-proj'), '1');
+
+    // 3. Even if idx=10 temporarily carries a stale translateY(360px) while store confirms 0 pinned/coordinator, stay empty
+    vList.querySelector('[data-index="10"]').setAttribute('style', 'position: sticky; top: 0px; transform: translateY(360px);');
+    mod.syncSidebarHideNativeProjects();
+    assert.equal(sbParent.getAttribute('data-ag-sb-unified'), 'empty');
+    assert.equal(sbParent.style.getPropertyValue('--ag-sb-pinned-height'), '0px');
+    assert.equal(scheduledRetryCount, 0);
+
+    // 4. Store-absent fallback with sticky idx=10 section-header also stays empty (never jumps to 360px)
+    vList.querySelector('[data-index="10"]').setAttribute('style', 'position: sticky; top: 0px;');
+    useNullBindings = true;
+    for (let round = 0; round < 3; round += 1) {
+      mod.syncSidebarHideNativeProjects();
+      assert.equal(sbParent.getAttribute('data-ag-sb-unified'), 'empty');
+      assert.equal(sbParent.style.getPropertyValue('--ag-sb-pinned-height'), '0px');
+      assert.equal(scheduledRetryCount, 0);
+    }
+
+    mod.dispose();
+  });
+});

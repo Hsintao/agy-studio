@@ -8,7 +8,6 @@
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import {
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -20,6 +19,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { copyPathRecursiveSync, isDirectEntryExecution } from '../core/daemon/env.mjs';
 import {
   PREBUILT_STUDIO_ENTRY,
   REPO_ROOT,
@@ -106,15 +106,14 @@ function stagePackageTree(stageRoot) {
   for (const rel of INCLUDE_FILES) {
     const src = path.join(REPO_ROOT, rel);
     if (existsSync(src)) {
-      cpSync(src, path.join(stageRoot, rel));
+      copyPathRecursiveSync(src, path.join(stageRoot, rel));
     }
   }
 
   for (const dir of INCLUDE_DIRS) {
     const src = path.join(REPO_ROOT, dir);
     if (existsSync(src)) {
-      cpSync(src, path.join(stageRoot, dir), {
-        recursive: true,
+      copyPathRecursiveSync(src, path.join(stageRoot, dir), {
         filter: (srcPath) => {
           const base = path.basename(srcPath);
           if (base === '.DS_Store' || base.endsWith('.log') || base.endsWith('.tmp') || base.endsWith('.lock') || base.startsWith('.env')) {
@@ -158,7 +157,7 @@ function stagePackageTree(stageRoot) {
   const installAgentDoc = path.join(REPO_ROOT, 'docs', 'INSTALL_AGENT.md');
   if (existsSync(installAgentDoc)) {
     mkdirSync(path.join(stageRoot, 'docs'), { recursive: true });
-    cpSync(installAgentDoc, path.join(stageRoot, 'docs', 'INSTALL_AGENT.md'));
+    copyPathRecursiveSync(installAgentDoc, path.join(stageRoot, 'docs', 'INSTALL_AGENT.md'));
   }
 }
 
@@ -245,13 +244,7 @@ export async function packRelease({ outDir = DIST_DIR, versionOverride = '', pla
   };
 }
 
-const isMain = (() => {
-  try {
-    return Boolean(process.argv[1]) && path.resolve(process.argv[1]) === path.resolve(__filename);
-  } catch {
-    return false;
-  }
-})();
+const isMain = isDirectEntryExecution(import.meta.url);
 
 if (isMain) {
   const opts = parseCliOpts(process.argv.slice(2));

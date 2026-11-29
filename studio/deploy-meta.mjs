@@ -19,7 +19,8 @@ function normalizeFsPath(p) {
   if (!p) return '';
   let resolved = path.resolve(String(p));
   try {
-    resolved = fs.realpathSync(resolved);
+    const realpathNative = fs.realpathSync.native || fs.realpathSync;
+    resolved = realpathNative(resolved);
   } catch {}
   return CASE_INSENSITIVE_FS ? resolved.toLowerCase() : resolved;
 }
@@ -29,6 +30,7 @@ function runGitRead(repoRoot, args) {
     return execFileSync('git', ['-C', repoRoot, ...args], {
       encoding: 'utf8',
       timeout: 1500,
+      windowsHide: true,
       env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();

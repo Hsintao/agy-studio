@@ -34,6 +34,7 @@ import {
   QUOTA_STATE_FILE,
   STATE_DIR,
   discoverEndpoints,
+  isDirectEntryExecution,
   writeAtomicUtf8,
 } from '../core/daemon/env.mjs';
 import { collectUsageStatsAsync } from './daemon/usage-service.mjs';
@@ -149,7 +150,7 @@ async function runAntiClaudeInstall({ noShortcut = false, autoRelaunchMode = nul
   const installScript = path.join(REPO_ROOT, 'install.mjs');
   const args = [installScript, 'install', '--no-auto-update', '--no-agents-rule', '--no-step-unlock'];
   if (noShortcut) args.push('--no-shortcut');
-  execFileSync(process.execPath, args, { stdio: 'inherit', cwd: REPO_ROOT });
+  execFileSync(process.execPath, args, { stdio: 'inherit', cwd: REPO_ROOT, windowsHide: true });
 
   if (autoRelaunchMode === false || autoRelaunchMode === true) {
     persistAutoRelaunchPreference(autoRelaunchMode);
@@ -162,8 +163,9 @@ async function runAntiClaudeInstall({ noShortcut = false, autoRelaunchMode = nul
 function sameNormalizedPath(aPath, bPath) {
   if (!aPath || !bPath) return false;
   try {
-    const a = realpathSync(aPath);
-    const b = realpathSync(bPath);
+    const realpathNative = realpathSync.native || realpathSync;
+    const a = realpathNative(aPath);
+    const b = realpathNative(bPath);
     return process.platform === 'darwin' || process.platform === 'win32'
       ? a.toLowerCase() === b.toLowerCase()
       : a === b;
@@ -178,6 +180,7 @@ export async function runDoctor() {
     const out = execFileSync(process.execPath, [path.join(REPO_ROOT, 'install.mjs'), 'doctor'], {
       encoding: 'utf8',
       cwd: REPO_ROOT,
+      windowsHide: true,
     });
     baseDoctor = JSON.parse(out);
   } catch (err) {
@@ -336,13 +339,7 @@ function collectProxyDiagnostics() {
   return { shellProxyEnvKeys, systemProxy, hint };
 }
 
-const isMainModule = (() => {
-  try {
-    return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
-  } catch {
-    return false;
-  }
-})();
+const isMainModule = isDirectEntryExecution(import.meta.url);
 
 if (isMainModule) {
   const [cmd = 'deploy', ...cliArgs] = process.argv.slice(2);

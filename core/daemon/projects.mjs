@@ -1088,6 +1088,37 @@ export function deleteProjectScheduledTask(
   return readProjectContext(dirPath);
 }
 
+function buildWinOwnedDialogPsScript(dialogInit, okExpr) {
+  return [
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    'Add-Type -AssemblyName System.Windows.Forms',
+    '$owner = New-Object System.Windows.Forms.Form',
+    '$owner.TopMost = $true',
+    '$owner.ShowInTaskbar = $false',
+    '$owner.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None',
+    '$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen',
+    '$owner.Opacity = 0',
+    '$owner.Width = 1',
+    '$owner.Height = 1',
+    ...dialogInit,
+    `try { $owner.Show(); $owner.Activate(); if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { ${okExpr} } } finally { $dlg.Dispose(); $owner.Dispose() }`
+  ].join('; ');
+}
+
+export function buildWinFilePickerPsScript() {
+  return buildWinOwnedDialogPsScript(
+    ['$dlg = New-Object System.Windows.Forms.OpenFileDialog', '$dlg.Multiselect = $true'],
+    '$dlg.FileNames -join "`n"'
+  );
+}
+
+export function buildWinFolderPickerPsScript() {
+  return buildWinOwnedDialogPsScript(
+    ['$dlg = New-Object System.Windows.Forms.FolderBrowserDialog'],
+    '$dlg.SelectedPath'
+  );
+}
+
 export function pickLocalFilesNative() {
   return new Promise((resolve) => {
     if (process.platform === 'darwin') {
@@ -1121,13 +1152,7 @@ export function pickLocalFilesNative() {
       return;
     }
     if (process.platform === 'win32') {
-      const ps = [
-        '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
-        'Add-Type -AssemblyName System.Windows.Forms',
-        '$dlg = New-Object System.Windows.Forms.OpenFileDialog',
-        '$dlg.Multiselect = $true',
-        'if ($dlg.ShowDialog() -eq "OK") { $dlg.FileNames -join "`n" }'
-      ].join('; ');
+      const ps = buildWinFilePickerPsScript();
       execFile(
         'powershell',
         ['-NoProfile', '-STA', '-Command', ps],
@@ -1172,12 +1197,7 @@ export function pickLocalFolderNative() {
       return;
     }
     if (process.platform === 'win32') {
-      const ps = [
-        '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
-        'Add-Type -AssemblyName System.Windows.Forms',
-        '$dlg = New-Object System.Windows.Forms.FolderBrowserDialog',
-        'if ($dlg.ShowDialog() -eq "OK") { $dlg.SelectedPath }'
-      ].join('; ');
+      const ps = buildWinFolderPickerPsScript();
       execFile(
         'powershell',
         ['-NoProfile', '-STA', '-Command', ps],
