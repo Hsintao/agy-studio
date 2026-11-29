@@ -829,7 +829,17 @@ export async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
             projectWorkspaceCache.delete(k);
           }
         }
+        try {
+          const { invalidateInboxGitCache } = await import('../../studio/daemon/inbox-service.mjs');
+          invalidateInboxGitCache(result.repoRoot);
+        } catch {}
       }
+      return { reqId, result };
+    }
+    if (action === 'getDecisionInbox' || action === 'dismissInboxItem') {
+      const { handleInboxRpc } = await import('../../studio/daemon/inbox-service.mjs');
+      const convDir = callerEntry?.endpoint?.conversationsDir;
+      const result = await handleInboxRpc(action, payload, convDir ? { conversationsDir: convDir } : {});
       return { reqId, result };
     }
     if (

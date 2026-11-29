@@ -15,6 +15,7 @@ import {
   saveDeviceIdentity,
 } from './crypto-store.mjs';
 import { renderOverviewPanel } from './overview-panel.mjs';
+import { computeRemoteInboxBadgeCount, renderDecisionInboxView } from './inbox-view.mjs';
 import { createPairViewController } from './pair-view.mjs';
 import {
   renderFilterChipsView,
@@ -55,6 +56,7 @@ import {
   PANE_WIDTH_BOUNDS,
   UUID_RE,
   clampPaneWidth,
+  collectPendingApprovals,
   copyTextWithFeedback,
   formatPresetBadge,
   getDefaultPaneWidth,
@@ -125,6 +127,11 @@ const state = {
   pendingResumeKeys: new Map(),
   cancelConfirmArmedCid: '',
   studioOverview: null,
+  inboxOpen: false,
+  inboxFilter: 'all',
+  inboxData: null,
+  inboxLoading: false,
+  inboxError: '',
   studioDrawerOpen: false,
   moreMenuOpen: false,
   selectedProjectId: '',
@@ -161,6 +168,7 @@ let wsClient = null;
 let snapshotRefreshTimer = null;
 let pendingForceOverview = false;
 let studioOverviewSeq = 0;
+let inboxReqSeq = 0;
 let lastOverviewRefreshAt = 0;
 let modelReqSeq = 0;
 let studioOverviewRetryTimer = null;
@@ -299,21 +307,39 @@ function ensureGlobalUiListeners() {
     });
   });
   window.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape' && (state.modelPopoverOpen || state.contextPopoverOpen || state.moreMenuOpen || state.newChatOpen || state.viewer.open)) {
+    if (ev.isComposing || ev.keyCode === 229) return;
+    if (ev.key === 'Escape' && (state.modelPopoverOpen || state.contextPopoverOpen || state.moreMenuOpen || state.newChatOpen || state.viewer.open || state.inboxOpen)) {
       state.modelPopoverOpen = false;
       state.contextPopoverOpen = false;
       state.moreMenuOpen = false;
       if (!state.newChatBusy) state.newChatOpen = false;
       if (state.viewer.open) state.viewer.open = false;
+      if (state.inboxOpen) state.inboxOpen = false;
       renderMoreMenu();
       renderNewChatOverlay();
       viewerCtrl.render();
+      renderDecisionInbox();
       syncComposerControls();
       return;
     }
     if (!(ev.metaKey || ev.ctrlKey) || ev.altKey) return;
     if (!state.identity || !workspaceRefs || !rootEl?.contains(workspaceRefs.topbar)) return;
     const key = String(ev.key || '').toLowerCase();
+    if (key === 'j' && !ev.shiftKey) {
+      ev.preventDefault();
+      if (getResolvedLayoutMode() === 'mobile') {
+        state.mobileTab = 'approvals';
+        state.mobileView = 'list';
+        applyLayoutAttrs();
+        renderSidebarList();
+        refreshDecisionInbox({ force: false });
+      } else {
+        state.inboxOpen = !state.inboxOpen;
+        renderDecisionInbox();
+        if (state.inboxOpen) refreshDecisionInbox({ force: false });
+      }
+      return;
+    }
     if (key === 'k') {
       ev.preventDefault();
       if (getResolvedLayoutMode() === 'desktop' && state.sidebarCollapsed) {
@@ -401,6 +427,11 @@ async function handleUnpairDevice() {
   state.approvingByCid.clear();
   state.approvingHash = '';
   state.studioOverview = null;
+  state.inboxOpen = false;
+  state.inboxFilter = 'all';
+  state.inboxData = null;
+  state.inboxLoading = false;
+  state.inboxError = '';
   state.studioDrawerOpen = false;
   state.selectedProjectId = '';
   state.resumeState = null;
@@ -487,6 +518,11 @@ function ensureWorkspaceShell() {
         writeStoredPref(STORAGE_KEYS.overviewCollapsed, state.overviewCollapsed ? 'true' : 'false');
         applyLayoutAttrs();
       },
+      onToggleInbox: () => {
+        state.inboxOpen = !state.inboxOpen;
+        renderDecisionInbox();
+        if (state.inboxOpen) refreshDecisionInbox({ force: false });
+      },
       onResizePane: (kind, widthPx, { commit = false } = {}) => {
         const cssVar = kind === 'sidebar' ? '--rc-sidebar-w' : '--rc-overview-w';
         const storeKey = kind === 'sidebar' ? STORAGE_KEYS.sidebarWidth : STORAGE_KEYS.overviewWidth;
@@ -562,7 +598,9 @@ function ensureWorkspaceShell() {
         state.mobileView = 'list';
         applyLayoutAttrs();
         renderSidebarList();
-        if (tab === 'overview') {
+        if (tab === 'approvals') {
+          refreshDecisionInbox({ force: false });
+        } else if (tab === 'overview') {
           renderStudioPanels();
         }
       },
@@ -1040,11 +1078,140 @@ function renderFilterChips() {
   });
 }
 
+function renderDecisionInbox() {
+  if (!state.identity) return;
+  const refs = ensureWorkspaceShell();
+  const fallbackPending = collectPendingApprovals(state);
+  const badgeCount = computeRemoteInboxBadgeCount(state.inboxData, fallbackPending.length);
+
+  if (refs.inboxToggleBadge) {
+    refs.inboxToggleBadge.textContent = String(badgeCount);
+    if (badgeCount > 0) refs.inboxToggleBadge.classList.remove('rc-hidden');
+    else refs.inboxToggleBadge.classList.add('rc-hidden');
+  }
+  if (refs.inboxToggleBtn) {
+    refs.inboxToggleBtn.setAttribute('aria-pressed', state.inboxOpen ? 'true' : 'false');
+  }
+  if (refs.navApprovalsBadge) {
+    refs.navApprovalsBadge.textContent = String(badgeCount);
+    if (badgeCount > 0) refs.navApprovalsBadge.classList.remove('rc-hidden');
+    else refs.navApprovalsBadge.classList.add('rc-hidden');
+  }
+
+  const jumpHandler = (cid, parentCid) => {
+    const target = cid && UUID_RE.test(cid) ? cid : parentCid && UUID_RE.test(parentCid) ? parentCid : '';
+    if (!target) return;
+    state.inboxOpen = false;
+    renderDecisionInbox();
+    selectConversation(target);
+  };
+  const receiptHandler = (cid) => {
+    const target = cid && UUID_RE.test(cid) ? cid : '';
+    if (!target) return;
+    state.inboxOpen = false;
+    renderDecisionInbox();
+    viewerCtrl.openReceipt(target);
+  };
+
+  if (refs.inboxHost) {
+    if (state.inboxOpen && getResolvedLayoutMode() === 'desktop') {
+      refs.inboxHost.classList.remove('rc-hidden');
+      renderDecisionInboxView({
+        containerEl: refs.inboxHost,
+        inboxData: state.inboxData,
+        fallbackPending,
+        loading: state.inboxLoading,
+        error: state.inboxError,
+        activeFilter: state.inboxFilter,
+        isOverlay: true,
+        onSelectFilter: (f) => {
+          state.inboxFilter = f;
+          renderDecisionInbox();
+        },
+        onRefresh: () => refreshDecisionInbox({ force: true }),
+        onJumpToConversation: jumpHandler,
+        onOpenReceipt: receiptHandler,
+        onClose: () => {
+          state.inboxOpen = false;
+          renderDecisionInbox();
+        },
+      });
+    } else {
+      refs.inboxHost.classList.add('rc-hidden');
+      refs.inboxHost.textContent = '';
+    }
+  }
+}
+
+function refreshDecisionInbox({ force = false } = {}) {
+  if (!wsClient || !state.identity) return;
+  const seq = ++inboxReqSeq;
+  state.inboxLoading = true;
+  state.inboxError = '';
+  renderDecisionInbox();
+  wsClient
+    .fetchDecisionInbox({ force: Boolean(force), projectId: state.selectedProjectId || '' })
+    .then((res) => {
+      if (!wsClient || seq !== inboxReqSeq) return;
+      state.inboxLoading = false;
+      if (res && res.ok) {
+        state.inboxData = res;
+        state.inboxError = '';
+      } else {
+        state.inboxError = String(res?.error || '获取决策收件箱失败');
+      }
+      if (state.identity) {
+        renderDecisionInbox();
+        if (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals') {
+          renderSidebarList();
+        }
+      }
+    })
+    .catch((err) => {
+      if (!wsClient || seq !== inboxReqSeq) return;
+      state.inboxLoading = false;
+      state.inboxError = String(err?.message || '获取决策收件箱失败');
+      if (state.identity) {
+        renderDecisionInbox();
+        if (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals') {
+          renderSidebarList();
+        }
+      }
+    });
+}
+
 function renderSidebarList() {
+  const refs = ensureWorkspaceShell();
+  const mode = getResolvedLayoutMode();
+  if (mode === 'mobile' && state.mobileTab === 'approvals') {
+    const fallbackPending = collectPendingApprovals(state);
+    renderDecisionInboxView({
+      containerEl: refs.sidebarList,
+      inboxData: state.inboxData,
+      fallbackPending,
+      loading: state.inboxLoading,
+      error: state.inboxError,
+      activeFilter: state.inboxFilter,
+      isOverlay: false,
+      onSelectFilter: (f) => {
+        state.inboxFilter = f;
+        renderSidebarList();
+      },
+      onRefresh: () => refreshDecisionInbox({ force: true }),
+      onJumpToConversation: (cid, parentCid) => {
+        const target = cid && UUID_RE.test(cid) ? cid : parentCid && UUID_RE.test(parentCid) ? parentCid : '';
+        if (target) selectConversation(target);
+      },
+      onOpenReceipt: (cid) => {
+        if (cid && UUID_RE.test(cid)) viewerCtrl.openReceipt(cid);
+      },
+    });
+    return;
+  }
   renderSidebarListView({
     state,
-    refs: ensureWorkspaceShell(),
-    resolvedLayoutMode: getResolvedLayoutMode(),
+    refs,
+    resolvedLayoutMode: mode,
     onSelectConversation: selectConversation,
     onToggleCollapseProject: (projKey) => {
       if (!projKey) return;
@@ -1093,6 +1260,7 @@ function renderWorkspace() {
   renderFilterChips();
   renderSidebarList();
   renderDetailTimeline();
+  renderDecisionInbox();
 }
 
 function render() {
@@ -1279,6 +1447,7 @@ function refreshAllData() {
   if (!wsClient) return;
   wsClient.refreshList(state.includeSubagents).then(applyConvoListResult).catch(() => {});
   refreshStudioOverview(state.selectedId);
+  refreshDecisionInbox({ force: false });
   refreshModels(state.selectedId);
   if (state.selectedId) {
     fetchAndRenderSnapshot(state.selectedId);
@@ -1311,6 +1480,11 @@ function handleTapDelta(delta) {
     renderTopStatus();
     renderFilterChips();
     renderSidebarList();
+    if (state.inboxOpen || (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals')) {
+      refreshDecisionInbox({ force: false });
+    } else {
+      renderDecisionInbox();
+    }
     if (state.selectedId) {
       scheduleSelectedSnapshotRefresh();
     }
@@ -1452,6 +1626,7 @@ function startWorkspaceSession() {
         wsClient.refreshList(state.includeSubagents).then(applyConvoListResult).catch(() => {});
       }
       refreshStudioOverview(state.selectedId);
+      refreshDecisionInbox({ force: false });
       refreshModels(state.selectedId);
       renderTopStatus();
       if (roleUpdated) {

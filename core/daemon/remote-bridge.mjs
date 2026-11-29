@@ -31,6 +31,7 @@ import {
   SILENT_RESUME_PROMPT,
   collectStudioOverview,
   getRemoteConversationReceipt,
+  getRemoteDecisionInbox,
   getRemoteResumeState,
   handleRemoteOpusDismiss,
   readRemoteStudioPrefs
@@ -999,6 +1000,17 @@ async function handleConvoReceipt(params = {}) {
   });
 }
 
+async function handleStudioInbox(params = {}) {
+  return getRemoteDecisionInbox(params, {
+    ...(bridgeState?.studioOpts || {}),
+    ...(bridgeState?.conversationsDir ? { conversationsDir: bridgeState.conversationsDir } : {}),
+    getLiveConversations: async () => {
+      const list = await handleConvoList({ includeSubagents: true });
+      return Array.isArray(list?.conversations) ? list.conversations : [];
+    },
+  });
+}
+
 async function dispatchUdsRpc(client, req) {
   const id = req?.id;
   const method = req?.method;
@@ -1083,6 +1095,9 @@ async function dispatchUdsRpc(client, req) {
       reply(true, res, null);
     } else if (method === 'convo.receipt') {
       const res = await handleConvoReceipt(params);
+      reply(true, res, null);
+    } else if (method === 'studio.inbox') {
+      const res = await handleStudioInbox(params);
       reply(true, res, null);
     } else {
       reply(false, null, 'method_not_supported');

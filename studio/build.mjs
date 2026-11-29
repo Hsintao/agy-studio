@@ -64,6 +64,7 @@ const STYLE_FILES = [
   'studio-settings.css',
   'anchors-pill.css',
   'receipt-drawer.css',
+  'decision-inbox.css',
   'sidebar-projects.css',
   'projects-overview.css',
 ];

@@ -1,0 +1,1015 @@
+/**
+ * AGY Studio v2.0 — Zero-LLM, Zero-CoT Decision & Landing Inbox Aggregator (`InboxItemV1`)
+ *
+ * Architecture (Two-Layer Design):
+ * - Fast Layer (uncached, rebuilt per call from sanitized live/disk snapshot + opus-gate + bg-task-status):
+ *     1. `lock`       (prio 100): Verified `.agents/locks.json` speed-bump confirmation (anti-spoofing).
+ *     2. `approval`   (prio  90): Cross-conversation pending command/file approvals (+2 subagent bubble-up).
+ *     3. `question`   (prio  85): Pending `ask_question` prompts (+2 subagent bubble-up).
+ *     4. `swarm_alert`(prio  72): Stalled background subagent/command tasks (`bg-task-status`, excludes `timer`).
+ *     5. `review`     (prio  65): Pending `opus-gate` checkpoint proposals & unresolved REVISE/HOLD verdicts.
+ * - Git Layer (daemon-wide 20s cache via `inbox-git-scan.mjs`, concurrency cap = 4, `--no-optional-locks`):
+ *     4. `swarm_alert`(prio  78): Multi-worktree overlapping file collisions in the same repository.
+ *     6. `landable`   (prio  50): Clean, non-protected linked worktrees (`ahead > 0`) with `receiptSummary`.
+ *
+ * Security Invariants:
+ * - Zero LLM calls; NEVER reads `thinking` / `rawThinking` / `m20.3` (Invariant I12).
+ * - Never trusts `repoRoot`/`worktreePath`/`projectId` from untrusted renderer `liveConversations` payloads.
+ * - `sanitizeInboxForRemote()` rebuilds every item from scratch via explicit allowlist, strips absolute paths,
+ *   redacts secrets/commands/sensitive filenames, and NEVER exposes `land` or `dismiss` actions (Invariant I11).
+ */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  HOME,
+  NATIVE_PROJECTS_DIR,
+  OPUS_GATE_PROPOSALS_DIR,
+  STATE_DIR,
+  readJsonOrFallback,
+  writeAtomicUtf8,
+} from '../../core/daemon/env.mjs';
+import {
+  normalizeWaitingStepsWithSha,
+  readConversationListFromDisk,
+} from '../../core/daemon/remote/disk-fallback.mjs';
+import { isSensitiveRepoPath } from '../../core/daemon/remote/git-bridge.mjs';
+import {
+  CONV_WORKTREES_DIR,
+  SAFE_CID_RE,
+  loadConversationWorktreeMap,
+  normalizeRealPath,
+} from '../../core/daemon/worktrees.mjs';
+import { inspectConversationBgState, redactCommandPreview } from './bg-task-status.mjs';
+import {
+  invalidateInboxGitCache,
+  readAuthorizedProjectCatalog,
+  resetInboxGitCache,
+  scanInboxGitLayerAsync,
+  verifyWaitingStepAgainstLocks,
+} from './inbox-git-scan.mjs';
+import { dismissOpusGateProposal, loadQuotaState, resolveReviewerSpec } from './opus-gate-service.mjs';
+import { formatRemoteSafePath, redactCommandText, sanitizeInline } from './receipt-transcript.mjs';
+
+export { invalidateInboxGitCache, resetInboxGitCache };
+
+export const INBOX_SCHEMA_VERSION = 1;
+export const INBOX_ACTIONS = new Set(['getDecisionInbox', 'dismissInboxItem']);
+export const BLOCKING_INBOX_KINDS = new Set(['lock', 'approval', 'question']);
+export const VALID_INBOX_KINDS = new Set(['lock', 'approval', 'question', 'swarm_alert', 'review', 'landable']);
+
+const MAX_LIVE_CONVERSATIONS = 200;
+const MAX_WAITING_PER_CONVO = 12;
+const MAX_STALL_INSPECTIONS = 24;
+const MAX_PROPOSAL_FILES = 32;
+const OPUS_PROPOSAL_TTL_MS = 30 * 60 * 1000;
+const VERDICT_WINDOW_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_STALL_THRESHOLD_MS = 10 * 60 * 1000;
+const DISMISSAL_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_DISMISSAL_ENTRIES = 200;
+const SAFE_ITEM_ID_RE = /^[A-Za-z0-9._:-]{4,160}$/;
+
+function sha1Short(text, len = 16) {
+  return crypto.createHash('sha1').update(String(text || ''), 'utf8').digest('hex').slice(0, len);
+}
+
+function parseTimestampMs(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return Math.floor(raw);
+  if (typeof raw === 'string' && raw.trim()) {
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 1e11) return Math.floor(n);
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed);
+  }
+  return 0;
+}
+
+function scrubEmbeddedHostPaths(rawText, homeDir = HOME) {
+  let out = String(rawText || '');
+  if (!out) return '';
+  const home = String(homeDir || HOME || '').trim();
+  if (home) {
+    const homeFwd = home.replace(/\\/g, '/').replace(/\/+$/, '');
+    const homeBack = home.replace(/\//g, '\\').replace(/\\+$/, '');
+    if (homeFwd.length > 2) out = out.split(homeFwd).join('~');
+    if (homeBack.length > 2 && homeBack !== homeFwd) out = out.split(homeBack).join('~');
+  }
+  out = out
+    .replace(/(?:^|[\s"'(=])\/(?:Users|home)\/[^/\s"'`]+/g, (m) => `${m.startsWith('/') ? '' : m[0]}~`)
+    .replace(/(?:^|[\s"'(=])[A-Za-z]:\\Users\\[^\\\s"'`]+/gi, (m) => `${/^[A-Za-z]:/.test(m) ? '' : m[0]}~`);
+  return out;
+}
+
+function sanitizeSafeSummary(rawText, maxLen = 180) {
+  return redactCommandText(sanitizeInline(rawText, maxLen + 40), maxLen);
+}
+
+function sanitizeRemoteSafeText(rawText, homeDir = HOME, maxLen = 180) {
+  const redacted = redactCommandPreview(redactCommandText(String(rawText || ''), maxLen + 60), maxLen + 40);
+  const scrubbed = scrubEmbeddedHostPaths(redacted, homeDir);
+  return sanitizeInline(scrubbed, maxLen);
+}
+
+/* ---- Dismissal Ledger (Atomic JSON in stateDir) ---- */
+
+function getDismissalsFile(opts = {}) {
+  return path.join(opts.stateDir || STATE_DIR, 'inbox-dismissals.json');
+}
+
+export function loadInboxDismissals(opts = {}) {
+  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  const filePath = getDismissalsFile(opts);
+  const raw = readJsonOrFallback(filePath, null);
+  const entries = raw && typeof raw === 'object' && raw.entries && typeof raw.entries === 'object' ? raw.entries : {};
+  const alive = {};
+  for (const [id, rec] of Object.entries(entries)) {
+    if (!SAFE_ITEM_ID_RE.test(id) || !rec || typeof rec !== 'object') continue;
+    const dismissedAt = Number(rec.dismissedAt || 0);
+    if (!dismissedAt || now - dismissedAt > DISMISSAL_TTL_MS) continue;
+    alive[id] = {
+      dismissedAt,
+      fingerprint: typeof rec.fingerprint === 'string' ? rec.fingerprint.slice(0, 64) : '',
+      kind: typeof rec.kind === 'string' ? rec.kind.slice(0, 32) : '',
+    };
+  }
+  return alive;
+}
+
+function saveInboxDismissals(entries, opts = {}) {
+  const filePath = getDismissalsFile(opts);
+  const pairs = Object.entries(entries)
+    .sort((a, b) => Number(b[1]?.dismissedAt || 0) - Number(a[1]?.dismissedAt || 0))
+    .slice(0, MAX_DISMISSAL_ENTRIES);
+  const payload = {
+    schema: 1,
+    updatedAt: Number(opts.now) > 0 ? Number(opts.now) : Date.now(),
+    entries: Object.fromEntries(pairs),
+  };
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  writeAtomicUtf8(filePath, `${JSON.stringify(payload, null, 2)}\n`);
+}
+
+function isItemDismissed(dismissals, item) {
+  if (!item || BLOCKING_INBOX_KINDS.has(item.kind)) return false;
+  const rec = dismissals[item.id];
+  if (!rec) return false;
+  if (!rec.fingerprint || !item.fingerprint) return true;
+  return rec.fingerprint === item.fingerprint;
+}
+
+export function dismissInboxItem(payload = {}, opts = {}) {
+  const id = typeof payload?.id === 'string' ? payload.id.trim() : '';
+  if (!SAFE_ITEM_ID_RE.test(id)) {
+    return { ok: false, error: 'invalid_item_id' };
+  }
+  const kind = typeof payload?.kind === 'string' ? payload.kind.trim() : '';
+  const inferredKind = kind || id.split(':')[0] || '';
+  if (BLOCKING_INBOX_KINDS.has(inferredKind)) {
+    return { ok: false, error: 'blocking_item_not_dismissible' };
+  }
+  if (inferredKind && !VALID_INBOX_KINDS.has(inferredKind)) {
+    return { ok: false, error: 'invalid_item_kind' };
+  }
+
+  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  const cid = typeof payload?.cid === 'string' ? payload.cid.trim() : '';
+
+  // For active opus-gate proposals, also dismiss the underlying proposal via CAS
+  if (inferredKind === 'review' && id.startsWith('review:proposal:') && cid && SAFE_CID_RE.test(cid)) {
+    const propRes = dismissOpusGateProposal(
+      {
+        cascadeId: cid,
+        diffHash: typeof payload?.diffHash === 'string' ? payload.diffHash.trim() : '',
+        ts: Number(payload?.ts || 0),
+        strictCas: Boolean(payload?.diffHash || payload?.ts),
+      },
+      opts.proposalsDir ? { proposalsDir: opts.proposalsDir } : opts.stateDir ? { proposalsDir: path.join(opts.stateDir, 'opus-gate-proposals') } : {}
+    );
+    if (!propRes?.ok) {
+      return { ok: false, error: propRes?.error || 'proposal_dismiss_failed' };
+    }
+  }
+
+  const dismissals = loadInboxDismissals({ ...opts, now });
+  dismissals[id] = {
+    dismissedAt: now,
+    fingerprint: typeof payload?.fingerprint === 'string' ? payload.fingerprint.trim().slice(0, 64) : '',
+    kind: inferredKind,
+  };
+  saveInboxDismissals(dismissals, { ...opts, now });
+  return { ok: true, id, kind: inferredKind, dismissedAt: now };
+}
+
+/* ---- Untrusted Live Conversation Sanitizer (P1-2 + P2-1) ---- */
+
+function sanitizeWaitingStepInput(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const questions = Array.isArray(raw.questions)
+    ? raw.questions.slice(0, 6).map((q) => ({
+        question: sanitizeInline(q?.question || q?.title || '', 140),
+      }))
+    : [];
+  return {
+    stepIndex: Number.isFinite(Number(raw.stepIndex)) ? Math.max(0, Math.floor(Number(raw.stepIndex))) : 0,
+    toolName: sanitizeInline(raw.toolName || '', 64),
+    action: sanitizeSafeSummary(raw.action || '', 220),
+    commandLine: redactCommandText(raw.commandLine || '', 240),
+    trajectoryId: sanitizeInline(raw.trajectoryId || '', 96),
+    interactionCase: sanitizeInline(raw.interactionCase || '', 48),
+    ...(typeof raw.targetPath === 'string' && raw.targetPath.trim()
+      ? { targetPath: sanitizeInline(raw.targetPath, 220) }
+      : {}),
+    ...(questions.length > 0 ? { questions } : {}),
+  };
+}
+
+/**
+ * Strictly strips untrusted filesystem paths (`repoRoot`, `worktreePath`, `projectId`)
+ * from renderer-provided `liveConversations`, caps count at 200, validates CIDs, and
+ * normalizes waiting steps with deterministic SHA hashes (P1-2 & P2-1).
+ */
+export function sanitizeLiveConversationsInput(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const out = [];
+  const seen = new Set();
+
+  for (const raw of rawList) {
+    if (out.length >= MAX_LIVE_CONVERSATIONS) break;
+    if (!raw || typeof raw !== 'object') continue;
+    const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+    if (!id || !SAFE_CID_RE.test(id) || seen.has(id)) continue;
+    seen.add(id);
+
+    const rawParent = typeof raw.parentConversationId === 'string' ? raw.parentConversationId.trim() : '';
+    const parentConversationId = rawParent && SAFE_CID_RE.test(rawParent) && rawParent !== id ? rawParent : '';
+
+    const rawSteps = Array.isArray(raw.waitingSteps) ? raw.waitingSteps.slice(0, MAX_WAITING_PER_CONVO) : [];
+    const cleanedSteps = rawSteps.map(sanitizeWaitingStepInput).filter(Boolean);
+    const normalizedSteps = normalizeWaitingStepsWithSha(id, cleanedSteps).map((norm, idx) => ({
+      ...norm,
+      ...(cleanedSteps[idx]?.targetPath ? { targetPath: cleanedSteps[idx].targetPath } : {}),
+    }));
+
+    const rawWaitingSubs = Array.isArray(raw.waitingSubagents) ? raw.waitingSubagents.slice(0, 16) : [];
+    const waitingSubagents = [];
+    for (const sub of rawWaitingSubs) {
+      if (!sub || typeof sub !== 'object') continue;
+      const subId = typeof sub.id === 'string' ? sub.id.trim() : '';
+      if (!subId || !SAFE_CID_RE.test(subId) || subId === id) continue;
+      const subCleaned = (Array.isArray(sub.waitingSteps) ? sub.waitingSteps.slice(0, MAX_WAITING_PER_CONVO) : [])
+        .map(sanitizeWaitingStepInput)
+        .filter(Boolean);
+      if (subCleaned.length === 0) continue;
+      const subNorm = normalizeWaitingStepsWithSha(subId, subCleaned).map((norm, idx) => ({
+        ...norm,
+        ...(subCleaned[idx]?.targetPath ? { targetPath: subCleaned[idx].targetPath } : {}),
+      }));
+      waitingSubagents.push({
+        id: subId,
+        title: sanitizeSafeSummary(sub.title || subId.slice(0, 8), 120),
+        waitingSteps: subNorm,
+      });
+    }
+
+    out.push({
+      id,
+      title: sanitizeSafeSummary(raw.title || raw.summary || id.slice(0, 8), 120),
+      status: sanitizeInline(raw.status || 'IDLE', 32).toUpperCase(),
+      lastModifiedTime: parseTimestampMs(raw.lastModifiedTime),
+      parentConversationId,
+      notFullyIdle: Boolean(raw.notFullyIdle),
+      backgroundTaskCount: Number.isFinite(Number(raw.backgroundTaskCount)) ? Math.max(0, Math.floor(Number(raw.backgroundTaskCount))) : 0,
+      waitingSteps: normalizedSteps,
+      waitingSubagents,
+    });
+  }
+  return out;
+}
+
+function resolveAuthorizedBindingForCid(cid, convWtMap, catalog) {
+  const empty = { repoRoot: '', worktreePath: '', branch: '', project: '', projectId: '' };
+  if (!cid || !SAFE_CID_RE.test(cid)) return empty;
+  const rec = convWtMap?.entries?.[cid];
+  if (!rec || typeof rec !== 'object') return empty;
+
+  const rawRepo = typeof rec.repoRoot === 'string' ? rec.repoRoot.trim() : '';
+  const rawWt = typeof rec.worktreePath === 'string' ? rec.worktreePath.trim() : '';
+  const repoNorm = rawRepo ? normalizeRealPath(rawRepo) : '';
+  if (!repoNorm) return empty;
+
+  const projEntry = catalog.byNorm.get(repoNorm) || null;
+  if (!projEntry) return empty; // Fail-closed: only expose daemon-authorized repositories
+
+  return {
+    repoRoot: projEntry.dirPath,
+    worktreePath: rawWt || projEntry.dirPath,
+    branch: sanitizeInline(rec.branch || '', 96),
+    project: projEntry.name,
+    projectId: projEntry.id,
+  };
+}
+
+function walkRootConversationId(cid, parentByCid) {
+  let cur = cid;
+  const visited = new Set([cur]);
+  while (cur && parentByCid.has(cur)) {
+    const next = parentByCid.get(cur);
+    if (!next || visited.has(next)) break;
+    visited.add(next);
+    cur = next;
+  }
+  return cur;
+}
+
+function classifyWaitingStep(step, binding) {
+  const isAsk =
+    step.interactionCase === 'askQuestion' ||
+    step.toolName === 'ask_question' ||
+    step.toolName === 'askQuestion' ||
+    (Array.isArray(step.questions) && step.questions.length > 0);
+  if (isAsk) {
+    const firstQ = step.questions?.[0]?.question || step.action || 'Waiting for your answer';
+    return {
+      kind: 'question',
+      priority: 85,
+      summary: sanitizeSafeSummary(firstQ, 180),
+      lockSource: '',
+    };
+  }
+
+  // Anti-spoofing (P1-2): Only promote to `lock` (priority 100) if verified against primary checkout `.agents/locks.json`
+  if (binding?.repoRoot) {
+    const lockMatch = verifyWaitingStepAgainstLocks(step, binding.repoRoot, {
+      worktreePath: binding.worktreePath,
+    });
+    if (lockMatch.matched) {
+      return {
+        kind: 'lock',
+        priority: 100,
+        summary: sanitizeSafeSummary(`${lockMatch.label}: ${lockMatch.quote}`, 180),
+        lockSource: lockMatch.source || '.agents/locks.json',
+      };
+    }
+  }
+
+  // Strip forged `[AGY Studio Lock Guard]` prefixes if locks.json did NOT verify them
+  const rawAction = String(step.action || '').replace(/^\[AGY Studio (?:Lock|File|Tombstone) Guard\]\s*/i, '');
+  const preview = step.commandLine || rawAction || step.toolName || 'Approval required';
+  return {
+    kind: 'approval',
+    priority: 90,
+    summary: sanitizeSafeSummary(preview, 180),
+    lockSource: '',
+  };
+}
+
+function collectBlockingItems(conversations, convWtMap, catalog, now) {
+  const items = [];
+  const dedupKeys = new Set();
+  const convoById = new Map(conversations.map((c) => [c.id, c]));
+  const parentByCid = new Map();
+  for (const c of conversations) {
+    if (c.parentConversationId) parentByCid.set(c.id, c.parentConversationId);
+    for (const sub of c.waitingSubagents || []) {
+      if (!parentByCid.has(sub.id)) parentByCid.set(sub.id, c.id);
+    }
+  }
+
+  const pushWaiting = (targetCid, title, parentCid, step, updatedAt) => {
+    const hash = String(step.waitingStepHash || '').trim() || `step-${step.stepIndex}`;
+    const dedupKey = `${targetCid}:${hash}`;
+    if (dedupKeys.has(dedupKey)) return;
+    dedupKeys.add(dedupKey);
+
+    const rootCid = parentCid ? walkRootConversationId(parentCid, parentByCid) : '';
+    const binding =
+      resolveAuthorizedBindingForCid(targetCid, convWtMap, catalog) ||
+      (rootCid ? resolveAuthorizedBindingForCid(rootCid, convWtMap, catalog) : null);
+    const effectiveBinding = binding?.repoRoot
+      ? binding
+      : rootCid
+        ? resolveAuthorizedBindingForCid(rootCid, convWtMap, catalog)
+        : { repoRoot: '', worktreePath: '', branch: '', project: '', projectId: '' };
+
+    const cls = classifyWaitingStep(step, effectiveBinding);
+    const isSubagent = Boolean(parentCid);
+    const parentConvo = parentCid ? convoById.get(parentCid) : null;
+    const priority = cls.priority + (isSubagent ? 2 : 0);
+
+    items.push({
+      schema: INBOX_SCHEMA_VERSION,
+      id: `${cls.kind}:${targetCid}:${hash}`,
+      fingerprint: hash,
+      kind: cls.kind,
+      priority,
+      cid: targetCid,
+      parentCid: parentCid || '',
+      title: title || targetCid.slice(0, 8),
+      project: effectiveBinding.project,
+      repoRoot: effectiveBinding.repoRoot,
+      worktreePath: effectiveBinding.worktreePath,
+      branch: effectiveBinding.branch,
+      summary: cls.summary,
+      receiptSummary: null,
+      updatedAt: updatedAt || now,
+      actions: [{ id: 'jump', label: 'Jump & Act', shortcut: 'Enter' }],
+      meta: {
+        isSubagent,
+        ...(parentCid ? { rootCid: rootCid || parentCid } : {}),
+        ...(parentConvo?.title ? { parentTitle: parentConvo.title } : {}),
+        ...(step.toolName ? { toolName: step.toolName } : {}),
+        stepIndex: Number(step.stepIndex || 0),
+        waitingStepHash: hash,
+        ...(step.interactionCase ? { interactionCase: step.interactionCase } : {}),
+        ...(Array.isArray(step.questions) && step.questions.length > 0 ? { questionCount: step.questions.length } : {}),
+        ...(cls.lockSource ? { lockSource: cls.lockSource } : {}),
+        ...(effectiveBinding.projectId ? { projectId: effectiveBinding.projectId } : {}),
+      },
+    });
+  };
+
+  for (const c of conversations) {
+    for (const step of c.waitingSteps || []) {
+      pushWaiting(c.id, c.title, c.parentConversationId, step, c.lastModifiedTime);
+    }
+    for (const sub of c.waitingSubagents || []) {
+      for (const step of sub.waitingSteps || []) {
+        pushWaiting(sub.id, sub.title, c.id, step, c.lastModifiedTime);
+      }
+    }
+  }
+  return items;
+}
+
+/* ---- Opus Gate Pending Proposals & Unresolved REVISE/HOLD Verdicts ---- */
+
+function collectReviewItems(convoById, convWtMap, catalog, opts = {}) {
+  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  const stateDir = opts.stateDir || STATE_DIR;
+  const proposalsDir = opts.proposalsDir || path.join(stateDir, 'opus-gate-proposals') || OPUS_GATE_PROPOSALS_DIR;
+  const pluginDataDir = opts.pluginDataDir || path.join(stateDir, 'opus-gate-data');
+  const quotaState = (opts.loadQuotaState || loadQuotaState)(opts.quotaStateFile ? { quotaStateFile: opts.quotaStateFile } : {});
+  const items = [];
+  const cidsWithProposal = new Set();
+
+  // 1. Active proposals
+  try {
+    if (proposalsDir && fs.existsSync(proposalsDir)) {
+      const ents = fs.readdirSync(proposalsDir, { withFileTypes: true }).slice(0, MAX_PROPOSAL_FILES * 2);
+      for (const ent of ents) {
+        if (items.length >= MAX_PROPOSAL_FILES) break;
+        if (!ent.isFile() || !ent.name.endsWith('.json')) continue;
+        const cid = ent.name.slice(0, -'.json'.length);
+        if (!SAFE_CID_RE.test(cid)) continue;
+        const prop = readJsonOrFallback(path.join(proposalsDir, ent.name), null);
+        if (!prop || typeof prop !== 'object' || prop.dismissed === true) continue;
+        const ts = Number(prop.ts || prop.createdAt || 0);
+        if (!ts || now - ts >= OPUS_PROPOSAL_TTL_MS) continue;
+
+        cidsWithProposal.add(cid);
+        const convo = convoById.get(cid);
+        const binding = resolveAuthorizedBindingForCid(cid, convWtMap, catalog);
+        const rawModelHint =
+          prop.reviewerModel || (String(prop.recommendedModelId || '').toLowerCase().includes('carbon') ? 'carbon' : 'opus');
+        const spec = resolveReviewerSpec(rawModelHint);
+        const diffHash = sanitizeInline(prop.diffHash || '', 64);
+        const keyPart = diffHash || `ts-${ts}`;
+        const propKind = sanitizeInline(prop.kind || 'review', 32);
+        const reason = sanitizeSafeSummary(prop.reason || prop.summary || `Pending ${propKind} review`, 180);
+
+        items.push({
+          schema: INBOX_SCHEMA_VERSION,
+          id: `review:proposal:${cid}:${sha1Short(keyPart, 12)}`,
+          fingerprint: `${diffHash}:${ts}`,
+          kind: 'review',
+          priority: 66,
+          cid,
+          parentCid: convo?.parentConversationId || '',
+          title: convo?.title || `Review · ${cid.slice(0, 8)}`,
+          project: binding.project,
+          repoRoot: binding.repoRoot,
+          worktreePath: binding.worktreePath,
+          branch: binding.branch,
+          summary: `[${propKind}] ${reason}`,
+          receiptSummary: null,
+          updatedAt: ts,
+          actions: [
+            { id: 'review', label: 'Review', shortcut: 'r' },
+            { id: 'jump', label: 'Open Chat', shortcut: 'Enter' },
+            { id: 'dismiss', label: 'Dismiss', shortcut: 'd' },
+          ],
+          meta: {
+            proposalKind: propKind,
+            proposalDiffHash: diffHash,
+            proposalTs: ts,
+            reviewerModel: spec.key,
+            quotaBlocked: Boolean(prop.quotaBlocked || (spec.pool === 'claude' && quotaState?.claude?.fiveHourRemainingPct === 0)),
+            ...(binding.projectId ? { projectId: binding.projectId } : {}),
+          },
+        });
+      }
+    }
+  } catch {}
+
+  // 2. Unresolved REVISE / HOLD verdicts from opus-gate-data
+  try {
+    if (pluginDataDir && fs.existsSync(pluginDataDir)) {
+      const ents = fs.readdirSync(pluginDataDir, { withFileTypes: true }).slice(0, MAX_PROPOSAL_FILES * 2);
+      for (const ent of ents) {
+        if (!ent.isFile() || !ent.name.endsWith('.json')) continue;
+        const cid = ent.name.slice(0, -'.json'.length);
+        if (!SAFE_CID_RE.test(cid) || cidsWithProposal.has(cid)) continue;
+        const rec = readJsonOrFallback(path.join(pluginDataDir, ent.name), null);
+        if (!rec || typeof rec !== 'object') continue;
+        const verdict = String(rec.lastVerdict || '').trim().toUpperCase();
+        if (verdict !== 'REVISE' && verdict !== 'HOLD') continue;
+        const auditedAt = Number(rec.lastAuditedAt || 0);
+        if (!auditedAt || now - auditedAt > VERDICT_WINDOW_MS) continue;
+
+        const convo = convoById.get(cid);
+        const binding = resolveAuthorizedBindingForCid(cid, convWtMap, catalog);
+        const reviewer = sanitizeInline(rec.lastReviewerModel || 'opus', 64);
+
+        items.push({
+          schema: INBOX_SCHEMA_VERSION,
+          id: `review:verdict:${cid}:${verdict.toLowerCase()}`,
+          fingerprint: `${verdict}:${auditedAt}`,
+          kind: 'review',
+          priority: verdict === 'HOLD' ? 68 : 64,
+          cid,
+          parentCid: convo?.parentConversationId || '',
+          title: convo?.title || `Audit ${verdict} · ${cid.slice(0, 8)}`,
+          project: binding.project,
+          repoRoot: binding.repoRoot,
+          worktreePath: binding.worktreePath,
+          branch: binding.branch,
+          summary: `${verdict} verdict (${reviewer}) — action needed`,
+          receiptSummary: null,
+          updatedAt: auditedAt,
+          actions: [
+            { id: 'receipt', label: 'Receipt', shortcut: 'r' },
+            { id: 'jump', label: 'Open Chat', shortcut: 'Enter' },
+            { id: 'dismiss', label: 'Dismiss', shortcut: 'd' },
+          ],
+          meta: {
+            verdict,
+            reviewerModel: reviewer,
+            ...(binding.projectId ? { projectId: binding.projectId } : {}),
+          },
+        });
+      }
+    }
+  } catch {}
+
+  return items;
+}
+
+/* ---- Stalled Background Tasks / Swarm Workers (Fast Layer) ---- */
+
+function readConversationLastActivityMs(cid, conversationsDir, fallbackMs = 0) {
+  if (!cid || !SAFE_CID_RE.test(cid) || !conversationsDir) return fallbackMs;
+  const dbPath = path.join(conversationsDir, `${cid}.db`);
+  let latest = fallbackMs;
+  for (const p of [dbPath, `${dbPath}-wal`]) {
+    try {
+      const st = fs.statSync(p, { throwIfNoEntry: false });
+      if (st?.isFile() && st.mtimeMs > latest) latest = Math.floor(st.mtimeMs);
+    } catch {}
+  }
+  return latest;
+}
+
+function collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog, opts = {}) {
+  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  const thresholdMs =
+    Number(opts.stallThresholdMs) > 0 ? Number(opts.stallThresholdMs) : DEFAULT_STALL_THRESHOLD_MS;
+  const conversationsDir = opts.conversationsDir || path.join(HOME, '.gemini', 'antigravity', 'conversations');
+  const inspectFn = opts.inspectBgState || inspectConversationBgState;
+  const items = [];
+  let inspected = 0;
+
+  for (const c of conversations) {
+    if (inspected >= MAX_STALL_INSPECTIONS) break;
+    if (!c || !SAFE_CID_RE.test(c.id)) continue;
+    if (blockingCids.has(c.id)) continue;
+    const isActiveBg = c.status === 'RUNNING' || c.notFullyIdle || c.backgroundTaskCount > 0;
+    if (!isActiveBg) continue;
+
+    inspected += 1;
+    let bg = null;
+    try {
+      bg = inspectFn(c.id, { conversationsDir });
+    } catch {
+      bg = null;
+    }
+    if (!bg || bg.degraded || bg.kind === 'timer') continue; // Scheduled timers intentionally wait
+    if (bg.kind !== 'subagent' && bg.kind !== 'command' && bg.kind !== 'bg-wait') continue;
+
+    const lastActivityMs = readConversationLastActivityMs(c.id, conversationsDir, c.lastModifiedTime || 0);
+    if (!lastActivityMs) continue;
+    const stallDurationMs = now - lastActivityMs;
+    if (stallDurationMs < thresholdMs) continue;
+
+    const binding = resolveAuthorizedBindingForCid(c.id, convWtMap, catalog);
+    const toolName = sanitizeInline(bg.toolName || bg.kind, 48);
+    const detail = redactCommandPreview(bg.detail || '', 96);
+    const mins = Math.max(1, Math.round(stallDurationMs / 60_000));
+    const kindLabel = bg.kind === 'subagent' ? 'Subagent/Swarm' : bg.kind === 'command' ? 'Command' : 'Background task';
+
+    items.push({
+      schema: INBOX_SCHEMA_VERSION,
+      id: `swarm_alert:stall:${c.id}:${sha1Short(toolName || bg.kind, 8)}`,
+      fingerprint: `${c.id}:${toolName}:${bg.count || 0}`,
+      kind: 'swarm_alert',
+      priority: 72,
+      cid: c.id,
+      parentCid: c.parentConversationId || '',
+      title: c.title || c.id.slice(0, 8),
+      project: binding.project,
+      repoRoot: binding.repoRoot,
+      worktreePath: binding.worktreePath,
+      branch: binding.branch,
+      summary: detail ? `${kindLabel} stalled ${mins}m · ${detail}` : `${kindLabel} stalled ${mins}m`,
+      receiptSummary: null,
+      updatedAt: lastActivityMs,
+      actions: [
+        { id: 'jump', label: 'Inspect', shortcut: 'Enter' },
+        { id: 'dismiss', label: 'Dismiss', shortcut: 'd' },
+      ],
+      meta: {
+        alertType: 'stall',
+        bgKind: bg.kind,
+        toolName,
+        stallDurationMs,
+        ...(binding.projectId ? { projectId: binding.projectId } : {}),
+      },
+    });
+  }
+  return items;
+}
+
+/* ---- Git Layer Projection (Collisions + Landables) ---- */
+
+function buildGitLayerItems(gitScan, convoById) {
+  const items = [];
+
+  for (const col of gitScan?.collisions || []) {
+    const shown = col.collisionFiles.slice(0, 4);
+    const more = col.collisionFiles.length > 4 ? ` +${col.collisionFiles.length - 4}` : '';
+    const branchesTxt = col.collisionBranches.join(' ↔ ');
+    const convo = col.cid ? convoById.get(col.cid) : null;
+    items.push({
+      schema: INBOX_SCHEMA_VERSION,
+      id: col.id,
+      fingerprint: col.fingerprint,
+      kind: 'swarm_alert',
+      priority: 78,
+      cid: col.cid || '',
+      parentCid: convo?.parentConversationId || '',
+      title: `${col.project || 'Repo'} · Worktree Collision`,
+      project: col.project || '',
+      repoRoot: col.repoRoot || '',
+      worktreePath: col.worktreePath || '',
+      branch: col.branch || '',
+      summary: `${branchesTxt} overlap on ${shown.join(', ')}${more}`,
+      receiptSummary: null,
+      updatedAt: col.updatedAt || Date.now(),
+      actions: [
+        ...(col.cid ? [{ id: 'jump', label: 'Open Chat', shortcut: 'Enter' }] : []),
+        { id: 'receipt', label: 'Receipt', shortcut: 'r' },
+        { id: 'dismiss', label: 'Dismiss', shortcut: 'd' },
+      ],
+      meta: {
+        alertType: 'collision',
+        collisionBranches: col.collisionBranches,
+        collisionFiles: col.collisionFiles.slice(0, 12),
+        ...(col.projectId ? { projectId: col.projectId } : {}),
+      },
+    });
+  }
+
+  for (const land of gitScan?.landables || []) {
+    const rs = {
+      ...land.receiptSummary,
+      scannedAt: Number(gitScan?.scannedAt || land.updatedAt || Date.now()),
+    };
+    const verBonus =
+      rs.verificationState === 'passed' ? 4 : rs.verificationState === 'failed' ? -4 : rs.verificationState === 'unverified_after_edit' ? -2 : 0;
+    const convo = land.cid ? convoById.get(land.cid) : null;
+    items.push({
+      schema: INBOX_SCHEMA_VERSION,
+      id: land.id,
+      fingerprint: land.fingerprint,
+      kind: 'landable',
+      priority: 50 + verBonus,
+      cid: land.cid || '',
+      parentCid: convo?.parentConversationId || '',
+      title: convo?.title || `${land.branch} → ${rs.baseBranch}`,
+      project: land.project || '',
+      repoRoot: land.repoRoot || '',
+      worktreePath: land.worktreePath || '',
+      branch: land.branch || rs.branch,
+      summary: `${rs.ahead} ahead · ${rs.filesChanged} files (+${rs.added}/-${rs.deleted}) · ${rs.verificationState}`,
+      receiptSummary: rs,
+      updatedAt: land.updatedAt || Date.now(),
+      actions: [
+        { id: 'land', label: `Land → ${rs.baseBranch}`, shortcut: 'm' },
+        { id: 'receipt', label: 'Receipt', shortcut: 'r' },
+        ...(land.cid ? [{ id: 'jump', label: 'Open Chat', shortcut: 'Enter' }] : []),
+        { id: 'dismiss', label: 'Dismiss', shortcut: 'd' },
+      ],
+      meta: {
+        ...(land.projectId ? { projectId: land.projectId } : {}),
+      },
+    });
+  }
+
+  return items;
+}
+
+/* ---- Main Aggregator ---- */
+
+export async function buildDecisionInbox(params = {}, opts = {}) {
+  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  const nativeProjectsDir = opts.nativeProjectsDir || NATIVE_PROJECTS_DIR;
+  const convWtDir = opts.convWtDir || CONV_WORKTREES_DIR;
+  const catalog = readAuthorizedProjectCatalog({
+    authorizedDirs: opts.authorizedDirs,
+    nativeProjectsDir,
+  });
+
+  // Validate projectId filter strictly if provided (P1-3 fail-closed)
+  const filterProjectId = typeof params?.projectId === 'string' ? params.projectId.trim() : '';
+  if (filterProjectId && !catalog.byProjectId.has(filterProjectId)) {
+    return { ok: false, error: 'unknown_project' };
+  }
+
+  const convWtMap = loadConversationWorktreeMap({ convWtDir });
+
+  // Fast Layer conversations: prefer caller-provided liveConversations (sanitized!), else disk fallback
+  let rawConversations = Array.isArray(params?.liveConversations)
+    ? params.liveConversations
+    : Array.isArray(opts.liveConversations)
+      ? opts.liveConversations
+      : null;
+  if (!rawConversations) {
+    try {
+      const diskRes = (opts.readConversationListFromDisk || readConversationListFromDisk)({
+        includeSubagents: true,
+        ...(opts.antigravityDir ? { antigravityDir: opts.antigravityDir } : {}),
+      });
+      rawConversations = Array.isArray(diskRes?.conversations) ? diskRes.conversations : [];
+    } catch {
+      rawConversations = [];
+    }
+  }
+  const conversations = sanitizeLiveConversationsInput(rawConversations);
+  const convoById = new Map(conversations.map((c) => [c.id, c]));
+
+  // Fast Layer (uncached — never collides across Desktop & Remote snapshots)
+  const blockingItems = collectBlockingItems(conversations, convWtMap, catalog, now);
+  const blockingCids = new Set(blockingItems.map((it) => it.cid).filter(Boolean));
+  const reviewItems = collectReviewItems(convoById, convWtMap, catalog, { ...opts, now });
+  const stallItems = collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog, { ...opts, now });
+
+  // Git Layer (daemon-wide 20s cache + concurrency cap = 4)
+  let gitScan = { collisions: [], landables: [], scannedAt: now, fromCache: false };
+  if (opts.skipGitScan !== true) {
+    try {
+      gitScan = await (opts.scanGitLayer || scanInboxGitLayerAsync)({
+        ...opts,
+        projectCatalog: catalog,
+        force: Boolean(params?.force),
+        now,
+      });
+    } catch {
+      gitScan = { collisions: [], landables: [], scannedAt: now, fromCache: false };
+    }
+  }
+  const gitItems = buildGitLayerItems(gitScan, convoById);
+
+  const dismissals = loadInboxDismissals({ ...opts, now });
+
+  let merged = [...blockingItems, ...reviewItems, ...stallItems, ...gitItems].filter(
+    (item) => !isItemDismissed(dismissals, item)
+  );
+
+  if (filterProjectId) {
+    merged = merged.filter((item) => item.meta?.projectId === filterProjectId);
+  }
+
+  merged.sort((a, b) => {
+    if (b.priority !== a.priority) return b.priority - a.priority;
+    if ((b.updatedAt || 0) !== (a.updatedAt || 0)) return (b.updatedAt || 0) - (a.updatedAt || 0);
+    return String(a.id).localeCompare(String(b.id));
+  });
+
+  const counts = {
+    total: merged.length,
+    lock: 0,
+    approval: 0,
+    question: 0,
+    swarm_alert: 0,
+    review: 0,
+    landable: 0,
+    blocking: 0,
+  };
+  for (const item of merged) {
+    if (item.kind in counts) counts[item.kind] += 1;
+    if (BLOCKING_INBOX_KINDS.has(item.kind)) counts.blocking += 1;
+  }
+
+  return {
+    ok: true,
+    schema: INBOX_SCHEMA_VERSION,
+    generatedAt: now,
+    gitScannedAt: gitScan.scannedAt || now,
+    gitFromCache: Boolean(gitScan.fromCache),
+    counts,
+    items: merged,
+  };
+}
+
+/* ---- Strict Allowlist Remote Sanitizer (Invariant I11 + I12, P1-3) ---- */
+
+function redactRemotePathEntry(filePath) {
+  const s = String(filePath || '').trim().replace(/\\/g, '/');
+  if (!s) return '';
+  if (isSensitiveRepoPath(s)) {
+    return `[sensitive:${path.basename(s)}]`;
+  }
+  return sanitizeInline(s, 140);
+}
+
+/**
+ * Explicit allowlist projection for Remote PWA (`studio.inbox`).
+ * - Rebuilds every item, `receiptSummary`, and `meta` from scratch (ZERO spread cloning).
+ * - Strips raw absolute host paths, secrets, and sensitive filenames.
+ * - NEVER includes `land` or `dismiss` actions, and omits full `headSha`.
+ */
+export function sanitizeInboxForRemote(inbox, { homeDir = HOME } = {}) {
+  if (!inbox || typeof inbox !== 'object' || inbox.ok !== true) {
+    return { ok: false, error: String(inbox?.error || 'inbox_unavailable') };
+  }
+
+  const rawItems = Array.isArray(inbox.items) ? inbox.items : [];
+  const items = [];
+
+  for (const raw of rawItems) {
+    if (!raw || typeof raw !== 'object' || !VALID_INBOX_KINDS.has(raw.kind)) continue;
+
+    const safeActions = [];
+    for (const act of Array.isArray(raw.actions) ? raw.actions : []) {
+      const aid = String(act?.id || '');
+      // Strictly forbid write/land/dismiss actions over Remote inbox feed
+      if (aid === 'jump' || aid === 'receipt') {
+        safeActions.push({
+          id: aid,
+          label: sanitizeInline(act?.label || (aid === 'jump' ? 'Open' : 'Receipt'), 40),
+        });
+      }
+    }
+
+    const rawRs = raw.receiptSummary && typeof raw.receiptSummary === 'object' ? raw.receiptSummary : null;
+    const receiptSummary = rawRs
+      ? {
+          branch: sanitizeInline(rawRs.branch || '', 96),
+          baseBranch: sanitizeInline(rawRs.baseBranch || '', 96),
+          headShortSha: sanitizeInline(rawRs.headShortSha || String(rawRs.headSha || '').slice(0, 7), 12),
+          ahead: Number(rawRs.ahead || 0),
+          behind: Number(rawRs.behind || 0),
+          dirtyCount: Number(rawRs.dirtyCount || 0),
+          filesChanged: Number(rawRs.filesChanged || 0),
+          added: Number(rawRs.added || 0),
+          deleted: Number(rawRs.deleted || 0),
+          verificationState: sanitizeInline(rawRs.verificationState || 'no_tests', 32),
+          editedAfterLastTest: Boolean(rawRs.editedAfterLastTest),
+          reviewStatus: sanitizeInline(rawRs.reviewStatus || 'none', 32),
+          compactionGen: Number(rawRs.compactionGen || 0),
+          canLand: Boolean(rawRs.canLand),
+          recommendedMode: rawRs.recommendedMode === 'squash' ? 'squash' : 'merge',
+        }
+      : null;
+
+    const rawMeta = raw.meta && typeof raw.meta === 'object' ? raw.meta : {};
+    const safeCollisionFiles = Array.isArray(rawMeta.collisionFiles)
+      ? rawMeta.collisionFiles.slice(0, 8).map(redactRemotePathEntry).filter(Boolean)
+      : undefined;
+    const safeCollisionBranches = Array.isArray(rawMeta.collisionBranches)
+      ? rawMeta.collisionBranches.slice(0, 4).map((b) => sanitizeInline(b, 64)).filter(Boolean)
+      : undefined;
+
+    const meta = {};
+    if (rawMeta.isSubagent) meta.isSubagent = true;
+    if (typeof rawMeta.parentTitle === 'string' && rawMeta.parentTitle) {
+      meta.parentTitle = sanitizeRemoteSafeText(rawMeta.parentTitle, homeDir, 100);
+    }
+    if (typeof rawMeta.toolName === 'string' && rawMeta.toolName) {
+      meta.toolName = sanitizeInline(rawMeta.toolName, 64);
+    }
+    if (Number.isInteger(rawMeta.stepIndex)) meta.stepIndex = rawMeta.stepIndex;
+    if (typeof rawMeta.waitingStepHash === 'string' && /^[0-9a-f]{16}$/i.test(rawMeta.waitingStepHash)) {
+      meta.waitingStepHash = rawMeta.waitingStepHash;
+    }
+    if (typeof rawMeta.interactionCase === 'string' && rawMeta.interactionCase) {
+      meta.interactionCase = sanitizeInline(rawMeta.interactionCase, 48);
+    }
+    if (Number.isInteger(rawMeta.questionCount) && rawMeta.questionCount > 0) {
+      meta.questionCount = rawMeta.questionCount;
+    }
+    if (typeof rawMeta.lockSource === 'string' && rawMeta.lockSource) {
+      meta.lockSource = sanitizeInline(rawMeta.lockSource, 48);
+    }
+    if (typeof rawMeta.alertType === 'string' && rawMeta.alertType) {
+      meta.alertType = sanitizeInline(rawMeta.alertType, 32);
+    }
+    if (typeof rawMeta.bgKind === 'string' && rawMeta.bgKind) {
+      meta.bgKind = sanitizeInline(rawMeta.bgKind, 32);
+    }
+    if (Number.isFinite(Number(rawMeta.stallDurationMs)) && Number(rawMeta.stallDurationMs) > 0) {
+      meta.stallDurationMs = Math.floor(Number(rawMeta.stallDurationMs));
+    }
+    if (safeCollisionBranches && safeCollisionBranches.length > 0) {
+      meta.collisionBranches = safeCollisionBranches;
+    }
+    if (safeCollisionFiles && safeCollisionFiles.length > 0) {
+      meta.collisionFiles = safeCollisionFiles;
+    }
+    if (typeof rawMeta.proposalKind === 'string' && rawMeta.proposalKind) {
+      meta.proposalKind = sanitizeInline(rawMeta.proposalKind, 32);
+    }
+    if (typeof rawMeta.reviewerModel === 'string' && rawMeta.reviewerModel) {
+      meta.reviewerModel = sanitizeInline(rawMeta.reviewerModel, 32);
+    }
+    if (rawMeta.quotaBlocked) meta.quotaBlocked = true;
+    if (typeof rawMeta.verdict === 'string' && rawMeta.verdict) {
+      meta.verdict = sanitizeInline(rawMeta.verdict, 16);
+    }
+    if (typeof rawMeta.projectId === 'string' && rawMeta.projectId) {
+      meta.projectId = sanitizeInline(rawMeta.projectId, 128);
+    }
+
+    let safeSummary = sanitizeRemoteSafeText(raw.summary || '', homeDir, 180);
+    if (raw.kind === 'swarm_alert' && rawMeta.alertType === 'collision' && safeCollisionFiles && safeCollisionBranches) {
+      const shown = safeCollisionFiles.slice(0, 4);
+      const more = safeCollisionFiles.length > 4 ? ` +${safeCollisionFiles.length - 4}` : '';
+      safeSummary = sanitizeRemoteSafeText(`${safeCollisionBranches.join(' ↔ ')} overlap on ${shown.join(', ')}${more}`, homeDir, 180);
+    }
+
+    items.push({
+      schema: INBOX_SCHEMA_VERSION,
+      id: sanitizeInline(raw.id || '', 160),
+      kind: raw.kind,
+      priority: Number(raw.priority || 0),
+      cid: typeof raw.cid === 'string' && SAFE_CID_RE.test(raw.cid) ? raw.cid : '',
+      parentCid: typeof raw.parentCid === 'string' && SAFE_CID_RE.test(raw.parentCid) ? raw.parentCid : '',
+      title: sanitizeRemoteSafeText(raw.title || '', homeDir, 120),
+      project: sanitizeInline(raw.project || '', 80),
+      repoRoot: formatRemoteSafePath(raw.repoRoot || '', homeDir),
+      worktreePath: formatRemoteSafePath(raw.worktreePath || '', homeDir),
+      branch: sanitizeInline(raw.branch || '', 96),
+      summary: safeSummary,
+      receiptSummary,
+      updatedAt: Number(raw.updatedAt || 0),
+      actions: safeActions,
+      meta,
+    });
+  }
+
+  const rawCounts = inbox.counts && typeof inbox.counts === 'object' ? inbox.counts : {};
+  return {
+    ok: true,
+    schema: INBOX_SCHEMA_VERSION,
+    generatedAt: Number(inbox.generatedAt || Date.now()),
+    counts: {
+      total: items.length,
+      lock: Number(rawCounts.lock || 0),
+      approval: Number(rawCounts.approval || 0),
+      question: Number(rawCounts.question || 0),
+      swarm_alert: Number(rawCounts.swarm_alert || 0),
+      review: Number(rawCounts.review || 0),
+      landable: Number(rawCounts.landable || 0),
+      blocking: Number(rawCounts.blocking || 0),
+    },
+    items,
+  };
+}
+
+/* ---- Desktop RPC Entrypoint ---- */
+
+export async function handleInboxRpc(action, payload = {}, opts = {}) {
+  if (action === 'getDecisionInbox') {
+    return buildDecisionInbox(
+      {
+        force: Boolean(payload?.force),
+        projectId: typeof payload?.projectId === 'string' ? payload.projectId : '',
+        liveConversations: Array.isArray(payload?.liveConversations) ? payload.liveConversations : undefined,
+      },
+      opts
+    );
+  }
+  if (action === 'dismissInboxItem') {
+    return dismissInboxItem(payload, opts);
+  }
+  return { ok: false, error: `unknown_inbox_action:${action}` };
+}

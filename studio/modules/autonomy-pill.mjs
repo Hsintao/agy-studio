@@ -245,6 +245,7 @@ export function createAutonomyPillRuntime({
   compactController,
   handoffController,
   getInboxCount,
+  onOpenInbox,
 } = {}) {
   const PILL_ID = AUTONOMY_PILL_ID;
   const MENU_ID = AUTONOMY_MENU_ID;
@@ -917,15 +918,34 @@ export function createAutonomyPillRuntime({
     footRow.appendChild(settingsBtn);
     pop.appendChild(footRow);
 
-    if (vm.inboxCount > 0) {
-      pop.appendChild(
-        makeEl(
-          'div',
-          'agy-am-inbox-note',
-          tr(`待处理决策收件箱：${vm.inboxCount} 项`, `Decision Inbox: ${vm.inboxCount} pending`)
-        )
-      );
-    }
+    const openInboxTrigger = () => {
+      closeMenu();
+      if (typeof onOpenInbox === 'function') {
+        try {
+          onOpenInbox();
+          return;
+        } catch {}
+      }
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        try {
+          window.dispatchEvent(new CustomEvent('agy:open-decision-inbox'));
+        } catch {}
+      }
+    };
+
+    const isMac = typeof navigator !== 'undefined' && /mac|darwin/i.test(navigator.platform || navigator.userAgent || '');
+    const kbdHint = isMac ? '⌘J' : 'Ctrl+J';
+    const inboxBtn = makeEl(
+      'button',
+      `agy-am-inbox-btn agy-am-inbox-note${vm.inboxCount > 0 ? ' has-items' : ''}`,
+      vm.inboxCount > 0
+        ? tr(`打开决策收件箱 · ${vm.inboxCount} 项 (${kbdHint})`, `Open Decision Inbox · ${vm.inboxCount} pending (${kbdHint})`)
+        : tr(`打开决策收件箱 (${kbdHint})`, `Open Decision Inbox (${kbdHint})`)
+    );
+    inboxBtn.type = 'button';
+    inboxBtn.setAttribute('data-agy-auto-action', 'open-inbox');
+    inboxBtn.addEventListener('click', openInboxTrigger);
+    pop.appendChild(inboxBtn);
   }
 
   function openMenu({ anchorEl = null, section = '' } = {}) {
@@ -1002,6 +1022,24 @@ export function createAutonomyPillRuntime({
       setLeafText(dismissBtn, '×');
 
       pill.append(canvas, mainBtn, dismissBtn);
+
+      badge.addEventListener('click', (e) => {
+        if (lastViewModel?.reviewing || readInboxCount() <= 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        closeMenu();
+        if (typeof onOpenInbox === 'function') {
+          try {
+            onOpenInbox();
+            return;
+          } catch {}
+        }
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+          try {
+            window.dispatchEvent(new CustomEvent('agy:open-decision-inbox'));
+          } catch {}
+        }
+      });
 
       mainBtn.addEventListener('click', (e) => {
         e.preventDefault();
