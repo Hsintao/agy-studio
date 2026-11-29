@@ -178,6 +178,24 @@ export function createReceiptDrawerRuntime({ rpcCall } = {}) {
     if (code === 'main_worktree_dirty') return L('主工作区存在未提交改动，已中止合入以保护主仓。', 'Primary checkout is dirty; landing aborted.');
     if (code === 'head_sha_mismatch') return L('分支 HEAD 在查看回执后已变化，请刷新回执后重试。', 'Branch HEAD changed since receipt loaded; refresh and retry.');
     if (code === 'git_too_old') return L('本机 Git 版本低于 2.38，不支持无副作用冲突预检。', 'Git >= 2.38 required for non-mutating conflict check.');
+    if (code === 'git_index_locked') {
+      return L(
+        '检测到 .git/index.lock 存在：请先确认没有正在运行的 git 进程，再手动删除 .git/index.lock 后重试。',
+        'Found .git/index.lock: confirm no git process is running, then remove .git/index.lock and retry.'
+      );
+    }
+    if (code === 'git_timeout_check_index_lock') {
+      return L(
+        'Git 合入或钩子执行超时：请确认后台无残留 git/hook 进程后，检查并清理 .git/index.lock 再重试。',
+        'Git merge or hook timed out: verify no git/hook process is still running, check/remove .git/index.lock, then retry.'
+      );
+    }
+    if (code === 'land_postcondition_failed' && res?.landed && res?.landedShortSha) {
+      return L(
+        `注意：提交 ${res.landedShortSha} 已落盘，但主分支 HEAD 在合入期间发生并发变更，请核查 git log 后再决定后续清理。`,
+        `Note: commit ${res.landedShortSha} landed, but main HEAD moved concurrently; verify git log before cleaning up.`
+      );
+    }
     if (code === 'repo_landing_busy') return L('该仓库正在执行另一项合入操作，请稍后再试。', 'Another landing operation is active for this repo.');
     return res?.detail ? `${code}: ${res.detail}` : code;
   }
@@ -380,6 +398,7 @@ export function createReceiptDrawerRuntime({ rpcCall } = {}) {
       ),
     });
 
+    const squashBlockedByGuard = Boolean(r.landEligibility?.hasPreCommitMainGuard);
     const modeSeg = dom(
       'div',
       { className: 'agy-rcpt-mode-seg', role: 'radiogroup', 'aria-label': L('合入方式', 'Merge mode') },
@@ -388,9 +407,13 @@ export function createReceiptDrawerRuntime({ rpcCall } = {}) {
         className: 'agy-rcpt-mode-btn',
         role: 'radio',
         'aria-checked': state.landMode === 'squash' ? 'true' : 'false',
-        disabled: state.landing,
+        disabled: state.landing || squashBlockedByGuard,
+        title: squashBlockedByGuard
+          ? L('仓库主分支 pre-commit 守卫禁止无 MERGE_HEAD 提交，已自动锁定为 Merge (--no-ff)', 'Disabled: protected-main pre-commit hook requires Merge (--no-ff)')
+          : '',
         text: L('Squash 压缩合入', 'Squash & Merge'),
         onClick: () => {
+          if (squashBlockedByGuard) return;
           state.landMode = 'squash';
           state.commitMessage = defaultCommitMessage(r, 'squash');
           render();
@@ -411,12 +434,12 @@ export function createReceiptDrawerRuntime({ rpcCall } = {}) {
       })
     );
 
-    const hookHint = r.landEligibility?.hasPreCommitMainGuard && state.landMode === 'squash'
+    const hookHint = squashBlockedByGuard
       ? dom('div', {
           className: 'agy-rcpt-inline-note',
           text: L(
-            '检测到仓库主分支 pre-commit 守卫，Squash 提交可能会被钩子拦截，推荐使用 Merge (--no-ff)。',
-            'Protected-main pre-commit hook detected; Squash may be rejected by hook. Merge (--no-ff) recommended.'
+            '检测到仓库主分支 pre-commit 守卫，已自动选用 Merge (--no-ff) 以避免触发主仓脏改动与钩子拦截。',
+            'Protected-main pre-commit hook detected — locked to Merge (--no-ff) to keep primary checkout untouched.'
           ),
         })
       : null;

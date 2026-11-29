@@ -992,16 +992,28 @@ function parseMergeTreeConflicts(stdout, stderr) {
   return Array.from(files).slice(0, 20);
 }
 
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
 async function withAsyncFileLock(lockFile, fn, opts = {}) {
-  const lockPath = `${lockFile}.lock`;
+  const lockPath = lockFile.endsWith('.lock') ? lockFile : `${lockFile}.lock`;
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-  const staleMs = Number(opts.staleMs) > 0 ? Number(opts.staleMs) : 130_000;
+  const staleMs = Number(opts.staleMs) > 0 ? Number(opts.staleMs) : Math.max(2 * LAND_GIT_TIMEOUT_MS + 60_000, 300_000);
+  const token = crypto.randomBytes(12).toString('hex');
+  const payload = `${process.pid}:${Date.now()}:${token}\n`;
   let acquired = false;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const fd = fs.openSync(lockPath, 'wx');
       try {
-        fs.writeSync(fd, `${process.pid}:${Date.now()}\n`);
+        fs.writeSync(fd, payload);
       } finally {
         fs.closeSync(fd);
       }
@@ -1011,9 +1023,18 @@ async function withAsyncFileLock(lockFile, fn, opts = {}) {
       if (err?.code !== 'EEXIST') return { ok: false, error: `lock_error:${err?.code || 'unknown'}` };
       try {
         const st = fs.statSync(lockPath, { throwIfNoEntry: false });
-        if (st && Date.now() - st.mtimeMs > staleMs) {
-          fs.rmSync(lockPath, { force: true });
-          continue;
+        if (st) {
+          let holderPid = 0;
+          try {
+            const raw = fs.readFileSync(lockPath, 'utf8').trim();
+            holderPid = Number.parseInt(raw.split(':')[0] || '', 10);
+          } catch {}
+          const deadPid = Number.isInteger(holderPid) && holderPid > 0 && !isPidAlive(holderPid);
+          const expired = Date.now() - st.mtimeMs > staleMs && !isPidAlive(holderPid);
+          if (deadPid || expired) {
+            fs.rmSync(lockPath, { force: true });
+            continue;
+          }
         }
       } catch {}
       return { ok: false, error: 'repo_landing_busy' };
@@ -1024,7 +1045,10 @@ async function withAsyncFileLock(lockFile, fn, opts = {}) {
     return await fn();
   } finally {
     try {
-      fs.rmSync(lockPath, { force: true });
+      const cur = fs.readFileSync(lockPath, 'utf8');
+      if (cur === payload) {
+        fs.rmSync(lockPath, { force: true });
+      }
     } catch {}
   }
 }
@@ -1073,6 +1097,7 @@ export async function landWorktreeFromReceipt(
   if (!gitCtx) return { ok: false, error: 'not_git_repo' };
   const lockFile = getRepoLockFilePath(gitCtx.commonDir, stateDir);
 
+  const lockStaleMs = Math.max(2 * landTimeoutMs + 60_000, 300_000);
   return withAsyncFileLock(lockFile, async () => {
     const listRes = await listRepoWorktreesAsync(rawRepo, { force: true, includeStats: false, convWtDir: authOpts.convWtDir });
     if (!listRes.ok || !Array.isArray(listRes.worktrees)) return { ok: false, error: 'not_git_repo' };
@@ -1129,6 +1154,19 @@ export async function landWorktreeFromReceipt(
     const mainDirtyCount = mainStatus.stdout.split('\0').filter(Boolean).length;
     if (mainDirtyCount > 0) return { ok: false, error: 'main_worktree_dirty', dirtyCount: mainDirtyCount };
 
+    // Pre-flight check: refuse squash BEFORE touching primary checkout if a protected-main pre-commit hook will block it
+    if (cleanMode === 'squash') {
+      const hasMainGuard = await detectProtectedMainPreCommitHookAsync(mainReal, gitCtx.commonDir, gitExec);
+      if (hasMainGuard) {
+        return {
+          ok: false,
+          error: 'git_commit_blocked_by_hook',
+          recommendedMode: 'merge',
+          detail: 'Protected-main pre-commit hook detected; refusing to mutate primary checkout for squash commit. Use merge (--no-ff) instead.',
+        };
+      }
+    }
+
     const [mainHeadRes, targetHeadRes] = await Promise.all([
       gitExec(mainReal, ['rev-parse', '--verify', `refs/heads/${baseBranch}`], { optionalLocks: false }),
       gitExec(targetReal, ['rev-parse', '--verify', `refs/heads/${targetBranch}`], { optionalLocks: false }),
@@ -1173,6 +1211,8 @@ export async function landWorktreeFromReceipt(
       }
       return { ok: false, error: 'merge_check_failed', detail: mtRes.stderr.trim() || `git merge-tree exited ${mtRes.code}` };
     }
+
+    const predictedTreeSha = mtRes.stdout.trim().split(/\r?\n/)[0]?.trim() || '';
 
     let finalMsg = String(commitMessage || '').replace(/\u0000/g, '').trim();
     if (!finalMsg) {
@@ -1249,17 +1289,22 @@ export async function landWorktreeFromReceipt(
       }
     }
 
-    const [landedHeadRes, firstParentRes] = await Promise.all([
+    const [landedHeadRes, firstParentRes, landedTreeRes] = await Promise.all([
       gitExec(mainReal, ['rev-parse', '--verify', 'HEAD'], { optionalLocks: false }),
       gitExec(mainReal, ['rev-parse', '--verify', 'HEAD^1'], { optionalLocks: false }),
+      gitExec(mainReal, ['rev-parse', '--verify', 'HEAD^{tree}'], { optionalLocks: false }),
     ]);
     const landedSha = landedHeadRes.ok ? landedHeadRes.stdout.trim() : '';
     const firstParentSha = firstParentRes.ok ? firstParentRes.stdout.trim() : '';
+    const landedTreeSha = landedTreeRes.ok ? landedTreeRes.stdout.trim() : '';
     if (!SHA40_RE.test(landedSha) || landedSha === mainHeadSha || firstParentSha !== mainHeadSha) {
+      const didLand = Boolean(SHA40_RE.test(landedSha) && landedSha !== mainHeadSha);
       return {
         ok: false,
         error: 'land_postcondition_failed',
+        landed: didLand,
         landedSha,
+        ...(didLand ? { landedShortSha: landedSha.slice(0, 7) } : {}),
         expectedParentSha: mainHeadSha,
         actualParentSha: firstParentSha,
       };
@@ -1267,7 +1312,10 @@ export async function landWorktreeFromReceipt(
 
     let worktreeRemoved = false;
     let branchDeleted = false;
-    let cleanupWarning = '';
+    const hookModifiedTree = Boolean(
+      SHA40_RE.test(predictedTreeSha) && SHA40_RE.test(landedTreeSha) && predictedTreeSha !== landedTreeSha
+    );
+    let cleanupWarning = hookModifiedTree ? 'hook_modified_tree' : '';
     const cleanCid = SAFE_CID_RE.test(String(cid || '').trim()) ? String(cid).trim() : '';
 
     if (removeWorktree !== false) {
@@ -1306,8 +1354,8 @@ export async function landWorktreeFromReceipt(
       }
 
       if (worktreeRemoved && deleteBranch === true && !prot.has(targetBranch)) {
-        let canDeleteRef = true;
-        if (cleanMode === 'merge') {
+        let canDeleteRef = !(cleanMode === 'squash' && hookModifiedTree);
+        if (canDeleteRef && cleanMode === 'merge') {
           const ancRes = await gitExec(mainReal, ['merge-base', '--is-ancestor', targetHeadSha, landedSha], {
             optionalLocks: false,
           });
@@ -1343,7 +1391,7 @@ export async function landWorktreeFromReceipt(
       ...(cleanupWarning ? { cleanupWarning } : {}),
       indexLocked: hasIndexLock(gitCtx.commonDir),
     };
-  });
+  }, { staleMs: lockStaleMs });
 }
 
 export async function handleReceiptRpc(action, payload = {}, opts = {}) {

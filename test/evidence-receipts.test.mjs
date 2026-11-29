@@ -491,17 +491,36 @@ test('landWorktreeFromReceipt safely lands merge & squash, blocks dirty/conflict
     assert.equal(hookReceipt.landEligibility.hasPreCommitMainGuard, true);
     assert.equal(hookReceipt.landEligibility.recommendedMode, 'merge');
 
+    const { execGitStrict } = await import('../studio/daemon/receipt-service.mjs');
+    const squashGitCalls = [];
     const blockedSq = await landWorktreeFromReceipt(
       { repoRoot: sb2.repoDir, worktreePath: sb2.wtDir, mode: 'squash' },
-      { allowUnregistered: true, stateDir, convWtDir }
+      {
+        allowUnregistered: true,
+        stateDir,
+        convWtDir,
+        execGit: async (dir, args, o) => {
+          squashGitCalls.push(args.join(' '));
+          return execGitStrict(dir, args, o);
+        },
+      }
     );
     assert.equal(blockedSq.ok, false);
     assert.equal(blockedSq.error, 'git_commit_blocked_by_hook');
     assert.equal(blockedSq.recommendedMode, 'merge');
-    // Main must be rolled back completely clean!
+    // Must reject pre-flight WITHOUT ever invoking `merge --squash` on live primary checkout!
+    assert.equal(squashGitCalls.some((c) => c.includes('merge --squash')), false);
+    // Main must be completely untouched!
     assert.equal(gitSync(sb2.repoDir, ['rev-parse', 'HEAD']), prevMainSha2);
     assert.equal(gitSync(sb2.repoDir, ['status', '--porcelain=v1']), '');
     assert.equal(fs.existsSync(path.join(sb2.repoDir, '.git', 'SQUASH_MSG')), false);
+    // Lock file uses single .lock suffix (never .lock.lock) and cleans up
+    const lockDir = path.join(stateDir, 'receipt-locks');
+    if (fs.existsSync(lockDir)) {
+      const leftover = fs.readdirSync(lockDir);
+      assert.equal(leftover.some((f) => f.endsWith('.lock.lock')), false);
+      assert.equal(leftover.length, 0);
+    }
 
     const mergeOk = await landWorktreeFromReceipt(
       { repoRoot: sb2.repoDir, worktreePath: sb2.wtDir, mode: 'merge', deleteBranch: true },
@@ -549,7 +568,6 @@ test('landWorktreeFromReceipt safely lands merge & squash, blocks dirty/conflict
     gitSync(sb4.wtDir, ['add', 'oldgit.mjs']);
     gitSync(sb4.wtDir, ['commit', '-m', 'feat: old git branch']);
     const prevMain4 = gitSync(sb4.repoDir, ['rev-parse', 'HEAD']);
-    const { execGitStrict } = await import('../studio/daemon/receipt-service.mjs');
     const oldGitRes = await landWorktreeFromReceipt(
       { repoRoot: sb4.repoDir, worktreePath: sb4.wtDir, mode: 'merge' },
       {
@@ -567,6 +585,30 @@ test('landWorktreeFromReceipt safely lands merge & squash, blocks dirty/conflict
     assert.equal(oldGitRes.ok, false);
     assert.equal(oldGitRes.error, 'git_too_old');
     assert.equal(gitSync(sb4.repoDir, ['rev-parse', 'HEAD']), prevMain4);
+
+    // Scenario F: pre-commit hook rewrites/stages a file during squash -> detects hook_modified_tree & skips branch delete
+    const sb5 = setupSandboxRepoWithWorktree(path.join(tmp, 's5'), { branch: 'feat/hook-reformat' });
+    const reformatHooksDir = path.join(sb5.repoDir, '.reformat-hooks');
+    fs.mkdirSync(reformatHooksDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(reformatHooksDir, 'pre-commit'),
+      '#!/bin/sh\necho "// formatted by hook" >> app.mjs\ngit add app.mjs\nexit 0\n',
+      { mode: 0o755 }
+    );
+    gitSync(sb5.repoDir, ['add', '.reformat-hooks']);
+    gitSync(sb5.repoDir, ['commit', '-m', 'chore: add reformat hook']);
+    gitSync(sb5.repoDir, ['config', 'core.hooksPath', '.reformat-hooks']);
+    fs.writeFileSync(path.join(sb5.wtDir, 'extra.mjs'), 'export const extra = 1;\n', 'utf8');
+    gitSync(sb5.wtDir, ['add', 'extra.mjs']);
+    gitSync(sb5.wtDir, ['commit', '-m', 'feat: extra']);
+
+    const hookModRes = await landWorktreeFromReceipt(
+      { repoRoot: sb5.repoDir, worktreePath: sb5.wtDir, mode: 'squash', deleteBranch: true },
+      { allowUnregistered: true, stateDir, convWtDir }
+    );
+    assert.equal(hookModRes.ok, true);
+    assert.equal(hookModRes.cleanupWarning, 'hook_modified_tree');
+    assert.equal(hookModRes.branchDeleted, false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
