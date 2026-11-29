@@ -1158,7 +1158,13 @@ export async function landWorktreeFromReceipt(
       }
     }
     const cleanCallerCid = SAFE_CID_RE.test(String(cid || '').trim()) ? String(cid).trim() : '';
-    if (cleanCallerCid) boundCidSet.add(cleanCallerCid);
+    if (cleanCallerCid) {
+      const callerRec = convWtMap?.entries?.[cleanCallerCid];
+      const callerBoundElsewhere = Boolean(
+        callerRec?.worktreePath && normalizeRealPath(callerRec.worktreePath) !== targetNorm
+      );
+      if (!callerBoundElsewhere) boundCidSet.add(cleanCallerCid);
+    }
 
     if (boundCidSet.size > 0 && opts.checkActiveConversations !== false) {
       const activeSet = new Set();
@@ -1167,6 +1173,7 @@ export async function landWorktreeFromReceipt(
         if (cleanId && SAFE_CID_RE.test(cleanId)) activeSet.add(cleanId);
       }
       let diskReadFailed = false;
+      let diskDegraded = false;
       try {
         const diskFn = opts.readConversationListFromDisk || readConversationListFromDisk;
         const diskRes = diskFn({
@@ -1174,6 +1181,7 @@ export async function landWorktreeFromReceipt(
           ...(opts.antigravityDir ? { antigravityDir: opts.antigravityDir } : {}),
           ...(opts.conversationsDir ? { conversationsDir: opts.conversationsDir } : {}),
         });
+        if (diskRes?.degraded) diskDegraded = true;
         const convList = Array.isArray(diskRes?.conversations) ? diskRes.conversations : [];
         const parentByCid = new Map();
         for (const c of convList) {
@@ -1213,7 +1221,7 @@ export async function landWorktreeFromReceipt(
           detail: 'Bound conversation or subagent is still running in this worktree; wait for completion before landing.',
         };
       }
-      if (diskReadFailed && (!Array.isArray(activeConversationCids) || activeConversationCids.length === 0) && !force) {
+      if ((diskReadFailed || diskDegraded) && !Array.isArray(activeConversationCids) && !force) {
         return {
           ok: false,
           error: 'active_state_check_failed',

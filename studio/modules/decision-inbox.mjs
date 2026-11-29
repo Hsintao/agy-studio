@@ -12,6 +12,10 @@
  */
 import { markOwn, setAttr } from '../core/dom.mjs';
 import { getActiveRouteCid, isZhUi, L } from '../core/env.mjs';
+import {
+  collectActiveConversationCidsFromList,
+  isLiveConversationActive,
+} from '../shared/live-conversations.mjs';
 
 export const DECISION_INBOX_ID = 'agy-decision-inbox';
 export const INBOX_COUNT_EVENT = 'agy:autonomy-inbox-count';
@@ -153,21 +157,6 @@ function formatLandError(res) {
   return res?.detail ? `${code}: ${res.detail}` : code;
 }
 
-function isLiveConversationActive(c) {
-  if (!c || typeof c !== 'object') return false;
-  const st = String(c.status || '').trim().toUpperCase();
-  return (
-    st === 'RUNNING' ||
-    st === 'WAITING' ||
-    Boolean(c.notFullyIdle) ||
-    Number(c.backgroundTaskCount || 0) > 0 ||
-    Boolean(c.hasRunningSubagents) ||
-    Boolean(c.hasActiveChildren) ||
-    (Array.isArray(c.waitingSteps) && c.waitingSteps.length > 0) ||
-    (Array.isArray(c.waitingSubagents) && c.waitingSubagents.length > 0)
-  );
-}
-
 function collectDefaultLiveConversations() {
   try {
     const tap = typeof window !== 'undefined' ? window.__agRemoteTap : null;
@@ -217,26 +206,6 @@ function computeLiveStateSig(list) {
   }
   parts.sort();
   return parts.join('|');
-}
-
-function collectActiveConversationCidsFromList(list) {
-  if (!Array.isArray(list) || list.length === 0) return [];
-  const parentByCid = new Map();
-  for (const c of list) {
-    if (c?.id && c?.parentConversationId) parentByCid.set(c.id, c.parentConversationId);
-  }
-  const active = new Set();
-  for (const c of list) {
-    if (!c?.id || !isLiveConversationActive(c)) continue;
-    let cur = c.id;
-    const visited = new Set();
-    while (cur && !visited.has(cur)) {
-      visited.add(cur);
-      active.add(cur);
-      cur = parentByCid.get(cur) || '';
-    }
-  }
-  return Array.from(active);
 }
 
 export function createDecisionInboxRuntime({
@@ -814,7 +783,7 @@ export function createDecisionInboxRuntime({
           removeWorktree: state.deleteBranch,
           cid: target.cid || '',
           expectedHeadSha,
-          activeConversationCids,
+          ...(Array.isArray(activeConversationCids) ? { activeConversationCids } : {}),
         },
         130_000
       );
