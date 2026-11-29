@@ -25,6 +25,7 @@ export function createAnchorsPillRuntime({ studioPrefs } = {}) {
   let handoffFeedbackTimer = 0;
 
   const isEnabled = () => (studioPrefs?.get?.()?.anchorsMode || 'semi') !== 'off';
+  const isProposalsEnabled = () => studioPrefs?.get?.()?.anchorsProposalsEnabled === true;
 
   function readMetricsGenForCid(cid) {
     if (!cid || typeof window === 'undefined') return 0;
@@ -571,7 +572,7 @@ export function createAnchorsPillRuntime({ studioPrefs } = {}) {
     }
 
     const data = statusCache.cid === cid ? statusCache.data : null;
-    const propCount = Array.isArray(data?.proposals) ? data.proposals.length : 0;
+    const propCount = isProposalsEnabled() && Array.isArray(data?.proposals) ? data.proposals.length : 0;
     const metricsGen = readMetricsGenForCid(cid);
     const genCount = Math.max(Number(data?.compactionCount || 0), metricsGen);
     const shouldShow = propCount > 0 || genCount >= 3;

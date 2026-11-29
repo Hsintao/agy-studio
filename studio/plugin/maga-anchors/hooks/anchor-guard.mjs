@@ -147,6 +147,12 @@ function isAnchorsEnabled(prefsFile) {
   return raw?.anchorsMode !== 'off';
 }
 
+function isAnchorProposalsEnabled(prefsFile, opts = {}) {
+  if (typeof opts.proposalsEnabled === 'boolean') return opts.proposalsEnabled;
+  const raw = readJsonSafe(prefsFile, null);
+  return raw?.anchorsProposalsEnabled === true;
+}
+
 function resolveGitRoots(cwd) {
   if (!cwd || typeof cwd !== 'string') return null;
   try {
@@ -646,18 +652,28 @@ function extractCleanUserRequestText(rawContent) {
   return s;
 }
 
+// Reject structured AI-authored / pasted handoff prompts so only concise human corrections qualify
+const PASTED_HANDOFF_PROMPT_RE =
+  /(?:^|\n)\s*#{1,3}\s+Milestone Continuation|请严格遵守仓库|请先(?:只读|阅读)以下|严禁直接修改主工作区|作为[\s\S]{0,24}专属推进/i;
+
 export function extractCandidateCorrectionParagraphs(cleanUserText) {
   if (!cleanUserText || cleanUserText.length < 10) return [];
+  if (cleanUserText.length > 320) return [];
+  if (PASTED_HANDOFF_PROMPT_RE.test(cleanUserText)) return [];
+  const headingOrListLines = cleanUserText
+    .split(/\r?\n/)
+    .filter((ln) => /^\s*(?:#{1,4}\s+|[-*]\s+\*\*|\d+\.\s+\*\*)/.test(ln)).length;
+  if (headingOrListLines >= 2) return [];
   const out = [];
   const paragraphs = cleanUserText
     .split(/\r?\n+/)
     .map((p) => p.trim())
     .filter(Boolean);
   for (const para of paragraphs) {
-    if (para.length < 10 || para.length > 360) continue;
+    if (para.length < 10 || para.length > 260) continue;
     if (/[?？]$/.test(para) && !/不能|严禁|不准|must\s+not|never|don['’]t/i.test(para)) continue;
     if (CORRECTION_CUE_RE.test(para)) {
-      out.push(para.slice(0, 280));
+      out.push(para.slice(0, 260));
     }
   }
   return out;
@@ -823,6 +839,8 @@ export function evaluateStopBoundary(payload, opts = {}) {
     if (fs.existsSync(fallback)) transcriptFullPath = fallback;
   }
 
+  const proposalsEnabled = isAnchorProposalsEnabled(paths.prefsFile, opts);
+
   if (transcriptFullPath) {
     const prevByteOffset = Number(state.byteOffset) || 0;
     const scanRes = scanTranscriptTailForProposals(transcriptFullPath, {
@@ -836,7 +854,7 @@ export function evaluateStopBoundary(payload, opts = {}) {
       state.transcriptCheckpoints = (Number(state.transcriptCheckpoints) || 0) + scanRes.checkpointCount;
     }
 
-    if (scanRes.candidates.length > 0) {
+    if (proposalsEnabled && scanRes.candidates.length > 0) {
       const propFile = path.join(paths.proposalsDir, `${cid}.json`);
       const existingDoc = readJsonSafe(propFile, { schema: 1, cid, proposals: [] });
       const activeList = Array.isArray(existingDoc?.proposals)
@@ -868,8 +886,8 @@ export function evaluateStopBoundary(payload, opts = {}) {
       systemMessage: '',
       metadata: {
         user_markdown: zh
-          ? `💡 **AGY Studio Anti-Drift**: 当前会话已完成 **G=${compactionGen}** 次上下文压缩（未固化约束半衰期约 2–3 次压缩）。可点击底栏 **G${compactionGen}** 徽章将关键约束固化至仓库锚点，或一键交接至全新里程碑会话。`
-          : `💡 **AGY Studio Anti-Drift**: This chat has undergone **G=${compactionGen}** compactions (unanchored constraints decay after ~2–3 compactions). Click the **G${compactionGen}** dock pill to pin key constraints or hand off cleanly to a fresh milestone chat.`,
+          ? `💡 **AGY Studio**: 当前会话已完成 **G=${compactionGen}** 次上下文压缩。可点击底栏 **G${compactionGen}** 徽章一键打包当前进展与 Git 快照，无缝交接至全新会话。`
+          : `💡 **AGY Studio**: This chat has reached **G=${compactionGen}** compactions. Click the **G${compactionGen}** dock pill to package progress & Git snapshot into a fresh chat cleanly.`,
       },
     };
   }

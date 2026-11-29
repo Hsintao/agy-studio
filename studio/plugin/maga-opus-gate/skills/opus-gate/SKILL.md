@@ -52,9 +52,10 @@ Run a lean, high-signal checkpoint review inside an existing session by explicit
 3. **Mandatory Read-Only + `post_message` Brief Contract**:
    - Forbid file edits, writes, and destructive shell commands.
    - Require the worker to call `post_message` starting with `@coordinator [done]` — **never** write *"Do NOT call any tools"*, because `post_message` is a tool!
-   - Required worker output template:
-     - **Verdict**: `APPROVE` | `REVISE` | `HOLD`
-     - **P0 / P1 / P2**: concise `file:line`, failure scenario, minimal fix sketch.
+   - **Match Brief Framing to Task Mode** (avoid using a defensive audit template on creative/product work):
+     - *Code / Security / Release Audit*: `Verdict` (`APPROVE` | `REVISE` | `HOLD`), `P0 / P1 / P2` (`<= 3` P2 items, concise `file:line`, failure scenario, minimal fix), plus a 1-line **Friction Check** (flag any rule/gate adding ceremony without real safety value).
+     - *Product / Strategy Brainstorm*: frame the worker as a **bold product co-architect**, prohibit citing internal invariants during Round-1 ideation, ask for `>= 3` high-user-value proposals and *"what is the highest-impact thing we are too timid to build?"*; evaluate feasibility in Round 2.
+     - *Autonomous / Overnight Shipping*: select from the user's stated priorities or product backlog—never default to zero-behavior-change housekeeping solely because it is mechanically verifiable.
 
 4. **Warm Reuse, Summary, Retire & Clear**:
    - Remember board tools (`post_message`, `read_board`, `swarm_wait`) arrive one turn *after* the first `swarm add` — end your turn with the exact `open_board` line returned by `swarm add` so its `@coordinator` post wakes you.
