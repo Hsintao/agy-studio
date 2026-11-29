@@ -65,6 +65,7 @@ const STYLE_FILES = [
   'anchors-pill.css',
   'receipt-drawer.css',
   'decision-inbox.css',
+  'fork-race.css',
   'sidebar-projects.css',
   'projects-overview.css',
 ];

@@ -824,6 +824,7 @@ export async function removeRepoWorktreeCore(
     worktreePath = '',
     deleteBranch = false,
     forceActive = false,
+    forceDirty = false,
     callerCid = '',
     baseBranch = '',
     commonDir = '',
@@ -893,7 +894,10 @@ export async function removeRepoWorktreeCore(
     }
   } catch {}
 
-  const rmRes = await execGitWithStatusAsync(mainReal, ['worktree', 'remove', '--', entry.realPath], 8000);
+  const rmArgs = forceDirty
+    ? ['worktree', 'remove', '--force', '--', entry.realPath]
+    : ['worktree', 'remove', '--', entry.realPath];
+  const rmRes = await execGitWithStatusAsync(mainReal, rmArgs, 8000);
   if (!rmRes.ok) {
     govCleanup.restore();
     if (unlinkedNodeModules && fs.existsSync(mainNodeModules) && !fs.lstatSync(wtNodeModules, { throwIfNoEntry: false })) {

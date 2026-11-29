@@ -843,6 +843,32 @@ export async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
       return { reqId, result };
     }
     if (
+      action === 'prepareForkAndRace' ||
+      action === 'bindRaceContenderCid' ||
+      action === 'listRaces' ||
+      action === 'getRaceStatus' ||
+      action === 'landRaceWinner' ||
+      action === 'pruneRace'
+    ) {
+      const { handleRaceRpc } = await import('../../studio/daemon/race-service.mjs');
+      const convDir = callerEntry?.endpoint?.conversationsDir;
+      const result = await handleRaceRpc(action, payload, convDir ? { conversationsDir: convDir } : {});
+      if (
+        (action === 'prepareForkAndRace' || action === 'landRaceWinner' || action === 'pruneRace') &&
+        result?.ok
+      ) {
+        const root = result.repoRoot || result.race?.repoRoot || '';
+        if (root) {
+          for (const k of Array.from(projectWorkspaceCache.keys())) {
+            if (k === root || k.startsWith(`${root}::`)) {
+              projectWorkspaceCache.delete(k);
+            }
+          }
+        }
+      }
+      return { reqId, result };
+    }
+    if (
       action === 'getStudioVersionInfo' ||
       action === 'checkStudioUpdate' ||
       action === 'startStudioUpdate' ||

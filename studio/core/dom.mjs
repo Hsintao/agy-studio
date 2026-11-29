@@ -43,6 +43,7 @@ export const OWN_HOST_IDS = new Set([
   'agy-maga-settings-root',
   'agy-receipt-drawer',
   'agy-decision-inbox',
+  'agy-fork-race-modal',
   'ag-claude-projects-nav-btn',
   'ag-claude-projects-view',
   'ag-claude-project-modal',
