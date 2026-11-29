@@ -709,6 +709,47 @@ export function createProjectDetailView(projectCtx, deps = {}) {
       });
     });
 
+    el.querySelectorAll('[data-ag-pd-fork-race]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const activeWt =
+          (project.dirPath && pState.pdActiveWorktreeByProj?.[project.dirPath]) ||
+          wsStatus?.activeWorktreePath ||
+          project.dirPath ||
+          '';
+        const wtList = Array.isArray(wsStatus?.worktrees) ? wsStatus.worktrees : [];
+        const matchedWt = wtList.find((w) => w && (w.realPath === activeWt || w.path === activeWt));
+        const matchedCid =
+          (Array.isArray(matchedWt?.boundCids) && matchedWt.boundCids[0]?.cid) ||
+          (Array.isArray(project.chats) && project.chats[0]?.id) ||
+          '';
+        const draftPrompt = ((compInput && compInput.value) || '').trim();
+        const detail = {
+          projectId: project.id || '',
+          projectName: project.name || '',
+          repoRoot: project.dirPath || '',
+          sourceWorktreePath: activeWt,
+          sourceBranch: matchedWt?.branch || wsStatus?.git?.branch || '',
+          sourceCid: matchedCid,
+          initialPrompt: draftPrompt,
+          onRaceChanged: () => {
+            if (project.dirPath) {
+              fetchProjectWorkspaceStatus(project.dirPath, { worktreePath: project.dirPath, force: true });
+            }
+            renderProjectsView();
+          },
+        };
+        if (typeof window !== 'undefined' && typeof window.__agyOpenForkRace === 'function') {
+          window.__agyOpenForkRace(detail);
+          return;
+        }
+        try {
+          window.dispatchEvent(new CustomEvent('agy:open-fork-race', { detail }));
+        } catch {}
+      });
+    });
+
     el.querySelectorAll('[data-ag-pd-drag-file]').forEach((row) => {
       row.addEventListener('dragstart', (e) => {
         if (e.target && e.target.closest && e.target.closest('[data-ag-pd-rm-file]')) {

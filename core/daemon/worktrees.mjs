@@ -509,6 +509,7 @@ export async function removeRepoWorktreeAsync(
     worktreePath = '',
     deleteBranch = false,
     forceActive = false,
+    forceDirty = false,
     callerCid = '',
     allowUnregistered = false,
     authorizedDirs = null,
@@ -531,6 +532,7 @@ export async function removeRepoWorktreeAsync(
     worktreePath,
     deleteBranch,
     forceActive,
+    forceDirty: Boolean(forceDirty),
     callerCid,
     baseBranch: listRes.baseBranch || '',
   });

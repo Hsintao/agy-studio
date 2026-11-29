@@ -724,6 +724,26 @@ export function createProjectsModule(rt, modelApi) {
       /* Give the newly mounted Home composer one extra tick so its project & workspace hooks settle */
       if (landedAtTry === -1) {
         landedAtTry = tries;
+        if (typeof launchOpts?.beforeSubmit === 'function') {
+          submitting = true;
+          (async () => {
+            try {
+              await launchOpts.beforeSubmit();
+            } catch {}
+            if (rtState.disposed) return;
+            const resumeAfterModelSettle = () => {
+              if (rtState.disposed) return;
+              submitting = false;
+              later(trySubmit, 90);
+            };
+            if (typeof requestAnimationFrame === 'function') {
+              requestAnimationFrame(() => requestAnimationFrame(resumeAfterModelSettle));
+            } else {
+              later(resumeAfterModelSettle, 40);
+            }
+          })();
+          return;
+        }
         later(trySubmit, 140);
         return;
       }
@@ -1236,7 +1256,7 @@ export function createProjectsModule(rt, modelApi) {
     getConversationBranchBadge: worktreeUi.getConversationBranchBadge,
   });
 
-  const handoffLaunch = createHandoffLaunchHelper({ rtState, hooks: ctx.hooks, activeReactFiber, getActiveCascadeId, decodeFileUriToPath, resolveProjectsStoreAndBindings, collectNativeProjects, startNewChatInProject, openConversationFromProject });
+  const handoffLaunch = createHandoffLaunchHelper({ rtState, hooks: ctx.hooks, modelApi, activeReactFiber, getActiveCascadeId, decodeFileUriToPath, resolveProjectsStoreAndBindings, collectNativeProjects, startNewChatInProject, openConversationFromProject });
 
   function dispose() {
     pState.projectComposerDrafts.clear();

@@ -14,6 +14,7 @@ import { createAnchorsPillRuntime } from './modules/anchors-pill.mjs';
 import { cleanupLegacyRow1Pills, createAutonomyPillRuntime } from './modules/autonomy-pill.mjs';
 import { createProjectUsageRuntime } from './modules/project-usage.mjs';
 import { createReceiptDrawerRuntime } from './modules/receipt-drawer.mjs';
+import { createForkRaceRuntime } from './modules/fork-race.mjs';
 import { createResumeBannerRuntime } from './modules/resume-banner.mjs';
 import { createScrollbarClampRuntime } from './modules/scrollbar-clamp.mjs';
 import { createStudioPrefsRuntime } from './modules/studio-prefs.mjs';
@@ -75,6 +76,7 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   const usage = createOverviewUsageRuntime({ motionThemes, studioPrefs });
   const projectUsage = createProjectUsageRuntime({ motionThemes, studioPrefs });
   const receiptDrawer = createReceiptDrawerRuntime();
+  const forkRace = createForkRaceRuntime();
   let autonomyPill = null;
   const onAutonomySignalChange = () => {
     autonomyPill?.sync?.();
@@ -153,6 +155,7 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   kernel.register({ id: 'overview-usage', ...usage });
   kernel.register({ id: 'project-usage', ...projectUsage });
   kernel.register({ id: 'receipt-drawer', ...receiptDrawer });
+  kernel.register({ id: 'fork-race', ...forkRace });
   kernel.register({ id: 'studio-settings', ...studioSettings });
 
   const offPrefsSync = studioPrefs.subscribe((_, reason) => {

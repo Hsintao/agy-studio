@@ -950,7 +950,7 @@ export function formatReceiptMarkdown(receipt, { lang = 'en' } = {}) {
   return `${lines.join('\n')}\n`;
 }
 
-function getRepoLockFilePath(commonDir, stateDir = STATE_DIR) {
+export function getRepoLockFilePath(commonDir, stateDir = STATE_DIR) {
   const key = normalizePolicyKey(commonDir || 'repo');
   const hash = crypto.createHash('sha256').update(key, 'utf8').digest('hex').slice(0, 20);
   return path.join(stateDir, 'receipt-locks', `${hash}.lock`);
@@ -1002,7 +1002,7 @@ function isPidAlive(pid) {
   }
 }
 
-async function withAsyncFileLock(lockFile, fn, opts = {}) {
+export async function withAsyncFileLock(lockFile, fn, opts = {}) {
   const lockPath = lockFile.endsWith('.lock') ? lockFile : `${lockFile}.lock`;
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
   const staleMs = Number(opts.staleMs) > 0 ? Number(opts.staleMs) : Math.max(2 * LAND_GIT_TIMEOUT_MS + 60_000, 300_000);

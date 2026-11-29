@@ -125,6 +125,16 @@ export const HOST_CONTRACTS = Object.freeze([
     modulePaths: ['user/src/modules/projects/handoff-launch.mjs', 'user/src/modules/projects/index.mjs'],
     fallbackBehavior: 'Rolls back pre-submit failures with draft restoration and copies handoffPrompt to clipboard.',
   },
+  {
+    id: 'dispatch.race_serial_launch',
+    tier: 'host_dispatch',
+    criticality: 'degradable',
+    writePolicy: 'never_probed_live',
+    precondition: 'Exclusive serialLaunchInFlight input lock acquired, verified newConvoResourceSelector scope per contender, Home composer mounted before optional modelSelection/modelPicked dispatch, and fresh React fiber handleSubmit lookup after >=2 frames.',
+    postcondition: 'Verify unique new conversation ID via /c/<newCid> or trajectorySummaries diff (aborting remaining contenders on any non-created status to prevent CID theft), bind CID to contender worktree, re-apply original default model before any default-model contender, and restore original modelSelection.default in finally after the final contender CID settles (TODO(verify): confirm whether modelSelection affects already-created tabs live).',
+    modulePaths: ['user/src/modules/projects/handoff-launch.mjs', 'user/src/modules/projects/index.mjs', 'user/src/core/model-api.mjs'],
+    fallbackBehavior: 'Model switch failures degrade to manual_required notices without clobbering drafts; prepared worktrees and copyable briefs remain available on partial launch.',
+  },
 
   // 4. Hand-Encoded Wire / Connect-JSON (`hand_encoded_wire`)
   {
