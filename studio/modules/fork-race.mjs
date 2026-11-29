@@ -138,6 +138,7 @@ export function createForkRaceRuntime({
 } = {}) {
   let disposed = false;
   let hostEl = null;
+  let backdropEl = null;
   let pollTimer = 0;
   let reqSeq = 0;
   let lastLangZh = isZhUi();
@@ -1444,8 +1445,12 @@ export function createForkRaceRuntime({
     const el = ensureHost();
     if (!el) return;
     setAttr(el, 'data-open', state.open ? 'true' : 'false');
-    el.textContent = '';
-    if (!state.open) return;
+    if (!state.open) {
+      el.textContent = '';
+      backdropEl = null;
+      return;
+    }
+    const prevBodyScroll = el.querySelector('.agy-race-body')?.scrollTop || 0;
 
     const dialog = dom(
       'div',
@@ -1516,17 +1521,20 @@ export function createForkRaceRuntime({
       dom('div', { className: 'agy-race-body' }, state.view === 'new' ? renderLaunchForm() : renderArenaView())
     );
 
-    const backdrop = dom(
-      'div',
-      {
+    if (!backdropEl || backdropEl.parentElement !== el) {
+      backdropEl = dom('div', {
         className: 'agy-race-backdrop',
         onClick: () => {
           if (!state.launching && !state.landing) close();
         },
-      },
-      dialog
-    );
-    el.appendChild(backdrop);
+      });
+      el.replaceChildren(backdropEl);
+    }
+    backdropEl.replaceChildren(dialog);
+    if (prevBodyScroll > 0) {
+      const nextBody = backdropEl.querySelector('.agy-race-body');
+      if (nextBody) nextBody.scrollTop = prevBodyScroll;
+    }
   }
 
   document.addEventListener('keydown', onKeyDown, true);
@@ -1559,6 +1567,7 @@ export function createForkRaceRuntime({
         hostEl.remove();
         hostEl = null;
       }
+      backdropEl = null;
       if (typeof window !== 'undefined') {
         if (window.__agyOpenForkRace === openFn) window.__agyOpenForkRace = null;
         if (window.__agyForkRace === publicApi) window.__agyForkRace = null;

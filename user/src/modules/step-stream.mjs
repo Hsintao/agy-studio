@@ -804,7 +804,11 @@ export function createStepStreamModule(rt) {
 
     const hasToolsRows = new Set();
     document.querySelectorAll('[data-step-rows="true"]').forEach((row) => {
-      if (row.querySelector('[data-testid="tool-group-collapsible"], [data-maga-step-trigger="1"]')) {
+      if (
+        row.querySelector(
+          '[data-testid="tool-group-collapsible"], :scope > [data-step-index] > div > div > div[role="button"][aria-expanded], [data-maga-step-trigger="1"]'
+        )
+      ) {
         hasToolsRows.add(row);
       }
     });

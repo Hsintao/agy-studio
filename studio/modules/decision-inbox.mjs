@@ -176,11 +176,15 @@ export function createDecisionInboxRuntime({
 } = {}) {
   let disposed = false;
   let hostEl = null;
+  let backdropEl = null;
   let reqSeq = 0;
   let lastLangZh = isZhUi();
   let lastEmittedCount = -1;
   let pollTimer = 0;
   let routeRetryTimer = 0;
+  let deferredRenderTimer = 0;
+  let pointerDownInInbox = false;
+  let pendingSilentRender = false;
   let previousFocusEl = null;
 
   const state = {
@@ -350,9 +354,25 @@ export function createDecisionInboxRuntime({
     return hostEl;
   }
 
+  function computeInboxItemsSig(items, counts) {
+    const c = counts || {};
+    const head = `${c.total || 0}|${c.lock || 0}|${c.approval || 0}|${c.question || 0}|${c.swarm_alert || 0}|${c.review || 0}|${c.landable || 0}|${c.blocking || 0}`;
+    if (!Array.isArray(items) || items.length === 0) return head;
+    return `${head}::${items.map((it) => `${it.id}:${it.kind}:${it.title || ''}:${it.summary || ''}:${it.fingerprint || ''}:${it.receiptSummary?.headSha || ''}:${it.receiptSummary?.verificationState || ''}`).join('|')}`;
+  }
+
+  function clearDeferredRenderTimer() {
+    if (deferredRenderTimer) {
+      clearTimeout(deferredRenderTimer);
+      deferredRenderTimer = 0;
+    }
+  }
+
   async function refresh({ force = false, silent = false } = {}) {
     if (disposed) return null;
     const seq = ++reqSeq;
+    const prevItemsSig = computeInboxItemsSig(state.items, state.counts);
+    const prevSelectedId = state.selectedId;
     if (!silent) {
       state.loading = true;
       state.error = '';
@@ -409,7 +429,17 @@ export function createDecisionInboxRuntime({
     } finally {
       if (!disposed && seq === reqSeq) {
         state.loading = false;
-        if (state.open) render();
+        if (state.open) {
+          const nextItemsSig = computeInboxItemsSig(state.items, state.counts);
+          const changed = !silent || nextItemsSig !== prevItemsSig || state.selectedId !== prevSelectedId;
+          if (changed) {
+            if (silent && pointerDownInInbox) {
+              pendingSilentRender = true;
+            } else {
+              render();
+            }
+          }
+        }
       }
     }
   }
@@ -460,10 +490,14 @@ export function createDecisionInboxRuntime({
     state.landError = '';
     state.landErrorCode = '';
     state.landRecommendedMode = '';
+    pointerDownInInbox = false;
+    pendingSilentRender = false;
+    clearDeferredRenderTimer();
     if (hostEl) {
       setAttr(hostEl, 'data-open', 'false');
       hostEl.textContent = '';
     }
+    backdropEl = null;
     if (previousFocusEl && previousFocusEl.isConnected && typeof previousFocusEl.focus === 'function') {
       try {
         previousFocusEl.focus();
@@ -1000,8 +1034,14 @@ export function createDecisionInboxRuntime({
     const host = ensureHost();
     if (!host) return;
     setAttr(host, 'data-open', state.open ? 'true' : 'false');
-    host.textContent = '';
-    if (!state.open) return;
+    if (!state.open) {
+      host.textContent = '';
+      backdropEl = null;
+      return;
+    }
+
+    const prevListScroll = host.querySelector('.agy-inbox-list')?.scrollTop || 0;
+    const prevDetailScroll = host.querySelector('.agy-inbox-detail')?.scrollTop || 0;
 
     const list = getFilteredItems();
     const selected = getSelectedItem();
@@ -1147,17 +1187,28 @@ export function createDecisionInboxRuntime({
       )
     );
 
-    const backdrop = dom(
-      'div',
-      {
+    if (!backdropEl || backdropEl.parentElement !== host) {
+      backdropEl = dom('div', {
         className: 'agy-inbox-backdrop',
+        onMousedown: () => {
+          pointerDownInInbox = true;
+        },
         onClick: () => {
           if (!state.landing) close();
         },
-      },
-      modal
-    );
-    host.appendChild(backdrop);
+      });
+      host.replaceChildren(backdropEl);
+    }
+    backdropEl.replaceChildren(modal);
+
+    if (prevListScroll > 0) {
+      const nextList = backdropEl.querySelector('.agy-inbox-list');
+      if (nextList) nextList.scrollTop = prevListScroll;
+    }
+    if (prevDetailScroll > 0) {
+      const nextDetail = backdropEl.querySelector('.agy-inbox-detail');
+      if (nextDetail) nextDetail.scrollTop = prevDetailScroll;
+    }
   }
 
   function onKeyDown(ev) {
@@ -1254,6 +1305,18 @@ export function createDecisionInboxRuntime({
       void refresh({ force: false, silent: true });
     }
   };
+  const onWindowPointerRelease = () => {
+    if (!pointerDownInInbox) return;
+    pointerDownInInbox = false;
+    if (pendingSilentRender && state.open && !disposed) {
+      pendingSilentRender = false;
+      clearDeferredRenderTimer();
+      deferredRenderTimer = setTimeout(() => {
+        deferredRenderTimer = 0;
+        if (!disposed && state.open && !pointerDownInInbox) render();
+      }, 0);
+    }
+  };
 
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
     document.addEventListener('keydown', onKeyDown, true);
@@ -1262,6 +1325,8 @@ export function createDecisionInboxRuntime({
     window.addEventListener(OPEN_INBOX_EVENT, onOpenEvent);
     window.addEventListener('agy:receipt-landed', onReceiptLanded);
     window.addEventListener('focus', onWindowFocus);
+    window.addEventListener('mouseup', onWindowPointerRelease, true);
+    window.addEventListener('blur', onWindowPointerRelease);
   }
 
   const publicApi = {
@@ -1307,6 +1372,10 @@ export function createDecisionInboxRuntime({
         pollTimer = 0;
       }
       clearRouteRetryTimer();
+      clearDeferredRenderTimer();
+      pointerDownInInbox = false;
+      pendingSilentRender = false;
+      backdropEl = null;
       if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
         document.removeEventListener('keydown', onKeyDown, true);
       }
@@ -1314,6 +1383,8 @@ export function createDecisionInboxRuntime({
         window.removeEventListener(OPEN_INBOX_EVENT, onOpenEvent);
         window.removeEventListener('agy:receipt-landed', onReceiptLanded);
         window.removeEventListener('focus', onWindowFocus);
+        window.removeEventListener('mouseup', onWindowPointerRelease, true);
+        window.removeEventListener('blur', onWindowPointerRelease);
       }
       if (hostEl) {
         hostEl.remove();

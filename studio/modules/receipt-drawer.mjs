@@ -113,6 +113,7 @@ async function copyClipboardText(text) {
 export function createReceiptDrawerRuntime({ rpcCall } = {}) {
   let disposed = false;
   let hostEl = null;
+  let backdropEl = null;
   let reqSeq = 0;
   let lastLangZh = isZhUi();
 
@@ -758,8 +759,12 @@ export function createReceiptDrawerRuntime({ rpcCall } = {}) {
     const el = ensureHost();
     if (!el) return;
     setAttr(el, 'data-open', state.open ? 'true' : 'false');
-    el.textContent = '';
-    if (!state.open) return;
+    if (!state.open) {
+      el.textContent = '';
+      backdropEl = null;
+      return;
+    }
+    const prevBodyScroll = el.querySelector('.agy-rcpt-body')?.scrollTop || 0;
 
     const r = state.receipt;
     const branchLabel = r?.branch
@@ -847,17 +852,20 @@ export function createReceiptDrawerRuntime({ rpcCall } = {}) {
       )
     );
 
-    const backdrop = dom(
-      'div',
-      {
+    if (!backdropEl || backdropEl.parentElement !== el) {
+      backdropEl = dom('div', {
         className: 'agy-rcpt-backdrop',
         onClick: () => {
           if (!state.landing) close();
         },
-      },
-      sheet
-    );
-    el.appendChild(backdrop);
+      });
+      el.replaceChildren(backdropEl);
+    }
+    backdropEl.replaceChildren(sheet);
+    if (prevBodyScroll > 0) {
+      const nextBody = backdropEl.querySelector('.agy-rcpt-body');
+      if (nextBody) nextBody.scrollTop = prevBodyScroll;
+    }
   }
 
   document.addEventListener('keydown', onKeyDown, true);
@@ -887,6 +895,7 @@ export function createReceiptDrawerRuntime({ rpcCall } = {}) {
         hostEl.remove();
         hostEl = null;
       }
+      backdropEl = null;
       if (typeof window !== 'undefined' && window.__agyReceiptDrawer === publicApi) {
         window.__agyReceiptDrawer = null;
       }

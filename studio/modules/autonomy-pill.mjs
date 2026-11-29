@@ -6,7 +6,7 @@
  * - Priority hierarchy: `reviewing` > `resume` > `review` > `compact` > `handoff` > `idle` (profile).
  * - Reserves `inboxCount` (default 0) + `setInboxCount()` / `agy:autonomy-inbox-count` for Wave 2 Decision Inbox.
  */
-import { markOwn, setAttr, setLeafText } from '../core/dom.mjs';
+import { markOwn, setAttr, setLeafText, setStyle } from '../core/dom.mjs';
 import { getActiveRouteCid, isComposerRunning, isZhUi, L } from '../core/env.mjs';
 import { resolveAutonomyProfileState } from '../shared/prefs-schema.mjs';
 import { REVIEWER_META, normalizeReviewerModel } from './opus-gate-pill.mjs';
@@ -125,6 +125,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
       tip: input.resume.tip || tr('检测到未完成任务，点击展开操作', 'Unfinished task detected'),
       canDismiss: true,
       dismissTarget: 'resume',
+      dismissPayload: input.resume?.lastIdx ?? null,
       reviewing: false,
       reviewerModel: input.review?.defaultModel || 'opus',
       quotaBlocked: false,
@@ -246,6 +247,7 @@ export function createAutonomyPillRuntime({
   handoffController,
   getInboxCount,
   onOpenInbox,
+  onPillVisualChange,
 } = {}) {
   const PILL_ID = AUTONOMY_PILL_ID;
   const MENU_ID = AUTONOMY_MENU_ID;
@@ -253,9 +255,16 @@ export function createAutonomyPillRuntime({
   let disposed = false;
   let menuOpen = false;
   let menuEl = null;
+  let menuParts = null;
   let prevCid = '';
   let localInboxCount = 0;
   let lastViewModel = null;
+  let lastMenuSnap = null;
+  let lastCardsSig = '';
+  let activeFocusSection = '';
+  let pointerDownInMenu = false;
+  let pendingMenuRefresh = false;
+  let resizeRaf = 0;
   let fxRaf = 0;
   let fxActiveModel = '';
   let fxClock = 0;
@@ -263,6 +272,10 @@ export function createAutonomyPillRuntime({
   let fxLastTs = 0;
   let fxCanvas = null;
   let fxTickFn = null;
+  let fxCachedW = 116;
+  let fxCachedH = 28;
+  let fxFrameCounter = 0;
+  let fxMediaReduced = false;
 
   function readInboxCount() {
     if (typeof getInboxCount === 'function') {
@@ -275,9 +288,12 @@ export function createAutonomyPillRuntime({
 
   function setInboxCount(next) {
     const norm = normalizeInboxCount(next);
-    if (norm === localInboxCount) return norm;
+    const changedLocal = norm !== localInboxCount;
     localInboxCount = norm;
-    if (!disposed) sync();
+    if (!disposed && (changedLocal || typeof getInboxCount === 'function')) {
+      const pillChanged = sync();
+      if (pillChanged) onPillVisualChange?.();
+    }
     return norm;
   }
 
@@ -308,7 +324,7 @@ export function createAutonomyPillRuntime({
     fxTickFn = null;
   }
 
-  function paintFxFrame(canvas, model) {
+  function paintFxFrame(canvas, model, measureRect = false) {
     if (disposed || !canvas) return false;
     let mt = null;
     try {
@@ -325,9 +341,22 @@ export function createAutonomyPillRuntime({
     }
     if (!ctx) return false;
 
-    const rect = canvas.parentElement?.getBoundingClientRect?.() || canvas.getBoundingClientRect?.() || { width: 0, height: 0 };
-    const w = rect.width > 0 ? Math.round(rect.width) : 116;
-    const h = rect.height > 0 ? Math.round(rect.height) : 28;
+    if (measureRect || fxFrameCounter % 30 === 0) {
+      const parent = canvas.parentElement;
+      const cw = parent?.clientWidth || canvas.clientWidth || 0;
+      const ch = parent?.clientHeight || canvas.clientHeight || 0;
+      if (cw > 0 && ch > 0) {
+        fxCachedW = Math.round(cw);
+        fxCachedH = Math.round(ch);
+      } else {
+        const rect = parent?.getBoundingClientRect?.() || canvas.getBoundingClientRect?.() || { width: 0, height: 0 };
+        fxCachedW = rect.width > 0 ? Math.round(rect.width) : 116;
+        fxCachedH = rect.height > 0 ? Math.round(rect.height) : 28;
+      }
+    }
+    fxFrameCounter += 1;
+    const w = fxCachedW;
+    const h = fxCachedH;
     const dpr = Math.min((typeof window === 'object' && window.devicePixelRatio) || 1, 2);
     const pxW = Math.max(1, Math.round(w * dpr));
     const pxH = Math.max(1, Math.round(h * dpr));
@@ -351,19 +380,20 @@ export function createAutonomyPillRuntime({
     const prefs = studioPrefs?.get?.() || {};
     const motionLevel = prefs.motionLevel || 'full';
     const effortMotion = prefs.effortMotion || 'full';
-    const mediaReduced = Boolean(typeof window === 'object' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
-    const staticOnly = motionLevel === 'off' || effortMotion === 'off' || mediaReduced;
+    fxMediaReduced = Boolean(typeof window === 'object' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+    const staticOnly = motionLevel === 'off' || effortMotion === 'off' || fxMediaReduced;
 
     if (fxCanvas === canvas && fxActiveModel === model && (fxRaf || fxTickFn || staticOnly)) {
       if (staticOnly) {
         if (fxRaf || fxTickFn) stopFxLoop();
-        paintFxFrame(canvas, model);
+        paintFxFrame(canvas, model, true);
       }
       return;
     }
 
     stopFxLoop();
-    const painted = paintFxFrame(canvas, model);
+    fxFrameCounter = 0;
+    const painted = paintFxFrame(canvas, model, true);
     if (!painted || staticOnly || typeof requestAnimationFrame !== 'function') return;
 
     fxCanvas = canvas;
@@ -383,9 +413,11 @@ export function createAutonomyPillRuntime({
       const curPrefs = studioPrefs?.get?.() || {};
       const curMotion = curPrefs.motionLevel || 'full';
       const curEffort = curPrefs.effortMotion || 'full';
-      const curMediaReduced = Boolean(typeof window === 'object' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
-      if (curMotion === 'off' || curEffort === 'off' || curMediaReduced) {
-        paintFxFrame(canvas, fxActiveModel);
+      if (fxFrameCounter % 60 === 0) {
+        fxMediaReduced = Boolean(typeof window === 'object' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+      }
+      if (curMotion === 'off' || curEffort === 'off' || fxMediaReduced) {
+        paintFxFrame(canvas, fxActiveModel, false);
         stopFxLoop();
         return;
       }
@@ -395,7 +427,7 @@ export function createAutonomyPillRuntime({
       const speedMul = Number(painted.pal?.speedMul || 1);
       fxClock += dt * slow;
       fxFlow += dt * slow * speedMul;
-      paintFxFrame(canvas, fxActiveModel);
+      paintFxFrame(canvas, fxActiveModel, false);
       fxRaf = requestAnimationFrame(tickFx);
     };
     fxTickFn = tickFx;
@@ -406,15 +438,241 @@ export function createAutonomyPillRuntime({
     }
   }
 
+  let deferredRefreshTimer = 0;
+
+  function clearDeferredRefreshTimer() {
+    if (deferredRefreshTimer) {
+      clearTimeout(deferredRefreshTimer);
+      deferredRefreshTimer = 0;
+    }
+  }
+
+  function notifyFailure(msg) {
+    if (!msg) return;
+    try {
+      window?.__agClaudeUxBridge?.showProjectsFloatingNotice?.(msg);
+    } catch {}
+  }
+
   function closeMenu() {
+    const wasOpen = menuOpen || Boolean(menuEl?.hasAttribute?.('data-open'));
     menuOpen = false;
+    activeFocusSection = '';
+    pointerDownInMenu = false;
+    pendingMenuRefresh = false;
+    clearDeferredRefreshTimer();
+    if (resizeRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(resizeRaf);
+      resizeRaf = 0;
+    }
+    if (!wasOpen) return;
     if (menuEl) menuEl.removeAttribute('data-open');
     const pill = typeof document !== 'undefined' ? document.getElementById(PILL_ID) : null;
     if (pill) setAttr(pill, 'data-menu-open', '0');
   }
 
+  function syncActivatedPlugins(prev, after) {
+    if (typeof window?.__agProjectCall !== 'function') return;
+    if (prev?.opusGateMode === 'off' && after?.opusGateMode !== 'off') {
+      window.__agProjectCall('syncOpusGatePlugin', {}, 5000).catch(() => {});
+    }
+    if (prev?.autoCompactMode === 'off' && after?.autoCompactMode !== 'off') {
+      window.__agProjectCall('syncAutoCompactPlugin', {}, 5000).catch(() => {});
+    }
+    if (prev?.anchorsMode === 'off' && after?.anchorsMode !== 'off') {
+      window.__agProjectCall('syncAnchorsPlugin', {}, 5000).catch(() => {});
+    }
+  }
+
+  function applyProfileWithPluginSync(nextProfile) {
+    const prev = studioPrefs?.get?.() || {};
+    if (typeof studioPrefs?.applyAutonomyProfile === 'function') {
+      studioPrefs.applyAutonomyProfile(nextProfile);
+    } else {
+      studioPrefs?.patch?.({ autonomyProfile: nextProfile });
+    }
+    syncActivatedPlugins(prev, studioPrefs?.get?.() || {});
+  }
+
+  function applyResetProfileWithPluginSync() {
+    const prev = studioPrefs?.get?.() || {};
+    studioPrefs?.resetAutonomyProfile?.();
+    syncActivatedPlugins(prev, studioPrefs?.get?.() || {});
+  }
+
+  function openInboxTrigger() {
+    closeMenu();
+    if (typeof onOpenInbox === 'function') {
+      try {
+        onOpenInbox();
+        return;
+      } catch {}
+    }
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      try {
+        window.dispatchEvent(new CustomEvent('agy:open-decision-inbox'));
+      } catch {}
+    }
+  }
+
+  function readWinTopBarPx() {
+    if (typeof document === 'undefined' || !document.documentElement) return 0;
+    const inlineVal = document.documentElement.style?.getPropertyValue?.('--ag-win-top-bar');
+    const raw =
+      inlineVal ||
+      (typeof getComputedStyle === 'function'
+        ? getComputedStyle(document.documentElement).getPropertyValue('--ag-win-top-bar')
+        : '');
+    const parsed = parseFloat(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }
+
+  function positionMenu(anchorEl) {
+    const pop = ensureMenuEl();
+    if (!anchorEl) return;
+    const r = anchorEl.getBoundingClientRect();
+    if (r.width <= 0 && r.height <= 0) return;
+    const winW = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1024;
+    const winH = typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 768;
+    const topBarPx = readWinTopBarPx();
+    const safeTop = Math.max(10, Math.round(topBarPx + 10));
+    const popW = pop.offsetWidth || 312;
+    const left = Math.round(Math.max(10, Math.min(r.left, winW - popW - 12)));
+    const availAbove = Math.floor(r.top - safeTop - 8);
+    const availBelow = Math.floor(winH - r.bottom - 18);
+
+    setStyle(pop, 'left', `${left}px`);
+    if (availAbove >= 220 || availAbove >= availBelow) {
+      const bottom = Math.round(Math.max(10, winH - r.top + 8));
+      const maxH = Math.max(160, Math.min(490, availAbove > 0 ? availAbove : winH - safeTop - 20));
+      setStyle(pop, 'top', '');
+      setStyle(pop, 'bottom', `${bottom}px`);
+      setStyle(pop, '--agy-am-max-h', `${maxH}px`);
+    } else {
+      const top = Math.round(Math.max(safeTop, r.bottom + 8));
+      const maxH = Math.max(160, Math.min(490, availBelow > 0 ? availBelow : winH - top - 12));
+      setStyle(pop, 'bottom', '');
+      setStyle(pop, 'top', `${top}px`);
+      setStyle(pop, '--agy-am-max-h', `${maxH}px`);
+    }
+  }
+
+  function handleMenuDelegatedClick(e) {
+    if (disposed) return;
+    const btn = e.target?.closest?.('button');
+    if (!btn || btn.disabled || !menuEl?.contains?.(btn)) return;
+
+    const snap = lastMenuSnap || collectSignals(getActiveRouteCid());
+    const { cid, prefs, resume, review, compact, handoff, isZh } = snap;
+    const tr = (zh, en) => (isZh ? zh : en);
+    const selectedModel = normalizeReviewerModel(prefs?.opusGateModel, 'opus');
+
+    const profileKey = btn.getAttribute('data-agy-auto-profile');
+    if (profileKey === 'solo' || profileKey === 'guarded' || profileKey === 'fleet') {
+      applyProfileWithPluginSync(profileKey);
+      renderMenuContents({ force: true });
+      return;
+    }
+
+    const modelKey = btn.getAttribute('data-agy-auto-model');
+    if (modelKey === 'carbon' || modelKey === 'opus') {
+      studioPrefs?.patch?.({ opusGateModel: modelKey });
+      renderMenuContents({ force: true });
+      return;
+    }
+
+    const action = btn.getAttribute('data-agy-auto-action') || '';
+    if (!action) return;
+
+    switch (action) {
+      case 'close':
+        closeMenu();
+        return;
+      case 'open-review':
+        closeMenu();
+        reviewController?.openActiveReview?.(cid);
+        return;
+      case 'resume':
+        closeMenu();
+        resumeController?.triggerResume?.(cid, resume?.lastIdx);
+        return;
+      case 'dismiss-resume':
+        resumeController?.dismissResume?.(cid, resume?.lastIdx);
+        renderMenuContents({ force: true });
+        return;
+      case 'review':
+        closeMenu();
+        void Promise.resolve(reviewController?.runReview?.(review?.proposal?.kind || 'review', selectedModel)).then((ok) => {
+          if (ok === false) notifyFailure(tr('发起审查失败，请确认当前对话空闲且 Daemon 在线', 'Failed to start review'));
+        });
+        return;
+      case 'dismiss-review':
+        reviewController?.dismissProposal?.(cid, review?.proposal || null);
+        renderMenuContents({ force: true });
+        return;
+      case 'compact':
+        closeMenu();
+        void Promise.resolve(compactController?.triggerCompact?.(cid, compact?.request || null)).then((ok) => {
+          if (ok === false) notifyFailure(tr('执行压缩失败，请确认输入框无草稿且对话空闲', 'Failed to trigger /compact'));
+        });
+        return;
+      case 'dismiss-compact':
+        compactController?.dismissCompact?.(cid, compact?.request || null, { persist: true });
+        renderMenuContents({ force: true });
+        return;
+      case 'handoff-draft':
+        if (handoff?.composerDraft) {
+          handoffController?.setNextStep?.(cid, handoff.composerDraft.slice(0, 500));
+          renderMenuContents({ force: true });
+          menuEl?.querySelector('.agy-am-input')?.focus?.();
+        }
+        return;
+      case 'handoff-launch':
+        void handoffController?.executeHandoff?.({ cid, copyOnly: false, onSuccessClose: closeMenu });
+        return;
+      case 'handoff-copy':
+        void handoffController?.executeHandoff?.({ cid, copyOnly: true });
+        return;
+      case 'cleanup-legacy-anchors':
+        btn.disabled = true;
+        void Promise.resolve(handoffController?.cleanupLegacyAnchors?.(cid)).finally(() => {
+          if (!disposed && menuOpen) renderMenuContents({ force: true });
+        });
+        return;
+      case 'reset-profile':
+        applyResetProfileWithPluginSync();
+        renderMenuContents({ force: true });
+        return;
+      case 'manual-review':
+        closeMenu();
+        void Promise.resolve(reviewController?.runReview?.('manual', selectedModel)).then((ok) => {
+          if (ok === false) notifyFailure(tr('发起手动审查失败，请确认当前对话空闲且 Daemon 在线', 'Failed to start review'));
+        });
+        return;
+      case 'manual-compact':
+        closeMenu();
+        void Promise.resolve(compactController?.triggerCompactNow?.(cid)).then((ok) => {
+          if (ok === false) notifyFailure(tr('当前会话暂不可压缩', 'Cannot compact right now'));
+        });
+        return;
+      case 'open-settings':
+        closeMenu();
+        if (typeof window?.__agyStudioSettings?.openDrawer === 'function') {
+          window.__agyStudioSettings.openDrawer();
+        } else {
+          document.getElementById('agy-maga-settings-trigger')?.click?.();
+        }
+        return;
+      case 'open-inbox':
+        openInboxTrigger();
+        return;
+      default:
+        return;
+    }
+  }
+
   function ensureMenuEl() {
-    if (menuEl && menuEl.isConnected) return menuEl;
+    if (menuEl && menuEl.isConnected && menuParts && menuParts.root === menuEl) return menuEl;
     menuEl = document.getElementById(MENU_ID);
     if (!menuEl) {
       menuEl = document.createElement('div');
@@ -428,41 +686,128 @@ export function createAutonomyPillRuntime({
       document.body.appendChild(menuEl);
     } else {
       markOwn(menuEl);
+      menuEl.className = 'agy-autonomy-popover';
+      menuEl.setAttribute('role', 'dialog');
+      menuEl.setAttribute('data-ag-i18n-ignore', '1');
+      menuEl.setAttribute('data-no-drag', '');
     }
+
+    // Build persistent skeleton once so interactive controls never tear down mid-hover/mid-click
+    menuEl.replaceChildren();
+    lastCardsSig = '';
+
+    // 1. Header
+    const hdr = makeEl('div', 'agy-am-hdr');
+    const titleWrap = makeEl('div', 'agy-am-title-wrap');
+    const titleEl = makeEl('span', 'agy-am-title', '');
+    const statusChipEl = makeEl('span', 'agy-am-status-chip', '');
+    titleWrap.append(titleEl, statusChipEl);
+    const closeBtn = makeEl('button', 'agy-am-close', '×');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('data-agy-auto-action', 'close');
+    hdr.append(titleWrap, closeBtn);
+
+    // 2. Dynamic Contextual Action Cards container
+    const actionsWrap = makeEl('div', 'agy-am-context-stack');
+    actionsWrap.hidden = true;
+
+    // 3. Autonomy Profile 3-Way Switcher
+    const profSection = makeEl('div', 'agy-am-sec');
+    const profHdr = makeEl('div', 'agy-am-sec-hdr');
+    const profLblEl = makeEl('span', 'agy-am-sec-lbl', '');
+    const resetBtn = makeEl('button', 'agy-am-link', '');
+    resetBtn.type = 'button';
+    resetBtn.setAttribute('data-agy-auto-action', 'reset-profile');
+    resetBtn.hidden = true;
+    profHdr.append(profLblEl, resetBtn);
+    const profGrid = makeEl('div', 'agy-am-seg is-3');
+    profGrid.setAttribute('role', 'radiogroup');
+    const profileBtns = {};
+    for (const key of ['solo', 'guarded', 'fleet']) {
+      const btn = makeEl('button', 'agy-am-seg-btn', '');
+      btn.type = 'button';
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('data-agy-auto-profile', key);
+      btn.setAttribute('aria-checked', 'false');
+      profGrid.appendChild(btn);
+      profileBtns[key] = btn;
+    }
+    profSection.append(profHdr, profGrid);
+
+    // 4. Reviewer Model Switch + Live Pool Quota
+    const revSection = makeEl('div', 'agy-am-sec');
+    const revHdr = makeEl('div', 'agy-am-sec-hdr');
+    const revLblEl = makeEl('span', 'agy-am-sec-lbl', '');
+    const quotaChipEl = makeEl('span', 'agy-am-quota', '');
+    quotaChipEl.hidden = true;
+    revHdr.append(revLblEl, quotaChipEl);
+    const revGrid = makeEl('div', 'agy-am-seg is-2');
+    revGrid.setAttribute('role', 'group');
+    const modelBtns = {};
+    for (const key of ['carbon', 'opus']) {
+      const btn = makeEl('button', 'agy-am-seg-btn', REVIEWER_META[key].shortLabel);
+      btn.type = 'button';
+      btn.setAttribute('data-agy-auto-model', key);
+      btn.setAttribute('aria-pressed', 'false');
+      revGrid.appendChild(btn);
+      modelBtns[key] = btn;
+    }
+    revSection.append(revHdr, revGrid);
+
+    // 5. Quick Actions Footer
+    const footRow = makeEl('div', 'agy-am-foot-actions');
+    const manualRevBtn = makeEl('button', 'agy-am-foot-btn', '');
+    manualRevBtn.type = 'button';
+    manualRevBtn.setAttribute('data-agy-auto-action', 'manual-review');
+    manualRevBtn.hidden = true;
+
+    const manualAcBtn = makeEl('button', 'agy-am-foot-btn', '');
+    manualAcBtn.type = 'button';
+    manualAcBtn.setAttribute('data-agy-auto-action', 'manual-compact');
+    manualAcBtn.hidden = true;
+
+    const settingsBtn = makeEl('button', 'agy-am-foot-btn is-muted', '');
+    settingsBtn.type = 'button';
+    settingsBtn.setAttribute('data-agy-auto-action', 'open-settings');
+    footRow.append(manualRevBtn, manualAcBtn, settingsBtn);
+
+    // 6. Decision Inbox Button
+    const inboxBtn = makeEl('button', 'agy-am-inbox-btn agy-am-inbox-note', '');
+    inboxBtn.type = 'button';
+    inboxBtn.setAttribute('data-agy-auto-action', 'open-inbox');
+
+    menuEl.append(hdr, actionsWrap, profSection, revSection, footRow, inboxBtn);
+
+    if (!menuEl.__agyAutonomyBound) {
+      menuEl.__agyAutonomyBound = true;
+      menuEl.addEventListener('mousedown', () => {
+        pointerDownInMenu = true;
+      });
+      menuEl.addEventListener('click', handleMenuDelegatedClick);
+    }
+
+    menuParts = {
+      root: menuEl,
+      titleEl,
+      statusChipEl,
+      closeBtn,
+      actionsWrap,
+      profLblEl,
+      resetBtn,
+      profGrid,
+      profileBtns,
+      revSection,
+      revLblEl,
+      quotaChipEl,
+      revGrid,
+      modelBtns,
+      manualRevBtn,
+      manualAcBtn,
+      settingsBtn,
+      inboxBtn,
+    };
+
     return menuEl;
-  }
-
-  function positionMenu(anchorEl) {
-    const pop = ensureMenuEl();
-    if (!anchorEl) return;
-    const r = anchorEl.getBoundingClientRect();
-    if (r.width <= 0 && r.height <= 0) return;
-    const popW = pop.offsetWidth || 312;
-    const left = Math.round(Math.max(10, Math.min(r.left, window.innerWidth - popW - 12)));
-    const bottom = Math.round(Math.max(10, window.innerHeight - r.top + 8));
-    pop.style.left = `${left}px`;
-    pop.style.bottom = `${bottom}px`;
-  }
-
-  function applyProfileWithPluginSync(nextProfile) {
-    const prev = studioPrefs?.get?.() || {};
-    if (typeof studioPrefs?.applyAutonomyProfile === 'function') {
-      studioPrefs.applyAutonomyProfile(nextProfile);
-    } else {
-      studioPrefs?.patch?.({ autonomyProfile: nextProfile });
-    }
-    const after = studioPrefs?.get?.() || {};
-    if (typeof window?.__agProjectCall === 'function') {
-      if (prev.opusGateMode === 'off' && after.opusGateMode !== 'off') {
-        window.__agProjectCall('syncOpusGatePlugin', {}, 5000).catch(() => {});
-      }
-      if (prev.autoCompactMode === 'off' && after.autoCompactMode !== 'off') {
-        window.__agProjectCall('syncAutoCompactPlugin', {}, 5000).catch(() => {});
-      }
-      if (prev.anchorsMode === 'off' && after.anchorsMode !== 'off') {
-        window.__agProjectCall('syncAnchorsPlugin', {}, 5000).catch(() => {});
-      }
-    }
   }
 
   function collectSignals(cid = getActiveRouteCid()) {
@@ -497,49 +842,35 @@ export function createAutonomyPillRuntime({
     return el;
   }
 
-  function renderMenuContents({ force = false, focusSection = '' } = {}) {
-    if (disposed || typeof document === 'undefined') return;
-    const pop = ensureMenuEl();
-    if (
-      !force &&
-      pop.contains(document.activeElement) &&
-      document.activeElement?.matches?.('input, textarea, select')
-    ) {
-      return;
-    }
+  function computeContextCardsSig({ cid, isZh, isRunning, selectedModel, livePool, resume, review, compact, handoff }) {
+    const ar = review?.activeReview;
+    const prop = review?.proposal;
+    const genCount = cid && handoff?.enabled ? Number(handoff?.compactionCount || 0) : 0;
+    const showHandoff = Boolean(cid && handoff?.enabled && genCount >= 1);
+    return [
+      cid,
+      isZh ? 'zh' : 'en',
+      isRunning ? '1' : '0',
+      selectedModel,
+      livePool?.quotaBlocked ? '1' : '0',
+      livePool?.spec?.shortLabel || '',
+      ar ? `ar:${ar.id || ''}:${ar.model || ''}:${ar.tip || ''}` : '',
+      resume?.available ? `res:${resume.lastIdx ?? ''}:${resume.reasonText || ''}` : '',
+      prop ? `rev:${prop.key || prop.diffHash || prop.ts || ''}:${prop.kind || ''}:${prop.kindLabel || ''}:${prop.formattedReason || prop.reason || ''}` : '',
+      compact?.available && compact.request
+        ? `cmp:${compact.request.id || ''}:${compact.label || ''}:${compact.tip || ''}:${compact.inFlight ? 1 : 0}`
+        : '',
+      showHandoff
+        ? `ho:${genCount}:${handoff.projectName || ''}:${handoff.repoRoot || ''}:${handoff.composerDraft || ''}:${handoff.nextStep || ''}:${handoff.inFlight ? 1 : 0}:${handoff.feedback?.tone || ''}:${handoff.feedback?.text || ''}`
+        : '',
+      handoff?.legacyAnchorsFile ? `leg:${handoff.legacyAnchorsFile}` : '',
+    ].join('||');
+  }
 
-    const snap = collectSignals(getActiveRouteCid());
-    const { cid, prefs, profileState, resume, review, compact, handoff, isZh, isRunning, vm } = snap;
+  function rebuildContextCards(actionsWrap, snap, livePool, selectedModel) {
+    const { cid, resume, review, compact, handoff, isZh, isRunning } = snap;
     const tr = (zh, en) => (isZh ? zh : en);
-    const selectedModel = normalizeReviewerModel(prefs.opusGateModel, 'opus');
-    const livePool = review?.computePoolState
-      ? review.computePoolState(selectedModel)
-      : { spec: REVIEWER_META[selectedModel], fiveHourPct: null, weeklyPct: null, quotaBlocked: false, quotaText: REVIEWER_META[selectedModel].shortLabel };
-
-    setAttr(pop, 'data-reviewer-model', selectedModel);
-    setAttr(pop, 'data-profile', profileState.baseProfile);
-    pop.replaceChildren();
-
-    // 1. Header
-    const hdr = makeEl('div', 'agy-am-hdr');
-    const titleWrap = makeEl('div', 'agy-am-title-wrap');
-    titleWrap.append(
-      makeEl('span', 'agy-am-title', tr('自治护航', 'Autonomy')),
-      makeEl(
-        'span',
-        `agy-am-status-chip${profileState.isCustom ? ' is-custom' : ''}`,
-        `${getProfileDisplayLabel(profileState.baseProfile, isZh)}${profileState.isCustom ? tr(' · 自定义', ' · Custom') : ''}`
-      )
-    );
-    const closeBtn = makeEl('button', 'agy-am-close', '×');
-    closeBtn.type = 'button';
-    closeBtn.setAttribute('aria-label', tr('关闭', 'Close'));
-    closeBtn.addEventListener('click', () => closeMenu());
-    hdr.append(titleWrap, closeBtn);
-    pop.appendChild(hdr);
-
-    // 2. Active Contextual Action Cards (priority ordered)
-    const actionsWrap = makeEl('div', 'agy-am-context-stack');
+    const frag = document.createDocumentFragment();
 
     // 2a. Active Review Subagent
     if (review?.activeReview) {
@@ -556,13 +887,9 @@ export function createAutonomyPillRuntime({
       const openBtn = makeEl('button', 'agy-am-btn is-primary', tr('查看审查侧栏', 'Open Reviewer Panel'));
       openBtn.type = 'button';
       openBtn.setAttribute('data-agy-auto-action', 'open-review');
-      openBtn.addEventListener('click', () => {
-        closeMenu();
-        reviewController?.openActiveReview?.(cid);
-      });
       row.appendChild(openBtn);
       card.appendChild(row);
-      actionsWrap.appendChild(card);
+      frag.appendChild(card);
     }
 
     // 2b. Interrupted Resume
@@ -576,20 +903,12 @@ export function createAutonomyPillRuntime({
       const goBtn = makeEl('button', 'agy-am-btn is-primary', tr('继续任务', 'Resume Task'));
       goBtn.type = 'button';
       goBtn.setAttribute('data-agy-auto-action', 'resume');
-      goBtn.addEventListener('click', () => {
-        closeMenu();
-        resumeController?.triggerResume?.(cid, resume.lastIdx);
-      });
       const disBtn = makeEl('button', 'agy-am-btn is-ghost', tr('忽略', 'Dismiss'));
       disBtn.type = 'button';
       disBtn.setAttribute('data-agy-auto-action', 'dismiss-resume');
-      disBtn.addEventListener('click', () => {
-        resumeController?.dismissResume?.(cid, resume.lastIdx);
-        renderMenuContents({ force: true });
-      });
       row.append(goBtn, disBtn);
       card.appendChild(row);
-      actionsWrap.appendChild(card);
+      frag.appendChild(card);
     }
 
     // 2c. Pending Review Proposal
@@ -622,20 +941,12 @@ export function createAutonomyPillRuntime({
       );
       goBtn.type = 'button';
       goBtn.setAttribute('data-agy-auto-action', 'review');
-      goBtn.addEventListener('click', () => {
-        closeMenu();
-        void reviewController?.runReview?.(prop.kind || 'review', selectedModel);
-      });
       const disBtn = makeEl('button', 'agy-am-btn is-ghost', tr('忽略', 'Dismiss'));
       disBtn.type = 'button';
       disBtn.setAttribute('data-agy-auto-action', 'dismiss-review');
-      disBtn.addEventListener('click', () => {
-        reviewController?.dismissProposal?.(cid, prop);
-        renderMenuContents({ force: true });
-      });
       row.append(goBtn, disBtn);
       card.appendChild(row);
-      actionsWrap.appendChild(card);
+      frag.appendChild(card);
     }
 
     // 2d. Pending Auto-Compact
@@ -650,20 +961,12 @@ export function createAutonomyPillRuntime({
       goBtn.type = 'button';
       goBtn.disabled = Boolean(compact.inFlight);
       goBtn.setAttribute('data-agy-auto-action', 'compact');
-      goBtn.addEventListener('click', () => {
-        closeMenu();
-        void compactController?.triggerCompact?.(cid, compact.request);
-      });
       const disBtn = makeEl('button', 'agy-am-btn is-ghost', tr('忽略', 'Dismiss'));
       disBtn.type = 'button';
       disBtn.setAttribute('data-agy-auto-action', 'dismiss-compact');
-      disBtn.addEventListener('click', () => {
-        compactController?.dismissCompact?.(cid, compact.request, { persist: true });
-        renderMenuContents({ force: true });
-      });
       row.append(goBtn, disBtn);
       card.appendChild(row);
-      actionsWrap.appendChild(card);
+      frag.appendChild(card);
     }
 
     // 2e. Compaction Handoff Card (G >= 1 visible in menu; highlighted when G >= 3)
@@ -713,11 +1016,7 @@ export function createAutonomyPillRuntime({
       if (handoff.composerDraft && handoff.composerDraft !== String(handoff.nextStep || '').trim()) {
         const draftChip = makeEl('button', 'agy-am-draft-chip', tr('带入当前草稿', 'Use unsent draft'));
         draftChip.type = 'button';
-        draftChip.addEventListener('click', () => {
-          handoffController?.setNextStep?.(cid, handoff.composerDraft.slice(0, 500));
-          renderMenuContents({ force: true });
-          menuEl?.querySelector('.agy-am-input')?.focus?.();
-        });
+        draftChip.setAttribute('data-agy-auto-action', 'handoff-draft');
         card.appendChild(draftChip);
       }
 
@@ -734,17 +1033,11 @@ export function createAutonomyPillRuntime({
       launchBtn.type = 'button';
       launchBtn.disabled = Boolean(handoff.inFlight || isRunning);
       launchBtn.setAttribute('data-agy-auto-action', 'handoff-launch');
-      launchBtn.addEventListener('click', () => {
-        void handoffController?.executeHandoff?.({ cid, copyOnly: false, onSuccessClose: closeMenu });
-      });
 
       const copyBtn = makeEl('button', 'agy-am-btn is-ghost', tr('仅复制', 'Copy Only'));
       copyBtn.type = 'button';
       copyBtn.disabled = Boolean(handoff.inFlight);
       copyBtn.setAttribute('data-agy-auto-action', 'handoff-copy');
-      copyBtn.addEventListener('click', () => {
-        void handoffController?.executeHandoff?.({ cid, copyOnly: true });
-      });
 
       nextInput.addEventListener('keydown', (e) => {
         if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
@@ -762,7 +1055,7 @@ export function createAutonomyPillRuntime({
         card.appendChild(fb);
       }
 
-      actionsWrap.appendChild(card);
+      frag.appendChild(card);
     }
 
     if (handoff?.legacyAnchorsFile) {
@@ -786,166 +1079,157 @@ export function createAutonomyPillRuntime({
       const cleanBtn = makeEl('button', 'agy-am-btn is-ghost', tr('清理旧版 anchors.local.md', 'Remove legacy anchors'));
       cleanBtn.type = 'button';
       cleanBtn.setAttribute('data-agy-auto-action', 'cleanup-legacy-anchors');
-      cleanBtn.addEventListener('click', () => {
-        cleanBtn.disabled = true;
-        void Promise.resolve(handoffController?.cleanupLegacyAnchors?.(cid)).finally(() => {
-          if (!disposed && menuOpen) renderMenuContents({ force: true });
-        });
-      });
       lRow.appendChild(cleanBtn);
       legacyCard.appendChild(lRow);
-      actionsWrap.appendChild(legacyCard);
+      frag.appendChild(legacyCard);
     }
 
-    if (actionsWrap.childNodes.length > 0) {
-      pop.appendChild(actionsWrap);
+    actionsWrap.replaceChildren(frag);
+    actionsWrap.hidden = actionsWrap.childNodes.length === 0;
+  }
+
+  function renderMenuContents({ force = false, focusSection = undefined, snapArg = null } = {}) {
+    if (disposed || typeof document === 'undefined') return false;
+    const pop = ensureMenuEl();
+    const parts = menuParts;
+    if (!parts) return false;
+
+    if (focusSection !== undefined) {
+      activeFocusSection = focusSection || '';
     }
 
-    // 3. Autonomy Profile 3-Way Switcher
-    const profSection = makeEl('div', 'agy-am-sec');
-    const profHdr = makeEl('div', 'agy-am-sec-hdr');
-    profHdr.appendChild(makeEl('span', 'agy-am-sec-lbl', tr('自治档位', 'Autonomy Profile')));
-    if (profileState.isCustom) {
-      const resetBtn = makeEl('button', 'agy-am-link', tr('还原预设', 'Reset'));
-      resetBtn.type = 'button';
-      resetBtn.setAttribute('data-agy-auto-action', 'reset-profile');
-      resetBtn.addEventListener('click', () => {
-        studioPrefs?.resetAutonomyProfile?.();
-        renderMenuContents({ force: true });
-      });
-      profHdr.appendChild(resetBtn);
-    }
-    profSection.appendChild(profHdr);
+    const snap = snapArg || collectSignals(getActiveRouteCid());
+    lastMenuSnap = snap;
+    const { cid, prefs, profileState, review, compact, isZh, isRunning, vm } = snap;
+    const tr = (zh, en) => (isZh ? zh : en);
+    const selectedModel = normalizeReviewerModel(prefs.opusGateModel, 'opus');
+    const livePool = review?.computePoolState
+      ? review.computePoolState(selectedModel)
+      : {
+          spec: REVIEWER_META[selectedModel],
+          fiveHourPct: null,
+          weeklyPct: null,
+          quotaBlocked: false,
+          quotaText: REVIEWER_META[selectedModel].shortLabel,
+        };
 
-    const profGrid = makeEl('div', 'agy-am-seg is-3');
-    profGrid.setAttribute('role', 'radiogroup');
-    profGrid.setAttribute('aria-label', tr('自治档位', 'Autonomy Profile'));
-    const profiles = [
-      ['solo', tr('专注', 'Solo'), tr('最小打扰 · 保留续跑与交接', 'Minimal · Resume & handoff')],
-      ['guarded', tr('护航', 'Guarded'), tr('低摩擦提示 · 默认推荐', 'Balanced · Non-blocking')],
-      ['fleet', tr('舰队', 'Fleet'), tr('多线并行 · 自动复核与热压缩', 'Parallel · Auto review & compact')],
-    ];
-    for (const [key, lbl, desc] of profiles) {
-      const active = profileState.baseProfile === key;
-      const btn = makeEl('button', `agy-am-seg-btn${active ? ' is-active' : ''}`, lbl);
-      btn.type = 'button';
-      btn.title = desc;
-      btn.setAttribute('role', 'radio');
-      btn.setAttribute('data-agy-auto-profile', key);
-      btn.setAttribute('aria-checked', active ? 'true' : 'false');
-      btn.addEventListener('click', () => {
-        applyProfileWithPluginSync(key);
-        renderMenuContents({ force: true });
-      });
-      profGrid.appendChild(btn);
-    }
-    profSection.appendChild(profGrid);
-    pop.appendChild(profSection);
+    setAttr(pop, 'aria-label', tr('自治护航控制面板', 'Autonomy Control'));
+    setAttr(pop, 'data-reviewer-model', selectedModel);
+    setAttr(pop, 'data-profile', profileState.baseProfile);
 
-    // 4. Reviewer Model Switch + Live Pool Quota
-    const revSection = makeEl('div', `agy-am-sec${focusSection === 'review' ? ' is-focus' : ''}`);
-    const revHdr = makeEl('div', 'agy-am-sec-hdr');
-    revHdr.appendChild(makeEl('span', 'agy-am-sec-lbl', tr('审查模型 (High)', 'Review Model (High)')));
-    if (livePool.fiveHourPct !== null || livePool.weeklyPct !== null) {
-      const qParts = [];
-      if (livePool.fiveHourPct !== null) qParts.push(`5h ${Math.round(livePool.fiveHourPct)}%`);
-      if (livePool.weeklyPct !== null) qParts.push(`${tr('周', 'Wk')} ${Math.round(livePool.weeklyPct)}%`);
-      const qChip = makeEl('span', `agy-am-quota${livePool.quotaBlocked ? ' is-low' : ''}`, qParts.join(' · '));
-      revHdr.appendChild(qChip);
-    }
-    revSection.appendChild(revHdr);
+    // 1. Header (in-place leaf updates)
+    setLeafText(parts.titleEl, tr('自治护航', 'Autonomy'));
+    parts.statusChipEl.classList.toggle('is-custom', Boolean(profileState.isCustom));
+    setLeafText(
+      parts.statusChipEl,
+      `${getProfileDisplayLabel(profileState.baseProfile, isZh)}${profileState.isCustom ? tr(' · 自定义', ' · Custom') : ''}`
+    );
+    setAttr(parts.closeBtn, 'aria-label', tr('关闭', 'Close'));
 
-    const revGrid = makeEl('div', 'agy-am-seg is-2');
-    revGrid.setAttribute('role', 'group');
-    revGrid.setAttribute('aria-label', tr('审查模型', 'Review Model'));
-    for (const key of ['carbon', 'opus']) {
-      const meta = REVIEWER_META[key];
-      const active = selectedModel === key;
-      const btn = makeEl('button', `agy-am-seg-btn${active ? ' is-active' : ''}`, meta.shortLabel);
-      btn.type = 'button';
-      btn.setAttribute('data-agy-auto-model', key);
-      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-      btn.addEventListener('click', () => {
-        studioPrefs?.patch?.({ opusGateModel: key });
-        renderMenuContents({ force: true });
-      });
-      revGrid.appendChild(btn);
-    }
-    revSection.appendChild(revGrid);
-    pop.appendChild(revSection);
-
-    // 5. Quick Actions Footer (on-demand Review / Compact / Settings)
-    const footRow = makeEl('div', 'agy-am-foot-actions');
-    if (cid && !review?.activeReview && !review?.proposal) {
-      const manualRevBtn = makeEl(
-        'button',
-        'agy-am-foot-btn',
-        `✦ ${tr('手动审查', 'Review')}`
-      );
-      manualRevBtn.type = 'button';
-      manualRevBtn.disabled = isRunning;
-      manualRevBtn.setAttribute('data-agy-auto-action', 'manual-review');
-      manualRevBtn.addEventListener('click', () => {
-        closeMenu();
-        void reviewController?.runReview?.('manual', selectedModel);
-      });
-      footRow.appendChild(manualRevBtn);
-    }
-
-    if (cid && !compact?.available) {
-      const manualAcBtn = makeEl('button', 'agy-am-foot-btn', `⚡ ${tr('压缩', 'Compact')}`);
-      manualAcBtn.type = 'button';
-      manualAcBtn.disabled = isRunning;
-      manualAcBtn.setAttribute('data-agy-auto-action', 'manual-compact');
-      manualAcBtn.addEventListener('click', () => {
-        closeMenu();
-        void compactController?.triggerCompactNow?.(cid);
-      });
-      footRow.appendChild(manualAcBtn);
-    }
-
-    const settingsBtn = makeEl('button', 'agy-am-foot-btn is-muted', tr('设置…', 'Settings…'));
-    settingsBtn.type = 'button';
-    settingsBtn.setAttribute('data-agy-auto-action', 'open-settings');
-    settingsBtn.addEventListener('click', () => {
-      closeMenu();
-      if (typeof window?.__agyStudioSettings?.openDrawer === 'function') {
-        window.__agyStudioSettings.openDrawer();
-      } else {
-        document.getElementById('agy-maga-settings-trigger')?.click?.();
-      }
+    // 2. Dynamic Context Cards (only reconciled when cardsSig actually changes, never mid-input or mid-click)
+    const cardsSig = computeContextCardsSig({
+      cid,
+      isZh,
+      isRunning,
+      selectedModel,
+      livePool,
+      resume: snap.resume,
+      review,
+      compact,
+      handoff: snap.handoff,
     });
-    footRow.appendChild(settingsBtn);
-    pop.appendChild(footRow);
+    let cardsRebuilt = false;
+    if (force || cardsSig !== lastCardsSig) {
+      const editingInput =
+        !force &&
+        parts.actionsWrap.contains(document.activeElement) &&
+        Boolean(document.activeElement?.matches?.('input, textarea, select'));
+      if (editingInput) {
+        // Keep active handoff input untouched while user types
+      } else if (!force && pointerDownInMenu) {
+        pendingMenuRefresh = true;
+      } else {
+        const prevScroll = pop.scrollTop || 0;
+        rebuildContextCards(parts.actionsWrap, snap, livePool, selectedModel);
+        lastCardsSig = cardsSig;
+        cardsRebuilt = true;
+        if (prevScroll > 0 && pop.scrollTop !== prevScroll) {
+          pop.scrollTop = prevScroll;
+        }
+      }
+    }
 
-    const openInboxTrigger = () => {
-      closeMenu();
-      if (typeof onOpenInbox === 'function') {
-        try {
-          onOpenInbox();
-          return;
-        } catch {}
-      }
-      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-        try {
-          window.dispatchEvent(new CustomEvent('agy:open-decision-inbox'));
-        } catch {}
-      }
+    // 3. Autonomy Profile 3-Way Switcher (persistent buttons, zero DOM replacement)
+    setLeafText(parts.profLblEl, tr('自治档位', 'Autonomy Profile'));
+    parts.resetBtn.hidden = !profileState.isCustom;
+    setLeafText(parts.resetBtn, tr('还原预设', 'Reset'));
+    setAttr(parts.profGrid, 'aria-label', tr('自治档位', 'Autonomy Profile'));
+    const profileMeta = {
+      solo: [tr('专注', 'Solo'), tr('最小打扰 · 保留续跑与交接', 'Minimal · Resume & handoff')],
+      guarded: [tr('护航', 'Guarded'), tr('低摩擦提示 · 默认推荐', 'Balanced · Non-blocking')],
+      fleet: [tr('舰队', 'Fleet'), tr('多线并行 · 自动复核与热压缩', 'Parallel · Auto review & compact')],
     };
+    for (const key of ['solo', 'guarded', 'fleet']) {
+      const btn = parts.profileBtns[key];
+      const [lbl, desc] = profileMeta[key];
+      const active = profileState.baseProfile === key;
+      btn.classList.toggle('is-active', active);
+      setAttr(btn, 'aria-checked', active ? 'true' : 'false');
+      if (btn.title !== desc) btn.title = desc;
+      setLeafText(btn, lbl);
+    }
 
+    // 4. Reviewer Model Switch + Live Pool Quota (persistent buttons, in-place quota leaf update)
+    parts.revSection.classList.toggle('is-focus', activeFocusSection === 'review');
+    setLeafText(parts.revLblEl, tr('审查模型 (High)', 'Review Model (High)'));
+    const qParts = [];
+    if (livePool.fiveHourPct !== null && livePool.fiveHourPct !== undefined) {
+      qParts.push(`5h ${Math.round(livePool.fiveHourPct)}%`);
+    }
+    if (livePool.weeklyPct !== null && livePool.weeklyPct !== undefined) {
+      qParts.push(`${tr('周', 'Wk')} ${Math.round(livePool.weeklyPct)}%`);
+    }
+    if (qParts.length > 0) {
+      parts.quotaChipEl.hidden = false;
+      parts.quotaChipEl.classList.toggle('is-low', Boolean(livePool.quotaBlocked));
+      setLeafText(parts.quotaChipEl, qParts.join(' · '));
+    } else if (!parts.quotaChipEl.hidden) {
+      parts.quotaChipEl.hidden = true;
+      setLeafText(parts.quotaChipEl, '');
+    }
+    setAttr(parts.revGrid, 'aria-label', tr('审查模型', 'Review Model'));
+    for (const key of ['carbon', 'opus']) {
+      const btn = parts.modelBtns[key];
+      const active = selectedModel === key;
+      btn.classList.toggle('is-active', active);
+      setAttr(btn, 'aria-pressed', active ? 'true' : 'false');
+    }
+
+    // 5. Quick Actions Footer (persistent buttons, toggle hidden/disabled in-place)
+    const showManualRev = Boolean(cid && !review?.activeReview && !review?.proposal);
+    parts.manualRevBtn.hidden = !showManualRev;
+    parts.manualRevBtn.disabled = Boolean(isRunning);
+    setLeafText(parts.manualRevBtn, `✦ ${tr('手动审查', 'Review')}`);
+
+    const showManualAc = Boolean(cid && !compact?.available);
+    parts.manualAcBtn.hidden = !showManualAc;
+    parts.manualAcBtn.disabled = Boolean(isRunning);
+    setLeafText(parts.manualAcBtn, `⚡ ${tr('压缩', 'Compact')}`);
+
+    setLeafText(parts.settingsBtn, tr('设置…', 'Settings…'));
+
+    // 6. Decision Inbox Button (persistent button, in-place class + leaf text)
     const isMac = typeof navigator !== 'undefined' && /mac|darwin/i.test(navigator.platform || navigator.userAgent || '');
     const kbdHint = isMac ? '⌘J' : 'Ctrl+J';
-    const inboxBtn = makeEl(
-      'button',
-      `agy-am-inbox-btn agy-am-inbox-note${vm.inboxCount > 0 ? ' has-items' : ''}`,
+    parts.inboxBtn.classList.toggle('has-items', vm.inboxCount > 0);
+    setLeafText(
+      parts.inboxBtn,
       vm.inboxCount > 0
         ? tr(`打开决策收件箱 · ${vm.inboxCount} 项 (${kbdHint})`, `Open Decision Inbox · ${vm.inboxCount} pending (${kbdHint})`)
         : tr(`打开决策收件箱 (${kbdHint})`, `Open Decision Inbox (${kbdHint})`)
     );
-    inboxBtn.type = 'button';
-    inboxBtn.setAttribute('data-agy-auto-action', 'open-inbox');
-    inboxBtn.addEventListener('click', openInboxTrigger);
-    pop.appendChild(inboxBtn);
+
+    return cardsRebuilt;
   }
 
   function openMenu({ anchorEl = null, section = '' } = {}) {
@@ -957,8 +1241,11 @@ export function createAutonomyPillRuntime({
       getMainBox()?.querySelector('.agy-composer-footer');
     if (!anchor) return;
     menuOpen = true;
+    const cid = getActiveRouteCid();
+    reviewController?.fetchStatus?.(cid || '', { force: false });
+    if (cid) handoffController?.fetchStatus?.(cid, false);
     const pop = ensureMenuEl();
-    renderMenuContents({ force: true, focusSection: section });
+    renderMenuContents({ force: true, focusSection: section || '' });
     setAttr(pop, 'data-open', 'true');
     positionMenu(anchor);
     const pill = document.getElementById(PILL_ID);
@@ -971,13 +1258,14 @@ export function createAutonomyPillRuntime({
     const cid = getActiveRouteCid();
     if (!cid) return;
     if (vm.dismissTarget === 'resume') {
-      resumeController?.dismissResume?.(cid);
+      resumeController?.dismissResume?.(cid, vm.dismissPayload ?? null);
     } else if (vm.dismissTarget === 'review') {
       reviewController?.dismissProposal?.(cid, vm.dismissPayload || null);
     } else if (vm.dismissTarget === 'compact') {
       compactController?.dismissCompact?.(cid, vm.dismissPayload || null, { persist: true });
     }
-    sync();
+    const pillChanged = sync();
+    if (pillChanged) onPillVisualChange?.();
   }
 
   function ensurePillEl() {
@@ -1065,7 +1353,7 @@ export function createAutonomyPillRuntime({
   }
 
   function render(plan = null) {
-    if (disposed || typeof document === 'undefined') return;
+    if (disposed || typeof document === 'undefined') return false;
     cleanupLegacyRow1Pills(document);
 
     const cid = plan ? plan.cid : getActiveRouteCid();
@@ -1083,8 +1371,11 @@ export function createAutonomyPillRuntime({
       stopFxLoop();
       closeMenu();
       const existing = document.getElementById(PILL_ID);
-      if (existing) existing.hidden = true;
-      return;
+      if (existing && !existing.hidden) {
+        existing.hidden = true;
+        return true;
+      }
+      return false;
     }
 
     const snap = collectSignals(cid);
@@ -1092,10 +1383,15 @@ export function createAutonomyPillRuntime({
     lastViewModel = vm;
 
     const pill = ensurePillEl();
+    let pillVisualChanged = false;
     if (pill.parentElement !== leftGroup) {
       leftGroup.insertBefore(pill, leftGroup.firstChild);
+      pillVisualChanged = true;
     }
-    if (pill.hidden) pill.hidden = false;
+    if (pill.hidden) {
+      pill.hidden = false;
+      pillVisualChanged = true;
+    }
 
     const langTag = snap.isZh ? 'zh' : 'en';
     const sig = [
@@ -1117,6 +1413,7 @@ export function createAutonomyPillRuntime({
     ].join('|');
 
     if (pill.getAttribute('data-sig') !== sig) {
+      pillVisualChanged = true;
       setAttr(pill, 'data-sig', sig);
       setAttr(pill, 'data-state', vm.state);
       setAttr(pill, 'data-tone', vm.tone);
@@ -1169,10 +1466,22 @@ export function createAutonomyPillRuntime({
     }
 
     if (menuOpen) {
-      renderMenuContents({ force: false });
-      positionMenu(pill);
+      const cardsRebuilt = renderMenuContents({ force: false, snapArg: snap });
+      if (cardsRebuilt || pillVisualChanged) {
+        positionMenu(pill);
+      }
     }
+
+    return pillVisualChanged;
   }
+
+  const isHigherModalOpen = () =>
+    Boolean(
+      typeof document !== 'undefined' &&
+        document.querySelector?.(
+          '#agy-decision-inbox[data-open="true"], #agy-receipt-drawer[data-open="true"], #agy-fork-race-modal[data-open="true"]'
+        )
+    );
 
   const onDocClick = (e) => {
     if (!menuOpen) return;
@@ -1180,12 +1489,53 @@ export function createAutonomyPillRuntime({
     if (menuEl?.contains(e.target) || pill?.contains(e.target)) return;
     closeMenu();
   };
+  const onWinPointerRelease = () => {
+    if (!pointerDownInMenu) return;
+    pointerDownInMenu = false;
+    if (pendingMenuRefresh && menuOpen && !disposed) {
+      pendingMenuRefresh = false;
+      clearDeferredRefreshTimer();
+      deferredRefreshTimer = setTimeout(() => {
+        deferredRefreshTimer = 0;
+        if (!disposed && menuOpen && !pointerDownInMenu) {
+          const cardsRebuilt = renderMenuContents({ force: false });
+          if (cardsRebuilt) {
+            const pill = document.getElementById(PILL_ID);
+            if (pill) positionMenu(pill);
+          }
+        }
+      }, 0);
+    }
+  };
   const onDocKey = (e) => {
-    if (menuOpen && e.key === 'Escape') closeMenu();
+    if (!menuOpen || e.key !== 'Escape') return;
+    if (isHigherModalOpen()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeMenu();
+  };
+  const onWinResize = () => {
+    if (disposed || !menuOpen) return;
+    if (resizeRaf || typeof requestAnimationFrame !== 'function') {
+      if (typeof requestAnimationFrame !== 'function') {
+        const pill = document.getElementById(PILL_ID);
+        if (pill) positionMenu(pill);
+      }
+      return;
+    }
+    resizeRaf = requestAnimationFrame(() => {
+      resizeRaf = 0;
+      if (disposed || !menuOpen) return;
+      const pill = document.getElementById(PILL_ID);
+      if (pill) positionMenu(pill);
+    });
   };
   const onInboxEvent = (e) => {
     if (disposed) return;
     setInboxCount(e?.detail?.count ?? e?.detail ?? 0);
+  };
+  const onExternalOpenInbox = () => {
+    if (menuOpen) closeMenu();
   };
   const onVisibilityChange = () => {
     if (disposed || document.hidden) return;
@@ -1193,8 +1543,8 @@ export function createAutonomyPillRuntime({
       const curPrefs = studioPrefs?.get?.() || {};
       const curMotion = curPrefs.motionLevel || 'full';
       const curEffort = curPrefs.effortMotion || 'full';
-      const mediaReduced = Boolean(typeof window === 'object' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
-      if (curMotion !== 'off' && curEffort !== 'off' && !mediaReduced) {
+      fxMediaReduced = Boolean(typeof window === 'object' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+      if (curMotion !== 'off' && curEffort !== 'off' && !fxMediaReduced) {
         fxLastTs = 0;
         fxRaf = requestAnimationFrame(fxTickFn);
       }
@@ -1207,11 +1557,17 @@ export function createAutonomyPillRuntime({
     document.addEventListener('visibilitychange', onVisibilityChange);
   }
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('mouseup', onWinPointerRelease, true);
+    window.addEventListener('blur', onWinPointerRelease);
+    window.addEventListener('resize', onWinResize, { passive: true });
     window.addEventListener('agy:autonomy-inbox-count', onInboxEvent);
+    window.addEventListener('agy:open-decision-inbox', onExternalOpenInbox);
   }
 
   const offStudioPrefs = studioPrefs?.subscribe?.(() => {
-    if (!disposed) sync();
+    if (disposed) return;
+    const pillChanged = sync();
+    if (pillChanged) onPillVisualChange?.();
   });
 
   function mount() {
@@ -1229,15 +1585,15 @@ export function createAutonomyPillRuntime({
   }
 
   function write(snapshot = null, planArg = undefined) {
-    if (disposed) return;
+    if (disposed) return false;
     const plan = planArg !== undefined ? planArg : read(snapshot);
-    if (!plan) return;
-    render(plan);
+    if (!plan) return false;
+    return render(plan);
   }
 
   function sync() {
-    if (disposed) return;
-    write(null, read(null));
+    if (disposed) return false;
+    return write(null, read(null));
   }
 
   function dispose() {
@@ -1254,9 +1610,16 @@ export function createAutonomyPillRuntime({
       document.getElementById(MENU_ID)?.remove();
     }
     if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('mouseup', onWinPointerRelease, true);
+      window.removeEventListener('blur', onWinPointerRelease);
+      window.removeEventListener('resize', onWinResize);
       window.removeEventListener('agy:autonomy-inbox-count', onInboxEvent);
+      window.removeEventListener('agy:open-decision-inbox', onExternalOpenInbox);
     }
     menuEl = null;
+    menuParts = null;
+    lastMenuSnap = null;
+    lastCardsSig = '';
     lastViewModel = null;
   }
 
