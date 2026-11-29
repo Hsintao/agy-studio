@@ -676,7 +676,7 @@ test('packRelease builds Windows zip archive with PowerShell installers and preb
         [
           '-NoProfile',
           '-Command',
-          `Add-Type -AssemblyName System.IO.Compression.FileSystem; $z = [System.IO.Compression.ZipFile]::OpenRead('${zipExpr}'); try { $z.Entries | ForEach-Object { $_.FullName -replace '\\\\', '/' } } finally { $z.Dispose() }`,
+          `$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $z = [System.IO.Compression.ZipFile]::OpenRead('${zipExpr}'); try { $z.Entries | ForEach-Object { $_.FullName -replace '\\\\', '/' } } finally { $z.Dispose() }`,
         ],
         { encoding: 'utf8', windowsHide: true }
       );

@@ -155,7 +155,8 @@ jobs:
 
             Remove-Item -LiteralPath $unpackRoot, $unpackHome -Recurse -Force -ErrorAction SilentlyContinue
             New-Item -ItemType Directory -Force -Path $unpackRoot, (Join-Path $unpackHome 'AppData\Local'), (Join-Path $unpackHome 'AppData\Roaming'), (Join-Path $unpackHome '.gemini\antigravity\anti-claude') | Out-Null
-            Expand-Archive -LiteralPath $zipFile.FullName -DestinationPath $unpackRoot -Force
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            [System.IO.Compression.ZipFile]::ExtractToDirectory($zipFile.FullName, $unpackRoot)
 
             $cliFound = Get-ChildItem -Path $unpackRoot -Filter 'cli.mjs' -Recurse | Where-Object { $_.FullName -match '[\\/]studio[\\/]cli\.mjs$' } | Select-Object -First 1
             if (-not $cliFound) { throw "Extracted prebuilt root missing studio/cli.mjs" }

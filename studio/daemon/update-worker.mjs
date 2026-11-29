@@ -384,15 +384,16 @@ function extractArchiveToStage(archivePath, stageParent, platform, { execFileSyn
       fsImpl.mkdirSync(stageParent, { recursive: true });
       const srcExpr = archivePath.replace(/'/g, "''");
       const dstExpr = stageParent.replace(/'/g, "''");
-      execFileSyncFn(
-        'powershell',
-        ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${srcExpr}' -DestinationPath '${dstExpr}' -Force`],
-        {
-          windowsHide: true,
-          stdio: ['ignore', 'pipe', 'pipe'],
-          timeout: 60000,
-        }
-      );
+      const psScript = [
+        "$ErrorActionPreference = 'Stop'",
+        'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+        `[System.IO.Compression.ZipFile]::ExtractToDirectory('${srcExpr}', '${dstExpr}')`,
+      ].join('; ');
+      execFileSyncFn('powershell', ['-NoProfile', '-Command', psScript], {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 60000,
+      });
     }
   } else {
     execFileSyncFn('tar', ['-xzf', archivePath, '-C', stageParent], {

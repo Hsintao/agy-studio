@@ -607,7 +607,7 @@ test('update-worker prebuilt flow: verifies SHA-256 over redirect, swaps atomica
     assert.ok(installCall.args.includes('--no-rules'));
     assert.equal(fs.existsSync(path.join(tmp, `.agy-studio-bak-job-ok`)), false);
 
-    // 4. Windows prebuilt flow (tar.exe -> Expand-Archive fallback, stopSignalFile + schtasks /End)
+    // 4. Windows prebuilt flow (tar.exe -> .NET ZipFile::ExtractToDirectory fallback, stopSignalFile + schtasks /End)
     const winRepo = path.join(tmp, 'win-install-root');
     createFakeRepoFiles(winRepo, { version: '1.6.0', prebuilt: true });
     const winArchiveUrl =
@@ -631,8 +631,8 @@ test('update-worker prebuilt flow: verifies SHA-256 over redirect, swaps atomica
       winCalls.push({ bin, args });
       if (bin === 'tar.exe') throw new Error('bsdtar_unavailable');
       if (bin === 'powershell') {
-        const m = String(args[2] || '').match(/DestinationPath '([^']+)'/);
-        if (m) createFakeRepoFiles(path.join(m[1], 'agy-studio-v1.7.0-windows'), { version: '1.7.0', prebuilt: true });
+        const m = String(args[2] || '').match(/ExtractToDirectory\('(?:''|[^'])*',\s*'((?:''|[^'])*)'\)/);
+        if (m) createFakeRepoFiles(path.join(m[1].replace(/''/g, "'"), 'agy-studio-v1.7.0-windows'), { version: '1.7.0', prebuilt: true });
       }
       return '{"ok":true}';
     };
@@ -1402,7 +1402,7 @@ test('startStudioUpdate preserves maga-fast-io opt-in plugin via preserveWithRul
   }
 });
 
-test('update-worker win32 prebuilt bypasses ANSI tar.exe on non-ASCII paths and uses Expand-Archive -LiteralPath directly', async () => {
+test('update-worker win32 prebuilt bypasses ANSI tar.exe on non-ASCII paths and uses .NET ZipFile::ExtractToDirectory directly', async () => {
   const baseTmp = makeTempDir('maga-upd-nonascii-');
   const unicodeRoot = path.join(baseTmp, '测试 用户 (x64)');
   const stateDir = path.join(unicodeRoot, 'state');
@@ -1435,8 +1435,8 @@ test('update-worker win32 prebuilt bypasses ANSI tar.exe on non-ASCII paths and 
         throw new Error('tar.exe must NOT be called for non-ASCII Windows paths');
       }
       if (bin === 'powershell') {
-        const m = String(args[2] || '').match(/DestinationPath '([^']+)'/);
-        if (m) createFakeRepoFiles(path.join(m[1], 'agy-studio-v1.7.0-windows'), { version: '1.7.0', prebuilt: true });
+        const m = String(args[2] || '').match(/ExtractToDirectory\('(?:''|[^'])*',\s*'((?:''|[^'])*)'\)/);
+        if (m) createFakeRepoFiles(path.join(m[1].replace(/''/g, "'"), 'agy-studio-v1.7.0-windows'), { version: '1.7.0', prebuilt: true });
       }
       return '{"ok":true}';
     };
@@ -1468,8 +1468,9 @@ test('update-worker win32 prebuilt bypasses ANSI tar.exe on non-ASCII paths and 
       'must bypass tar.exe on non-ASCII Windows paths'
     );
     const psCall = calls.find((c) => c.bin === 'powershell');
-    assert.ok(psCall, 'must invoke PowerShell Expand-Archive -LiteralPath');
-    assert.match(String(psCall.args[2] || ''), /Expand-Archive -LiteralPath '/);
+    assert.ok(psCall, 'must invoke PowerShell .NET ZipFile::ExtractToDirectory');
+    assert.match(String(psCall.args[2] || ''), /\$ErrorActionPreference = 'Stop'/);
+    assert.match(String(psCall.args[2] || ''), /\[System\.IO\.Compression\.ZipFile\]::ExtractToDirectory\('/);
     assert.equal(JSON.parse(fs.readFileSync(path.join(winRepo, 'package.json'), 'utf8')).version, '1.7.0');
   } finally {
     fs.rmSync(baseTmp, { recursive: true, force: true });

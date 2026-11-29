@@ -282,11 +282,15 @@ test('packRelease builds zero-npm-install Windows zip with remote PWA, shared fs
     if (process.platform === 'win32') {
       const srcExpr = res.archive.replace(/'/g, "''");
       const dstExpr = unpackDir.replace(/'/g, "''");
-      execFileSync(
-        'powershell',
-        ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${srcExpr}' -DestinationPath '${dstExpr}' -Force`],
-        { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
-      );
+      const psScript = [
+        "$ErrorActionPreference = 'Stop'",
+        'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+        `[System.IO.Compression.ZipFile]::ExtractToDirectory('${srcExpr}', '${dstExpr}')`,
+      ].join('; ');
+      execFileSync('powershell', ['-NoProfile', '-Command', psScript], {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
     } else {
       execFileSync('tar', ['-xf', res.archive, '-C', unpackDir]);
     }

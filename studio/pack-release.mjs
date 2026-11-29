@@ -78,6 +78,7 @@ function createZipArchive(stageParent, rootName, archivePath) {
     const srcExpr = path.join(stageParent, rootName).replace(/'/g, "''");
     const dstExpr = archivePath.replace(/'/g, "''");
     const psScript = [
+      "$ErrorActionPreference = 'Stop'",
       'Add-Type -AssemblyName System.IO.Compression',
       'Add-Type -AssemblyName System.IO.Compression.FileSystem',
       `$dst = '${dstExpr}'`,
