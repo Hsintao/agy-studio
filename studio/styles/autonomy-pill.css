@@ -146,11 +146,26 @@
 }
 
 #agy-autonomy-pill#agy-autonomy-pill[data-tone="warn"]:hover,
+#agy-autonomy-pill#agy-autonomy-pill[data-tone="warn"][data-menu-open="1"],
 #agy-autonomy-pill#agy-autonomy-pill[data-tone="review"]:hover,
+#agy-autonomy-pill#agy-autonomy-pill[data-tone="review"][data-menu-open="1"],
 #agy-autonomy-pill#agy-autonomy-pill[data-tone="danger"]:hover,
-#agy-autonomy-pill#agy-autonomy-pill[data-tone="compact"]:hover {
+#agy-autonomy-pill#agy-autonomy-pill[data-tone="danger"][data-menu-open="1"],
+#agy-autonomy-pill#agy-autonomy-pill[data-tone="compact"]:hover,
+#agy-autonomy-pill#agy-autonomy-pill[data-tone="compact"][data-menu-open="1"] {
   background-color: color-mix(in srgb, var(--agy-auto-accent) 18%, var(--agy-pill-bg-hover)) !important;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agy-auto-accent) 48%, var(--agy-pill-border-hover)) !important;
+}
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-pill#agy-autonomy-pill[data-tone="warn"]:hover,
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-pill#agy-autonomy-pill[data-tone="warn"][data-menu-open="1"],
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-pill#agy-autonomy-pill[data-tone="review"]:hover,
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-pill#agy-autonomy-pill[data-tone="review"][data-menu-open="1"],
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-pill#agy-autonomy-pill[data-tone="danger"]:hover,
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-pill#agy-autonomy-pill[data-tone="danger"][data-menu-open="1"],
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-pill#agy-autonomy-pill[data-tone="compact"]:hover,
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-pill#agy-autonomy-pill[data-tone="compact"][data-menu-open="1"] {
+  background-color: color-mix(in srgb, var(--agy-auto-accent) 21%, var(--agy-pill-bg-hover)) !important;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agy-auto-accent) 54%, var(--agy-pill-border-hover)) !important;
 }
 
 #agy-autonomy-pill .agy-auto-main {

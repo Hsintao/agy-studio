@@ -184,6 +184,7 @@ export function createDecisionInboxRuntime({
   let routeRetryTimer = 0;
   let deferredRenderTimer = 0;
   let pointerDownInInbox = false;
+  let pointerDownInsideModal = false;
   let pendingSilentRender = false;
   let previousFocusEl = null;
 
@@ -491,6 +492,7 @@ export function createDecisionInboxRuntime({
     state.landErrorCode = '';
     state.landRecommendedMode = '';
     pointerDownInInbox = false;
+    pointerDownInsideModal = false;
     pendingSilentRender = false;
     clearDeferredRenderTimer();
     if (hostEl) {
@@ -1190,11 +1192,16 @@ export function createDecisionInboxRuntime({
     if (!backdropEl || backdropEl.parentElement !== host) {
       backdropEl = dom('div', {
         className: 'agy-inbox-backdrop',
-        onMousedown: () => {
-          pointerDownInInbox = true;
+        onMousedown: (ev) => {
+          if (ev.button === 0) {
+            pointerDownInInbox = true;
+            pointerDownInsideModal = ev.target !== backdropEl;
+          }
         },
-        onClick: () => {
-          if (!state.landing) close();
+        onClick: (ev) => {
+          const startedInModal = pointerDownInsideModal;
+          pointerDownInsideModal = false;
+          if (!startedInModal && ev.target === backdropEl && !state.landing) close();
         },
       });
       host.replaceChildren(backdropEl);
@@ -1305,7 +1312,8 @@ export function createDecisionInboxRuntime({
       void refresh({ force: false, silent: true });
     }
   };
-  const onWindowPointerRelease = () => {
+  const onWindowPointerRelease = (ev) => {
+    if (ev?.type === 'blur') pointerDownInsideModal = false;
     if (!pointerDownInInbox) return;
     pointerDownInInbox = false;
     if (pendingSilentRender && state.open && !disposed) {
@@ -1374,6 +1382,7 @@ export function createDecisionInboxRuntime({
       clearRouteRetryTimer();
       clearDeferredRenderTimer();
       pointerDownInInbox = false;
+      pointerDownInsideModal = false;
       pendingSilentRender = false;
       backdropEl = null;
       if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {

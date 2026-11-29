@@ -949,6 +949,95 @@ test('Autonomy profiles render distinct Pure-DOM SVG icons across pill, popover 
       assert.match(l1Html, /data-ms-profile="solo"[\s\S]*?data-agy-icon="solo"/);
       assert.match(l1Html, /data-ms-profile="guarded"[\s\S]*?data-agy-icon="guarded"/);
       assert.match(l1Html, /data-ms-profile="fleet"[\s\S]*?data-agy-icon="fleet"/);
+
+      // Dark-mode contextual tone hover/menu-open specificity parity
+      assert.match(
+        css,
+        /:is\(html\[data-ag-theme-mode="dark"\][^)]*\)\s*#agy-autonomy-pill#agy-autonomy-pill\[data-tone="warn"\]:hover[\s\S]*?\[data-tone="compact"\]\[data-menu-open="1"\]/
+      );
+    } finally {
+      rt.dispose();
+      studioPrefs.dispose();
+    }
+  });
+});
+
+test('Autonomy Popover keeps Handoff launch/feedback live while editing input and ignores right-click pointer latch', { skip: skipDom }, async () => {
+  const dom = new JSDOM(
+    `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
+      <div id="antigravity.agentSidePanelInputBox">
+        <div class="agy-composer-footer">
+          <div class="left-group"><button id="native-add-ctx" type="button">+</button></div>
+          <div class="right-group"><button id="cancel-btn" data-testid="input-cancel-button" type="button">Stop</button></div>
+        </div>
+      </div>
+    </body></html>`,
+    { url: 'http://127.0.0.1/c/conv-handoff-focus' }
+  );
+
+  await withMockDom(dom, async () => {
+    let feedback = null;
+    let launchCalls = 0;
+    let extraReason = 'initial';
+    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { autonomyProfile: 'guarded' } });
+    const mockResume = {
+      getSignal: () => ({ available: true, cid: 'conv-handoff-focus', lastIdx: 1, reason: 'error', reasonText: extraReason, tip: 'resume' }),
+    };
+    const mockHandoff = {
+      getSignal: () => ({
+        enabled: true,
+        compactionCount: 3,
+        recommended: true,
+        repoRoot: '/tmp/repo',
+        projectName: 'AGY',
+        composerDraft: '',
+        nextStep: 'keep going',
+        inFlight: false,
+        feedback,
+      }),
+      setNextStep: () => {},
+      executeHandoff: () => {
+        launchCalls += 1;
+      },
+    };
+
+    const rt = createAutonomyPillRuntime({ studioPrefs, resumeController: mockResume, handoffController: mockHandoff });
+    try {
+      const cancelBtn = document.getElementById('cancel-btn');
+      cancelBtn.checkVisibility = () => true;
+      rt.sync();
+      const pill = document.getElementById(AUTONOMY_PILL_ID);
+      pill.getBoundingClientRect = () => ({ left: 20, top: 640, right: 120, bottom: 668, width: 100, height: 28 });
+      pill.querySelector('.agy-auto-main').click();
+      const menu = document.getElementById(AUTONOMY_MENU_ID);
+
+      const input = menu.querySelector('.agy-am-input');
+      const launchBtn = menu.querySelector('[data-agy-auto-action="handoff-launch"]');
+      assert.ok(input && launchBtn);
+      assert.equal(launchBtn.disabled, true, 'launch disabled while composer cancel button indicates streaming');
+
+      // Focus input while streaming completes & feedback arrives -> input stays focused, launchBtn enables in-place
+      input.focus();
+      document.getElementById('cancel-btn')?.remove();
+      feedback = { tone: 'ok', text: 'Ready to hand off' };
+      rt.sync();
+
+      assert.equal(menu.querySelector('.agy-am-input'), input, 'input node preserved while typing');
+      assert.equal(document.activeElement, input, 'input retains focus');
+      assert.equal(launchBtn.disabled, false, 'launch button enables in-place when streaming finishes');
+      assert.equal(menu.querySelector('.agy-am-feedback')?.textContent, 'Ready to hand off');
+
+      // Cmd+Enter triggers handoff immediately without reopening popover
+      input.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }));
+      assert.equal(launchCalls, 1);
+
+      // Right-click (button: 2) on menu must NOT latch pointerDownInMenu suppression
+      input.blur();
+      await new Promise((r) => setTimeout(r, 15));
+      menu.dispatchEvent(new dom.window.MouseEvent('mousedown', { button: 2, bubbles: true }));
+      extraReason = 'updated-after-right-click';
+      rt.sync();
+      assert.match(menu.textContent || '', /updated-after-right-click/);
     } finally {
       rt.dispose();
       studioPrefs.dispose();
