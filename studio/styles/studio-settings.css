@@ -1485,6 +1485,7 @@ html[data-agy-motion="off"] #agy-maga-settings-trigger svg {
 }
 
 .agy-ms-profile-card {
+  --ms-prof-accent: var(--ms-accent);
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -1500,14 +1501,33 @@ html[data-agy-motion="off"] #agy-maga-settings-trigger svg {
   transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
 }
 
+.agy-ms-profile-card[data-ms-profile="solo"] {
+  --ms-prof-accent: #5C5A55;
+}
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) .agy-ms-profile-card[data-ms-profile="solo"] {
+  --ms-prof-accent: #D4D1C8;
+}
+.agy-ms-profile-card[data-ms-profile="guarded"] {
+  --ms-prof-accent: #2563EB;
+}
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) .agy-ms-profile-card[data-ms-profile="guarded"] {
+  --ms-prof-accent: #60A5FA;
+}
+.agy-ms-profile-card[data-ms-profile="fleet"] {
+  --ms-prof-accent: #6D4AE6;
+}
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) .agy-ms-profile-card[data-ms-profile="fleet"] {
+  --ms-prof-accent: #A78BFA;
+}
+
 .agy-ms-profile-card:hover {
   background: var(--ms-hover);
 }
 
 .agy-ms-profile-card.is-active {
-  border-color: color-mix(in srgb, var(--ms-accent) 52%, transparent);
-  background: color-mix(in srgb, var(--ms-accent) 9%, var(--ms-surface));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ms-accent) 24%, transparent);
+  border-color: color-mix(in srgb, var(--ms-prof-accent) 52%, transparent);
+  background: color-mix(in srgb, var(--ms-prof-accent) 10%, var(--ms-surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ms-prof-accent) 26%, transparent);
 }
 
 .agy-ms-profile-card.is-active[data-custom="1"] {
@@ -1523,6 +1543,29 @@ html[data-agy-motion="off"] #agy-maga-settings-trigger svg {
   width: 100%;
 }
 
+.agy-ms-profile-name-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.agy-ms-profile-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13.5px;
+  height: 13.5px;
+  flex-shrink: 0;
+  color: var(--ms-prof-accent);
+}
+
+.agy-ms-profile-svg {
+  display: block;
+  width: 13.5px;
+  height: 13.5px;
+}
+
 .agy-ms-profile-name {
   font-size: 12px;
   font-weight: 650;
@@ -1531,7 +1574,7 @@ html[data-agy-motion="off"] #agy-maga-settings-trigger svg {
 }
 
 .agy-ms-profile-card.is-active .agy-ms-profile-name {
-  color: var(--ms-accent);
+  color: var(--ms-prof-accent);
 }
 
 .agy-ms-profile-tag {
@@ -1539,8 +1582,8 @@ html[data-agy-motion="off"] #agy-maga-settings-trigger svg {
   font-weight: 600;
   padding: 1px 5px;
   border-radius: 4px;
-  background: color-mix(in srgb, var(--ms-accent) 14%, transparent);
-  color: var(--ms-accent);
+  background: color-mix(in srgb, var(--ms-prof-accent) 14%, transparent);
+  color: var(--ms-prof-accent);
   flex-shrink: 0;
 }
 
