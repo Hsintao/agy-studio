@@ -597,11 +597,51 @@ export function createProjectDetailView(projectCtx, deps = {}) {
       }
     }
 
+    const openProjectReceiptDrawer = (opts = {}) => {
+      const detail = {
+        ...opts,
+        repoRoot: opts.repoRoot || project.dirPath || '',
+        dirPath: opts.dirPath || project.dirPath || '',
+        onLanded: (res) => {
+          if (res?.worktreeRemoved && project.dirPath) {
+            delete pState.pdActiveWorktreeByProj[project.dirPath];
+          }
+          if (project.dirPath) {
+            fetchProjectWorkspaceStatus(project.dirPath, { worktreePath: project.dirPath, force: true });
+          }
+          if (res?.landedShortSha) {
+            showProjectsFloatingNotice(
+              L(
+                `已合入 ${res.baseBranch || 'main'} @ ${res.landedShortSha}`,
+                `Landed into ${res.baseBranch || 'main'} @ ${res.landedShortSha}`
+              )
+            );
+          }
+          renderProjectsView();
+        },
+      };
+      if (typeof window !== 'undefined' && window.__agyReceiptDrawer?.open) {
+        window.__agyReceiptDrawer.open(detail);
+        return;
+      }
+      try {
+        window.dispatchEvent(new CustomEvent('agy:open-receipt', { detail }));
+      } catch {}
+    };
+
     let pdLastDragEndTs = 0;
     el.querySelectorAll('[data-ag-pd-chat]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', (e) => {
+        if (e.target && e.target.closest && e.target.closest('[data-ag-pd-chat-receipt]')) return;
         if (Date.now() - pdLastDragEndTs < 260) return;
         openConversationFromProject(btn.getAttribute('data-ag-pd-chat'));
+      });
+      btn.addEventListener('keydown', (e) => {
+        if (e.target !== btn) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openConversationFromProject(btn.getAttribute('data-ag-pd-chat'));
+        }
       });
       btn.addEventListener('dragstart', (e) => {
         const cid = btn.getAttribute('data-ag-pd-chat');
@@ -612,6 +652,60 @@ export function createProjectDetailView(projectCtx, deps = {}) {
       btn.addEventListener('dragend', () => {
         pdLastDragEndTs = Date.now();
         btn.removeAttribute('data-dragging');
+      });
+    });
+
+    el.querySelectorAll('[data-ag-pd-chat-receipt]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const cid = btn.getAttribute('data-ag-pd-chat-receipt') || '';
+        const title = btn.getAttribute('data-ag-pd-chat-title') || '';
+        const boundRec = cid && pState.convWorktreeMap ? pState.convWorktreeMap[cid] : null;
+        openProjectReceiptDrawer({
+          cid,
+          repoRoot: boundRec?.repoRoot || project.dirPath || '',
+          worktreePath: boundRec?.worktreePath || '',
+          title,
+        });
+      });
+    });
+
+    el.querySelectorAll('[data-ag-pd-wt-receipt]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const wtPath = btn.getAttribute('data-ag-pd-wt-receipt') || '';
+        const wtBranch = btn.getAttribute('data-ag-pd-wt-branch') || '';
+        const wtCid = btn.getAttribute('data-ag-pd-wt-cid') || '';
+        openProjectReceiptDrawer({
+          cid: wtCid,
+          repoRoot: project.dirPath || '',
+          worktreePath: wtPath,
+          title: wtBranch || project.name,
+        });
+      });
+    });
+
+    el.querySelectorAll('[data-ag-pd-repo-receipt]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const activeWt = (project.dirPath && pState.pdActiveWorktreeByProj?.[project.dirPath]) || wsStatus?.activeWorktreePath || project.dirPath || '';
+        const wtList = Array.isArray(wsStatus?.worktrees) ? wsStatus.worktrees : [];
+        const matchedWt = wtList.find(
+          (w) => w && (w.realPath === activeWt || w.path === activeWt)
+        );
+        const matchedCid =
+          (Array.isArray(matchedWt?.boundCids) && matchedWt.boundCids[0]?.cid) ||
+          (Array.isArray(project.chats) && project.chats[0]?.id) ||
+          '';
+        openProjectReceiptDrawer({
+          cid: matchedCid,
+          repoRoot: project.dirPath || '',
+          worktreePath: activeWt,
+          title: matchedWt?.branch || project.name,
+        });
       });
     });
 

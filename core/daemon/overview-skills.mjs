@@ -818,6 +818,23 @@ export async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
       return { reqId, result: await handleGitWorkflowRpc(action, payload) };
     }
     if (
+      action === 'getEvidenceReceipt' ||
+      action === 'exportReceiptMarkdown' ||
+      action === 'landWorktreeFromReceipt'
+    ) {
+      const { handleReceiptRpc } = await import('../../studio/daemon/receipt-service.mjs');
+      const convDir = callerEntry?.endpoint?.conversationsDir;
+      const result = await handleReceiptRpc(action, payload, convDir ? { conversationsDir: convDir } : {});
+      if (action === 'landWorktreeFromReceipt' && result?.ok && result.repoRoot) {
+        for (const k of Array.from(projectWorkspaceCache.keys())) {
+          if (k === result.repoRoot || k.startsWith(`${result.repoRoot}::`)) {
+            projectWorkspaceCache.delete(k);
+          }
+        }
+      }
+      return { reqId, result };
+    }
+    if (
       action === 'getStudioVersionInfo' ||
       action === 'checkStudioUpdate' ||
       action === 'startStudioUpdate' ||

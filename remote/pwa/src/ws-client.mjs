@@ -811,6 +811,22 @@ export function createRemoteWsClient(identity, handlers = {}) {
     return request('convo.artifactRead', { cascadeId, fileName: fileName.trim() }, 10_000);
   }
 
+  function fetchReceipt(cascadeId, { projectId = '', lang = 'zh' } = {}) {
+    if (!cascadeId || !UUID_RE.test(cascadeId)) {
+      return Promise.reject(new Error('invalid_cascade_id'));
+    }
+    const pid = typeof projectId === 'string' ? projectId.trim() : '';
+    return request(
+      'convo.receipt',
+      {
+        cascadeId,
+        ...(pid ? { projectId: pid } : {}),
+        ...(lang ? { lang } : {}),
+      },
+      12_000
+    );
+  }
+
   function fetchProjectGitStatus({ projectId = '', cascadeId = '' } = {}) {
     const pid = typeof projectId === 'string' ? projectId.trim() : '';
     const cid = typeof cascadeId === 'string' && UUID_RE.test(cascadeId.trim()) ? cascadeId.trim() : '';
@@ -960,6 +976,7 @@ export function createRemoteWsClient(identity, handlers = {}) {
     fetchStudioOverview,
     fetchArtifacts,
     readArtifact,
+    fetchReceipt,
     fetchProjectGitStatus,
     fetchProjectGitDiff,
     fetchResumeState,

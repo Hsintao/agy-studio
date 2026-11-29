@@ -12,6 +12,7 @@ import { createOpusGatePillRuntime } from './modules/opus-gate-pill.mjs';
 import { createAutoCompactRuntime } from './modules/auto-compact.mjs';
 import { createAnchorsPillRuntime } from './modules/anchors-pill.mjs';
 import { createProjectUsageRuntime } from './modules/project-usage.mjs';
+import { createReceiptDrawerRuntime } from './modules/receipt-drawer.mjs';
 import { createResumeBannerRuntime } from './modules/resume-banner.mjs';
 import { createScrollbarClampRuntime } from './modules/scrollbar-clamp.mjs';
 import { createStudioPrefsRuntime } from './modules/studio-prefs.mjs';
@@ -72,6 +73,7 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
 
   const usage = createOverviewUsageRuntime({ motionThemes, studioPrefs });
   const projectUsage = createProjectUsageRuntime({ motionThemes, studioPrefs });
+  const receiptDrawer = createReceiptDrawerRuntime();
   const resumeBanner = createResumeBannerRuntime({ studioPrefs });
   const subagentFooter = createSubagentFooterRuntime({ motionThemes, shortenModelName, shortenEffortBadge, studioPrefs });
   const opusGatePill = createOpusGatePillRuntime({
@@ -131,6 +133,7 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   kernel.register({ id: 'footer-unified', ...footer });
   kernel.register({ id: 'overview-usage', ...usage });
   kernel.register({ id: 'project-usage', ...projectUsage });
+  kernel.register({ id: 'receipt-drawer', ...receiptDrawer });
   kernel.register({ id: 'studio-settings', ...studioSettings });
 
   const offPrefsSync = studioPrefs.subscribe((_, reason) => {

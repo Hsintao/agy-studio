@@ -42,6 +42,7 @@ const READ_METHODS = new Set([
   'convo.resumeState',
   'convo.artifacts',
   'convo.artifactRead',
+  'convo.receipt',
   'project.gitStatus',
   'project.gitDiff',
   'studio.overview',
@@ -64,6 +65,23 @@ const READ_PASSTHROUGH_SPECS = Object.freeze({
       const fileName = typeof params.fileName === 'string' ? params.fileName.trim() : '';
       if (!ARTIFACT_NAME_RE.test(fileName) || fileName.includes('..')) return { error: 'invalid_artifact_name' };
       return { params: { cascadeId, fileName } };
+    },
+  },
+  'convo.receipt': {
+    timeoutMs: 10_000,
+    build(params) {
+      const cascadeId = typeof params.cascadeId === 'string' ? params.cascadeId.trim() : '';
+      if (!UUID_RE.test(cascadeId)) return { error: 'invalid_cascade_id' };
+      const projectId = typeof params.projectId === 'string' ? params.projectId.trim() : '';
+      if (projectId && !PROJECT_ID_RE.test(projectId)) return { error: 'invalid_project_id' };
+      const lang = typeof params.lang === 'string' && /^(?:zh|en)/i.test(params.lang.trim()) ? params.lang.trim().slice(0, 12) : '';
+      return {
+        params: {
+          cascadeId,
+          ...(projectId ? { projectId } : {}),
+          ...(lang ? { lang } : {}),
+        },
+      };
     },
   },
   'project.gitStatus': {
