@@ -147,7 +147,7 @@ test('worktree-core materializes untracked local governance as isolated copies, 
   }
 });
 
-test('git-guard blocks agent tampering with .agents/locks.json via file tools and shell redirects', () => {
+test('git-guard enforces force_ask for structured .agents/locks.json edits and denies shell redirects/self-bypass', () => {
   const repo = createTempRepo();
   const stateDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-locks-state-')));
   const pluginsDir = path.join(stateDir, 'plugins');
@@ -155,7 +155,7 @@ test('git-guard blocks agent tampering with .agents/locks.json via file tools an
     fs.mkdirSync(path.join(repo, '.agents'), { recursive: true });
     fs.writeFileSync(path.join(repo, '.agents', 'locks.json'), '{"schema":1}\n', 'utf8');
 
-    const editDeny = evaluateHookPayloadWithOptions(
+    const editAsk = evaluateHookPayloadWithOptions(
       {
         hookEventName: 'PreToolUse',
         cwd: repo,
@@ -163,8 +163,20 @@ test('git-guard blocks agent tampering with .agents/locks.json via file tools an
       },
       { stateDir, pluginsDir }
     );
-    assert.equal(editDeny.decision, 'deny');
-    assert.match(editDeny.reason, /locks\.json/);
+    assert.equal(editAsk.decision, 'force_ask');
+    assert.match(editAsk.reason, /locks\.json/);
+
+    // Even in worktree-only mode on primary checkout, structured edits to .agents/locks.json trigger force_ask (Desktop & Remote approvable)
+    const wtPolicyAsk = evaluateHookPayloadWithOptions(
+      {
+        hookEventName: 'PreToolUse',
+        cwd: repo,
+        toolCall: { name: 'write_file', args: { Path: path.join(repo, '.agents', 'locks.json') } },
+      },
+      { stateDir, pluginsDir, isLocalRepoHook: true, forcedPolicy: { mode: 'worktree-only' } }
+    );
+    assert.equal(wtPolicyAsk.decision, 'force_ask');
+    assert.match(wtPolicyAsk.reason, /locks\.json/);
 
     const shellDeny = evaluateHookPayloadWithOptions(
       {
@@ -176,6 +188,7 @@ test('git-guard blocks agent tampering with .agents/locks.json via file tools an
     );
     assert.equal(shellDeny.decision, 'deny');
     assert.match(shellDeny.reason, /locks\.json/);
+    assert.match(shellDeny.reason, /force_ask/);
 
     // Inline and exported MAGA_ALLOW_LOCKS_EDIT=1 inside agent's own command MUST NOT self-authorize!
     for (const selfBypassCmd of [

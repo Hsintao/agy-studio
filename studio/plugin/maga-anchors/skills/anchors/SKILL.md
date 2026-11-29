@@ -10,7 +10,7 @@ Keep long-horizon research and engineering sessions immune to multi-compaction d
 ## 1. Three Pillars
 1. **Compaction Generation (`G`) & Milestone Handoff**: Tracks `step_type = 23` compactions (`G`). Because unrestated constraints decay with a half-life of ~2–3 compactions, consider handing off to a fresh milestone conversation once `G >= 3`.
 2. **Human-Signed Verbatim Anchors (`.agents/rules/anchors.local.md`)**: Out-of-band `Stop` proposals pair verbatim user corrections with a redacted CoT comprehension check. Only human-accepted user quotes are flushed at turn boundaries (`<= 400` tokens, evict-to-admit). Never edit `AGENTS.md` or `.agents/rules/*.md` silently.
-3. **Deterministic Locks (`.agents/locks.json`)**: Zero-LLM `PreToolUse` `force_ask` guard protecting locked files, budgets, and falsified dead ends (`Tombstones`). Note: `.agents/locks.json` is user-managed (`git-guard` blocks agent self-edits).
+3. **Deterministic Locks (`.agents/locks.json`)**: Zero-LLM `PreToolUse` `force_ask` guard protecting locked files, budgets, and falsified dead ends (`Tombstones`). Note: `.agents/locks.json` is user-managed (`git-guard` gates structured file edits via `force_ask` diff approval usable from Desktop or Remote, while keeping shell writes hard-denied).
 
 ## 2. `.agents/locks.json` Schema
 ```json
