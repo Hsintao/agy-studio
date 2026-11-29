@@ -684,10 +684,14 @@ test('packRelease builds Windows zip archive with PowerShell installers and preb
       listOut = execFileSync('unzip', ['-Z1', res.archive], { encoding: 'utf8' });
     }
     const entries = listOut.split(/\r?\n/).filter(Boolean);
-    assert.ok(entries.some((e) => e.endsWith('/install.ps1')), 'zip contains install.ps1');
-    assert.ok(entries.some((e) => e.endsWith('/uninstall.ps1')), 'zip contains uninstall.ps1');
-    assert.ok(entries.some((e) => e.endsWith('/user/custom.js')), 'zip contains prebuilt user/custom.js');
-    assert.ok(entries.some((e) => e.endsWith('/studio/prebuilt/studio-entry.js')), 'zip contains prebuilt studio-entry.js');
+    const rootPrefix = `agy-studio-v${res.version}-windows/`;
+    assert.ok(entries.includes(`${rootPrefix}install.ps1`), `zip contains ${rootPrefix}install.ps1`);
+    assert.ok(entries.includes(`${rootPrefix}uninstall.ps1`), `zip contains ${rootPrefix}uninstall.ps1`);
+    assert.ok(entries.includes(`${rootPrefix}user/custom.js`), `zip contains ${rootPrefix}user/custom.js`);
+    assert.ok(
+      entries.includes(`${rootPrefix}studio/prebuilt/studio-entry.js`),
+      `zip contains ${rootPrefix}studio/prebuilt/studio-entry.js`
+    );
     assert.equal(
       entries.some((e) => /(^|\/)(node_modules|\.git|test|studio-prefs\.json)(\/|$)/.test(e)),
       false,
