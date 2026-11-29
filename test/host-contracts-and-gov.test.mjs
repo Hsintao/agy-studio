@@ -166,7 +166,7 @@ test('git-guard enforces force_ask for structured .agents/locks.json edits and d
     assert.equal(editAsk.decision, 'force_ask');
     assert.match(editAsk.reason, /locks\.json/);
 
-    // Even in worktree-only mode on primary checkout, structured edits to .agents/locks.json trigger force_ask (Desktop & Remote approvable)
+    // Untracked local-only .agents/locks.json on primary checkout triggers force_ask (cannot dirty tracked main)
     const wtPolicyAsk = evaluateHookPayloadWithOptions(
       {
         hookEventName: 'PreToolUse',
@@ -177,6 +177,34 @@ test('git-guard enforces force_ask for structured .agents/locks.json edits and d
     );
     assert.equal(wtPolicyAsk.decision, 'force_ask');
     assert.match(wtPolicyAsk.reason, /locks\.json/);
+
+    // Git-tracked .agents/locks.json on protected main under protect-main / worktree-only MUST route off main first,
+    // and only prompt force_ask once on a feature branch / worktree!
+    git(repo, ['add', '.agents/locks.json']);
+    git(repo, ['commit', '-m', 'track locks.json']);
+    const trackedOnMainDeny = evaluateHookPayloadWithOptions(
+      {
+        hookEventName: 'PreToolUse',
+        cwd: repo,
+        toolCall: { name: 'edit_file', args: { Path: path.join(repo, '.agents', 'locks.json') } },
+      },
+      { stateDir, pluginsDir, isLocalRepoHook: true, forcedPolicy: { mode: 'protect-main' } }
+    );
+    assert.equal(trackedOnMainDeny.decision, 'deny');
+    assert.match(trackedOnMainDeny.reason, /protect-main/i);
+
+    git(repo, ['checkout', '-b', 'feat/unlock-param']);
+    const trackedOnFeatureAsk = evaluateHookPayloadWithOptions(
+      {
+        hookEventName: 'PreToolUse',
+        cwd: repo,
+        toolCall: { name: 'edit_file', args: { Path: path.join(repo, '.agents', 'locks.json') } },
+      },
+      { stateDir, pluginsDir, isLocalRepoHook: true, forcedPolicy: { mode: 'protect-main' } }
+    );
+    assert.equal(trackedOnFeatureAsk.decision, 'force_ask');
+    assert.match(trackedOnFeatureAsk.reason, /locks\.json/);
+    git(repo, ['checkout', 'main']);
 
     const shellDeny = evaluateHookPayloadWithOptions(
       {
@@ -326,4 +354,16 @@ test('core/studio/user/remote/vendor/install tracked sources stay free of domain
     }
   }
   assert.deepEqual(violations, [], `Unexpected domain-specific ML research jargon in core files: ${violations.join(', ')}`);
+});
+
+test('package.json and package-lock.json root versions stay aligned', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  const lock = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package-lock.json'), 'utf8'));
+  assert.ok(pkg.version, 'package.json version must be non-empty');
+  assert.equal(lock.version, pkg.version, 'package-lock.json top-level version must match package.json');
+  assert.equal(
+    lock.packages?.['']?.version,
+    pkg.version,
+    'package-lock.json packages[""].version must match package.json'
+  );
 });

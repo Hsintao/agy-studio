@@ -171,7 +171,7 @@ When the same model writes and self-reviews inside a single context window, it e
 | **`debug`** | Repeated command or test failures without a clear root cause | Fresh root-cause diagnosis outside the active debugging tunnel |
 | **`stop`** | Wrapping up a large multi-step change before merging | Final read-only pre-merge diff audit to catch lingering defects |
 
-- **Dual high-tier reviewers, zero-friction by default**: Switch directly between **`Opus High`** (Claude) and **`Carbon High`** (Gemini) inside the popover; defaults to a **non-blocking Semi-auto dock pill** (never stalls merges or deploys unless you click review), with an optional experimental **Auto** mode that dispatches read-only reviews via `/swarm`.
+- **Dual high-tier reviewers, zero-friction by default**: Switch directly between **`Opus High`** (Claude) and **`Carbon High`** (Gemini) inside the popover; defaults to a **non-blocking Semi-auto dock pill** (never stalls merges or deploys unless you click review), with an optional experimental **Auto** mode that can pause at key checkpoints to dispatch read-only reviews via `/swarm`.
 - **Built-in quota circuit breaker**: Tracks `5h / Weekly` remaining quota for the selected reviewer and falls back gracefully to the dock pill below your safety floor so reviews never unexpectedly drain your subscription.
 
 ---
@@ -196,7 +196,7 @@ Long sessions usually break in three places: cold-cache recomputation after long
 </table>
 
 - **Compact while prompt cache is hot (`Auto-Compact`)**: Before long scheduled waits or when context fills up, prompts gently in the dock by default (or runs automatically) to execute `/compact` before your prompt cache expires — saving recomputation while protecting unsent drafts.
-- **Compaction Handoff + Silent Deterministic Locks**: Tracks compaction generation (`G3`) in the dock and packages your Git snapshot and key progress into a fresh chat with one click; when a repository opts into `.agents/locks.json`, pre-edit confirmation guards critical files and experiment parameters silently (zero noise when absent; heuristic anchor proposals remain off by default under Experimental Settings).
+- **Compaction Handoff + Deterministic Locks**: Tracks compaction generation (`G3`) in the dock and packages your Git snapshot and key progress into a fresh chat with one click; when a repository opts into `.agents/locks.json`, pre-edit confirmation guards critical files and experiment parameters (zero noise when absent; heuristic anchor proposals remain off by default under Experimental Settings).
 - **Silent breakpoint recovery (`Resume`)**: Distinguishes genuine abnormal drops (errors, aborts, step caps) from normal subagent, timer, or question waits — click `Resume` in the dock to continue cleanly without cluttering the chat with synthetic nudge prompts.
 
 ---
@@ -216,7 +216,7 @@ Check Node.js >= 22 (`node -v`). Install or update AGY Studio on the stable rele
 After install, read docs/INSTALL_AGENT.md and run `node studio/cli.mjs doctor` to verify. Do NOT modify app binaries, delete existing chats or settings, or quit/relaunch Antigravity from inside an active Antigravity session (if doctor reports pending_restart, ask me to restart Antigravity manually).
 ```
 
-> **One-click updates & clean uninstall**: Check and install updates directly inside the **AGY Studio Settings drawer** (with automatic rollback on failure). Official client binaries stay untouched; run `bash ./uninstall.sh` (macOS) or `.\uninstall.ps1` (Windows) anytime to restore completely.
+> **One-click updates & clean uninstall**: Starting with `v1.7.0`, check and install future updates directly inside the **AGY Studio Settings drawer** with automatic rollback on failure (upgrading from `v1.6.0` or earlier uses the Quick Start prompt above once). Official client binaries stay untouched; run `bash ./uninstall.sh` (macOS) or `.\uninstall.ps1` (Windows) anytime to restore completely.
 
 <details>
 <summary><b>Alternative install methods (Prebuilt archives / From source / Diagnostics)</b></summary>

@@ -992,3 +992,195 @@ test('security & packaging invariants: zero relative imports in update-worker, d
   assert.equal(customJs.includes('update-worker.mjs'), false);
   assert.equal(customJs.includes('STUDIO_UPDATE_RPC_ACTIONS'), false);
 });
+
+test('update-worker prebuilt rename failure recovery: restarts daemon on first-rename fail and restores backup + daemon on second-rename fail', async () => {
+  const tmp = makeTempDir('maga-upd-rename-fail-');
+  const stateDir = path.join(tmp, 'state');
+  const dlTmp = path.join(tmp, 'dl-tmp');
+  const stageSrc = path.join(tmp, 'src-archive');
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(dlTmp, { recursive: true });
+  try {
+    const newTree = path.join(stageSrc, 'agy-studio-v1.7.1-macos');
+    createFakeRepoFiles(newTree, { version: '1.7.1', prebuilt: true });
+    const archivePath = path.join(stageSrc, 'agy-studio-v1.7.1-macos.tar.gz');
+    execFileSync('tar', ['-czf', archivePath, '-C', stageSrc, 'agy-studio-v1.7.1-macos']);
+    const archiveBuf = fs.readFileSync(archivePath);
+    const validSha = crypto.createHash('sha256').update(archiveBuf).digest('hex');
+    const archiveUrl =
+      'https://github.com/LiWithDream/agy-studio/releases/download/v1.7.1/agy-studio-v1.7.1-macos.tar.gz';
+    const shaUrl = `${archiveUrl}.sha256`;
+    const okFetch = async (url) => {
+      if (url === archiveUrl) return { status: 200, ok: true, arrayBuffer: async () => archiveBuf };
+      if (url === shaUrl) {
+        return {
+          status: 200,
+          ok: true,
+          arrayBuffer: async () => Buffer.from(`${validSha}  agy-studio-v1.7.1-macos.tar.gz\n`, 'utf8'),
+        };
+      }
+      return { status: 404, ok: false };
+    };
+
+    // Case (a): first rename (repoRoot -> backupDir) throws EBUSY after daemon stop -> must restart daemon on intact repoRoot
+    const repoA = path.join(tmp, 'install-a');
+    createFakeRepoFiles(repoA, { version: '1.7.0', prebuilt: true });
+    const callsA = [];
+    const execA = (bin, args, opts) => {
+      if (bin === 'tar') return execFileSync(bin, args, opts);
+      callsA.push({ bin, args });
+      return '{"ok":true}';
+    };
+    const fsFailFirst = {
+      ...fs,
+      renameSync(src, dst) {
+        if (src === repoA) {
+          const e = new Error('EBUSY: directory locked by open shell');
+          e.code = 'EBUSY';
+          throw e;
+        }
+        return fs.renameSync(src, dst);
+      },
+    };
+    const resA = await workerMod.runUpdateJob(
+      {
+        jobId: 'rename-fail-a',
+        repoRoot: repoA,
+        stateDir,
+        platform: 'darwin',
+        nodeBin: process.execPath,
+        installMode: 'prebuilt',
+        fromVersion: '1.7.0',
+        toVersion: '1.7.1',
+        targetTag: 'v1.7.1',
+        archiveName: 'agy-studio-v1.7.1-macos.tar.gz',
+        archiveUrl,
+        sha256Url: shaUrl,
+        plistPath: path.join(stateDir, 'fake.plist'),
+        pidFile: path.join(stateDir, 'daemon.pid'),
+        statusFile: path.join(stateDir, 'status-a.json'),
+      },
+      { fetchImpl: okFetch, execFileSyncFn: execA, fsImpl: fsFailFirst, tmpDir: dlTmp, sleepFn: () => {} }
+    );
+    assert.equal(resA.phase, 'failed');
+    assert.equal(resA.rolledBack, true);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(repoA, 'package.json'), 'utf8')).version, '1.7.0');
+    assert.equal(
+      callsA.some((c) => c.args.includes('install')),
+      true,
+      'must re-run cli.mjs install to restart daemon after first-rename failure'
+    );
+
+    // Case (b): first rename succeeds (repoB -> backup), second rename (stage -> repoB) throws EPERM -> must restore backup AND restart daemon
+    const repoB = path.join(tmp, 'install-b');
+    createFakeRepoFiles(repoB, { version: '1.7.0', prebuilt: true });
+    const callsB = [];
+    const execB = (bin, args, opts) => {
+      if (bin === 'tar') return execFileSync(bin, args, opts);
+      callsB.push({ bin, args });
+      return '{"ok":true}';
+    };
+    const fsFailSecond = {
+      ...fs,
+      renameSync(src, dst) {
+        if (dst === repoB && String(src).includes('.agy-studio-stage-')) {
+          const e = new Error('EPERM: failed moving extracted tree into place');
+          e.code = 'EPERM';
+          throw e;
+        }
+        return fs.renameSync(src, dst);
+      },
+    };
+    const resB = await workerMod.runUpdateJob(
+      {
+        jobId: 'rename-fail-b',
+        repoRoot: repoB,
+        stateDir,
+        platform: 'darwin',
+        nodeBin: process.execPath,
+        installMode: 'prebuilt',
+        fromVersion: '1.7.0',
+        toVersion: '1.7.1',
+        targetTag: 'v1.7.1',
+        archiveName: 'agy-studio-v1.7.1-macos.tar.gz',
+        archiveUrl,
+        sha256Url: shaUrl,
+        plistPath: path.join(stateDir, 'fake.plist'),
+        pidFile: path.join(stateDir, 'daemon.pid'),
+        statusFile: path.join(stateDir, 'status-b.json'),
+      },
+      { fetchImpl: okFetch, execFileSyncFn: execB, fsImpl: fsFailSecond, tmpDir: dlTmp, sleepFn: () => {} }
+    );
+    assert.equal(resB.phase, 'failed');
+    assert.equal(resB.rolledBack, true);
+    assert.equal(fs.existsSync(repoB), true, 'backupDir must be restored to repoRoot after second-rename failure');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(repoB, 'package.json'), 'utf8')).version, '1.7.0');
+    assert.equal(
+      callsB.some((c) => c.args.includes('install')),
+      true,
+      'must re-run cli.mjs install to restart daemon after backup restore'
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('hashLockfileDeps ignores root package version bumps while detecting real dependency changes', () => {
+  const tmp = makeTempDir('maga-lock-hash-');
+  try {
+    const lockA = path.join(tmp, 'lock-a.json');
+    const lockB = path.join(tmp, 'lock-b.json');
+    const lockC = path.join(tmp, 'lock-c.json');
+    fs.writeFileSync(
+      lockA,
+      JSON.stringify({
+        name: 'agy-studio',
+        version: '1.7.0',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'agy-studio', version: '1.7.0', devDependencies: { esbuild: '^0.28.2' } },
+          'node_modules/esbuild': { version: '0.28.2' },
+        },
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      lockB,
+      JSON.stringify({
+        name: 'agy-studio',
+        version: '1.7.1',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'agy-studio', version: '1.7.1', devDependencies: { esbuild: '^0.28.2' } },
+          'node_modules/esbuild': { version: '0.28.2' },
+        },
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      lockC,
+      JSON.stringify({
+        name: 'agy-studio',
+        version: '1.7.1',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'agy-studio', version: '1.7.1', devDependencies: { esbuild: '^0.29.0' } },
+          'node_modules/esbuild': { version: '0.29.0' },
+        },
+      }),
+      'utf8'
+    );
+    assert.equal(
+      workerMod.hashLockfileDeps(lockA),
+      workerMod.hashLockfileDeps(lockB),
+      'root version-only bump must not trigger npm ci'
+    );
+    assert.notEqual(
+      workerMod.hashLockfileDeps(lockB),
+      workerMod.hashLockfileDeps(lockC),
+      'dependency version change must trigger npm ci'
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

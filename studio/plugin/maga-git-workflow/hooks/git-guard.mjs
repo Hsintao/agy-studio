@@ -435,6 +435,24 @@ function isRepoLocksTamperPath(absPath, rootDir) {
   return a === lj || a.startsWith(`${lj}.`);
 }
 
+function isFileTrackedInRepo(topLevel, absPath) {
+  if (!topLevel || !absPath) return false;
+  try {
+    const rel = path.relative(topLevel, absPath);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+    execFileSync('git', ['-C', topLevel, 'ls-files', '--error-unmatch', '--', rel], {
+      encoding: 'utf8',
+      windowsHide: true,
+      env: gitExecEnv(),
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function isPrimaryLocalOnlyPath(absPath, mainRoot, localOnlyPaths = []) {
   if (!absPath || !mainRoot) return false;
   if (isRepoHooksTamperPath(absPath, mainRoot)) return false;
@@ -1288,25 +1306,32 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
       );
     }
 
-    if (
+    const needsLocksForceAsk =
       process.env.MAGA_ALLOW_LOCKS_EDIT !== '1' &&
       (isRepoLocksTamperPath(absPath, ctx.mainRoot) || isRepoLocksTamperPath(absPath, ctx.topLevel)) &&
       (eff.mode === 'protect-main' ||
         eff.mode === 'worktree-only' ||
         hasLocal ||
         fs.existsSync(path.join(ctx.mainRoot, '.agents', 'locks.json')) ||
-        fs.existsSync(path.join(ctx.topLevel, '.agents', 'locks.json')))
-    ) {
-      return {
-        result: {
-          decision: 'force_ask',
-          reason: `[AGY Studio Lock Guard] '.agents/locks.json' is user-managed. Review the exact diff and approve to apply this lock change.`,
-        },
-        resolvedCtx: null,
-        recordCandidateDir: '',
-        recordProtectedBranches: null,
-        denyEvent: null,
-      };
+        fs.existsSync(path.join(ctx.topLevel, '.agents', 'locks.json')));
+
+    const makeLocksForceAsk = () => ({
+      result: {
+        decision: 'force_ask',
+        reason: `[AGY Studio Lock Guard] '.agents/locks.json' is user-managed. Review the exact diff and approve to apply this lock change.`,
+      },
+      resolvedCtx: null,
+      recordCandidateDir: '',
+      recordProtectedBranches: null,
+      denyEvent: null,
+    });
+
+    const finalizeAllow = (payloadRes) => (needsLocksForceAsk ? makeLocksForceAsk() : payloadRes);
+
+    // Untracked/local-only `.agents/locks.json` cannot dirty tracked `main` and is not copied into sibling
+    // worktrees, so prompt directly; tracked `.agents/locks.json` must pass branch/worktree routing first.
+    if (needsLocksForceAsk && !isFileTrackedInRepo(ctx.topLevel, absPath)) {
+      return makeLocksForceAsk();
     }
 
     if (hasLocal) {
@@ -1316,23 +1341,23 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
     const prot = eff.protectedBranches;
 
     if (ctx.merging) {
-      return { result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
+      return finalizeAllow({ result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null });
     }
 
     if (eff.mode === 'observe') {
-      return {
+      return finalizeAllow({
         result: allowResult,
         resolvedCtx: ctx.isLinkedWorktree ? ctx : null,
         recordCandidateDir: '',
         recordProtectedBranches: prot,
         denyEvent: null,
-      };
+      });
     }
 
     if (eff.mode === 'worktree-only') {
       if (!ctx.isLinkedWorktree) {
         if (isPrimaryLocalOnlyPath(absPath, ctx.mainRoot, eff.localOnlyPaths)) {
-          return { result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
+          return finalizeAllow({ result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null });
         }
         const onProtected = Boolean(ctx.branch && prot.has(ctx.branch));
         const unbornCheck = isUnbornHead(ctx.topLevel);
@@ -1343,7 +1368,7 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
           );
         }
         if (unbornCheck.unborn) {
-          return { result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
+          return finalizeAllow({ result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null });
         }
         const wtCmd = buildWtCommandHint(ctx, opts);
         return makeDeny(
@@ -1357,7 +1382,7 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
       if (ctx.branch && prot.has(ctx.branch)) {
         const unbornCheck = isUnbornHead(ctx.topLevel);
         if (!unbornCheck.error && unbornCheck.unborn) {
-          return { result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
+          return finalizeAllow({ result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null });
         }
         const wtCmd = buildWtCommandHint(ctx, opts);
         return makeDeny(
@@ -1366,19 +1391,19 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
         );
       }
 
-      return {
+      return finalizeAllow({
         result: allowResult,
         resolvedCtx: ctx,
         recordCandidateDir: '',
         recordProtectedBranches: prot,
         denyEvent: null,
-      };
+      });
     }
 
     // eff.mode === 'protect-main'
     if (ctx.branch && prot.has(ctx.branch)) {
       if (isPrimaryLocalOnlyPath(absPath, ctx.mainRoot, eff.localOnlyPaths)) {
-        return { result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null };
+        return finalizeAllow({ result: allowResult, resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null });
       }
       const unbornCheck = isUnbornHead(ctx.topLevel);
       if (unbornCheck.error) {
@@ -1396,13 +1421,13 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
       }
     }
 
-    return {
+    return finalizeAllow({
       result: allowResult,
       resolvedCtx: ctx.isLinkedWorktree ? ctx : null,
       recordCandidateDir: '',
       recordProtectedBranches: prot,
       denyEvent: null,
-    };
+    });
   }
 
   if (toolName === 'run_command') {
