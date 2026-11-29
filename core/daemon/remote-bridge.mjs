@@ -30,6 +30,7 @@ import { isCascadeWriteRecent, withCascadeWriteLock } from './remote/cascade-loc
 import {
   SILENT_RESUME_PROMPT,
   collectStudioOverview,
+  getRemoteConversationReceipt,
   getRemoteResumeState,
   handleRemoteOpusDismiss,
   readRemoteStudioPrefs
@@ -991,6 +992,13 @@ async function handleProjectGitDiff(params = {}) {
   return getRemoteGitDiff(params, bridgeState?.studioOpts);
 }
 
+async function handleConvoReceipt(params = {}) {
+  return getRemoteConversationReceipt(params, {
+    ...(bridgeState?.studioOpts || {}),
+    ...(bridgeState?.conversationsDir ? { conversationsDir: bridgeState.conversationsDir } : {}),
+  });
+}
+
 async function dispatchUdsRpc(client, req) {
   const id = req?.id;
   const method = req?.method;
@@ -1072,6 +1080,9 @@ async function dispatchUdsRpc(client, req) {
       reply(true, res, null);
     } else if (method === 'project.gitDiff') {
       const res = await handleProjectGitDiff(params);
+      reply(true, res, null);
+    } else if (method === 'convo.receipt') {
+      const res = await handleConvoReceipt(params);
       reply(true, res, null);
     } else {
       reply(false, null, 'method_not_supported');
@@ -1247,12 +1258,20 @@ export async function initRemoteBridge({ env = process.env, gatewayScript } = {}
   const studioOpts = {};
   if (typeof env.ANTI_CLAUDE_STATE_DIR === 'string' && env.ANTI_CLAUDE_STATE_DIR.trim()) {
     const stDir = path.resolve(env.ANTI_CLAUDE_STATE_DIR.trim());
+    studioOpts.stateDir = stDir;
+    studioOpts.convWtDir = path.join(stDir, 'conv-worktrees');
     studioOpts.opusOpts = {
       proposalsDir: path.join(stDir, 'opus-gate-proposals'),
       quotaStateFile: path.join(stDir, 'quota-state.json'),
     };
     studioOpts.quotaOpts = { quotaStateFile: path.join(stDir, 'quota-state.json') };
     studioOpts.compactOpts = { requestsDir: path.join(stDir, 'auto-compact-requests') };
+  }
+  if (typeof env.ANTI_CLAUDE_BRAIN_DIR === 'string' && env.ANTI_CLAUDE_BRAIN_DIR.trim()) {
+    studioOpts.brainDir = path.resolve(env.ANTI_CLAUDE_BRAIN_DIR.trim());
+  }
+  if (typeof env.ANTI_CLAUDE_NATIVE_PROJECTS_DIR === 'string' && env.ANTI_CLAUDE_NATIVE_PROJECTS_DIR.trim()) {
+    studioOpts.nativeProjectsDir = path.resolve(env.ANTI_CLAUDE_NATIVE_PROJECTS_DIR.trim());
   }
   const conversationsDir =
     typeof env.MAGA_REMOTE_CONV_DIR === 'string' && env.MAGA_REMOTE_CONV_DIR.trim()

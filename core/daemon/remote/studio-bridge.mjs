@@ -26,6 +26,11 @@ import {
 } from '../../../studio/daemon/opus-gate-service.mjs';
 import { getAutoCompactStatus } from '../../../studio/daemon/auto-compact-service.mjs';
 import { getAnchorsStatus } from '../../../studio/daemon/anchors-service.mjs';
+import {
+  buildEvidenceReceipt,
+  formatReceiptMarkdown,
+  sanitizeReceiptForRemote,
+} from '../../../studio/daemon/receipt-service.mjs';
 import { collectUsageStatsAsync } from '../../../studio/daemon/usage-service.mjs';
 import { isCascadeWriteActiveOrRecent } from './cascade-lock.mjs';
 
@@ -466,5 +471,73 @@ export function handleRemoteOpusDismiss(params = {}, opts = {}) {
     cascadeId,
     proposalId,
     matched: Boolean(res.matched),
+  };
+}
+
+const REMOTE_PROJECT_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+export async function getRemoteConversationReceipt(params = {}, opts = {}) {
+  const cascadeId = typeof params?.cascadeId === 'string' ? params.cascadeId.trim() : '';
+  if (!UUID_RE.test(cascadeId)) {
+    throw Object.assign(new Error('invalid_cascade_id'), { code: 'invalid_cascade_id' });
+  }
+  const projectId = typeof params?.projectId === 'string' ? params.projectId.trim() : '';
+  if (projectId && !REMOTE_PROJECT_ID_RE.test(projectId)) {
+    throw Object.assign(new Error('invalid_project_id'), { code: 'invalid_project_id' });
+  }
+
+  const nativeProjectsDir = opts.nativeProjectsDir || NATIVE_PROJECTS_DIR;
+  const authorizedDirs = Array.isArray(opts.authorizedDirs)
+    ? opts.authorizedDirs
+    : getAuthorizedProjectDirs({ nativeProjectsDir });
+
+  // Never trust raw filesystem paths from Remote; resolve only from bound worktree or authorized projectId
+  let resolvedRepoRoot = '';
+  if (projectId) {
+    const nativeMetaByNorm = readNativeProjectMetaMap(nativeProjectsDir);
+    for (const dirPath of authorizedDirs) {
+      const norm = normalizeRealPath(dirPath);
+      const meta = nativeMetaByNorm.get(norm) || null;
+      const fallbackId = `proj-${crypto
+        .createHash('sha256')
+        .update(norm || String(dirPath || ''), 'utf8')
+        .digest('hex')
+        .slice(0, 12)}`;
+      const id = meta?.id || fallbackId;
+      if (id === projectId) {
+        resolvedRepoRoot = dirPath;
+        break;
+      }
+    }
+  }
+
+  const rawReceipt = await (opts.buildEvidenceReceipt || buildEvidenceReceipt)(
+    {
+      cid: cascadeId,
+      ...(resolvedRepoRoot ? { repoRoot: resolvedRepoRoot } : {}),
+    },
+    {
+      authorizedDirs,
+      nativeProjectsDir,
+      ...(opts.convWtDir ? { convWtDir: opts.convWtDir } : {}),
+      ...(opts.brainDir ? { brainDir: opts.brainDir } : {}),
+      ...(opts.conversationsDir ? { conversationsDir: opts.conversationsDir } : {}),
+      ...(opts.stateDir ? { stateDir: opts.stateDir } : {}),
+      ...(opts.opusOpts?.proposalsDir ? { proposalsDir: opts.opusOpts.proposalsDir } : {}),
+      ...(opts.pluginDataDir ? { pluginDataDir: opts.pluginDataDir } : {}),
+      ...(opts.now ? { now: opts.now } : {}),
+    }
+  );
+  if (!rawReceipt?.ok) {
+    const code = String(rawReceipt?.error || 'receipt_failed');
+    throw Object.assign(new Error(code), { code });
+  }
+
+  const sanitized = sanitizeReceiptForRemote(rawReceipt, opts.homeDir ? { homeDir: opts.homeDir } : {});
+  const lang = typeof params?.lang === 'string' && /^en/i.test(params.lang.trim()) ? 'en' : 'zh';
+  const markdown = formatReceiptMarkdown(sanitized, { lang });
+  return {
+    ...sanitized,
+    markdown,
   };
 }

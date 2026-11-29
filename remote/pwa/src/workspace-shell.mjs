@@ -318,6 +318,16 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
         'button',
         {
           type: 'button',
+          className: 'rc-btn is-sm rc-btn-with-icon rc-desktop-only',
+          title: '查看当前会话交付回执 (Receipt)',
+          onClick: () => handlers.onOpenReceipt?.(),
+        },
+        el('span', { text: '回执' })
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
           className: 'rc-btn is-sm rc-btn-with-icon rc-desktop-only rc-detail-refresh-btn',
           title: '拉取当前会话最新快照',
           onClick: () => handlers.onRefreshSelectedSnapshot?.(),
