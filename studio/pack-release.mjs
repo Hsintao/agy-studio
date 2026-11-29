@@ -20,6 +20,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { copyPathRecursiveSync, isDirectEntryExecution } from '../core/daemon/env.mjs';
+import { createTarGzArchive } from './tar-gz.mjs';
 import {
   PREBUILT_STUDIO_ENTRY,
   REPO_ROOT,
@@ -78,7 +79,7 @@ function createZipArchive(stageParent, rootName, archivePath) {
     const dstExpr = archivePath.replace(/'/g, "''");
     execFileSync(
       'powershell',
-      ['-NoProfile', '-Command', `Compress-Archive -Path '${srcExpr}' -DestinationPath '${dstExpr}' -Force`],
+      ['-NoProfile', '-Command', `Compress-Archive -LiteralPath '${srcExpr}' -DestinationPath '${dstExpr}' -Force`],
       { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
     );
     return;
@@ -210,9 +211,7 @@ export async function packRelease({ outDir = DIST_DIR, versionOverride = '', pla
       if (target === 'windows') {
         createZipArchive(stageParent, rootName, archivePath);
       } else {
-        execFileSync('tar', ['-czf', archivePath, '-C', stageParent, rootName], {
-          stdio: ['ignore', 'pipe', 'pipe'],
-        });
+        createTarGzArchive(stageParent, rootName, archivePath);
       }
 
       const buf = readFileSync(archivePath);

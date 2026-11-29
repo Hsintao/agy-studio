@@ -667,10 +667,19 @@ test('packRelease builds Windows zip archive with PowerShell installers and preb
     assert.equal(fs.existsSync(res.sha256File), true);
     assert.ok(res.bytes > 10000);
 
-    // Inspect zip entries via tar (bsdtar on Windows/macOS lists zip archives cleanly) or unzip -l
+    // Inspect zip entries via Unicode-safe .NET ZipFile on Windows (bsdtar mangles non-ASCII paths on CP1252) or unzip on POSIX
     let listOut = '';
     if (process.platform === 'win32') {
-      listOut = execFileSync('tar', ['-tf', res.archive], { encoding: 'utf8', windowsHide: true });
+      const zipExpr = res.archive.replace(/'/g, "''");
+      listOut = execFileSync(
+        'powershell',
+        [
+          '-NoProfile',
+          '-Command',
+          `Add-Type -AssemblyName System.IO.Compression.FileSystem; $z = [System.IO.Compression.ZipFile]::OpenRead('${zipExpr}'); try { $z.Entries | ForEach-Object { $_.FullName -replace '\\\\', '/' } } finally { $z.Dispose() }`,
+        ],
+        { encoding: 'utf8', windowsHide: true }
+      );
     } else {
       listOut = execFileSync('unzip', ['-Z1', res.archive], { encoding: 'utf8' });
     }
@@ -1579,4 +1588,68 @@ test('anchor-guard renameWithWinRetry retries EPERM/EBUSY/EACCES on win32 and fa
     /always_busy/
   );
   assert.equal(exhaustedTries, 3);
+});
+
+test('studio/tar-gz.mjs pure-Node ustar+PAX round-trips under non-ASCII paths and interops with POSIX tar', async () => {
+  const { writeTarGzPure, listTarGzEntriesPure, extractTarGzPure } = await import(
+    pathToFileURL(path.join(REPO, 'studio', 'tar-gz.mjs')).href
+  );
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-targz-'));
+  const unicodeParent = path.join(base, '测试 用户 (x64)');
+  const stageDir = path.join(unicodeParent, 'stage');
+  const rootName = 'agy-studio-v2.0.1-macos';
+  const rootDir = path.join(stageDir, rootName);
+  const longRelDir = path.join('very', 'deeply', 'nested', 'directory', 'segment-alpha-beta-gamma-delta', 'sub-segment-0123456789', 'leaf-dir');
+  const outArchive = path.join(unicodeParent, 'dist', `${rootName}.tar.gz`);
+  const pureUnpack = path.join(unicodeParent, 'unpack-pure');
+  try {
+    fs.mkdirSync(path.join(rootDir, longRelDir), { recursive: true });
+    fs.writeFileSync(path.join(rootDir, 'install.sh'), '#!/usr/bin/env bash\necho ok\n', 'utf8');
+    fs.writeFileSync(path.join(rootDir, longRelDir, '说明-payload.txt'), '你好 AGY Studio\n', 'utf8');
+
+    writeTarGzPure(stageDir, rootName, outArchive);
+    const listed = listTarGzEntriesPure(outArchive);
+    assert.ok(listed.includes(`${rootName}/install.sh`), `missing install.sh in ${listed.join(', ')}`);
+    assert.ok(
+      listed.some((e) => e.endsWith('/说明-payload.txt')),
+      `missing PAX long+unicode entry in ${listed.join(', ')}`
+    );
+
+    extractTarGzPure(outArchive, pureUnpack);
+    assert.equal(
+      fs.readFileSync(path.join(pureUnpack, rootName, longRelDir, '说明-payload.txt'), 'utf8'),
+      '你好 AGY Studio\n'
+    );
+    assert.equal(
+      fs.readFileSync(path.join(pureUnpack, rootName, 'install.sh'), 'utf8'),
+      '#!/usr/bin/env bash\necho ok\n'
+    );
+
+    if (process.platform !== 'win32') {
+      // Cross-verify our pure-Node archive extracts cleanly with native POSIX tar
+      const nativeUnpack = path.join(unicodeParent, 'unpack-native');
+      fs.mkdirSync(nativeUnpack, { recursive: true });
+      const nativeList = execFileSync('tar', ['-tzf', outArchive], { encoding: 'utf8' });
+      assert.match(nativeList, /install\.sh/);
+      execFileSync('tar', ['-xzf', outArchive, '-C', nativeUnpack]);
+      assert.equal(
+        fs.readFileSync(path.join(nativeUnpack, rootName, longRelDir, '说明-payload.txt'), 'utf8'),
+        '你好 AGY Studio\n'
+      );
+      const st = fs.statSync(path.join(nativeUnpack, rootName, 'install.sh'));
+      assert.ok((st.mode & 0o111) !== 0, 'install.sh should retain executable bit');
+
+      // Reverse direction: archive created by native POSIX tar must parse & extract via pure-Node reader
+      const nativeArchive = path.join(unicodeParent, 'dist', 'native.tar.gz');
+      execFileSync('tar', ['-czf', nativeArchive, '-C', stageDir, rootName]);
+      const revUnpack = path.join(unicodeParent, 'unpack-rev');
+      extractTarGzPure(nativeArchive, revUnpack);
+      assert.equal(
+        fs.readFileSync(path.join(revUnpack, rootName, longRelDir, '说明-payload.txt'), 'utf8'),
+        '你好 AGY Studio\n'
+      );
+    }
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
 });

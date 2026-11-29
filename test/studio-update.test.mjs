@@ -19,6 +19,17 @@ const updateEventsMod = await import(
   pathToFileURL(path.join(REPO, 'studio', 'modules', 'settings', 'update-events.mjs')).href
 );
 const viewsMod = await import(pathToFileURL(path.join(REPO, 'studio', 'modules', 'settings', 'views.mjs')).href);
+const { createTarGzArchive, extractTarGzArchive } = await import(
+  pathToFileURL(path.join(REPO, 'studio', 'tar-gz.mjs')).href
+);
+
+function execTarCompat(bin, args, opts) {
+  if (process.platform === 'win32' && bin === 'tar' && args?.[0] === '-xzf' && args?.[2] === '-C') {
+    extractTarGzArchive(args[1], args[3]);
+    return '';
+  }
+  return execFileSync(bin, args, opts);
+}
 
 function git(cwd, args) {
   return execFileSync('git', ['-C', cwd, ...args], {
@@ -486,7 +497,7 @@ test('update-worker prebuilt flow: verifies SHA-256 over redirect, swaps atomica
     const newTree = path.join(stageSrc, 'agy-studio-v1.7.0-macos');
     createFakeRepoFiles(newTree, { version: '1.7.0', prebuilt: true });
     const archivePath = path.join(stageSrc, 'agy-studio-v1.7.0-macos.tar.gz');
-    execFileSync('tar', ['-czf', archivePath, '-C', stageSrc, 'agy-studio-v1.7.0-macos']);
+    createTarGzArchive(stageSrc, 'agy-studio-v1.7.0-macos', archivePath);
     const archiveBuf = fs.readFileSync(archivePath);
     const validSha = crypto.createHash('sha256').update(archiveBuf).digest('hex');
 
@@ -517,7 +528,7 @@ test('update-worker prebuilt flow: verifies SHA-256 over redirect, swaps atomica
 
     const recordedCalls = [];
     const execOk = (bin, args, opts) => {
-      if (bin === 'tar') return execFileSync(bin, args, opts);
+      if (bin === 'tar') return execTarCompat(bin, args, opts);
       recordedCalls.push({ bin, args, env: opts?.env });
       return '{"ok":true}';
     };
@@ -565,7 +576,7 @@ test('update-worker prebuilt flow: verifies SHA-256 over redirect, swaps atomica
     // 2. Failing cli.mjs install after swap -> rolls back cleanly to 1.6.0!
     let installAttempt = 0;
     const execFailThenRollback = (bin, args, opts) => {
-      if (bin === 'tar') return execFileSync(bin, args, opts);
+      if (bin === 'tar') return execTarCompat(bin, args, opts);
       if (args[1] === 'install') {
         installAttempt += 1;
         if (installAttempt === 1) throw new Error('install_boom');
@@ -1136,7 +1147,7 @@ test('update-worker prebuilt rename failure recovery: restarts daemon on first-r
     const newTree = path.join(stageSrc, 'agy-studio-v1.7.1-macos');
     createFakeRepoFiles(newTree, { version: '1.7.1', prebuilt: true });
     const archivePath = path.join(stageSrc, 'agy-studio-v1.7.1-macos.tar.gz');
-    execFileSync('tar', ['-czf', archivePath, '-C', stageSrc, 'agy-studio-v1.7.1-macos']);
+    createTarGzArchive(stageSrc, 'agy-studio-v1.7.1-macos', archivePath);
     const archiveBuf = fs.readFileSync(archivePath);
     const validSha = crypto.createHash('sha256').update(archiveBuf).digest('hex');
     const archiveUrl =
@@ -1159,7 +1170,7 @@ test('update-worker prebuilt rename failure recovery: restarts daemon on first-r
     createFakeRepoFiles(repoA, { version: '1.7.0', prebuilt: true });
     const callsA = [];
     const execA = (bin, args, opts) => {
-      if (bin === 'tar') return execFileSync(bin, args, opts);
+      if (bin === 'tar') return execTarCompat(bin, args, opts);
       callsA.push({ bin, args });
       return '{"ok":true}';
     };
@@ -1208,7 +1219,7 @@ test('update-worker prebuilt rename failure recovery: restarts daemon on first-r
     createFakeRepoFiles(repoB, { version: '1.7.0', prebuilt: true });
     const callsB = [];
     const execB = (bin, args, opts) => {
-      if (bin === 'tar') return execFileSync(bin, args, opts);
+      if (bin === 'tar') return execTarCompat(bin, args, opts);
       callsB.push({ bin, args });
       return '{"ok":true}';
     };
@@ -1388,5 +1399,79 @@ test('startStudioUpdate preserves maga-fast-io opt-in plugin via preserveWithRul
   } finally {
     serviceMod.clearUpdateCheckCache();
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('update-worker win32 prebuilt bypasses ANSI tar.exe on non-ASCII paths and uses Expand-Archive -LiteralPath directly', async () => {
+  const baseTmp = makeTempDir('maga-upd-nonascii-');
+  const unicodeRoot = path.join(baseTmp, '测试 用户 (x64)');
+  const stateDir = path.join(unicodeRoot, 'state');
+  const dlTmp = path.join(unicodeRoot, 'dl-tmp');
+  const winRepo = path.join(unicodeRoot, 'install-root');
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(dlTmp, { recursive: true });
+  try {
+    createFakeRepoFiles(winRepo, { version: '1.6.0', prebuilt: true });
+    const winArchiveUrl =
+      'https://github.com/LiWithDream/agy-studio/releases/download/v1.7.0/agy-studio-v1.7.0-windows.zip';
+    const winShaUrl = `${winArchiveUrl}.sha256`;
+    const winZipBytes = Buffer.from('PK-UNICODE-ZIP');
+    const winZipSha = crypto.createHash('sha256').update(winZipBytes).digest('hex');
+    const calls = [];
+    const mockFetch = async (url) => {
+      if (url === winArchiveUrl) return { status: 200, ok: true, arrayBuffer: async () => winZipBytes };
+      if (url === winShaUrl) {
+        return {
+          status: 200,
+          ok: true,
+          arrayBuffer: async () => Buffer.from(`${winZipSha}  agy-studio-v1.7.0-windows.zip\n`, 'utf8'),
+        };
+      }
+      return { status: 404, ok: false };
+    };
+    const mockExec = (bin, args) => {
+      calls.push({ bin, args });
+      if (bin === 'tar.exe' || bin === 'tar') {
+        throw new Error('tar.exe must NOT be called for non-ASCII Windows paths');
+      }
+      if (bin === 'powershell') {
+        const m = String(args[2] || '').match(/DestinationPath '([^']+)'/);
+        if (m) createFakeRepoFiles(path.join(m[1], 'agy-studio-v1.7.0-windows'), { version: '1.7.0', prebuilt: true });
+      }
+      return '{"ok":true}';
+    };
+    const res = await workerMod.runUpdateJob(
+      {
+        jobId: 'win-nonascii',
+        repoRoot: winRepo,
+        stateDir,
+        platform: 'win32',
+        nodeBin: process.execPath,
+        installMode: 'prebuilt',
+        fromVersion: '1.6.0',
+        toVersion: '1.7.0',
+        targetTag: 'v1.7.0',
+        archiveName: 'agy-studio-v1.7.0-windows.zip',
+        archiveUrl: winArchiveUrl,
+        sha256Url: winShaUrl,
+        taskName: 'AGYStudioDaemon',
+        pidFile: path.join(stateDir, 'daemon.pid'),
+        stopSignalFile: path.join(stateDir, 'daemon-stop.signal'),
+        statusFile: path.join(stateDir, 'update-status.json'),
+      },
+      { fetchImpl: mockFetch, execFileSyncFn: mockExec, tmpDir: dlTmp, sleepFn: () => {} }
+    );
+    assert.equal(res.phase, 'succeeded');
+    assert.equal(
+      calls.some((c) => c.bin === 'tar.exe' || c.bin === 'tar'),
+      false,
+      'must bypass tar.exe on non-ASCII Windows paths'
+    );
+    const psCall = calls.find((c) => c.bin === 'powershell');
+    assert.ok(psCall, 'must invoke PowerShell Expand-Archive -LiteralPath');
+    assert.match(String(psCall.args[2] || ''), /Expand-Archive -LiteralPath '/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(winRepo, 'package.json'), 'utf8')).version, '1.7.0');
+  } finally {
+    fs.rmSync(baseTmp, { recursive: true, force: true });
   }
 });

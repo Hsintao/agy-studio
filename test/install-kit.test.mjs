@@ -167,6 +167,9 @@ test('packRelease builds zero-npm-install macOS tarball with valid SHA-256, zero
   try {
     const { packRelease } = await import(pathToFileURL(path.join(REPO, 'studio', 'pack-release.mjs')).href);
     const { buildUserCustomJs } = await import(pathToFileURL(path.join(REPO, 'studio', 'build.mjs')).href);
+    const { extractTarGzArchive, listTarGzEntries } = await import(
+      pathToFileURL(path.join(REPO, 'studio', 'tar-gz.mjs')).href
+    );
     const res = await packRelease({ outDir: distOut });
     assert.equal(res.ok, true);
     assert.equal(existsSync(res.archive), true);
@@ -177,8 +180,7 @@ test('packRelease builds zero-npm-install macOS tarball with valid SHA-256, zero
     const shaLine = readFileSync(res.sha256File, 'utf8').trim();
     assert.ok(shaLine.startsWith(`${expectedHash}  `));
 
-    const tarList = execFileSync('tar', ['-tzf', res.archive], { encoding: 'utf8' });
-    const tarEntries = tarList.split('\n').filter(Boolean);
+    const tarEntries = listTarGzEntries(res.archive);
     const forbidden = tarEntries.filter((e) =>
       /(^|\/)(node_modules|\.git|\.agents|test|DEVELOPMENT_HISTORY\.md|studio-prefs\.json|project-suggestions-config\.json|gateway-identity\.json|pairing\.json|devices\.json|gateway\.pid|bridge\.sock)(\/|$)/.test(
         e
@@ -186,7 +188,7 @@ test('packRelease builds zero-npm-install macOS tarball with valid SHA-256, zero
     );
     assert.deepEqual(forbidden, [], `Forbidden paths leaked into release tarball: ${forbidden.join(', ')}`);
 
-    execFileSync('tar', ['-xzf', res.archive, '-C', unpackDir]);
+    extractTarGzArchive(res.archive, unpackDir);
     const extractedRoot = path.join(unpackDir, `agy-studio-v${res.version}-macos`);
     assert.equal(existsSync(path.join(extractedRoot, 'node_modules')), false, 'tarball must exclude node_modules');
     assert.equal(existsSync(path.join(extractedRoot, 'test')), false, 'tarball must exclude test/');
@@ -277,7 +279,17 @@ test('packRelease builds zero-npm-install Windows zip with remote PWA, shared fs
     const expectedHash = crypto.createHash('sha256').update(readFileSync(res.archive)).digest('hex');
     assert.equal(res.sha256, expectedHash);
 
-    execFileSync('tar', ['-xf', res.archive, '-C', unpackDir]);
+    if (process.platform === 'win32') {
+      const srcExpr = res.archive.replace(/'/g, "''");
+      const dstExpr = unpackDir.replace(/'/g, "''");
+      execFileSync(
+        'powershell',
+        ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${srcExpr}' -DestinationPath '${dstExpr}' -Force`],
+        { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
+      );
+    } else {
+      execFileSync('tar', ['-xf', res.archive, '-C', unpackDir]);
+    }
     const extractedRoot = path.join(unpackDir, `agy-studio-v${res.version}-windows`);
     assert.equal(existsSync(path.join(extractedRoot, 'install.ps1')), true);
     assert.equal(existsSync(path.join(extractedRoot, 'uninstall.ps1')), true);
@@ -689,7 +701,8 @@ printf '%s\\n' "$*" >> "${ghLogPath}"
         { mode: 0o755 }
       );
 
-      const isolatedScript = stepScript.replaceAll('/tmp/release-notes.md', notesPath);
+      const quotedNotesPath = `'${notesPath.replace(/'/g, "'\\''")}'`;
+      const isolatedScript = stepScript.replaceAll('/tmp/release-notes.md', quotedNotesPath);
       const runCase = (tag, withNotes, { exists = false } = {}) => {
         const ver = tag.replace(/^v/, '');
         for (const asset of [
