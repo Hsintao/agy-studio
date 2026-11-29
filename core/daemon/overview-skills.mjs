@@ -31,6 +31,7 @@ import {
   GLOBAL_SKILLS_DIR,
   HOME,
   NATIVE_PROJECTS_DIR,
+  PENDING_HOST_SEED_FILE,
   RESERVED_AGENT_NAMES,
   attachedTargets,
   readJsonOrFallback,
@@ -649,6 +650,23 @@ export async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
         }
       }
       return { reqId, result: res };
+    }
+    if (action === 'clearPendingHostSeed') {
+      try {
+        fs.rmSync(PENDING_HOST_SEED_FILE, { force: true });
+      } catch {}
+      rebuildBundleIfNeeded();
+      const nextHash = getBundleHash();
+      if (callerEntry && callerEntry.hostConfirmed) {
+        callerEntry.injectedBundleHash = nextHash;
+        await callerEntry.updateNewDocScript().catch(() => {});
+      }
+      for (const [, other] of attachedTargets.entries()) {
+        if (other !== callerEntry && other.hostConfirmed) {
+          other.updateNewDocScript().catch(() => {});
+        }
+      }
+      return { reqId, result: { ok: true } };
     }
     if (action === 'getStudioPrefs') {
       return { reqId, result: { ok: true, prefs: loadStudioPrefs() } };

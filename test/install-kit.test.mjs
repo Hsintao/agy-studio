@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -89,6 +89,24 @@ test('install.sh / install.ps1 and uninstall --dry-run and pipe-mode isolation r
     });
     assert.match(installNoRulesOut, /studio\/cli\.mjs install --no-rules/);
 
+    const installWithFlagsOut = execFileSync(
+      'bash',
+      [path.join(REPO, 'install.sh'), '--dry-run', '--with-rules', '--no-auto-relaunch'],
+      { cwd: REPO, env, encoding: 'utf8' }
+    );
+    assert.match(installWithFlagsOut, /studio\/cli\.mjs install --with-rules --no-auto-relaunch/);
+
+    const planOut = execFileSync('bash', [path.join(REPO, 'install.sh'), '--plan', '--with-rules', '--no-auto-relaunch'], {
+      cwd: REPO,
+      env,
+      encoding: 'utf8',
+    });
+    assert.match(planOut, /AGY Studio Install Plan \(darwin/);
+    assert.match(planOut, /maga-fast-io/);
+    assert.match(planOut, /Will NEVER modify:/);
+    assert.match(planOut, /~\/\.gemini\/config\/config\.json/);
+    assert.match(planOut, /auto-relaunch=disabled/);
+
     const installPreviewOut = execFileSync('bash', [path.join(REPO, 'install.sh'), '--dry-run', '--preview'], {
       cwd: REPO,
       env,
@@ -117,6 +135,16 @@ test('install.sh / install.ps1 and uninstall --dry-run and pipe-mode isolation r
     });
     assert.match(pipedEdgeOut, /\[dry-run\] channel=edge/);
     assert.match(pipedEdgeOut, /checkout -B main origin\/main/);
+
+    const pipedPlanOut = execFileSync('bash', ['-s', '--', '--plan', '--no-auto-relaunch'], {
+      cwd: REPO,
+      env,
+      input: pipedScript,
+      encoding: 'utf8',
+    });
+    assert.match(pipedPlanOut, /AGY Studio Install Plan \(darwin, channel=stable, mode=remote-clone\)/);
+    assert.match(pipedPlanOut, /auto-relaunch=disabled/);
+    assert.match(pipedPlanOut, /~\/\.gemini\/config\/config\.json/);
 
     const uninstallOut = execFileSync('bash', [path.join(REPO, 'uninstall.sh'), '--dry-run'], {
       cwd: REPO,
@@ -267,7 +295,10 @@ test('packRelease builds zero-npm-install Windows zip with remote PWA, shared fs
   }
 });
 
-test('studio/cli.mjs sync-rules and rollback cleanly strip fast-io rules while preserving user AGENTS.md content', () => {
+test('studio/cli.mjs sync-rules, legacy fast-io migration, and rollback manage maga-fast-io plugin without writing user AGENTS.md', async () => {
+  const { reconcileFastIoRules, isFastIoPluginInstalled } = await import(
+    pathToFileURL(path.join(REPO, 'studio', 'daemon', 'fast-io-service.mjs')).href
+  );
   const fakeHome = mkdtempSync(path.join(tmpdir(), 'agy-rollback-home-'));
   try {
     const env = {
@@ -278,25 +309,72 @@ test('studio/cli.mjs sync-rules and rollback cleanly strip fast-io rules while p
       LOCALAPPDATA: path.join(fakeHome, 'AppData', 'Local'),
     };
     const geminiDir = path.join(fakeHome, '.gemini');
+    const pluginsDir = path.join(geminiDir, 'config', 'plugins');
     const agentsMd = path.join(geminiDir, 'AGENTS.md');
     mkdirSync(geminiDir, { recursive: true });
     writeFileSync(agentsMd, '# User Custom Rules\n- Keep my custom workflow.\n', 'utf8');
 
+    // 1. Fresh default auto reconcile leaves AGENTS.md untouched and keeps maga-fast-io opt-in OFF
+    const freshAuto = reconcileFastIoRules({ mode: 'auto', agentsMdPath: agentsMd, pluginsDir });
+    assert.equal(freshAuto.ok, true);
+    assert.equal(freshAuto.installed, false);
+    assert.equal(freshAuto.skipped, true);
+    assert.equal(isFastIoPluginInstalled({ pluginsDir }), false);
+    assert.equal(readFileSync(agentsMd, 'utf8'), '# User Custom Rules\n- Keep my custom workflow.\n');
+
+    // 2. Deprecated sync-rules installs maga-fast-io plugin without mutating ~/.gemini/AGENTS.md
     const syncOut = JSON.parse(
       execFileSync(process.execPath, [path.join(REPO, 'studio', 'cli.mjs'), 'sync-rules'], {
         cwd: REPO,
         env,
         encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
       })
     );
     assert.equal(syncOut.ok, true);
+    assert.equal(syncOut.fastIoPlugin.installed, true);
     assert.equal(syncOut.opusGatePlugin.pinned, true);
     assert.equal(syncOut.autoCompactPlugin.pinned, true);
     assert.equal(syncOut.gitWorkflowPlugin.pinned, true);
+    assert.equal(isFastIoPluginInstalled({ pluginsDir }), true);
     const afterSync = readFileSync(agentsMd, 'utf8');
-    assert.match(afterSync, /# User Custom Rules/);
-    assert.match(afterSync, /<!-- BEGIN agy-fast-io-pruned -->/);
+    assert.equal(afterSync, '# User Custom Rules\n- Keep my custom workflow.\n');
+    assert.equal(afterSync.includes('agy-fast-io-pruned'), false, 'sync-rules must not write fast-io block into ~/.gemini/AGENTS.md');
 
+    // 3. Legacy ~/.gemini/AGENTS.md block is atomically stripped and migrated to maga-fast-io on auto reconcile
+    rmSync(path.join(pluginsDir, 'maga-fast-io'), { recursive: true, force: true });
+    writeFileSync(
+      agentsMd,
+      '# User Custom Rules\n- Keep my custom workflow.\n\n<!-- BEGIN agy-fast-io-pruned -->\nlegacy rule\n<!-- END agy-fast-io-pruned -->\n',
+      'utf8'
+    );
+    const migrated = reconcileFastIoRules({ mode: 'auto', agentsMdPath: agentsMd, pluginsDir });
+    assert.equal(migrated.ok, true);
+    assert.equal(migrated.migratedFromLegacy, true);
+    assert.equal(migrated.installed, true);
+    assert.equal(isFastIoPluginInstalled({ pluginsDir }), true);
+    const afterMigrate = readFileSync(agentsMd, 'utf8');
+    assert.equal(afterMigrate.includes('agy-fast-io-pruned'), false, 'legacy block stripped atomically');
+    assert.match(afterMigrate, /# User Custom Rules/);
+    assert.match(afterMigrate, /Keep my custom workflow\./);
+
+    // 3b. Missing END marker must never truncate user AGENTS.md content or rewrite disk
+    writeFileSync(
+      agentsMd,
+      '# User Custom Rules\n<!-- BEGIN agy-fast-io-pruned -->\nunclosed legacy line\n# Trailing User Section\n',
+      'utf8'
+    );
+    const unclosedRes = reconcileFastIoRules({ mode: 'disable', agentsMdPath: agentsMd, pluginsDir });
+    assert.equal(unclosedRes.legacyRemoved, false, 'missing END marker must report legacyRemoved=false without rewriting');
+    const afterUnclosed = readFileSync(agentsMd, 'utf8');
+    assert.match(afterUnclosed, /# Trailing User Section/, 'missing END marker must never cut to EOF');
+
+    // 4. Rollback removes maga-fast-io + other managed plugins and still strips any legacy AGENTS.md block
+    writeFileSync(
+      agentsMd,
+      '# User Custom Rules\n- Keep my custom workflow.\n\n<!-- BEGIN agy-fast-io-pruned -->\nstale block\n<!-- END agy-fast-io-pruned -->\n',
+      'utf8'
+    );
     const rbOut = JSON.parse(
       execFileSync(process.execPath, [path.join(REPO, 'studio', 'cli.mjs'), 'rollback'], {
         cwd: REPO,
@@ -306,9 +384,11 @@ test('studio/cli.mjs sync-rules and rollback cleanly strip fast-io rules while p
     );
     assert.equal(rbOut.ok, true);
     assert.equal(rbOut.rules.removed, true);
+    assert.equal(rbOut.fastIoPlugin.installed, false);
     assert.equal(rbOut.opusGatePlugin.installed, false);
     assert.equal(rbOut.autoCompactPlugin.installed, false);
     assert.equal(rbOut.gitWorkflowPlugin.installed, false);
+    assert.equal(isFastIoPluginInstalled({ pluginsDir }), false);
 
     const afterRollback = readFileSync(agentsMd, 'utf8');
     assert.equal(afterRollback.includes('agy-fast-io-pruned'), false, 'rollback must strip fast-io rule block');
@@ -316,6 +396,182 @@ test('studio/cli.mjs sync-rules and rollback cleanly strip fast-io rules while p
     assert.match(afterRollback, /Keep my custom workflow\./);
   } finally {
     rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test('static guard: production code never writes ~/.gemini/config/config.json or antigravity_state.pbtxt outside legacy rollback', () => {
+  const roots = ['core', 'studio', 'user/src', 'remote', 'cli'];
+  const files = [path.join(REPO, 'install.mjs')];
+  const walk = (dir) => {
+    if (!existsSync(dir)) return;
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      if (ent.name === 'node_modules' || ent.name === 'dist' || ent.name === 'prebuilt') continue;
+      const abs = path.join(dir, ent.name);
+      if (ent.isDirectory()) walk(abs);
+      else if (/\.(mjs|js)$/.test(ent.name)) files.push(abs);
+    }
+  };
+  for (const r of roots) walk(path.join(REPO, r));
+
+  const writeMultiLineRe = /\b(writeFileSync|writeFileAtomic|writeJsonAtomic|writeAtomicUtf8|appendFileSync|writeFile)\s*\([\s\S]{0,180}?(AGY_CONFIG_JSON|AGY_STATE_PBTXT|antigravity_state\.pbtxt|['"]\.gemini['"][\s\S]{0,40}['"]config\.json['"])/g;
+  const hostRefRe = /\b(AGY_CONFIG_JSON|AGY_STATE_PBTXT)\b|antigravity_state\.pbtxt/;
+  const allowedHostRefFiles = new Set([
+    'install.mjs',
+    'studio/cli.mjs',
+    'studio/install-manifest.mjs',
+  ]);
+  const violations = [];
+  for (const filePath of files) {
+    const rel = path.relative(REPO, filePath).split(path.sep).join('/');
+    let src = readFileSync(filePath, 'utf8');
+    if (rel === 'install.mjs') {
+      // Allow ONLY the explicitly marked legacy rollback helper (`revertStepUnlock`).
+      const allowIdx = src.indexOf('LEGACY_HOST_FILE_RESTORE_ALLOWLIST');
+      assert.ok(allowIdx !== -1, 'install.mjs must retain explicit LEGACY_HOST_FILE_RESTORE_ALLOWLIST marker');
+      const revertStart = src.indexOf('async function revertStepUnlock(', allowIdx);
+      const nextSection = src.indexOf('/* AGENTS.md rule', revertStart);
+      assert.ok(revertStart > allowIdx && nextSection > revertStart, 'revertStepUnlock bounds must be intact');
+      src = src.slice(0, revertStart) + src.slice(nextSection);
+    }
+    if (hostRefRe.test(src) && !allowedHostRefFiles.has(rel)) {
+      violations.push(`${rel}: unexpected host config/pbtxt reference outside read-only allowlist`);
+    }
+    for (const m of src.matchAll(writeMultiLineRe)) {
+      violations.push(`${rel}: ${m[0].replace(/\s+/g, ' ')}`);
+    }
+  }
+  assert.deepEqual(violations, [], `Forbidden host config disk write detected:\n${violations.join('\n')}`);
+
+  const cliSrc = readFileSync(path.join(REPO, 'studio', 'cli.mjs'), 'utf8');
+  assert.equal(/\bwriteFileSync\b/.test(cliSrc), false, 'studio/cli.mjs must not use non-atomic writeFileSync');
+  assert.equal(cliSrc.includes('applyDefaultOrchestratorModelPreference'), false, 'orchestratorModel override must be removed');
+  assert.equal(cliSrc.includes('applyCollapsedStepsPreference'), false, 'config.json collapsed-steps write must be removed');
+  assert.equal(cliSrc.includes('project4kMode'), false, 'studio/cli.mjs must not silently write undeclared project4kMode');
+});
+
+test('install-manifest.mjs stays in sync with READMEs, docs/INSTALL_AGENT.md, and studio/cli.mjs plan', async () => {
+  const { INSTALL_MANIFEST, buildInstallPlan } = await import(
+    pathToFileURL(path.join(REPO, 'studio', 'install-manifest.mjs')).href
+  );
+  const planJson = JSON.parse(
+    execFileSync(
+      process.execPath,
+      [path.join(REPO, 'studio', 'cli.mjs'), 'plan', '--platform', 'win32', '--with-rules', '--no-auto-relaunch', '--json'],
+      { cwd: REPO, encoding: 'utf8' }
+    )
+  );
+  assert.equal(planJson.platform, 'win32');
+  assert.equal(planJson.options.withRules, true);
+  assert.equal(planJson.options.autoRelaunch, false);
+  assert.deepEqual(planJson.plugins.default, [...INSTALL_MANIFEST.managedPluginsDefault]);
+  assert.deepEqual(planJson.plugins.optionalEnabled, ['maga-fast-io']);
+  assert.equal(buildInstallPlan({ platform: 'darwin' }).options.withRules, false);
+
+  const readmeEn = readFileSync(path.join(REPO, 'README.md'), 'utf8');
+  const readmeZh = readFileSync(path.join(REPO, 'README.zh-CN.md'), 'utf8');
+  const installAgent = readFileSync(path.join(REPO, 'docs', 'INSTALL_AGENT.md'), 'utf8');
+
+  for (const doc of [readmeEn, readmeZh]) {
+    for (const pluginName of [...INSTALL_MANIFEST.managedPluginsDefault, ...INSTALL_MANIFEST.managedPluginsOptional]) {
+      assert.ok(doc.includes(pluginName), `README missing manifest plugin ${pluginName}`);
+    }
+    assert.match(doc, /~\/\.gemini\/config\/config\.json/);
+    assert.match(doc, /antigravity_state\.pbtxt/);
+    assert.match(doc, /~\/\.gemini\/AGENTS\.md/);
+    assert.match(doc, /--plan/);
+    assert.match(doc, /-Plan/);
+    assert.match(doc, /--with-rules/);
+    assert.match(doc, /-WithRules/);
+    assert.match(doc, /--no-auto-relaunch/);
+    assert.match(doc, /-NoAutoRelaunch/);
+    assert.match(doc, /com\.antigravity\.anti-claude\.daemon\.plist/);
+    assert.match(doc, /AGYStudioDaemon/);
+  }
+  assert.match(installAgent, /Rule #0/i);
+  assert.match(installAgent, /STOP and do NOT attempt to execute/i);
+  assert.match(installAgent, /maga-fast-io/);
+  assert.match(installAgent, /--no-auto-relaunch/);
+  assert.match(installAgent, /-NoAutoRelaunch/);
+});
+
+test('studio-prefs applies one-time pendingHostSeed via host setPrefValue and clears it; resetAll preserves orchestratorModel', async () => {
+  const { createStudioPrefsRuntime } = await import(
+    pathToFileURL(path.join(REPO, 'studio', 'modules', 'studio-prefs.mjs')).href
+  );
+  const hostState = { verboseConversationSteps: true, orchestratorModel: 9999 };
+  const calls = [];
+  const fakePrefStore = {
+    getState: () => ({
+      getPrefValue: (k) => hostState[k],
+      setPrefValue: async (k, v) => {
+        hostState[k] = v;
+        calls.push([k, v]);
+      },
+    }),
+  };
+  const fakeEl = {
+    __reactFiber$seed: {
+      return: null,
+      dependencies: { firstContext: { memoizedValue: fakePrefStore, next: null } },
+    },
+  };
+  const rpcCalls = [];
+  const lsStore = new Map();
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevLs = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (k) => (lsStore.has(k) ? lsStore.get(k) : null),
+    setItem: (k, v) => {
+      lsStore.set(k, String(v));
+    },
+    removeItem: (k) => lsStore.delete(k),
+  };
+  globalThis.document = {
+    getElementById: (id) => (id === 'root' ? fakeEl : null),
+    querySelectorAll: (sel) => (sel === '#root *' ? [fakeEl] : []),
+    documentElement: { setAttribute() {}, removeAttribute() {}, getAttribute: () => '', hasAttribute: () => false },
+  };
+  globalThis.window = {
+    __ag_test_pref_store: fakePrefStore,
+    addEventListener() {},
+    removeEventListener() {},
+    __agProjectCall: async (action) => {
+      rpcCalls.push(action);
+      return { ok: true };
+    },
+  };
+  let rt = null;
+  let rtReload = null;
+  try {
+    rt = createStudioPrefsRuntime({
+      pendingHostSeed: { verboseConversationSteps: false, createdAt: 1700000001 },
+    });
+    await new Promise((r) => setTimeout(r, 550));
+    assert.equal(hostState.verboseConversationSteps, false, 'pendingHostSeed applied via host prefStore');
+    assert.equal(lsStore.get('agy_host_seed_applied_v1'), '1700000001', 'localStorage marks seed token applied');
+    assert.ok(rpcCalls.includes('clearPendingHostSeed'), 'daemon clearPendingHostSeed RPC invoked once applied');
+
+    // Simulate user turning verbose back ON and reloading while pendingHostSeed was not yet cleared on disk
+    hostState.verboseConversationSteps = true;
+    rtReload = createStudioPrefsRuntime({
+      pendingHostSeed: { verboseConversationSteps: false, createdAt: 1700000001 },
+    });
+    await new Promise((r) => setTimeout(r, 550));
+    assert.equal(
+      hostState.verboseConversationSteps,
+      true,
+      'reload must NOT re-apply same pendingHostSeed token once localStorage flag is set'
+    );
+
+    await rt.resetAll();
+    assert.equal(hostState.orchestratorModel, 9999, 'resetAll must not overwrite user orchestratorModel');
+  } finally {
+    rt?.dispose?.();
+    rtReload?.dispose?.();
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.localStorage = prevLs;
   }
 });
 

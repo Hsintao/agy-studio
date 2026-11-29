@@ -11,6 +11,8 @@ import {
   CORE_BASE_CSS_FILE,
   CORE_I18N_FILE,
   CORE_RUNTIME_FILE,
+  DAEMON_OPTIONS_FILE,
+  PENDING_HOST_SEED_FILE,
   PKG_FILE,
   STATE_DIR,
   STUDIO_PREFS_FILE,
@@ -31,6 +33,7 @@ let cachedBundleHash = '';
 let cachedVersion = '3.0.2';
 let activeConfig = {
   enabled: true,
+  autoRelaunch: true,
   contextLimit: 256000,
   contextLimitOverride: 0,
   modules: {},
@@ -204,6 +207,8 @@ export function rebuildBundleIfNeeded() {
     statSig(userConfigFile),
     statSig(UI_PREFS_FILE),
     statSig(STUDIO_PREFS_FILE),
+    statSig(DAEMON_OPTIONS_FILE),
+    statSig(PENDING_HOST_SEED_FILE),
     statSig(userCssFile),
     statSig(userJsFile),
     statSig(userI18nFile)
@@ -223,6 +228,11 @@ export function rebuildBundleIfNeeded() {
   const diskCfg = readJsonOrFallback(userConfigFile, {});
   const rawCfg = resolveEffectiveUserConfig(userConfigFile, diskCfg);
   const enabled = rawCfg?.enabled !== false;
+  const daemonOptions = readJsonOrFallback(DAEMON_OPTIONS_FILE, null);
+  const autoRelaunch =
+    daemonOptions && typeof daemonOptions.autoRelaunch === 'boolean'
+      ? daemonOptions.autoRelaunch
+      : rawCfg?.autoRelaunch !== false;
   const modules = Object.assign(
     {
       i18n: false,
@@ -248,6 +258,7 @@ export function rebuildBundleIfNeeded() {
 
   activeConfig = {
     enabled,
+    autoRelaunch,
     contextLimit: Number(rawCfg?.contextLimit) > 0 ? Number(rawCfg.contextLimit) : 256000,
     contextLimitOverride: Number(rawCfg?.contextLimitOverride) > 0 ? Number(rawCfg.contextLimitOverride) : 0,
     modules,
@@ -261,6 +272,7 @@ export function rebuildBundleIfNeeded() {
     config: rawCfg || {},
     modules,
     studioPrefs: loadStudioPrefs(),
+    pendingHostSeed: readJsonOrFallback(PENDING_HOST_SEED_FILE, null),
     themeVars,
     darkThemeVars,
     cssText: baseCss,

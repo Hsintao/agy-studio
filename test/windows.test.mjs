@@ -681,9 +681,34 @@ test('packRelease builds Windows zip archive with PowerShell installers and preb
 test('install.ps1 and uninstall.ps1 isolate scope via & { } and guard exit for irm | iex execution', () => {
   const installPs1 = fs.readFileSync(path.join(REPO, 'install.ps1'), 'utf8');
   const uninstallPs1 = fs.readFileSync(path.join(REPO, 'uninstall.ps1'), 'utf8');
+  assert.match(installPs1, /\[switch\]\$Plan/);
   assert.match(installPs1, /\[switch\]\$DryRun/);
+  assert.match(installPs1, /\[switch\]\$WithRules/);
   assert.match(installPs1, /\[switch\]\$NoRules/);
+  assert.match(installPs1, /\[switch\]\$NoAutoRelaunch/);
+  assert.match(installPs1, /\[switch\]\$AutoRelaunch/);
   assert.match(installPs1, /\[switch\]\$NoShortcut/);
+  assert.match(installPs1, /--with-rules/);
+  assert.match(installPs1, /--no-auto-relaunch/);
+  assert.match(installPs1, /--auto-relaunch/);
+  assert.match(installPs1, /AGY Studio Install Plan \(win32/);
+  assert.match(uninstallPs1, /daemon-options\.json/);
+  const winBootstrap = fs.readFileSync(path.join(REPO, 'core', 'daemon', 'cdp-bootstrap-win.mjs'), 'utf8');
+  const macBootstrap = fs.readFileSync(path.join(REPO, 'core', 'daemon', 'cdp-bootstrap.mjs'), 'utf8');
+  for (const [label, src] of [
+    ['win32', winBootstrap],
+    ['darwin', macBootstrap],
+  ]) {
+    const checkStart = src.indexOf('const checkFreshLaunch =');
+    assert.ok(checkStart !== -1, `${label} checkFreshLaunch found`);
+    const body = src.slice(checkStart);
+    assert.match(body, /if \(activeConfig\.autoRelaunch === false && readPort\(portFile\) <= 0\)/, `${label} avoids polling processes when autoRelaunch=false and no portFile`);
+    const hasCdpIdx = body.indexOf('procs.some((p) => p.hasCdp)');
+    const noAutoIdx = body.indexOf('if (activeConfig.autoRelaunch === false) {');
+    assert.ok(hasCdpIdx !== -1 && noAutoIdx > hasCdpIdx, `${label} autoRelaunch=false must still allow hasCdp -> syncFn() attach`);
+  }
+  const prefsBundle = fs.readFileSync(path.join(REPO, 'core', 'daemon', 'prefs-bundle.mjs'), 'utf8');
+  assert.match(prefsBundle, /DAEMON_OPTIONS_FILE/, 'autoRelaunch persists in daemon-options.json outside 3-way user config merge');
   assert.match(installPs1, /\[switch\]\$Preview/);
   assert.match(installPs1, /\[switch\]\$Force/);
   assert.match(installPs1, /\[string\]\$Channel/);

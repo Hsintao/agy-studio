@@ -519,7 +519,7 @@ function newState() {
     schema: STATE_SCHEMA,
     installedAt: Date.now(),
     repoUrl: SELF_REPO,
-    options: { desktop: true, cli: false, cliStatusLine: true, stepUnlock: true, agentsRule: true, autoUpdate: true },
+    options: { desktop: true, cli: false, cliStatusLine: true, stepUnlock: false, agentsRule: true, autoUpdate: true },
     files: {},
     cli: {},
     settings: {},
@@ -1003,48 +1003,15 @@ export async function cdpPrefs(setMap, extraKeys = []) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Step-stream settings (recorded for rollback)                               */
+/* Legacy step-stream rollback (host config files are strictly read-only now) */
 /* -------------------------------------------------------------------------- */
 
-async function applyStepUnlock(state) {
-  const settings = (state.settings = state.settings || {});
-  const live = await cdpPrefs({ project4kMode: 1, verboseConversationSteps: true });
-  if (live.before && !settings.live) settings.live = { captured: true, before: live.before };
-
-  const actions = [];
-  if (fs.existsSync(AGY_STATE_PBTXT)) {
-    const content = fs.readFileSync(AGY_STATE_PBTXT, 'utf8');
-    if (/product_skin:\s*PRODUCT_SKIN_NON_TECHNICAL/.test(content)) {
-      writeFileAtomic(AGY_STATE_PBTXT, content.replace(/product_skin:\s*PRODUCT_SKIN_NON_TECHNICAL/g, 'product_skin: PRODUCT_SKIN_DEVELOPER'));
-      settings.pbtxt = { changed: true, before: 'PRODUCT_SKIN_NON_TECHNICAL' };
-      actions.push('pbtxt_developer_skin');
-    } else if (!settings.pbtxt) {
-      settings.pbtxt = { changed: false };
-    }
-  }
-  if (fs.existsSync(AGY_CONFIG_JSON)) {
-    const cfg = readJsonSafe(AGY_CONFIG_JSON, null);
-    if (cfg) {
-      cfg.userSettings = cfg.userSettings || {};
-      if (cfg.userSettings.verboseConversationSteps !== true) {
-        if (!settings.verbose?.changed) {
-          settings.verbose = {
-            changed: true,
-            hadKey: Object.prototype.hasOwnProperty.call(cfg.userSettings, 'verboseConversationSteps'),
-            before: cfg.userSettings.verboseConversationSteps
-          };
-        }
-        cfg.userSettings.verboseConversationSteps = true;
-        writeJsonAtomic(AGY_CONFIG_JSON, cfg);
-        actions.push('config_json_verbose_steps');
-      } else if (!settings.verbose) {
-        settings.verbose = { changed: false };
-      }
-    }
-  }
-  return { live, fileActions: actions };
-}
-
+/**
+ * LEGACY_HOST_FILE_RESTORE_ALLOWLIST
+ * Rollback-only helper for pre-v2.0 `install-state.json` records where older
+ * installers wrote `antigravity_state.pbtxt` or `~/.gemini/config/config.json`.
+ * New installs and upgrades never write either host file; scheduled for removal in 3.x.
+ */
 async function revertStepUnlock(state) {
   const settings = state.settings || {};
   const out = { live: null, files: [] };
@@ -2130,11 +2097,7 @@ async function cmdInstall(flags) {
     warnings.push(`core daemon fell back to detached process (no launchd KeepAlive): ${coreDaemon.launchctlNote || 'launchctl failed'}`);
   }
 
-  let stepUnlock = { skipped: 'disabled_by_option' };
-  if (state.options.stepUnlock) {
-    stepUnlock = await applyStepUnlock(state);
-    if (!stepUnlock.live.ok && stepUnlock.live.appRunning !== false) warnings.push(`live step unlock: ${stepUnlock.live.reason}`);
-  }
+  const stepUnlock = { skipped: state.options.stepUnlock ? 'host_files_read_only' : 'disabled_by_option' };
   const ruleStatus = state.options.agentsRule ? retireLegacyAgentsMdRule() : 'disabled_by_option';
 
   let cliLayer = { skipped: noCli ? 'disabled_by_option' : 'agy_cli_not_detected' };
@@ -2265,8 +2228,9 @@ async function cmdSyncUpgrade(flags) {
     warnings.push(`core daemon fell back to detached process (no launchd KeepAlive): ${coreDaemon.launchctlNote || 'launchctl failed'}`);
   }
 
-  let stepUnlock = { skipped: appChanged ? 'disabled_by_option' : 'app_unchanged' };
-  if (appChanged && state.options.stepUnlock) stepUnlock = await applyStepUnlock(state);
+  const stepUnlock = {
+    skipped: appChanged ? (state.options.stepUnlock ? 'host_files_read_only' : 'disabled_by_option') : 'app_unchanged'
+  };
   if (state.options.autoUpdate && process.platform === 'darwin' && !NO_LAUNCHD && fs.existsSync(LEGACY_AUTOSYNC_PLIST)) {
     enableMacAutoUpdateAgent();
   }

@@ -445,6 +445,7 @@ export function startWinCdpBootstrap() {
   const computeNextDelay = (procs) => {
     const activeConfig = getActiveConfig();
     if (!activeConfig.enabled || attachedTargets.size > 0) return 15000;
+    if (activeConfig.autoRelaunch === false) return 6000;
     if (procs.some((p) => p.hasCdp)) return 6000;
     if (procs.length === 0) {
       emptyStreak = Math.min(emptyStreak + 1, 6);
@@ -475,6 +476,10 @@ export function startWinCdpBootstrap() {
       scheduleNext(15000);
       return;
     }
+    if (activeConfig.autoRelaunch === false && readPort(portFile) <= 0) {
+      scheduleNext(6000);
+      return;
+    }
     const now = Date.now();
     if (now - lastAttemptAt < 2500) {
       scheduleNext(1000);
@@ -498,6 +503,10 @@ export function startWinCdpBootstrap() {
           if (readPort(portFile) > 0 && attachedTargets.size === 0) {
             runtimeState.syncFn?.().catch(() => {});
           }
+          return;
+        }
+        if (activeConfig.autoRelaunch === false) {
+          nextDelay = 6000;
           return;
         }
         if (procs.some((p) => !p.hasCdp && p.age > 35)) {
