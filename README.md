@@ -265,7 +265,7 @@ irm https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.ps1 | 
 
 - **`0 bytes` modified in official app binaries**: Attaches at runtime via a single local daemon and CDP without touching `/Applications/Antigravity.app` or `Antigravity.exe` / `app.asar`, keeping code signatures and official auto-updates intact.
 - **Read-only local telemetry**: Quota and usage views read local state databases strictly read-only with zero remote telemetry or cloud relays; optional AI starter suggestions connect directly to Google AI Studio only when a local Gemini API key is configured, and can be disabled anytime in Settings.
-- **Smooth high-speed streaming**: Core Studio modules batch reads and writes through a single root scheduler, live throughput updates mutate leaf text nodes only, and automated guards enforce zero global `:has()` selectors (**`290+`** regression and invariant tests passing, verified live on **Antigravity Desktop `2.35.x`**).
+- **Smooth high-speed streaming**: Core Studio modules batch reads and writes through a single root scheduler, live throughput updates mutate leaf text nodes only, and automated guards enforce zero global `:has()` selectors (**`290+`** regression and invariant tests passing, verified live on **Antigravity Desktop `2.36.x`**).
 
 ---
 
@@ -285,7 +285,7 @@ This error originates from Antigravity's native backend when its proxy or TLS co
 <details>
 <summary><b>Advanced extension: Self-hosted Remote Control (for users with private domains / mesh networks)</b></summary>
 <br />
-Includes an off-by-default loopback gateway (bound strictly to <code>127.0.0.1:18791</code>) with mobile PWA and Android clients for remote session viewing, tool approvals, and Git diff inspection. Requires <b>Cloudflare Access</b> or a private <b>Tailscale</b> tailnet for edge authentication — <b>never expose it through unauthenticated public tunnels</b>.
+Includes an off-by-default loopback gateway (bound strictly to <code>127.0.0.1:18791</code>) with responsive desktop/mobile PWA and Android clients for remote session viewing, tool approvals, and Git diff inspection. Requires <b>Cloudflare Access</b> or a private <b>Tailscale</b> tailnet for edge authentication — <b>never expose it through unauthenticated public tunnels</b>.
 </details>
 
 <details>

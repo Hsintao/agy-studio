@@ -265,7 +265,7 @@ irm https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.ps1 | 
 
 - **官方客户端 `0 bytes` 改动**：通过单个本地后台服务与 CDP 在运行时挂载，不碰 `/Applications/Antigravity.app` 与 `Antigravity.exe` / `app.asar`，官方签名与自动升级完好无损。
 - **数据纯本地只读**：配额与用量仅只读解析本机状态库，无远程埋点或云端中转；可选的 AI 历史建议仅在检测到本机配置的 Gemini API Key 时直连 Google AI Studio，可在设置中随时关闭。
-- **高速流式输出不掉帧**：核心增强模块统一收归单一根调度器批量读写，速率刷新仅更新纯文本节点，自动化测试严格拦截全局 `:has()` 选择器（**`290+`** 项回归与架构守卫测试全部通过，已在 **Antigravity Desktop `2.35.x`** 实机验证）。
+- **高速流式输出不掉帧**：核心增强模块统一收归单一根调度器批量读写，速率刷新仅更新纯文本节点，自动化测试严格拦截全局 `:has()` 选择器（**`290+`** 项回归与架构守卫测试全部通过，已在 **Antigravity Desktop `2.36.x`** 实机验证）。
 
 ---
 
@@ -285,7 +285,7 @@ irm https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.ps1 | 
 <details>
 <summary><b>进阶扩展：自托管远程控制（面向自备域名与组网环境的用户）</b></summary>
 <br />
-内置一套默认关闭的本地回环远程网关（仅监听 <code>127.0.0.1:18791</code>）及移动端 PWA / Android 客户端，支持在外查看对话、审批工具与查看 Git Diff。需自行配置 <b>Cloudflare Access</b> 或 <b>Tailscale 私有组网</b>进行边界认证，<b>严禁通过无认证内网穿透直接暴露公网</b>。
+内置一套默认关闭的本地回环远程网关（仅监听 <code>127.0.0.1:18791</code>）及桌面/移动端响应式 PWA 与 Android 客户端，支持在外查看对话、审批工具与查看 Git Diff。需自行配置 <b>Cloudflare Access</b> 或 <b>Tailscale 私有组网</b>进行边界认证，<b>严禁通过无认证内网穿透直接暴露公网</b>。
 </details>
 
 <details>
