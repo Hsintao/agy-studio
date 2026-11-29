@@ -46,6 +46,7 @@ const READ_METHODS = new Set([
   'project.gitStatus',
   'project.gitDiff',
   'studio.overview',
+  'studio.inbox',
   'models.list',
 ]);
 const READ_PASSTHROUGH_SPECS = Object.freeze({
@@ -116,6 +117,19 @@ const READ_PASSTHROUGH_SPECS = Object.freeze({
           ...(cascadeId ? { cascadeId } : {}),
           ...(commitHash ? { commitHash } : {}),
           ...(filePath ? { filePath } : {}),
+        },
+      };
+    },
+  },
+  'studio.inbox': {
+    timeoutMs: 10_000,
+    build(params) {
+      const projectId = typeof params.projectId === 'string' ? params.projectId.trim() : '';
+      if (projectId && !PROJECT_ID_RE.test(projectId)) return { error: 'invalid_project_id' };
+      // Never forward `force: true` from Remote clients to protect the 20s Git Layer cache (P1-1)
+      return {
+        params: {
+          ...(projectId ? { projectId } : {}),
         },
       };
     },

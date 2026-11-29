@@ -1,0 +1,799 @@
+/**
+ * AGY Studio v2.0 — Daemon-Wide Cached Git Scan Layer for Decision Inbox
+ *
+ * Responsibilities:
+ * - Bounded concurrency (`MAX_GIT_CONCURRENCY = 4`) read-only Git execution (`--no-optional-locks`
+ *   + `GIT_OPTIONAL_LOCKS=0`) so inbox polling never competes for `.git/index.lock`.
+ * - Daemon-wide 20s TTL cache + shared in-flight coalescing keyed by authorized repo set and
+ *   fast stat-based worktree HEAD/index signatures (invalidated immediately on land/dismiss).
+ * - Multi-worktree file collision detection (diverging committed diffs + live dirty files).
+ * - Landable worktree queue enriched with deterministic `buildEvidenceReceipt()` summaries.
+ * - Primary-checkout `.agents/locks.json` reader & waiting-step lock verifier (anti-spoofing).
+ */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { HOME, NATIVE_PROJECTS_DIR, readJsonOrFallback } from '../../core/daemon/env.mjs';
+import {
+  CONV_WORKTREES_DIR,
+  SAFE_CID_RE,
+  extractNativeProjectFolderUris,
+  getAuthorizedProjectDirs,
+  listRepoWorktreesAsync,
+  loadConversationWorktreeMap,
+  normalizeRealPath,
+} from '../../core/daemon/worktrees.mjs';
+import {
+  getProtectedBranchesForRepo,
+  getRealPathPreserveCase,
+  resolveCommonGitDirAsync,
+} from '../plugin/maga-git-workflow/lib/worktree-core.mjs';
+import { buildEvidenceReceipt, execGitStrict } from './receipt-service.mjs';
+import { sanitizeInline } from './receipt-transcript.mjs';
+
+export const GIT_SCAN_TTL_MS = 20_000;
+export const MIN_FORCE_SCAN_INTERVAL_MS = 5_000;
+export const MAX_GIT_CONCURRENCY = 4;
+export const MAX_SCAN_REPOS = 12;
+export const MAX_WORKTREES_PER_REPO = 8;
+export const MAX_LANDABLE_RECEIPTS = 12;
+const SHA40_RE = /^[0-9a-f]{40}$/i;
+const CASE_INSENSITIVE_FS = process.platform === 'darwin' || process.platform === 'win32';
+const realpathNative = fs.realpathSync.native || fs.realpathSync;
+
+const gitScanCache = new Map(); // cacheKey -> { ts, signature, data }
+const gitScanInFlight = new Map(); // inFlightKey -> Promise
+
+export function resetInboxGitCache() {
+  gitScanCache.clear();
+  gitScanInFlight.clear();
+}
+
+export function invalidateInboxGitCache(repoRoot = '') {
+  if (!repoRoot) {
+    gitScanCache.clear();
+    return;
+  }
+  const norm = normalizeRealPath(repoRoot);
+  if (!norm) {
+    gitScanCache.clear();
+    return;
+  }
+  for (const key of Array.from(gitScanCache.keys())) {
+    if (key.includes(norm)) gitScanCache.delete(key);
+  }
+}
+
+export function createConcurrencyLimiter(maxConcurrent = MAX_GIT_CONCURRENCY) {
+  const limit = Math.max(1, Math.floor(Number(maxConcurrent) || MAX_GIT_CONCURRENCY));
+  let active = 0;
+  const queue = [];
+
+  const pump = () => {
+    while (active < limit && queue.length > 0) {
+      const next = queue.shift();
+      active += 1;
+      Promise.resolve()
+        .then(next.fn)
+        .then(next.resolve, next.reject)
+        .finally(() => {
+          active -= 1;
+          pump();
+        });
+    }
+  };
+
+  return function runLimited(fn) {
+    return new Promise((resolve, reject) => {
+      queue.push({ fn, resolve, reject });
+      pump();
+    });
+  };
+}
+
+const defaultGitLimiter = createConcurrencyLimiter(MAX_GIT_CONCURRENCY);
+
+function sha1Short(text, len = 12) {
+  return crypto.createHash('sha1').update(String(text || ''), 'utf8').digest('hex').slice(0, len);
+}
+
+function decodeFolderPath(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^file:\/\//i.test(s)) {
+    try {
+      let p = decodeURIComponent(new URL(s).pathname);
+      if (process.platform === 'win32' && /^\/[A-Za-z]:/.test(p)) p = p.slice(1);
+      return p;
+    } catch {
+      return '';
+    }
+  }
+  return s;
+}
+
+export function readAuthorizedProjectCatalog({
+  authorizedDirs,
+  nativeProjectsDir = NATIVE_PROJECTS_DIR,
+} = {}) {
+  const rawDirs = Array.isArray(authorizedDirs)
+    ? authorizedDirs
+    : getAuthorizedProjectDirs({ nativeProjectsDir });
+
+  const nativeMetaByNorm = new Map();
+  try {
+    const entries = fs.readdirSync(nativeProjectsDir, { withFileTypes: true });
+    for (const ent of entries) {
+      if ((!ent.isFile() && !ent.isSymbolicLink()) || !ent.name.endsWith('.json')) continue;
+      const rec = readJsonOrFallback(path.join(nativeProjectsDir, ent.name), null);
+      if (!rec || typeof rec !== 'object') continue;
+      const id = String(rec.id || ent.name.slice(0, -'.json'.length)).trim();
+      const name = String(rec.name || rec.title || '').trim();
+      const folders = extractNativeProjectFolderUris(rec);
+      for (const rawFolder of folders) {
+        const fsPath = decodeFolderPath(rawFolder);
+        if (!fsPath) continue;
+        const norm = normalizeRealPath(fsPath);
+        if (norm && !nativeMetaByNorm.has(norm)) {
+          nativeMetaByNorm.set(norm, { id, name: name || path.basename(fsPath) || id });
+        }
+      }
+    }
+  } catch {}
+
+  const byNorm = new Map();
+  const byProjectId = new Map();
+  const list = [];
+
+  for (const dirPath of rawDirs) {
+    if (!dirPath || typeof dirPath !== 'string') continue;
+    const norm = normalizeRealPath(dirPath);
+    if (!norm || byNorm.has(norm)) continue;
+    const meta = nativeMetaByNorm.get(norm) || null;
+    const fallbackId = `proj-${crypto.createHash('sha256').update(norm, 'utf8').digest('hex').slice(0, 12)}`;
+    const id = meta?.id || fallbackId;
+    const name = sanitizeInline(meta?.name || path.basename(dirPath.replace(/\\/g, '/')) || 'Project', 80);
+    const entry = { id, name, dirPath, norm };
+    byNorm.set(norm, entry);
+    if (!byProjectId.has(id)) byProjectId.set(id, entry);
+    list.push(entry);
+  }
+
+  return { list, byNorm, byProjectId };
+}
+
+function statStamp(filePath) {
+  try {
+    const st = fs.statSync(filePath, { throwIfNoEntry: false });
+    if (!st) return '0';
+    return `${st.size}:${Math.trunc(st.mtimeMs)}`;
+  } catch {
+    return '0';
+  }
+}
+
+function computeRepoFastSignature(repoDir) {
+  const parts = [normalizeRealPath(repoDir)];
+  const dotGit = path.join(repoDir, '.git');
+  let gitDir = dotGit;
+  try {
+    const st = fs.statSync(dotGit, { throwIfNoEntry: false });
+    if (!st) return parts.join('|');
+    if (st.isFile()) {
+      const ptr = fs.readFileSync(dotGit, 'utf8').trim();
+      const m = ptr.match(/^gitdir:\s*(.+)$/i);
+      if (m) {
+        const wtGitDir = path.resolve(repoDir, m[1].trim());
+        const common = path.resolve(wtGitDir, '..', '..');
+        gitDir = path.basename(common) === '.git' ? common : wtGitDir;
+      }
+    }
+  } catch {
+    return parts.join('|');
+  }
+
+  parts.push(statStamp(path.join(gitDir, 'HEAD')));
+  parts.push(statStamp(path.join(gitDir, 'index')));
+  parts.push(statStamp(path.join(gitDir, 'packed-refs')));
+  parts.push(statStamp(path.join(gitDir, 'refs', 'heads')));
+
+  const wtAdminRoot = path.join(gitDir, 'worktrees');
+  try {
+    if (fs.existsSync(wtAdminRoot)) {
+      const names = fs.readdirSync(wtAdminRoot).sort().slice(0, 24);
+      for (const name of names) {
+        const wtAdmin = path.join(wtAdminRoot, name);
+        parts.push(`${name}:${statStamp(path.join(wtAdmin, 'HEAD'))}:${statStamp(path.join(wtAdmin, 'index'))}`);
+      }
+    }
+  } catch {}
+  return parts.join('|');
+}
+
+function parsePorcelainZPaths(stdout) {
+  const out = [];
+  if (!stdout) return out;
+  const tokens = String(stdout).split('\0');
+  for (let i = 0; i < tokens.length; i += 1) {
+    const entry = tokens[i];
+    if (!entry || entry.length < 4) continue;
+    const x = entry[0];
+    const y = entry[1];
+    const filePath = entry.slice(3).replace(/\\/g, '/').replace(/^\.\//, '');
+    if (filePath) out.push(filePath);
+    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
+      i += 1; // skip original source path in -z porcelain format
+    }
+  }
+  return out;
+}
+
+function parseNullPaths(stdout) {
+  if (!stdout) return [];
+  return String(stdout)
+    .split('\0')
+    .map((p) => p.trim().replace(/\\/g, '/').replace(/^\.\//, ''))
+    .filter(Boolean);
+}
+
+function runReadOnlyGit(absDir, args, { execGit = execGitStrict, limiter = defaultGitLimiter, timeoutMs = 2500 } = {}) {
+  return limiter(() =>
+    execGit(absDir, ['--no-optional-locks', ...args], {
+      timeoutMs,
+      optionalLocks: true,
+      disableFsMonitor: true,
+    })
+  );
+}
+
+function pickBoundCidForWorktree(wtEntry, convWtMap) {
+  const wtNorm = normalizeRealPath(wtEntry.realPath || wtEntry.path || '');
+  let bestCid = '';
+  let bestTs = -1;
+
+  if (Array.isArray(wtEntry.boundCids)) {
+    for (const b of wtEntry.boundCids) {
+      const cid = typeof b?.cid === 'string' ? b.cid.trim() : '';
+      if (!cid || !SAFE_CID_RE.test(cid)) continue;
+      const ts = Number(b?.updatedAt || 0);
+      if (ts >= bestTs) {
+        bestTs = ts;
+        bestCid = cid;
+      }
+    }
+  }
+
+  if (!bestCid && wtNorm && convWtMap?.entries) {
+    for (const [cid, rec] of Object.entries(convWtMap.entries)) {
+      if (!SAFE_CID_RE.test(cid) || !rec || typeof rec !== 'object') continue;
+      const recNorm = normalizeRealPath(rec.worktreePath || '');
+      if (recNorm && recNorm === wtNorm) {
+        const ts = Number(rec.updatedAt || 0);
+        if (ts >= bestTs) {
+          bestTs = ts;
+          bestCid = cid;
+        }
+      }
+    }
+  }
+  return bestCid;
+}
+
+function resolveWorktreeActivityMs(wtReal) {
+  try {
+    const st = fs.statSync(wtReal, { throwIfNoEntry: false });
+    if (st?.mtimeMs) return Math.floor(st.mtimeMs);
+  } catch {}
+  return Date.now();
+}
+
+async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
+  const {
+    execGit = execGitStrict,
+    limiter = defaultGitLimiter,
+    listWorktreesFn = listRepoWorktreesAsync,
+    buildReceiptFn = buildEvidenceReceipt,
+    receiptBudgetRef = { remaining: MAX_LANDABLE_RECEIPTS },
+    convWtDir = CONV_WORKTREES_DIR,
+    now = Date.now(),
+  } = opts;
+
+  const listRes = await limiter(() =>
+    listWorktreesFn(repoEntry.dirPath, {
+      force: false,
+      includeStats: false,
+      convWtDir,
+    })
+  );
+  if (!listRes?.ok || !Array.isArray(listRes.worktrees) || listRes.worktrees.length === 0) {
+    return { collisions: [], landables: [] };
+  }
+
+  const activeWts = listRes.worktrees.filter((w) => w && !w.bare && !w.prunable);
+  const mainWt = activeWts.find((w) => w.isMain) || null;
+  if (!mainWt) return { collisions: [], landables: [] };
+
+  const mainReal = getRealPathPreserveCase(mainWt.realPath || mainWt.path || repoEntry.dirPath);
+  const baseBranch = String(mainWt.branch || '').trim();
+  const gitCtx = await resolveCommonGitDirAsync(mainReal);
+  const protectedBranches = gitCtx?.commonDir ? getProtectedBranchesForRepo(gitCtx.commonDir) : new Set(['main', 'master']);
+
+  const linkedWts = activeWts.filter((w) => !w.isMain).slice(0, MAX_WORKTREES_PER_REPO);
+  if (linkedWts.length === 0) {
+    return { collisions: [], landables: [] };
+  }
+
+  // Inspect dirty files for main (for main-vs-worktree collision detection) and dirty + committed diff + ahead for linked worktrees
+  const inspectTargets = [
+    { wt: mainWt, isMain: true, realPath: mainReal },
+    ...linkedWts.map((w) => ({
+      wt: w,
+      isMain: false,
+      realPath: getRealPathPreserveCase(w.realPath || w.path || ''),
+    })),
+  ];
+
+  const inspected = await Promise.all(
+    inspectTargets.map(async (target) => {
+      if (!target.realPath) return null;
+      const statusRes = await runReadOnlyGit(target.realPath, ['status', '--porcelain=v1', '-z'], { execGit, limiter });
+      const dirtyPaths = statusRes.ok ? parsePorcelainZPaths(statusRes.stdout) : [];
+      let committedPaths = [];
+      let ahead = 0;
+
+      if (!target.isMain && baseBranch && !target.wt.detached && target.wt.branch) {
+        const [diffRes, aheadRes] = await Promise.all([
+          runReadOnlyGit(target.realPath, ['diff', '--name-only', '-z', `${baseBranch}...HEAD`], { execGit, limiter }),
+          runReadOnlyGit(mainReal, ['rev-list', '--count', `refs/heads/${baseBranch}..refs/heads/${target.wt.branch}`], {
+            execGit,
+            limiter,
+          }),
+        ]);
+        if (diffRes.ok) committedPaths = parseNullPaths(diffRes.stdout);
+        if (aheadRes.ok) {
+          const parsedAhead = Number.parseInt(aheadRes.stdout.trim(), 10);
+          if (Number.isFinite(parsedAhead) && parsedAhead > 0) ahead = parsedAhead;
+        }
+      }
+
+      const touchedSet = new Set();
+      for (const p of dirtyPaths) touchedSet.add(p);
+      if (!target.isMain) {
+        for (const p of committedPaths) touchedSet.add(p);
+      }
+
+      return {
+        isMain: target.isMain,
+        wt: target.wt,
+        realPath: target.realPath,
+        branch: String(target.wt.branch || (target.wt.detached ? 'detached' : '')),
+        dirtyPaths,
+        dirtyCount: dirtyPaths.length,
+        committedPaths,
+        touchedSet,
+        ahead,
+        boundCid: pickBoundCidForWorktree(target.wt, convWtMap),
+        updatedAt: resolveWorktreeActivityMs(target.realPath),
+      };
+    })
+  );
+
+  const valid = inspected.filter(Boolean);
+  const collisions = [];
+
+  // Pairwise file overlap detection (requires at least one linked worktree in the pair)
+  for (let i = 0; i < valid.length; i += 1) {
+    const a = valid[i];
+    if (a.touchedSet.size === 0) continue;
+    for (let j = i + 1; j < valid.length; j += 1) {
+      const b = valid[j];
+      if (b.touchedSet.size === 0) continue;
+      if (a.isMain && b.isMain) continue;
+
+      const overlap = [];
+      for (const filePath of a.touchedSet) {
+        if (b.touchedSet.has(filePath)) overlap.push(filePath);
+      }
+      if (overlap.length === 0) continue;
+
+      overlap.sort();
+      const pairBranches = [a.branch || path.basename(a.realPath), b.branch || path.basename(b.realPath)].sort();
+      const primary = !a.isMain ? a : b;
+      const secondary = primary === a ? b : a;
+      const pairKey = `${normalizeRealPath(mainReal)}::${pairBranches.join('<->')}`;
+      const id = `swarm_alert:collision:${sha1Short(pairKey, 16)}`;
+      const fingerprint = sha1Short(`${pairKey}::${overlap.slice(0, 64).join('|')}`, 16);
+
+      collisions.push({
+        id,
+        fingerprint,
+        repoRoot: mainReal,
+        project: repoEntry.name,
+        projectId: repoEntry.id,
+        worktreePath: primary.realPath,
+        branch: primary.branch,
+        cid: primary.boundCid || secondary.boundCid || '',
+        collisionBranches: pairBranches,
+        collisionFiles: overlap.slice(0, 64),
+        updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0, 0) || now,
+      });
+    }
+  }
+
+  // Landable linked worktrees (clean, non-protected, ahead > 0, verified via buildEvidenceReceipt)
+  const landables = [];
+  const mainDirty = valid.find((v) => v.isMain)?.dirtyCount > 0;
+  for (const item of valid) {
+    if (item.isMain) continue;
+    if (receiptBudgetRef.remaining <= 0) break;
+    if (item.wt.locked || item.wt.detached || !item.branch) continue;
+    if (item.wt.isProtected || protectedBranches.has(item.branch) || item.branch === baseBranch) continue;
+    if (item.dirtyCount > 0 || item.ahead <= 0) continue;
+
+    receiptBudgetRef.remaining -= 1;
+    let receipt = null;
+    try {
+      receipt = await limiter(() =>
+        buildReceiptFn(
+          {
+            cid: item.boundCid,
+            repoRoot: mainReal,
+            worktreePath: item.realPath,
+          },
+          {
+            allowUnregistered: opts.allowUnregistered === true,
+            authorizedDirs: opts.authorizedDirs,
+            nativeProjectsDir: opts.nativeProjectsDir || NATIVE_PROJECTS_DIR,
+            convWtDir,
+            conversationsDir: opts.conversationsDir,
+            brainDir: opts.brainDir,
+            stateDir: opts.stateDir,
+            proposalsDir: opts.proposalsDir,
+            pluginDataDir: opts.pluginDataDir,
+            execGit,
+            now,
+          }
+        )
+      );
+    } catch {
+      receipt = null;
+    }
+
+    if (!receipt?.ok) continue;
+    if (!receipt.landEligibility?.canLand) continue;
+    if (!SHA40_RE.test(String(receipt.headSha || ''))) continue;
+
+    const wtNorm = normalizeRealPath(item.realPath);
+    const id = `landable:${sha1Short(`${normalizeRealPath(mainReal)}::${wtNorm}`, 16)}`;
+    const fingerprint = sha1Short(
+      `${receipt.headSha}:${receipt.verificationState}:${receipt.reviewVerdict?.status || 'none'}`,
+      16
+    );
+    const receiptSummary = {
+      branch: String(receipt.branch || item.branch),
+      baseBranch: String(receipt.baseBranch || baseBranch),
+      headSha: String(receipt.headSha),
+      headShortSha: String(receipt.headShortSha || receipt.headSha.slice(0, 7)),
+      ahead: Number(receipt.ahead || item.ahead || 0),
+      behind: Number(receipt.behind || 0),
+      dirtyCount: Number(receipt.dirtyCount || 0),
+      filesChanged: Number(receipt.diffStat?.filesChanged || 0),
+      added: Number(receipt.diffStat?.added || 0),
+      deleted: Number(receipt.diffStat?.deleted || 0),
+      verificationState: String(receipt.verificationState || 'no_tests'),
+      editedAfterLastTest: Boolean(receipt.editedAfterLastTest),
+      reviewStatus: String(receipt.reviewVerdict?.status || 'none'),
+      compactionGen: Number(receipt.compactionGen || 0),
+      canLand: Boolean(receipt.landEligibility?.canLand && !mainDirty),
+      recommendedMode: receipt.landEligibility?.recommendedMode === 'squash' ? 'squash' : 'merge',
+    };
+
+    landables.push({
+      id,
+      fingerprint,
+      cid: String(receipt.cid || item.boundCid || ''),
+      project: repoEntry.name,
+      projectId: repoEntry.id,
+      repoRoot: mainReal,
+      worktreePath: item.realPath,
+      branch: receiptSummary.branch,
+      receiptSummary,
+      updatedAt: Number(receipt.generatedAt || item.updatedAt || now),
+    });
+  }
+
+  return { collisions, landables };
+}
+
+/**
+ * Daemon-wide cached Git Layer scan (collisions + landable worktrees).
+ * Keyed by authorized repo set + stat-based worktree HEAD/index signature, TTL = 20s,
+ * with shared in-flight coalescing across Desktop & Remote callers.
+ */
+export async function scanInboxGitLayerAsync(opts = {}) {
+  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  const force = Boolean(opts.force);
+  const ttlMs = Number(opts.gitCacheTtlMs) >= 0 ? Number(opts.gitCacheTtlMs) : GIT_SCAN_TTL_MS;
+  const minForceIntervalMs =
+    Number(opts.minForceIntervalMs) >= 0 ? Number(opts.minForceIntervalMs) : MIN_FORCE_SCAN_INTERVAL_MS;
+  const nativeProjectsDir = opts.nativeProjectsDir || NATIVE_PROJECTS_DIR;
+  const convWtDir = opts.convWtDir || CONV_WORKTREES_DIR;
+  const catalog = opts.projectCatalog || readAuthorizedProjectCatalog({ authorizedDirs: opts.authorizedDirs, nativeProjectsDir });
+
+  const targetRepos = catalog.list.slice(0, MAX_SCAN_REPOS);
+  if (targetRepos.length === 0) {
+    return { collisions: [], landables: [], scannedAt: now, fromCache: false };
+  }
+
+  const repoKey = targetRepos.map((r) => r.norm).sort().join('\n');
+  const signature = targetRepos.map((r) => computeRepoFastSignature(r.dirPath)).join('||');
+  const cacheKey = `${repoKey}::${convWtDir}`;
+  const inFlightKey = `${cacheKey}::${signature}`;
+
+  const cached = gitScanCache.get(cacheKey);
+  if (cached && cached.signature === signature) {
+    const ageMs = now - cached.ts;
+    if (!force && ttlMs > 0 && ageMs < ttlMs) {
+      return { ...cached.data, fromCache: true };
+    }
+    if (force && minForceIntervalMs > 0 && ageMs < minForceIntervalMs) {
+      return { ...cached.data, fromCache: true };
+    }
+  }
+
+  if (gitScanInFlight.has(inFlightKey)) {
+    return gitScanInFlight.get(inFlightKey);
+  }
+
+  const convWtMap = loadConversationWorktreeMap({ convWtDir });
+  const limiter = opts.limiter || defaultGitLimiter;
+  const receiptBudgetRef = { remaining: MAX_LANDABLE_RECEIPTS };
+
+  const task = (async () => {
+    const collisions = [];
+    const landables = [];
+    const settled = await Promise.allSettled(
+      targetRepos.map((repoEntry) =>
+        scanSingleRepoAsync(repoEntry, convWtMap, {
+          ...opts,
+          limiter,
+          receiptBudgetRef,
+          convWtDir,
+          now,
+        })
+      )
+    );
+    for (const r of settled) {
+      if (r.status !== 'fulfilled' || !r.value) continue;
+      if (Array.isArray(r.value.collisions)) collisions.push(...r.value.collisions);
+      if (Array.isArray(r.value.landables)) landables.push(...r.value.landables);
+    }
+    const result = { collisions, landables, scannedAt: now, fromCache: false };
+    gitScanCache.set(cacheKey, { ts: now, signature, data: result });
+    if (gitScanCache.size > 16) {
+      const oldest = gitScanCache.keys().next().value;
+      if (oldest !== undefined) gitScanCache.delete(oldest);
+    }
+    return result;
+  })().finally(() => {
+    gitScanInFlight.delete(inFlightKey);
+  });
+
+  gitScanInFlight.set(inFlightKey, task);
+  return task;
+}
+
+/* ---- Primary-Checkout `.agents/locks.json` Reader & Waiting-Step Verifier (P1-2) ---- */
+
+function isSafeBoundedRegex(pattern) {
+  if (typeof pattern !== 'string' || !pattern || pattern.length > 384) return false;
+  if (/\([^)]*[+*][^)]*\)[+*?]/.test(pattern)) return false;
+  return true;
+}
+
+function resolvePrimaryMainRootSync(dirPath) {
+  if (!dirPath || typeof dirPath !== 'string') return '';
+  let cur = path.resolve(dirPath);
+  for (let depth = 0; depth < 12; depth += 1) {
+    const dotGit = path.join(cur, '.git');
+    try {
+      const st = fs.statSync(dotGit, { throwIfNoEntry: false });
+      if (st?.isDirectory()) {
+        try {
+          return realpathNative(cur);
+        } catch {
+          return cur;
+        }
+      }
+      if (st?.isFile()) {
+        const ptr = fs.readFileSync(dotGit, 'utf8').trim();
+        const m = ptr.match(/^gitdir:\s*(.+)$/i);
+        if (m) {
+          const wtGitDir = path.resolve(cur, m[1].trim());
+          const commonCandidate = path.resolve(wtGitDir, '..', '..');
+          if (path.basename(commonCandidate) === '.git') {
+            const mainRoot = path.dirname(commonCandidate);
+            try {
+              return realpathNative(mainRoot);
+            } catch {
+              return mainRoot;
+            }
+          }
+        }
+        break;
+      }
+    } catch {}
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  try {
+    return realpathNative(path.resolve(dirPath));
+  } catch {
+    return path.resolve(dirPath);
+  }
+}
+
+export function loadPrimaryRepoLocks(repoRoot) {
+  if (!repoRoot || typeof repoRoot !== 'string') return null;
+  const mainRoot = resolvePrimaryMainRootSync(repoRoot);
+  if (!mainRoot) return null;
+  const locksFile = path.join(mainRoot, '.agents', 'locks.json');
+  const raw = readJsonOrFallback(locksFile, null);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+
+  const lockedFiles = [
+    ...(Array.isArray(raw.lockedFiles) ? raw.lockedFiles : []),
+    ...(Array.isArray(raw.locked_files) ? raw.locked_files : []),
+  ];
+  const paramLocks = [
+    ...(Array.isArray(raw.paramLocks) ? raw.paramLocks : []),
+    ...(Array.isArray(raw.param_locks) ? raw.param_locks : []),
+  ];
+  const rawBanned = [
+    ...(Array.isArray(raw.bannedPatterns) ? raw.bannedPatterns : []),
+    ...(Array.isArray(raw.tombstone_rules) ? raw.tombstone_rules : []),
+  ];
+  const bannedPatterns = rawBanned.map((b) => {
+    const scope = typeof b?.scope === 'string' ? b.scope.trim() : '';
+    const defaultApplies = scope && /sanitization/i.test(scope) ? ['file'] : ['shell'];
+    const appliesTo = Array.isArray(b?.appliesTo)
+      ? b.appliesTo.map((x) => String(x || '').toLowerCase())
+      : Array.isArray(b?.applies_to)
+        ? b.applies_to.map((x) => String(x || '').toLowerCase())
+        : defaultApplies;
+    return {
+      id: String(b?.id || ''),
+      appliesTo,
+      pattern: String(b?.pattern || ''),
+      flags: String(b?.flags || ''),
+      quote: String(b?.quote || b?.message || ''),
+      source: String(b?.source || b?.provenance || ''),
+    };
+  });
+
+  return { mainRoot, locksFile, lockedFiles, paramLocks, bannedPatterns };
+}
+
+function normalizeRelCompare(rawTarget, roots) {
+  const s = String(rawTarget || '').trim();
+  if (!s) return [];
+  const normList = new Set();
+  const slash = s.replace(/\\/g, '/').replace(/^\/+/, '');
+  normList.add(CASE_INSENSITIVE_FS ? slash.toLowerCase() : slash);
+
+  if (path.isAbsolute(s)) {
+    for (const root of roots) {
+      if (!root) continue;
+      const rel = path.relative(root, s).replace(/\\/g, '/');
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+        normList.add(CASE_INSENSITIVE_FS ? rel.toLowerCase() : rel);
+      }
+    }
+  }
+  return Array.from(normList);
+}
+
+/**
+ * Verifies whether a waiting step genuinely matches a rule in the primary repo's `.agents/locks.json`.
+ * Never trusts untrusted text markers like `[AGY Studio Lock Guard]` without verifying against `locks.json`.
+ */
+export function verifyWaitingStepAgainstLocks(step, repoRoot, { worktreePath = '' } = {}) {
+  if (!step || typeof step !== 'object' || !repoRoot) return { matched: false };
+  const loaded = loadPrimaryRepoLocks(repoRoot);
+  if (!loaded) return { matched: false };
+
+  const toolName = String(step.toolName || '').trim().toLowerCase();
+  const commandLine = String(step.commandLine || '');
+  const actionText = String(step.action || '');
+  const roots = [loaded.mainRoot, repoRoot, worktreePath].filter(Boolean);
+
+  // 1. Locked files check (against explicit file path / action / command target)
+  const fileCandidates = [];
+  if (typeof step.targetPath === 'string' && step.targetPath.trim()) fileCandidates.push(step.targetPath.trim());
+  const quotedPaths = `${actionText} ${commandLine}`.match(/['"`]?([A-Za-z0-9._/@\\-]+\.[A-Za-z0-9]{1,12})['"`]?/g) || [];
+  for (const raw of quotedPaths.slice(0, 12)) {
+    fileCandidates.push(raw.replace(/^['"`]|['"`]$/g, ''));
+  }
+
+  for (const entry of loaded.lockedFiles) {
+    const lockRelRaw = typeof entry?.path === 'string' ? entry.path.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') : '';
+    if (!lockRelRaw) continue;
+    const cmpLock = CASE_INSENSITIVE_FS ? lockRelRaw.toLowerCase() : lockRelRaw;
+    for (const cand of fileCandidates) {
+      for (const rel of normalizeRelCompare(cand, roots)) {
+        if (rel === cmpLock || rel.startsWith(`${cmpLock}/`) || rel.endsWith(`/${cmpLock}`)) {
+          return {
+            matched: true,
+            lockType: 'locked_file',
+            label: lockRelRaw,
+            quote: sanitizeInline(entry.quote || `Locked file '${lockRelRaw}'`, 180),
+            source: sanitizeInline(entry.source || '.agents/locks.json', 48),
+          };
+        }
+      }
+    }
+  }
+
+  // 2. Parameter locks & shell tombstone patterns (on commandLine)
+  if (commandLine) {
+    for (const p of loaded.paramLocks) {
+      const key = typeof p?.key === 'string' ? p.key.trim() : '';
+      const expected = p?.expected !== undefined && p?.expected !== null ? String(p.expected).trim() : '';
+      if (!key || !expected || !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(key)) continue;
+      const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const kebab = key.toLowerCase().replace(/_/g, '-').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const envAssignRe = new RegExp(`(?:^|[\\s;"'&|])${escapedKey}=([^\\s;"'&|]+)`, 'g');
+      const flagAssignRe = new RegExp(`(?:^|[\\s;"'])--${kebab}(?:=|\\s+)([^\\s;"'&|]+)`, 'gi');
+      for (const re of [envAssignRe, flagAssignRe]) {
+        let m = null;
+        while ((m = re.exec(commandLine)) !== null) {
+          const actual = String(m[1] || '').replace(/^['"]|['"]$/g, '').trim();
+          if (actual && actual !== expected) {
+            return {
+              matched: true,
+              lockType: 'param_lock',
+              label: `${key}=${actual} (locked: ${expected})`,
+              quote: sanitizeInline(p.quote || `${key} is locked to ${expected}`, 180),
+              source: sanitizeInline(p.source || '.agents/locks.json', 48),
+            };
+          }
+        }
+      }
+    }
+
+    for (const b of loaded.bannedPatterns) {
+      if (!b.appliesTo.includes('shell') || !isSafeBoundedRegex(b.pattern)) continue;
+      try {
+        const re = new RegExp(b.pattern, b.flags && /^[im]{0,2}$/.test(b.flags) ? b.flags : '');
+        if (re.test(commandLine)) {
+          return {
+            matched: true,
+            lockType: 'banned_pattern',
+            label: sanitizeInline(b.id || b.pattern, 64),
+            quote: sanitizeInline(b.quote || 'Matches locked dead-end pattern', 180),
+            source: sanitizeInline(b.source || '.agents/locks.json', 48),
+          };
+        }
+      } catch {}
+    }
+  }
+
+  // 3. File-scoped bannedPatterns (only if tool is file edit & action explicitly references rule id present in locks.json)
+  if (/edit|write|replace/.test(toolName) && actionText) {
+    for (const b of loaded.bannedPatterns) {
+      if (!b.appliesTo.includes('file') || !b.id) continue;
+      if (actionText.includes(`'${b.id}'`) || actionText.includes(`"${b.id}"`)) {
+        return {
+          matched: true,
+          lockType: 'file_guard',
+          label: sanitizeInline(b.id, 64),
+          quote: sanitizeInline(b.quote || 'Matches locked file guard rule', 180),
+          source: sanitizeInline(b.source || '.agents/locks.json', 48),
+        };
+      }
+    }
+  }
+
+  return { matched: false };
+}

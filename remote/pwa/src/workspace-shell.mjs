@@ -33,6 +33,20 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
     onClick: () => handlers.onCycleLayoutMode?.(),
   });
 
+  const inboxToggleBadge = el('span', { className: 'rc-inbox-topbar-badge rc-hidden', text: '0' });
+  const inboxToggleBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'rc-topbar-icon-btn rc-desktop-only',
+      'aria-label': '打开决策收件箱',
+      title: '决策与合入收件箱 (⌘J / Ctrl+J)',
+      onClick: () => handlers.onToggleInbox?.(),
+    },
+    el('span', { text: '收件箱' }),
+    inboxToggleBadge
+  );
+
   const overviewToggleBtn = el(
     'button',
     {
@@ -114,6 +128,7 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
       { className: 'rc-topbar-right' },
       devicePill,
       layoutModeBtn,
+      inboxToggleBtn,
       refreshBtn,
       overviewToggleBtn,
       desktopMoreBtn,
@@ -557,14 +572,17 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
 
   const newChatModal = el('div', { className: 'rc-new-chat-host rc-hidden' });
   const viewerDrawer = el('div', { className: 'rc-viewer-host rc-hidden' });
+  const inboxHost = el('div', { className: 'rc-inbox-host rc-hidden' });
   const main = el('main', { className: 'rc-main' }, sidebar, detail, overviewPane);
-  rootEl.append(topbar, moreMenu, noticeBar, studioStrip, projectsDrawer, main, mobileNav, newChatModal, viewerDrawer);
+  rootEl.append(topbar, moreMenu, noticeBar, studioStrip, projectsDrawer, main, mobileNav, newChatModal, viewerDrawer, inboxHost);
 
   return {
     topbar,
     moreMenu,
     sidebarToggleBtn,
     layoutModeBtn,
+    inboxToggleBtn,
+    inboxToggleBadge,
     overviewToggleBtn,
     desktopMoreBtn,
     brandDot,
@@ -599,6 +617,7 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
     newChatBtn,
     newChatModal,
     viewerDrawer,
+    inboxHost,
     filterRow,
     groupRow,
     projFilterRow,

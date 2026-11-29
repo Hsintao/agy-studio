@@ -794,6 +794,11 @@ export function createRemoteWsClient(identity, handlers = {}) {
     return request('studio.overview', cid ? { cascadeId: cid } : {}, 10_000);
   }
 
+  function fetchDecisionInbox({ projectId = '' } = {}) {
+    const pid = typeof projectId === 'string' ? projectId.trim() : '';
+    return request('studio.inbox', pid ? { projectId: pid } : {}, 10_000);
+  }
+
   function fetchArtifacts(cascadeId) {
     if (!cascadeId || !UUID_RE.test(cascadeId)) {
       return Promise.reject(new Error('invalid_cascade_id'));
@@ -974,6 +979,7 @@ export function createRemoteWsClient(identity, handlers = {}) {
     approveWaitingStep,
     cancelConversation,
     fetchStudioOverview,
+    fetchDecisionInbox,
     fetchArtifacts,
     readArtifact,
     fetchReceipt,
