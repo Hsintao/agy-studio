@@ -46,6 +46,7 @@ const {
   clearCompactState,
 } = await import('../studio/plugin/maga-auto-compact/hooks/compact-check.mjs');
 const { createAutoCompactRuntime } = await import('../studio/modules/auto-compact.mjs');
+const { createAutonomyPillRuntime } = await import('../studio/modules/autonomy-pill.mjs');
 const { buildStudioBundle, buildUserCustomJs } = await import('../studio/build.mjs');
 
 let JSDOM = null;
@@ -684,7 +685,14 @@ test('createAutoCompactRuntime handles auto lease/commit, concurrent draft fallb
     };
 
     const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { autoCompactMode: 'auto' } });
-    const runtime = createAutoCompactRuntime({ studioPrefs, settleDelayMs: 15, retryDelayMs: 0 });
+    let autonomy = null;
+    const runtime = createAutoCompactRuntime({
+      studioPrefs,
+      settleDelayMs: 15,
+      retryDelayMs: 0,
+      onStateChange: () => autonomy?.sync?.(),
+    });
+    autonomy = createAutonomyPillRuntime({ studioPrefs, compactController: runtime });
     try {
       // 1. Auto mode executes on turn settle (prevRunning true -> false)
       const box = document.getElementById('antigravity.agentSidePanelInputBox');
@@ -698,8 +706,9 @@ test('createAutoCompactRuntime handles auto lease/commit, concurrent draft fallb
       assert.ok(rpcLog.some((c) => c.action === 'claimAutoCompactRequest'));
       assert.ok(rpcLog.some((c) => c.action === 'commitAutoCompactRequest' && c.payload.claimToken === 'lease_tok_1'));
       assert.equal(document.getElementById('agy-auto-compact-pill'), null);
+      assert.equal(document.getElementById('agy-autonomy-pill')?.getAttribute('data-state'), 'idle');
 
-      // 2. Concurrent draft typed during claim -> submit returns false -> releases lease & shows fallback pill once draft clears
+      // 2. Concurrent draft typed during claim -> submit returns false -> releases lease & surfaces compact state in unified pill once draft clears
       rpcLog.length = 0;
       currentRequest = {
         schema: 1,
@@ -731,17 +740,19 @@ test('createAutoCompactRuntime handles auto lease/commit, concurrent draft fallb
 
       ed.textContent = '';
       runtime.sync();
-      const fallbackPill = document.getElementById('agy-auto-compact-pill');
-      assert.ok(fallbackPill, 'fallback pill should render when auto submit declined');
+      autonomy.sync();
+      const fallbackPill = document.getElementById('agy-autonomy-pill');
+      assert.ok(fallbackPill, 'unified autonomy pill should render when auto submit declined');
       assert.equal(fallbackPill.getAttribute('data-maga-own'), '1');
+      assert.equal(fallbackPill.getAttribute('data-state'), 'compact');
 
       // 3. Switching live prefs from auto -> off dismisses request immediately (even though req.mode === 'auto')
       studioPrefs.patch({ autoCompactMode: 'off' });
       await tick(25);
-      assert.equal(document.getElementById('agy-auto-compact-pill'), null);
+      assert.equal(document.getElementById('agy-autonomy-pill')?.getAttribute('data-state'), 'idle');
       assert.ok(rpcLog.some((c) => c.action === 'dismissAutoCompactRequest'));
 
-      // 4. Semi mode renders pill, click commits, non-idle detectCompactStatus auto-dismisses without pill flash
+      // 4. Semi mode surfaces compact cue in unified pill, popover action commits, non-idle detectCompactStatus auto-dismisses
       rpcLog.length = 0;
       studioPrefs.patch({ autoCompactMode: 'semi' });
       currentRequest = {
@@ -767,24 +778,27 @@ test('createAutoCompactRuntime handles auto lease/commit, concurrent draft fallb
       runtime.write(null, { enabled: true, mode: 'semi', cid: 'conv-ac-1', box, footer, leftGroup, running: false, editorEmpty: true, langTag: 'zh' });
       await tick(50);
 
-      const semiPill = document.getElementById('agy-auto-compact-pill');
+      const semiPill = document.getElementById('agy-autonomy-pill');
       assert.ok(semiPill);
+      assert.equal(semiPill.getAttribute('data-state'), 'compact');
       assert.match(semiPill.textContent, /55%/);
-      semiPill.querySelector('.agy-ac-go').click();
+      semiPill.querySelector('.agy-auto-main').click();
+      document.querySelector('#agy-autonomy-menu [data-agy-auto-action="compact"]')?.click();
       await tick(30);
       assert.ok(rpcLog.some((c) => c.action === 'commitAutoCompactRequest' && c.payload.claimToken === 'lease_tok_3'));
-      assert.equal(document.getElementById('agy-auto-compact-pill'), null);
+      assert.equal(document.getElementById('agy-autonomy-pill')?.getAttribute('data-state'), 'idle');
 
-      // 5. Non-idle detectCompactStatus auto-dismisses stale request without flashing pill
+      // 5. Non-idle detectCompactStatus auto-dismisses stale request without flashing compact state
       rpcLog.length = 0;
       compactStatus = 'compacted';
       currentRequest = { schema: 1, id: 'req_stale_cp', cid: 'conv-ac-1', kind: 'long_timer', ctxPct: 60, ts: Date.now() };
       runtime.write(null, { enabled: true, mode: 'semi', cid: 'conv-ac-1', box, footer, leftGroup, running: true, editorEmpty: true, langTag: 'zh' });
       runtime.write(null, { enabled: true, mode: 'semi', cid: 'conv-ac-1', box, footer, leftGroup, running: false, editorEmpty: true, langTag: 'zh' });
       await tick(50);
-      assert.equal(document.getElementById('agy-auto-compact-pill'), null);
+      assert.equal(document.getElementById('agy-autonomy-pill')?.getAttribute('data-state'), 'idle');
       assert.ok(rpcLog.some((c) => c.action === 'dismissAutoCompactRequest'));
     } finally {
+      autonomy.dispose();
       runtime.dispose();
       studioPrefs.dispose();
     }

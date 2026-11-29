@@ -54,6 +54,19 @@ function readAiSuggestionsInputs(root) {
   return { apiKey, model, baseUrl };
 }
 
+function syncAutonomyPluginsIfActivated(prev, after) {
+  if (typeof window?.__agProjectCall !== 'function') return;
+  if (prev?.opusGateMode === 'off' && after?.opusGateMode !== 'off') {
+    window.__agProjectCall('syncOpusGatePlugin', {}, 5000).catch(() => {});
+  }
+  if (prev?.autoCompactMode === 'off' && after?.autoCompactMode !== 'off') {
+    window.__agProjectCall('syncAutoCompactPlugin', {}, 5000).catch(() => {});
+  }
+  if (prev?.anchorsMode === 'off' && after?.anchorsMode !== 'off') {
+    window.__agProjectCall('syncAnchorsPlugin', {}, 5000).catch(() => {});
+  }
+}
+
 export function bindSettingsRootEvents(root, {
   studioPrefs,
   state,
@@ -90,6 +103,29 @@ export function bindSettingsRootEvents(root, {
       return;
     }
 
+    const profileBtn = target.closest('[data-ms-profile]');
+    if (profileBtn) {
+      const nextProfile = profileBtn.getAttribute('data-ms-profile');
+      if (nextProfile === 'solo' || nextProfile === 'guarded' || nextProfile === 'fleet') {
+        const prev = studioPrefs.get();
+        if (typeof studioPrefs.applyAutonomyProfile === 'function') {
+          studioPrefs.applyAutonomyProfile(nextProfile);
+        } else {
+          studioPrefs.patch({ autonomyProfile: nextProfile });
+        }
+        const after = studioPrefs.get();
+        syncAutonomyPluginsIfActivated(prev, after);
+        const toastNames = {
+          solo: ['✓ 已切换至 Solo · 专注', '✓ Switched to Solo'],
+          guarded: ['✓ 已切换至 Guarded · 护航', '✓ Switched to Guarded'],
+          fleet: ['✓ 已切换至 Fleet · 舰队', '✓ Switched to Fleet'],
+        };
+        const [zhMsg, enMsg] = toastNames[nextProfile];
+        flashToast(zhMsg, enMsg);
+      }
+      return;
+    }
+
     const navBtn = target.closest('[data-ms-nav]');
     if (navBtn) {
       pushView(navBtn.getAttribute('data-ms-nav'));
@@ -108,6 +144,16 @@ export function bindSettingsRootEvents(root, {
       const act = actionBtn.getAttribute('data-ms-action');
       if (act === 'back') {
         popView();
+      } else if (act === 'toggle-autonomy-advanced') {
+        state.autonomyAdvancedOpen = !state.autonomyAdvancedOpen;
+        renderActiveHost(true);
+      } else if (act === 'reset-autonomy-profile') {
+        const prev = studioPrefs.get();
+        if (typeof studioPrefs.resetAutonomyProfile === 'function') {
+          studioPrefs.resetAutonomyProfile();
+        }
+        syncAutonomyPluginsIfActivated(prev, studioPrefs.get());
+        flashToast('✓ 已还原档位预设', '✓ Preset restored');
       } else if (act === 'close-drawer') {
         closeDrawer({ restore: true });
       } else if (act === 'export') {

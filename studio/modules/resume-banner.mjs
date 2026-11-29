@@ -1,20 +1,20 @@
 /**
- * Interrupted-Task Resume Capsule (#agy-resume-pill) & Subtle Timeline Divider:
+ * Headless Interrupted-Task Resume Controller & Subtle Timeline Divider:
  * 1. Detects when the active main conversation terminated abnormally mid-task via daemon
- *    RPC `getResumeState` and surfaces a calm `[ ▶ Resume × ]` capsule on Row 1 left.
+ *    RPC `getResumeState` and exposes live signal state to `#agy-autonomy-pill`.
  * 2. Suppresses false positives during intentional waiting states (subagents, timers,
  *    swarm_wait, user approval) via live DOM status, subagent metrics, and React store.
  * 3. Eliminates missed detections via busy->idle settle retries, pendingForce queueing,
  *    store subscription, metrics change detection, and visibilitychange recovery.
  * 4. Silent submit & Style B timeline divider (`─── ▸ Resumed ───`).
  */
-import { isVisibleFast, markOwn, setAttr, setLeafText } from '../core/dom.mjs';
+import { isVisibleFast, setAttr } from '../core/dom.mjs';
 import { getActiveRouteCid, isComposerRunning, isZhUi, L } from '../core/env.mjs';
 
 const ABNORMAL_TERM_REASONS = new Set([1, 2, 3, 6, 11]);
 
-export function createResumeBannerRuntime({ studioPrefs } = {}) {
-  const PILL_ID = 'agy-resume-pill';
+export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
+  const LEGACY_PILL_ID = 'agy-resume-pill';
   const DISMISS_STORAGE_KEY = 'agy_studio_resume_dismissed_v1';
   const MAX_DISMISSED = 120;
   const RESUME_SENTINEL = '\u2063\u200B\u2063';
@@ -26,6 +26,7 @@ export function createResumeBannerRuntime({ studioPrefs } = {}) {
   let lastMetricsSig = '';
   let lastLiveSig = '';
   let lastSubStoreSig = '';
+  let lastEmittedSignalSig = '';
   let settleTimer = 0;
   let kernelMarkDirty = null;
   let subscribedStore = null;
@@ -37,10 +38,27 @@ export function createResumeBannerRuntime({ studioPrefs } = {}) {
   const fallbackTimers = new Set();
 
   const isEnabled = () => studioPrefs?.get?.()?.resumeBannerEnabled !== false;
+
+  function emitChange(force = false) {
+    if (disposed) return;
+    const sig = computeSignalSig(getSignal());
+    if (!force && sig === lastEmittedSignalSig) return;
+    lastEmittedSignalSig = sig;
+    try {
+      onStateChange?.();
+    } catch {}
+  }
+
+  function removeLegacyPill() {
+    if (typeof document !== 'undefined') {
+      document.getElementById(LEGACY_PILL_ID)?.remove();
+    }
+  }
+
   const offStudioPrefs = studioPrefs?.subscribe?.(() => {
     if (disposed) return;
-    if (!isEnabled()) removePill();
-    else render();
+    removeLegacyPill();
+    emitChange(true);
   });
 
   function trackTimer(fn, ms) {
@@ -268,15 +286,14 @@ export function createResumeBannerRuntime({ studioPrefs } = {}) {
     }
   }
 
-  function dismissCurrent(cid, lastIdx) {
-    if (!cid || lastIdx < 0) return;
+  function dismissCurrent(cid = getActiveRouteCid(), lastIdxArg = null) {
+    const curData = stateCache.cid === cid ? stateCache.data : null;
+    const lastIdx = lastIdxArg !== null && lastIdxArg !== undefined ? lastIdxArg : curData?.lastIdx;
+    if (!cid || lastIdx == null || lastIdx < 0) return false;
     dismissedSet.add(`${cid}:${lastIdx}`);
     persistDismissed();
-    removePill();
-  }
-
-  function removePill() {
-    document.getElementById(PILL_ID)?.remove();
+    emitChange(true);
+    return true;
   }
 
   function findAgentHandleSubmit(box) {
@@ -355,9 +372,12 @@ export function createResumeBannerRuntime({ studioPrefs } = {}) {
     trackTimer(() => clickSend(0), 60);
   }
 
-  function triggerResume(cid, lastIdx) {
+  function triggerResume(cidArg = getActiveRouteCid(), lastIdxArg = null) {
+    const cid = cidArg || getActiveRouteCid();
+    const curData = stateCache.cid === cid ? stateCache.data : null;
+    const lastIdx = lastIdxArg !== null && lastIdxArg !== undefined ? lastIdxArg : curData?.lastIdx;
     const box = getMainBox();
-    if (!box) return;
+    if (!box || !cid || lastIdx == null || lastIdx < 0) return false;
 
     dismissCurrent(cid, lastIdx);
 
@@ -380,11 +400,47 @@ export function createResumeBannerRuntime({ studioPrefs } = {}) {
             submitViaEditorFallback(box, prompt);
           }
         }, 450);
-        return;
+        return true;
       } catch {}
     }
 
     submitViaEditorFallback(box, prompt);
+    return true;
+  }
+
+  function getSignal(cidArg = getActiveRouteCid(), plan = null) {
+    const enabled = isEnabled();
+    const cid = plan ? plan.cid : cidArg;
+    if (!enabled || !cid) {
+      return { enabled, available: false, cid: cid || '', lastIdx: -1, reason: '', reasonText: '', tip: '' };
+    }
+    const box = plan ? plan.box : getMainBox();
+    const busy = plan ? plan.busy : getLiveBusyFlags(cid).busy;
+    const editorEmpty = plan ? plan.editorEmpty : isEditorEmpty(box);
+    const data = stateCache.cid === cid ? stateCache.data : null;
+    if (busy || !editorEmpty || !data || !data.interrupted) {
+      return { enabled, available: false, cid, lastIdx: -1, reason: '', reasonText: '', tip: '' };
+    }
+    const key = `${cid}:${data.lastIdx}`;
+    if (dismissedSet.has(key)) {
+      return { enabled, available: false, cid, lastIdx: Number(data.lastIdx ?? -1), reason: '', reasonText: '', tip: '' };
+    }
+    const rText = reasonText(data.reason);
+    return {
+      enabled,
+      available: true,
+      cid,
+      key,
+      lastIdx: Number(data.lastIdx ?? -1),
+      reason: String(data.reason || ''),
+      reasonText: rText,
+      tip: `${rText} · ${L('点击自动续跑', 'Click to resume')}`,
+    };
+  }
+
+  function computeSignalSig(sig) {
+    if (!sig || !sig.available) return `${sig?.enabled ? 1 : 0}|0|${sig?.cid || ''}`;
+    return `1|1|${sig.cid}|${sig.lastIdx}|${sig.reason}|${isZhUi() ? 'zh' : 'en'}`;
   }
 
   function readStepTags() {
@@ -490,7 +546,7 @@ export function createResumeBannerRuntime({ studioPrefs } = {}) {
               retryOnClean: Boolean(pendingOpts?.retryOnClean),
             });
           }
-          render();
+          emitChange();
           return;
         }
 
@@ -515,101 +571,8 @@ export function createResumeBannerRuntime({ studioPrefs } = {}) {
           }
         }
 
-        render();
+        emitChange();
       });
-  }
-
-  function render(plan = null) {
-    if (disposed) return;
-    if (!isEnabled()) {
-      removePill();
-      return;
-    }
-
-    const cid = plan ? plan.cid : getActiveRouteCid();
-    const box = plan ? plan.box : getMainBox();
-    const footer = plan ? plan.footer : box?.querySelector('.agy-composer-footer');
-    const leftGroup = plan ? plan.leftGroup : footer?.children?.[0];
-    if (!cid || !footer || !leftGroup) {
-      removePill();
-      return;
-    }
-
-    const busy = plan ? plan.busy : getLiveBusyFlags(cid).busy;
-    const editorEmpty = plan ? plan.editorEmpty : isEditorEmpty(box);
-    if (busy || !editorEmpty) {
-      removePill();
-      return;
-    }
-
-    const data = stateCache.cid === cid ? stateCache.data : null;
-    if (!data || !data.interrupted) {
-      removePill();
-      return;
-    }
-
-    const key = `${cid}:${data.lastIdx}`;
-    if (dismissedSet.has(key)) {
-      removePill();
-      return;
-    }
-
-    let pill = document.getElementById(PILL_ID);
-    if (!pill) {
-      pill = document.createElement('div');
-      pill.id = PILL_ID;
-      markOwn(pill);
-      pill.setAttribute('data-no-drag', '');
-      pill.setAttribute('data-ag-i18n-ignore', '1');
-      pill.innerHTML =
-        '<button type="button" class="agy-resume-go">' +
-          '<svg class="agy-resume-ico" width="11" height="11" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M3 2.15a.65.65 0 0 1 .98-.56l6.1 3.85a.65.65 0 0 1 0 1.12l-6.1 3.85A.65.65 0 0 1 3 9.85V2.15Z"/></svg>' +
-          '<span class="agy-resume-label"></span>' +
-        '</button>' +
-        '<button type="button" class="agy-resume-dismiss" aria-label="Dismiss">' +
-          '<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6"/></svg>' +
-        '</button>';
-
-      pill.querySelector('.agy-resume-go')?.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const curCid = getActiveRouteCid();
-        const curData = stateCache.cid === curCid ? stateCache.data : null;
-        if (curCid && curData) triggerResume(curCid, curData.lastIdx);
-      });
-
-      pill.querySelector('.agy-resume-dismiss')?.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const curCid = getActiveRouteCid();
-        const curData = stateCache.cid === curCid ? stateCache.data : null;
-        if (curCid && curData) dismissCurrent(curCid, curData.lastIdx);
-      });
-    } else {
-      markOwn(pill);
-    }
-
-    if (pill.parentElement !== leftGroup) {
-      leftGroup.insertBefore(pill, leftGroup.firstChild);
-    }
-
-    const label = L('继续任务', 'Resume');
-    const tip = `${reasonText(data.reason)} · ${L('点击自动续跑', 'Click to resume')}`;
-    const langTag = plan ? plan.langTag : (isZhUi() ? 'zh' : 'en');
-    const sig = `${key}|${langTag}|${label}|${tip}`;
-    if (pill.getAttribute('data-sig') !== sig) {
-      setAttr(pill, 'data-sig', sig);
-      const lblEl = pill.querySelector('.agy-resume-label');
-      if (lblEl) setLeafText(lblEl, label);
-      const goBtn = pill.querySelector('.agy-resume-go');
-      if (goBtn && goBtn.title !== tip) goBtn.title = tip;
-      const disBtn = pill.querySelector('.agy-resume-dismiss');
-      const dismissLbl = L('忽略提示', 'Dismiss');
-      if (disBtn) {
-        if (disBtn.title !== dismissLbl) disBtn.title = dismissLbl;
-        setAttr(disBtn, 'aria-label', dismissLbl);
-      }
-    }
   }
 
   const onVisibilityChange = () => {
@@ -626,6 +589,7 @@ export function createResumeBannerRuntime({ studioPrefs } = {}) {
 
   function mount({ markDirty } = {}) {
     if (disposed) return;
+    removeLegacyPill();
     if (typeof markDirty === 'function') kernelMarkDirty = markDirty;
     if (!visibilityBound && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       document.addEventListener('visibilitychange', onVisibilityChange);
@@ -643,8 +607,6 @@ export function createResumeBannerRuntime({ studioPrefs } = {}) {
     const enabled = isEnabled();
     const cid = snapshot ? snapshot.cid : getActiveRouteCid();
     const box = snapshot ? snapshot.mainBox : getMainBox();
-    const footer = box?.querySelector?.('.agy-composer-footer') || null;
-    const leftGroup = footer?.children?.[0] || null;
     const running = snapshot ? snapshot.isRunning : isComposerRunning();
     const idleStatusWaiting = hasVisibleIdleStatusText();
     const subagentRunning = hasRunningSubagentFromMetrics(cid);
@@ -653,21 +615,17 @@ export function createResumeBannerRuntime({ studioPrefs } = {}) {
     const liveIdle = Boolean(!running && !idleStatusWaiting && !subagentRunning && liveSummary?.isFullyIdle);
     const metricsSig = getMetricsSig(cid);
     const liveSig = liveSummary?.sig || '';
-    const editorEmpty = enabled && cid && leftGroup ? isEditorEmpty(box) : true;
-    const langTag = snapshot ? snapshot.langTag : (isZhUi() ? 'zh' : 'en');
+    const editorEmpty = enabled && cid ? isEditorEmpty(box) : true;
     return {
       enabled,
       cid,
       box,
-      footer,
-      leftGroup,
       running,
       busy,
       liveIdle,
       metricsSig,
       liveSig,
       editorEmpty,
-      langTag,
       stepTags,
     };
   }
@@ -678,13 +636,14 @@ export function createResumeBannerRuntime({ studioPrefs } = {}) {
     if (!plan) return;
     writeStepTags(plan.stepTags);
     ensureStoreSubscription();
+    removeLegacyPill();
 
     if (!plan.enabled) {
       if (settleTimer) {
         clearTimeout(settleTimer);
         settleTimer = 0;
       }
-      removePill();
+      emitChange();
       return;
     }
 
@@ -742,7 +701,7 @@ export function createResumeBannerRuntime({ studioPrefs } = {}) {
     prevBusy = busy;
     lastMetricsSig = metricsSig;
     lastLiveSig = liveSig;
-    render(plan);
+    emitChange();
   }
 
   function sync() {
@@ -769,7 +728,7 @@ export function createResumeBannerRuntime({ studioPrefs } = {}) {
     }
     for (const id of fallbackTimers) clearTimeout(id);
     fallbackTimers.clear();
-    removePill();
+    removeLegacyPill();
     document.querySelectorAll('[data-agy-resumed-step="1"]').forEach((el) => {
       el.removeAttribute('data-agy-resumed-step');
       el.removeAttribute('data-agy-resumed-label');
@@ -783,5 +742,8 @@ export function createResumeBannerRuntime({ studioPrefs } = {}) {
     write,
     sync,
     dispose,
+    getSignal,
+    triggerResume,
+    dismissResume: dismissCurrent,
   };
 }

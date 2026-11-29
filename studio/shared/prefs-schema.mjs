@@ -3,6 +3,30 @@
  * Pure zero-dependency ESM safe for both Node (daemon/build) and Browser (esbuild bundle).
  */
 
+export const AUTONOMY_PROFILE_PRESETS = Object.freeze({
+  solo: Object.freeze({
+    opusGateMode: 'off',
+    autoCompactMode: 'semi',
+    autoCompactTriggers: Object.freeze({ longTimer: true, modelRequest: false, highWater: false }),
+  }),
+  guarded: Object.freeze({
+    opusGateMode: 'semi',
+    autoCompactMode: 'semi',
+    autoCompactTriggers: Object.freeze({ longTimer: true, modelRequest: true, highWater: false }),
+  }),
+  fleet: Object.freeze({
+    opusGateMode: 'auto',
+    autoCompactMode: 'auto',
+    autoCompactTriggers: Object.freeze({ longTimer: true, modelRequest: true, highWater: true }),
+  }),
+});
+
+export const AUTONOMY_PROFILE_KEYS = Object.freeze([
+  'opusGateMode',
+  'autoCompactMode',
+  'autoCompactTriggers',
+]);
+
 export const DEFAULT_STUDIO_PREFS = Object.freeze({
   // Models & Thinking
   modelEffortPicker: true,
@@ -22,6 +46,8 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   orchestratorMode: 'dock',
   orchestrator3dStyle: 'helix',
   orchestratorIcon: 'prism',
+  // Autonomy Profile (First-Class Preset Anchor)
+  autonomyProfile: 'guarded',
   // Conversation & Stream
   hideThinkingProse: true,
   resumeBannerEnabled: true,
@@ -47,15 +73,15 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   autoCompactMinWaitSec: 300,
   autoCompactHighWaterPct: 0,
   autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: false },
-  // Anti-Drift Anchors & Locks
+  // Compaction Handoff & Deterministic Locks
   anchorsMode: 'semi',
-  anchorsProposalsEnabled: false,
   // Appearance & Motion
   motionLevel: 'full',
   effortMotion: 'full',
 });
 
 export const STUDIO_PREFS_ENUMS = {
+  autonomyProfile: new Set(['solo', 'guarded', 'fleet']),
   effortTheme: new Set(['auto', 'gemini', 'claude', 'codex']),
   geminiTheme: new Set(['physical', 'ribbon', 'nebula']),
   claudeTheme: new Set(['matrix', 'bars', 'spark']),
@@ -131,6 +157,75 @@ export function sanitizeAutoCompactTriggers(raw, defaults = DEFAULT_STUDIO_PREFS
   };
 }
 
+export function buildAutonomyProfilePatch(profile, currentPrefs = null) {
+  const key = STUDIO_PREFS_ENUMS.autonomyProfile.has(profile) ? profile : 'guarded';
+  const preset = AUTONOMY_PROFILE_PRESETS[key];
+  const patch = {
+    autonomyProfile: key,
+    opusGateMode: preset.opusGateMode,
+    autoCompactMode: preset.autoCompactMode,
+    autoCompactTriggers: { ...preset.autoCompactTriggers },
+  };
+  if (key === 'fleet' && Number(currentPrefs?.autoCompactHighWaterPct || 0) <= 0) {
+    patch.autoCompactHighWaterPct = 80;
+  }
+  return patch;
+}
+
+export function diffAutonomyProfileOverrides(prefs, baseProfileArg = null) {
+  const src = prefs && typeof prefs === 'object' ? prefs : DEFAULT_STUDIO_PREFS;
+  const baseProfile = STUDIO_PREFS_ENUMS.autonomyProfile.has(baseProfileArg)
+    ? baseProfileArg
+    : STUDIO_PREFS_ENUMS.autonomyProfile.has(src.autonomyProfile)
+      ? src.autonomyProfile
+      : 'guarded';
+  const preset = AUTONOMY_PROFILE_PRESETS[baseProfile];
+  const overridden = [];
+  for (const key of AUTONOMY_PROFILE_KEYS) {
+    if (key === 'autoCompactTriggers') {
+      const curTr = sanitizeAutoCompactTriggers(src.autoCompactTriggers, DEFAULT_STUDIO_PREFS);
+      const preTr = preset.autoCompactTriggers;
+      if (
+        curTr.longTimer !== preTr.longTimer ||
+        curTr.modelRequest !== preTr.modelRequest ||
+        curTr.highWater !== preTr.highWater
+      ) {
+        overridden.push(key);
+      }
+      continue;
+    }
+    const curVal = src[key] !== undefined ? src[key] : DEFAULT_STUDIO_PREFS[key];
+    if (curVal !== preset[key]) {
+      overridden.push(key);
+    }
+  }
+  return overridden;
+}
+
+export function inferLegacyAutonomyProfile(sanitizedFields) {
+  for (const candidate of ['guarded', 'solo', 'fleet']) {
+    if (diffAutonomyProfileOverrides(sanitizedFields, candidate).length === 0) {
+      return candidate;
+    }
+  }
+  return 'guarded';
+}
+
+export function resolveAutonomyProfileState(prefs) {
+  const src = prefs && typeof prefs === 'object' ? prefs : DEFAULT_STUDIO_PREFS;
+  const baseProfile = STUDIO_PREFS_ENUMS.autonomyProfile.has(src.autonomyProfile)
+    ? src.autonomyProfile
+    : inferLegacyAutonomyProfile(src);
+  const overriddenKeys = diffAutonomyProfileOverrides(src, baseProfile);
+  const isCustom = overriddenKeys.length > 0;
+  return {
+    baseProfile,
+    effectiveProfile: isCustom ? 'custom' : baseProfile,
+    isCustom,
+    overriddenKeys,
+  };
+}
+
 export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
   const def = defaults && typeof defaults === 'object' ? defaults : DEFAULT_STUDIO_PREFS;
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -165,9 +260,26 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
 
   const updatedAt = Number(src.updatedAt) > 0 ? Math.floor(Number(src.updatedAt)) : 0;
 
+  const resumeBannerEnabled = boolOr('resumeBannerEnabled', def.resumeBannerEnabled);
+  const opusGateMode = enumOr('opusGateMode', def.opusGateMode);
+  const autoCompactMode = enumOr('autoCompactMode', def.autoCompactMode);
+  const autoCompactTriggers = sanitizeAutoCompactTriggers(src.autoCompactTriggers, def);
+  const anchorsMode = enumOr('anchorsMode', def.anchorsMode ?? 'semi');
+
+  const autonomyProfile = STUDIO_PREFS_ENUMS.autonomyProfile.has(src.autonomyProfile)
+    ? src.autonomyProfile
+    : inferLegacyAutonomyProfile({
+        resumeBannerEnabled,
+        opusGateMode,
+        autoCompactMode,
+        autoCompactTriggers,
+        anchorsMode,
+      });
+
   return {
     schema: 1,
     updatedAt,
+    autonomyProfile,
     modelEffortPicker: boolOr('modelEffortPicker', def.modelEffortPicker),
     showEffortBar: boolOr('showEffortBar', def.showEffortBar),
     showModelDots: boolOr('showModelDots', def.showModelDots),
@@ -185,7 +297,7 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     orchestrator3dStyle: enumOr('orchestrator3dStyle', def.orchestrator3dStyle),
     orchestratorIcon: enumOr('orchestratorIcon', def.orchestratorIcon),
     hideThinkingProse: boolOr('hideThinkingProse', def.hideThinkingProse),
-    resumeBannerEnabled: boolOr('resumeBannerEnabled', def.resumeBannerEnabled),
+    resumeBannerEnabled,
     overviewUsageEnabled: boolOr('overviewUsageEnabled', def.overviewUsageEnabled),
     overviewUsageDefaultPeriod: enumOr('overviewUsageDefaultPeriod', def.overviewUsageDefaultPeriod),
     subagentFooterEnabled: boolOr('subagentFooterEnabled', def.subagentFooterEnabled),
@@ -197,19 +309,18 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
       src.sidebarProjectSortCooldownSec,
       def.sidebarProjectSortCooldownSec ?? 300
     ),
-    opusGateMode: enumOr('opusGateMode', def.opusGateMode),
+    opusGateMode,
     opusGateModel: enumOr('opusGateModel', def.opusGateModel),
     opusGateMinQuota5hPct: clampInt(src.opusGateMinQuota5hPct, 5, 80, def.opusGateMinQuota5hPct),
     opusGateMinQuotaWeeklyPct: clampInt(src.opusGateMinQuotaWeeklyPct, 5, 60, def.opusGateMinQuotaWeeklyPct),
     opusGateMaxAutoPerSession: clampInt(src.opusGateMaxAutoPerSession, 1, 5, def.opusGateMaxAutoPerSession),
     opusGateCheckpoints: sanitizeOpusCheckpoints(src.opusGateCheckpoints, def),
-    autoCompactMode: enumOr('autoCompactMode', def.autoCompactMode),
+    autoCompactMode,
     autoCompactThresholdPct: clampInt(src.autoCompactThresholdPct, 25, 85, def.autoCompactThresholdPct),
     autoCompactMinWaitSec: clampInt(src.autoCompactMinWaitSec, 60, 3600, def.autoCompactMinWaitSec),
     autoCompactHighWaterPct: sanitizeHighWaterPct(src.autoCompactHighWaterPct, def.autoCompactHighWaterPct),
-    autoCompactTriggers: sanitizeAutoCompactTriggers(src.autoCompactTriggers, def),
-    anchorsMode: enumOr('anchorsMode', def.anchorsMode ?? 'semi'),
-    anchorsProposalsEnabled: boolOr('anchorsProposalsEnabled', Boolean(def.anchorsProposalsEnabled)),
+    autoCompactTriggers,
+    anchorsMode,
     motionLevel: enumOr('motionLevel', def.motionLevel),
     effortMotion: enumOr('effortMotion', def.effortMotion),
   };

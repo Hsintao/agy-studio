@@ -7,10 +7,7 @@
 export const OWN_ATTR = 'data-maga-own';
 
 export const OWN_ROW1_PILL_IDS = new Set([
-  'agy-resume-pill',
-  'agy-opus-gate-pill',
-  'agy-auto-compact-pill',
-  'agy-anchors-pill',
+  'agy-autonomy-pill',
 ]);
 
 export const OWN_FOOTER_PILL_IDS = new Set([
@@ -24,6 +21,9 @@ export const OWN_HOST_IDS = new Set([
   'agy-capsule-picker-host',
   'agy-main-subagent-pill',
   'agy-subagent-menu',
+  'agy-autonomy-pill',
+  'agy-autonomy-menu',
+  // Legacy Row-1 IDs retained temporarily in OWN_HOST_IDS for hot-reload cleanup window safety
   'agy-resume-pill',
   'agy-opus-gate-pill',
   'agy-opus-gate-menu',

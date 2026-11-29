@@ -801,11 +801,9 @@ export async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
     }
     if (
       action === 'getAnchorsStatus' ||
-      action === 'acceptAnchorProposal' ||
-      action === 'rejectAnchorProposal' ||
-      action === 'removeActiveAnchor' ||
       action === 'createMilestoneHandoff' ||
-      action === 'syncAnchorsPlugin'
+      action === 'syncAnchorsPlugin' ||
+      action === 'cleanupRetiredLocalAnchors'
     ) {
       const { handleAnchorsRpc } = await import('../../studio/daemon/anchors-service.mjs');
       return { reqId, result: await handleAnchorsRpc(action, payload) };

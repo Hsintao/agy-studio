@@ -1,24 +1,24 @@
 /**
- * MAGA Auto-Compact Runtime (#agy-auto-compact-pill & Zero-Intervention Auto Execution):
- * - Single-observer MagaKernel citizen (zero standalone MutationObserver).
+ * Headless MAGA Auto-Compact Controller (Zero-Intervention Auto Execution & Unified Capsule Signal):
+ * - Single-observer MagaKernel citizen (zero standalone MutationObserver, zero standalone Row-1 pill).
  * - Polls daemon `getAutoCompactStatus` after turn-settle (`prevRunning: true -> false`) or route switch.
- * - Uses live `studioPrefs.get().autoCompactMode` (never stale request snapshot):
+ * - Uses live `studioPrefs.get().autoCompactMode`:
  *   - `'auto'`: acquires 30s CAS lease (`claimAutoCompactRequest`), submits plain `/compact ` via
  *     `__agClaudeUxBridge.triggerConversationCompact({ expectedCid, requireEmptyDraft: true })`,
- *     then commits or releases lease (downgrading cleanly to `#agy-auto-compact-pill` on decline).
- *   - `'semi'`: mounts non-intrusive Row 1 pill (`⚡ 建议压缩 (XX%)`) for one-click execution.
- *   - `'off'`: immediately dismisses any queued request and stays hidden.
+ *     then commits or releases lease (downgrading cleanly to pending signal on decline).
+ *   - `'semi'`: exposes pending compact signal to `#agy-autonomy-pill` for 1-click execution.
+ *   - `'off'`: immediately dismisses any queued request and stays quiet.
  */
-import { markOwn, setAttr, setLeafText } from '../core/dom.mjs';
-import { getActiveRouteCid, isComposerRunning, isZhUi, L } from '../core/env.mjs';
+import { getActiveRouteCid, isComposerRunning, L } from '../core/env.mjs';
 
 export function createAutoCompactRuntime({
   studioPrefs,
   settleDelayMs = 750,
   retryDelayMs = 1050,
   commitRetryDelayMs = 150,
+  onStateChange,
 } = {}) {
-  const PILL_ID = 'agy-auto-compact-pill';
+  const LEGACY_PILL_ID = 'agy-auto-compact-pill';
   const DISMISS_STORAGE_KEY = 'agy_studio_auto_compact_dismissed_v1';
   const MAX_DISMISSED = 120;
 
@@ -49,6 +49,19 @@ export function createAutoCompactRuntime({
       if (typeof localStorage !== 'object' || !localStorage) return;
       const arr = Array.from(dismissedSet);
       localStorage.setItem(DISMISS_STORAGE_KEY, JSON.stringify(arr.slice(-MAX_DISMISSED)));
+    } catch {}
+  }
+
+  function removeLegacyPill() {
+    if (typeof document !== 'undefined') {
+      document.getElementById(LEGACY_PILL_ID)?.remove();
+    }
+  }
+
+  function emitChange() {
+    if (disposed) return;
+    try {
+      onStateChange?.();
     } catch {}
   }
 
@@ -84,23 +97,15 @@ export function createAutoCompactRuntime({
     return 'idle';
   }
 
-  function removePill() {
-    const pill = document.getElementById(PILL_ID);
-    if (pill) {
-      try {
-        pill.remove();
-      } catch {}
-    }
-  }
-
   function clearCachedRequest(cid, reqId) {
     if (statusCache.cid === cid && statusCache.data?.request?.id === reqId) {
       statusCache.data = { ...statusCache.data, request: null };
     }
   }
 
-  function dismissRequest(cid, req, { persist = true } = {}) {
-    if (!cid || !req) return;
+  function dismissRequest(cid = getActiveRouteCid(), reqArg = null, { persist = true } = {}) {
+    const req = reqArg || (statusCache.cid === cid ? statusCache.data?.request : null);
+    if (!cid || !req) return false;
     if (persist) {
       const key = requestKey(cid, req);
       if (key) {
@@ -109,21 +114,24 @@ export function createAutoCompactRuntime({
       }
     }
     clearCachedRequest(cid, req.id);
-    removePill();
     if (typeof window?.__agProjectCall === 'function') {
       Promise.resolve(
         window.__agProjectCall('dismissAutoCompactRequest', { cascadeId: cid, requestId: req.id || '' }, 3000)
       ).catch(() => {});
     }
+    emitChange();
+    return true;
   }
 
-  async function executeClaimAndCompact(cid, req) {
+  async function executeClaimAndCompact(cid = getActiveRouteCid(), reqArg = null) {
+    const req = reqArg || (statusCache.cid === cid ? statusCache.data?.request : null);
     if (disposed || inFlightClaim || !cid || !req || !req.id) return false;
     if (typeof window?.__agProjectCall !== 'function') return false;
     const bridgeTrigger = window.__agClaudeUxBridge?.triggerConversationCompact;
     if (typeof bridgeTrigger !== 'function') return false;
 
     inFlightClaim = true;
+    emitChange();
     try {
       const claimRes = await window.__agProjectCall(
         'claimAutoCompactRequest',
@@ -144,7 +152,6 @@ export function createAutoCompactRuntime({
       if (getLiveMode() === 'off') {
         await window.__agProjectCall('dismissAutoCompactRequest', { cascadeId: cid, requestId: req.id }, 3000).catch(() => {});
         clearCachedRequest(cid, req.id);
-        removePill();
         return false;
       }
 
@@ -160,7 +167,6 @@ export function createAutoCompactRuntime({
       if (getBridgeCompactStatus(cid) !== 'idle') {
         await window.__agProjectCall('dismissAutoCompactRequest', { cascadeId: cid, requestId: req.id }, 3000).catch(() => {});
         clearCachedRequest(cid, req.id);
-        removePill();
         return false;
       }
 
@@ -186,7 +192,6 @@ export function createAutoCompactRuntime({
           }
         }
         clearCachedRequest(cid, req.id);
-        removePill();
         return true;
       }
 
@@ -196,11 +201,22 @@ export function createAutoCompactRuntime({
         3000
       ).catch(() => {});
       fallbackPillIds.add(req.id);
-      render();
       return false;
     } finally {
       inFlightClaim = false;
+      if (!disposed) emitChange();
     }
+  }
+
+  async function triggerCompactNow(cid = getActiveRouteCid()) {
+    if (disposed || !cid) return false;
+    const req = statusCache.cid === cid ? statusCache.data?.request : null;
+    if (req && !req.consumed && !req.dismissed) {
+      return executeClaimAndCompact(cid, req);
+    }
+    const bridgeTrigger = window?.__agClaudeUxBridge?.triggerConversationCompact;
+    if (typeof bridgeTrigger !== 'function') return false;
+    return Boolean(await Promise.resolve(bridgeTrigger({ expectedCid: cid, requireEmptyDraft: false })).catch(() => false));
   }
 
   function processFetchedRequest(cid, req) {
@@ -268,7 +284,7 @@ export function createAutoCompactRuntime({
       })
       .finally(() => {
         if (statusCache.cid === cid) statusCache.inFlight = false;
-        if (!disposed) render();
+        if (!disposed) emitChange();
       });
   }
 
@@ -294,135 +310,57 @@ export function createAutoCompactRuntime({
     );
   }
 
-  function render(plan = null) {
-    if (disposed) return;
+  function getSignal(cidArg = getActiveRouteCid(), plan = null) {
     const mode = getLiveMode();
-    if (mode === 'off') {
-      removePill();
-      return;
+    const cid = plan ? plan.cid : cidArg;
+    if (mode === 'off' || !cid) {
+      return { available: false, mode, cid: cid || '', request: null, label: '', tip: '', inFlight: inFlightClaim };
     }
-
-    const cid = plan ? plan.cid : getActiveRouteCid();
     const box = plan ? plan.box : getMainBox();
-    const footer = plan ? plan.footer : box?.querySelector('.agy-composer-footer');
-    const leftGroup = plan ? plan.leftGroup : footer?.children?.[0];
-    if (!cid || !footer || !leftGroup) {
-      removePill();
-      return;
-    }
-
     const running = plan ? plan.running : isComposerRunning();
     const editorEmpty = plan ? plan.editorEmpty : isEditorEmpty(box);
-    if (running || !editorEmpty) {
-      removePill();
-      return;
-    }
-
     const req = statusCache.cid === cid ? statusCache.data?.request : null;
-    if (!req || req.consumed || req.dismissed) {
-      removePill();
-      return;
+    if (running || !editorEmpty || !req || req.consumed || req.dismissed) {
+      return { available: false, mode, cid, request: null, label: '', tip: '', inFlight: inFlightClaim };
     }
-
     if (getBridgeCompactStatus(cid) !== 'idle') {
-      dismissRequest(cid, req, { persist: false });
-      return;
+      return { available: false, mode, cid, request: null, label: '', tip: '', inFlight: inFlightClaim };
     }
-
     const key = requestKey(cid, req);
     if (dismissedSet.has(key)) {
-      removePill();
-      return;
+      return { available: false, mode, cid, request: null, label: '', tip: '', inFlight: inFlightClaim };
     }
-
     if (mode === 'auto' && !fallbackPillIds.has(req.id)) {
-      if (!handledRequestIds.has(req.id) && !inFlightClaim) {
-        void executeClaimAndCompact(cid, req);
-      }
-      removePill();
-      return;
+      return { available: false, mode, cid, request: req, label: '', tip: '', inFlight: inFlightClaim };
     }
-
-    let pill = document.getElementById(PILL_ID);
-    if (!pill) {
-      pill = document.createElement('div');
-      pill.id = PILL_ID;
-      markOwn(pill);
-      pill.setAttribute('data-no-drag', '');
-      pill.setAttribute('data-ag-i18n-ignore', '1');
-      pill.innerHTML =
-        '<button type="button" class="agy-ac-go">' +
-          '<span class="agy-ac-bolt" aria-hidden="true">⚡</span>' +
-          '<span class="agy-ac-label"></span>' +
-        '</button>' +
-        '<button type="button" class="agy-ac-dismiss" aria-label="Dismiss">' +
-          '<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6"/></svg>' +
-        '</button>';
-
-      pill.querySelector('.agy-ac-go')?.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const curCid = getActiveRouteCid();
-        const curReq = statusCache.cid === curCid ? statusCache.data?.request : null;
-        if (curCid && curReq && !inFlightClaim) {
-          void executeClaimAndCompact(curCid, curReq);
-        }
-      });
-
-      pill.querySelector('.agy-ac-dismiss')?.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const curCid = getActiveRouteCid();
-        const curReq = statusCache.cid === curCid ? statusCache.data?.request : null;
-        if (curCid && curReq) dismissRequest(curCid, curReq, { persist: true });
-      });
-    } else {
-      markOwn(pill);
-    }
-
-    if (pill.parentElement !== leftGroup) {
-      const opusEl = document.getElementById('agy-opus-gate-pill');
-      const resumeEl = document.getElementById('agy-resume-pill');
-      const anchor = opusEl?.parentElement === leftGroup ? opusEl : resumeEl?.parentElement === leftGroup ? resumeEl : null;
-      if (anchor) {
-        anchor.insertAdjacentElement('afterend', pill);
-      } else {
-        leftGroup.insertBefore(pill, leftGroup.firstChild);
-      }
-    }
-
     const pct = Number(req.ctxPct || 0);
     const label = pct > 0 ? L(`建议压缩 (${pct}%)`, `Compact (${pct}%)`) : L('建议压缩', 'Compact');
-    const langTag = plan ? plan.langTag : isZhUi() ? 'zh' : 'en';
-    const tip = formatTooltip(req);
-    const sig = `${key}|${langTag}|${label}`;
-    if (pill.getAttribute('data-sig') !== sig) {
-      setAttr(pill, 'data-sig', sig);
-      const lblEl = pill.querySelector('.agy-ac-label');
-      if (lblEl) setLeafText(lblEl, label);
-      const goBtn = pill.querySelector('.agy-ac-go');
-      if (goBtn && goBtn.title !== tip) goBtn.title = tip;
-      const disBtn = pill.querySelector('.agy-ac-dismiss');
-      const dismissLbl = L('忽略提示', 'Dismiss');
-      if (disBtn) {
-        if (disBtn.title !== dismissLbl) disBtn.title = dismissLbl;
-        setAttr(disBtn, 'aria-label', dismissLbl);
-      }
-    }
+    return {
+      available: true,
+      mode,
+      cid,
+      key,
+      request: req,
+      ctxPct: pct,
+      label,
+      tip: formatTooltip(req),
+      inFlight: inFlightClaim,
+    };
   }
 
   const offStudioPrefs = studioPrefs?.subscribe?.(() => {
     if (disposed) return;
+    removeLegacyPill();
     const mode = getLiveMode();
     const curCid = getActiveRouteCid();
     const curReq = statusCache.cid === curCid ? statusCache.data?.request : null;
     if (mode === 'off') {
       if (curCid && curReq) dismissRequest(curCid, curReq, { persist: false });
-      else removePill();
+      else emitChange();
       return;
     }
     if (curCid && curReq) processFetchedRequest(curCid, curReq);
-    render();
+    emitChange();
   });
 
   function read(snapshot = null) {
@@ -431,12 +369,9 @@ export function createAutoCompactRuntime({
     const enabled = mode !== 'off';
     const cid = snapshot ? snapshot.cid : getActiveRouteCid();
     const box = snapshot ? snapshot.mainBox : getMainBox();
-    const footer = box?.querySelector?.('.agy-composer-footer') || null;
-    const leftGroup = footer?.children?.[0] || null;
     const running = snapshot ? snapshot.isRunning : isComposerRunning();
-    const editorEmpty = enabled && cid && leftGroup ? isEditorEmpty(box) : true;
-    const langTag = snapshot ? snapshot.langTag : isZhUi() ? 'zh' : 'en';
-    return { enabled, mode, cid, box, footer, leftGroup, running, editorEmpty, langTag };
+    const editorEmpty = enabled && cid ? isEditorEmpty(box) : true;
+    return { enabled, mode, cid, box, running, editorEmpty };
   }
 
   function clearTimers() {
@@ -454,9 +389,10 @@ export function createAutoCompactRuntime({
     if (disposed) return;
     const plan = planArg !== undefined ? planArg : read(snapshot);
     if (!plan) return;
+    removeLegacyPill();
     if (!plan.enabled) {
       clearTimers();
-      removePill();
+      emitChange();
       return;
     }
 
@@ -477,11 +413,15 @@ export function createAutoCompactRuntime({
     } else if (cid && !running && statusCache.cid !== cid) {
       fetchStatus(cid, { force: false, allowRetry: false });
     } else if (cid && !running && statusCache.cid === cid && statusCache.data?.request) {
-      processFetchedRequest(cid, statusCache.data.request);
+      if (getBridgeCompactStatus(cid) !== 'idle') {
+        dismissRequest(cid, statusCache.data.request, { persist: false });
+      } else {
+        processFetchedRequest(cid, statusCache.data.request);
+      }
     }
 
     prevRunning = running;
-    render(plan);
+    emitChange();
   }
 
   function sync() {
@@ -494,14 +434,18 @@ export function createAutoCompactRuntime({
     disposed = true;
     offStudioPrefs?.();
     clearTimers();
-    removePill();
+    removeLegacyPill();
   }
 
   return {
-    topics: ['composer', 'route', 'prefs'],
+    topics: ['composer', 'route', 'prefs', 'metrics'],
     read,
     write,
     sync,
     dispose,
+    getSignal,
+    triggerCompact: executeClaimAndCompact,
+    triggerCompactNow,
+    dismissCompact: dismissRequest,
   };
 }

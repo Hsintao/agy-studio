@@ -9,6 +9,7 @@ import {
   TIER_ORDER,
   esc,
 } from './constants.mjs';
+import { resolveAutonomyProfileState } from '../../shared/prefs-schema.mjs';
 import { getRemoteL1Summary } from './remote-view.mjs';
 import { renderUpdateCard } from './update-view.mjs';
 
@@ -31,13 +32,13 @@ export function getViewMeta(view, L) {
     case 'models-hidden':
       return { title: L('隐藏不常用模型', 'Hidden Models'), parent: L('模型与思考', 'Models') };
     case 'models-opus-gate':
-      return { title: L('审查关卡', 'Review Gate'), parent: L('模型与思考', 'Models') };
+      return { title: L('审查关卡', 'Review Gate'), parent: L('自治档位', 'Autonomy') };
     case 'models-theme':
       return { title: L('Effort Bar 与主题皮肤', 'Effort Bar & Themes'), parent: L('模型与思考', 'Models') };
     case 'stream':
       return { title: L('对话与过程流', 'Conversation & Stream'), parent: L('AGY Studio 设置', 'AGY Studio') };
     case 'stream-auto-compact':
-      return { title: L('智能压缩上下文', 'Auto-Compact'), parent: L('对话与过程流', 'Conversation & Stream') };
+      return { title: L('智能压缩上下文', 'Auto-Compact'), parent: L('自治档位', 'Autonomy') };
     case 'workspace':
       return { title: L('工作区与面板', 'Workspace & Panels'), parent: L('AGY Studio 设置', 'AGY Studio') };
     case 'workspace-ai-suggestions':
@@ -111,6 +112,158 @@ export function renderOptGroup(key, title, options, activeVal, cols, withOrchIco
       </div>`;
 }
 
+export function renderAutonomyProfileSection(p, { state, L }) {
+  const profileState = resolveAutonomyProfileState(p);
+  const activeProfile = profileState.baseProfile;
+  const isCustom = profileState.isCustom;
+  const advOpen = state?.autonomyAdvancedOpen === true;
+
+  const profiles = [
+    {
+      id: 'solo',
+      name: L('Solo · 专注', 'Solo'),
+      tag: '',
+      desc: L('最小打扰，保留异常续跑与 G 换窗', 'Minimal noise · Resume & G handoff'),
+      traits: L('审查关 · 温和压缩', 'Review off · Semi compact'),
+    },
+    {
+      id: 'guarded',
+      name: L('Guarded · 护航', 'Guarded'),
+      tag: L('默认', 'Default'),
+      desc: L('低摩擦安全流，非阻断底栏提示', 'Low-friction guardrails · Non-blocking'),
+      traits: L('半自动审查 · 半自动压缩', 'Semi review · Semi compact'),
+    },
+    {
+      id: 'fleet',
+      name: L('Fleet · 舰队', 'Fleet'),
+      tag: '',
+      desc: L('多仓重度并行，自动复核与热瘦身', 'Multi-repo parallel · Auto review & compact'),
+      traits: L('配额自动审查 · 80% 热压缩', 'Auto review · 80% compact'),
+    },
+  ];
+
+  const opusModeLbl =
+    p.opusGateMode === 'auto' ? L('自动', 'Auto') : p.opusGateMode === 'off' ? L('关', 'Off') : L('半自动', 'Semi');
+  const acModeLbl =
+    p.autoCompactMode === 'auto' ? L('自动', 'Auto') : p.autoCompactMode === 'off' ? L('关', 'Off') : L('半自动', 'Semi');
+  const modelLbl = p.opusGateModel === 'carbon' ? 'Carbon High' : 'Opus High';
+  const acMin = Math.max(1, Math.round((p.autoCompactMinWaitSec ?? 300) / 60));
+  const advSummary = `${L('审查', 'Review')}: ${opusModeLbl} · ${L('压缩', 'Compact')}: ${acModeLbl} · ${L('锁与换窗', 'Locks')}: ${
+    p.anchorsMode === 'off' ? L('关', 'Off') : L('开', 'On')
+  }`;
+
+  const advBodyHtml = advOpen
+    ? `<div class="agy-ms-adv-body" data-ms-adv-body="1">
+        ${renderSegRow(
+          'opusGateMode',
+          'studio',
+          L('审查关卡模式', 'Review Gate Mode'),
+          L('关闭停用；半自动仅底栏轻提示；受控自动在配额健康时通过 /swarm 复核', 'Off disables; Semi shows calm dock cues; Auto triggers quota-guarded /swarm reviews'),
+          [
+            ['off', L('关闭', 'Off')],
+            ['semi', L('半自动', 'Semi')],
+            ['auto', L('自动', 'Auto')],
+          ],
+          p.opusGateMode || 'semi'
+        )}
+        ${renderSegRow(
+          'opusGateModel',
+          'studio',
+          L('审查模型 (High)', 'Review Model (High)'),
+          L('跨模型把关默认模型，切换档位时保留你的选择', 'Preferred reviewer model; preserved across profile switches'),
+          [
+            ['carbon', 'Carbon High'],
+            ['opus', 'Opus High'],
+          ],
+          p.opusGateModel === 'carbon' ? 'carbon' : 'opus'
+        )}
+        ${renderDrillRow(
+          'models-opus-gate',
+          L('审查配额熔断与触发节点', 'Review Quota Floors & Checkpoints'),
+          L('配置 5h/周配额熔断水位、单会话上限与 plan/risk/debug/stop 节点', 'Fine-tune 5h/weekly quota floors, session cap & checkpoint triggers'),
+          `${modelLbl} · 5h≥${p.opusGateMinQuota5hPct ?? 20}%`
+        )}
+        ${renderSegRow(
+          'autoCompactMode',
+          'studio',
+          L('智能压缩模式', 'Auto-Compact Mode'),
+          L('半自动在底栏建议；全自动在回合落定且无草稿时趁热执行 /compact', 'Semi suggests in dock; Auto runs /compact silently when idle & draft-free'),
+          [
+            ['off', L('关闭', 'Off')],
+            ['semi', L('半自动', 'Semi')],
+            ['auto', L('全自动', 'Auto')],
+          ],
+          p.autoCompactMode || 'semi'
+        )}
+        ${renderDrillRow(
+          'stream-auto-compact',
+          L('压缩阈值与触发条件', 'Compaction Thresholds & Triggers'),
+          L('配置长等待阈值、定时器时长、高水位保护与原生插件同步', 'Fine-tune context %, timer wait, high-water guard & plugin sync'),
+          `≥${p.autoCompactThresholdPct ?? 50}% / ${acMin}m`
+        )}
+        ${renderSegRow(
+          'anchorsMode',
+          'studio',
+          L('压缩代数换窗与确定性锁 (Handoff & Locks)', 'Compaction Handoff & Locks'),
+          L('追踪 G 压缩代数、提供 G≥3 一键无损换窗，并守护仓库内 .agents/locks.json 与动作死循环升级', 'Tracks compaction G, 1-click milestone handoff at G>=3, .agents/locks.json guards & loop escalation'),
+          [
+            ['off', L('关闭', 'Off')],
+            ['semi', L('半自动', 'Semi-auto')],
+          ],
+          p.anchorsMode || 'semi'
+        )}
+        ${renderSwitchRow(
+          'resumeBannerEnabled',
+          'studio',
+          L('中断恢复提示 (Resume)', 'Interrupted Task Resume'),
+          L('检测到对话因崩溃、超时或网络意外中断时在底栏胶囊高亮一键续跑', 'Highlights Resume in the unified dock capsule when a run terminates mid-task'),
+          p.resumeBannerEnabled !== false
+        )}
+      </div>`
+    : '';
+
+  return `
+      <div class="agy-ms-sec-hdr agy-ms-sec-hdr-row">
+        <span>${esc(L('自治档位', 'Autonomy Profile'))}</span>
+        ${
+          isCustom
+            ? `<span class="agy-ms-prof-custom-wrap">
+                <span class="agy-ms-prof-custom-badge" data-ms-profile-custom="1">${esc(L('自定义覆盖', 'Custom'))}</span>
+                <button type="button" class="agy-ms-link-btn" data-ms-action="reset-autonomy-profile">${esc(L('还原预设', 'Reset'))}</button>
+              </span>`
+            : ''
+        }
+      </div>
+      <div class="agy-ms-card agy-ms-profile-shell">
+        <div class="agy-ms-profile-grid" role="radiogroup" aria-label="${esc(L('自治档位预设', 'Autonomy Profile Presets'))}">
+          ${profiles
+            .map((prof) => {
+              const active = activeProfile === prof.id;
+              return `<button type="button" class="agy-ms-profile-card${active ? ' is-active' : ''}" role="radio" data-ms-profile="${prof.id}" aria-checked="${active ? 'true' : 'false'}" data-custom="${active && isCustom ? '1' : '0'}">
+                <span class="agy-ms-profile-top">
+                  <span class="agy-ms-profile-name">${esc(prof.name)}</span>
+                  ${prof.tag ? `<span class="agy-ms-profile-tag">${esc(prof.tag)}</span>` : ''}
+                </span>
+                <span class="agy-ms-profile-desc">${esc(prof.desc)}</span>
+                <span class="agy-ms-profile-traits">${esc(prof.traits)}</span>
+              </button>`;
+            })
+            .join('')}
+        </div>
+        <div class="agy-ms-adv-wrap" data-open="${advOpen ? '1' : '0'}">
+          <button type="button" class="agy-ms-adv-toggle" data-ms-action="toggle-autonomy-advanced" aria-expanded="${advOpen ? 'true' : 'false'}">
+            <span class="agy-ms-adv-left">
+              <span class="agy-ms-adv-chev" aria-hidden="true">${advOpen ? '▾' : '▸'}</span>
+              <span class="agy-ms-adv-title">${esc(L('高级自治覆盖', 'Advanced Overrides'))}</span>
+              ${isCustom ? `<span class="agy-ms-adv-dot" title="${esc(L('已修改档位默认值', 'Customized from preset'))}"></span>` : ''}
+            </span>
+            <span class="agy-ms-adv-sum">${esc(advSummary)}</span>
+          </button>
+          ${advBodyHtml}
+        </div>
+      </div>`;
+}
+
 export function renderL1(p, base, catalog, { studioPrefs, state, L }) {
   const execVal = studioPrefs.getHostPref('orchestratorExecutorModel');
   const hiddenCount = p.customizeModelList ? p.hiddenModels.length : 0;
@@ -145,13 +298,16 @@ export function renderL1(p, base, catalog, { studioPrefs, state, L }) {
   const remoteSummary = getRemoteL1Summary(state, L);
   const cats = [
     ['models', L('模型与思考', 'Models & Thinking'), L('胶囊显示、家族档位、隐藏模型、主题与执行器', 'Capsule UI, family tiers, hidden list, themes & executor'), modelsSummary],
-    ['stream', L('对话与过程流', 'Conversation & Stream'), L('思考正文显隐、步骤流模式、恢复提示与代码折叠', 'Thinking prose, step flow, resume banner & code fold'), streamSummary],
+    ['stream', L('对话与过程流', 'Conversation & Stream'), L('思考正文显隐、步骤流模式与长代码块折叠', 'Thinking prose, step flow & code folding'), streamSummary],
     ['workspace', L('工作区与面板', 'Workspace & Panels'), L('用量统计、子代理胶囊、侧栏与项目增强', 'Usage card, subagents, sidebar & Projects'), wsSummary],
     ['remote', L('远程控制', 'Remote Control'), L('本机网关开关、Cloudflare 域通道、扫码配对与设备吊销', 'Gateway switch, Cloudflare tunnel, QR pairing & devices'), remoteSummary],
     ['appearance', L('语言与外观', 'Language & Appearance'), L('界面语言、中文字体字高与动效强度', 'UI language, CJK optical scale & motion'), appSummary],
   ];
 
   return `
+      ${renderAutonomyProfileSection(p, { state, L })}
+
+      <div class="agy-ms-sec-hdr">${esc(L('功能模块', 'Modules'))}</div>
       <div class="agy-ms-card">
         ${cats
           .map(
@@ -218,17 +374,6 @@ export function renderL2Models(p, catalog, { studioPrefs, state, L, renderCapsul
   const hiddenSum = p.customizeModelList
     ? L(`隐藏 ${p.hiddenModels.length} 项`, `${p.hiddenModels.length} hidden`)
     : L('全部显示', 'All shown');
-  const opusModeLbl =
-    p.opusGateMode === 'auto'
-      ? L('受控自动', 'Auto')
-      : p.opusGateMode === 'off'
-        ? L('关闭', 'Off')
-        : L('半自动', 'Semi-auto');
-  const modelLbl = p.opusGateModel === 'carbon' ? 'Carbon High' : 'Opus High';
-  const opusSum =
-    p.opusGateMode === 'off'
-      ? opusModeLbl
-      : `${modelLbl} · ${opusModeLbl} · 5h≥${p.opusGateMinQuota5hPct ?? 20}%`;
 
   const capsuleTabHtml = `
       ${renderSwitchRow('showEffortBar', 'studio', L('显示思考强度条 (Effort Bar)', 'Show Effort Slider Bar'), L('打开模型菜单时显示顶部连续思考强度滑块与 Orchestrator 开关', 'Displays the interactive effort slider & Orchestrator toggle'), p.showEffortBar)}
@@ -381,12 +526,6 @@ export function renderL2Models(p, catalog, { studioPrefs, state, L, renderCapsul
           L('隐藏不常用模型', 'Hide Unused Models'),
           L('动态勾选账号模型即可在底部选择器中隐藏', 'Hide rarely used models from the bottom picker'),
           hiddenSum
-        )}
-        ${renderDrillRow(
-          'models-opus-gate',
-          L('审查关卡 (Review Gate)', 'Review Gate'),
-          L('在方案定型、高风险改动、连续报错与收尾节点调度 Carbon High 或 Opus High 把关，支持分池配额熔断', 'Quota-guarded Carbon High / Opus High checkpoints via /swarm'),
-          opusSum
         )}
       </div>
 
@@ -633,15 +772,6 @@ export function renderStepStreamPreviewHtml(mode, hideThinking, L) {
 export function renderL2Stream(p, base, { studioPrefs, L }) {
   const stepMode = studioPrefs.getStepStreamMode();
   const hideThinking = p.hideThinkingProse !== false;
-  const acMode = p.autoCompactMode || 'semi';
-  const acModeLbl =
-    acMode === 'auto'
-      ? L('全自动', 'Auto')
-      : acMode === 'off'
-        ? L('关闭', 'Off')
-        : L('半自动', 'Semi-auto');
-  const acMin = Math.max(1, Math.round((p.autoCompactMinWaitSec ?? 300) / 60));
-  const acSum = acMode === 'off' ? acModeLbl : `${acModeLbl} · ≥${p.autoCompactThresholdPct ?? 50}% / ${acMin}m`;
   return `
       <div class="agy-ms-card">
         ${renderSwitchRow('hideThinkingProse', 'studio', L('隐藏思考过程正文', 'Hide Thinking Prose'), L('开启时隐藏英文 Thought 正文与展开箭头，需要查看推理细节时可随时关闭', 'Hides verbose Thought bodies & chevrons; turn off to inspect reasoning'), hideThinking)}
@@ -651,26 +781,6 @@ export function renderL2Stream(p, base, { studioPrefs, L }) {
           ['verbose', L('全量详细', 'Verbose')],
         ], stepMode === 'expanded' ? 'inline' : stepMode)}
         ${renderStepStreamPreviewHtml(stepMode, hideThinking, L)}
-        ${renderDrillRow('stream-auto-compact', L('智能压缩上下文 (Auto-Compact)', 'Auto-Compact'), L('高上下文且设了长定时等待时，回合结束趁缓存未失效自动触发 /compact', 'Runs /compact right after long-wait or high-context turns while cache is warm'), acSum)}
-        ${renderSegRow(
-          'anchorsMode',
-          'studio',
-          L('压缩代数换窗与确定性锁 (Handoff & Locks)', 'Compaction Handoff & Locks'),
-          L('追踪压缩代数 G、提供 G≥3 一键无损换窗，并按需静默守护仓库内的 .agents/locks.json；关闭后停用钩子与底栏徽章', 'Tracks compaction generation G, 1-click milestone handoff at G>=3, and silent .agents/locks.json guards; set Off to disable'),
-          [
-            ['off', L('关闭', 'Off')],
-            ['semi', L('半自动', 'Semi-auto')],
-          ],
-          p.anchorsMode || 'semi'
-        )}
-        ${renderSwitchRow(
-          'anchorsProposalsEnabled',
-          'studio',
-          L('自动捞取纠偏锚点提案 (Experimental)', 'Auto-Extract Correction Anchor Proposals (Experimental)'),
-          L('默认关闭。开启后在回合结束扫描短纠偏原话并弹出「锚点待签」审批卡（已自动过滤长交接提示）', 'Off by default. Scans short user corrections at turn end to surface approval cards (skips pasted handoff prompts)'),
-          p.anchorsProposalsEnabled === true
-        )}
-        ${renderSwitchRow('resumeBannerEnabled', 'studio', L('中断恢复胶囊 (Resume)', 'Interrupted Task Resume Pill'), L('检测到对话因崩溃、超时或网络意外中断时在底栏显示一键继续按钮', 'Shows one-click Resume pill when a conversation terminated mid-task'), p.resumeBannerEnabled)}
         ${renderSwitchRow('claudeUxCodeFold', 'base', L('长代码块折叠与吸顶', 'Long Code Folding (>40 lines)'), L('超过 40 行的代码块自动折叠为预览并保持语言与复制栏吸顶', 'Collapses long code blocks with sticky language & copy bar'), base.modules?.claudeUxCodeFold !== false)}
       </div>`;
 }

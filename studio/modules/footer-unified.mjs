@@ -176,6 +176,51 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
     }
   }
 
+  function readComputedGapPx(el, fallback = 6) {
+    if (!el || typeof getComputedStyle !== 'function') return fallback;
+    try {
+      const cs = getComputedStyle(el);
+      const raw = parseFloat(cs?.columnGap || cs?.gap || '');
+      return Number.isFinite(raw) && raw >= 0 ? raw : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function isRow1Overflowing(footer, leftGroup, footerW, addCtxBtnArg, { gapPx = 6, slackPx = 0 } = {}) {
+    if (!footer || !leftGroup || footerW <= 0) return false;
+    const rightGroup = footer.children?.[1];
+    if (!rightGroup) return false;
+    const rightRect = rightGroup.getBoundingClientRect?.();
+    if (!rightRect || rightRect.width <= 1) return false;
+    const addCtxBtn = addCtxBtnArg !== undefined ? addCtxBtnArg : leftGroup.querySelector(':scope > button:first-of-type');
+    let leftRow1W = 0;
+    let count = 0;
+    if (addCtxBtn) {
+      const ar = addCtxBtn.getBoundingClientRect?.();
+      if (ar && ar.width > 1) {
+        leftRow1W += ar.width;
+        count += 1;
+      }
+    }
+    for (const ch of leftGroup.children) {
+      if (!OWN_ROW1_PILL_IDS.has(ch.id) || ch.hidden || ch.style?.display === 'none') continue;
+      if (typeof getComputedStyle === 'function') {
+        try {
+          if (getComputedStyle(ch)?.display === 'none') continue;
+        } catch {}
+      }
+      const r = ch.getBoundingClientRect?.();
+      if (r && r.width > 1 && r.height > 1) {
+        leftRow1W += r.width;
+        count += 1;
+      }
+    }
+    if (count === 0) return false;
+    const totalW = leftRow1W + Math.max(0, count - 1) * gapPx + rightRect.width + 8 + slackPx;
+    return totalW > footerW - 2;
+  }
+
   function isRow2Overflowing(footer, leftGroup, footerW, addCtxBtnArg) {
     if (!leftGroup) return false;
     const addCtxBtn = addCtxBtnArg !== undefined ? addCtxBtnArg : leftGroup.querySelector(':scope > button:first-of-type');
@@ -473,11 +518,20 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
       if (layoutSigCache.get(footer) === prevSig) continue;
 
       const prevTier = footer.getAttribute('data-agy-dock-tier') || '';
+      const prevTierIdx = DOCK_TIERS.indexOf(prevTier);
       let tierIdx = DOCK_TIERS.indexOf(targetTier);
       if (tierIdx < 0) tierIdx = 0;
+      const row1GapPx = readComputedGapPx(leftGroup, 6);
 
       applyDockTier(footer, leftGroup, DOCK_TIERS[tierIdx]);
-      while (tierIdx < DOCK_TIERS.length - 1 && isRow2Overflowing(footer, leftGroup, footerW, addCtxBtn)) {
+      while (
+        tierIdx < DOCK_TIERS.length - 1 &&
+        (isRow2Overflowing(footer, leftGroup, footerW, addCtxBtn) ||
+          isRow1Overflowing(footer, leftGroup, footerW, addCtxBtn, {
+            gapPx: row1GapPx,
+            slackPx: prevTierIdx > tierIdx ? 4 : 0,
+          }))
+      ) {
         tierIdx += 1;
         applyDockTier(footer, leftGroup, DOCK_TIERS[tierIdx]);
       }

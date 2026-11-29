@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createPresentation } from '../vendor/agy-capsule/ui.mjs';
 import { buildPickerShadowCss } from './modules/capsule-picker.mjs';
 import { evaluateDeployGuard, writeDeployMeta } from './deploy-meta.mjs';
-import { DEFAULT_STUDIO_PREFS } from './shared/prefs-schema.mjs';
+import { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } from './shared/prefs-schema.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -58,6 +58,7 @@ export const CSS_END = '/* === END AGY-STUDIO-CSS === */';
 const STYLE_FILES = [
   'typography.css',
   'footer-capsules.css',
+  'autonomy-pill.css',
   'quota-popover.css',
   'overview-usage.css',
   'studio-settings.css',
@@ -85,12 +86,7 @@ function loadUserCapsulePrefs() {
     }
   } catch {}
   return {
-    ...DEFAULT_PREFS,
-    ...Object.fromEntries(
-      Object.keys(DEFAULT_PREFS)
-        .filter((k) => k in saved)
-        .map((k) => [k, saved[k]])
-    ),
+    ...sanitizeStudioPrefs(saved, DEFAULT_PREFS),
     modelEffortPicker: true,
   };
 }

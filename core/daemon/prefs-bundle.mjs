@@ -177,7 +177,8 @@ export function saveStudioPrefs(payload, opts = {}) {
     };
   } else if (src.replace === true) {
     const rawNext = src.prefs && typeof src.prefs === 'object' ? src.prefs : src;
-    merged = { ...DEFAULT_STUDIO_PREFS, ...rawNext };
+    // Let sanitizeStudioPrefs fill defaults and infer legacy autonomyProfile without pre-clobbering it
+    merged = { ...rawNext };
   } else {
     merged = { ...cur, ...src };
   }

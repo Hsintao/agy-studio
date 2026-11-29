@@ -40,28 +40,15 @@ export function createStudioSettingsRuntime({
   let viewStack = [{ view: 'l1' }];
 
   const state = {
-    resetArmed: false,
-    updateArmed: false,
-    updateVersionInfo: null,
-    updateCheck: null,
-    updateJob: null,
-    fxStudioTab: 'capsule',
-    fxPreviewModel: 'Gemini 4 Neon',
-    fxPreviewActiveModel: 'Gemini 4 Neon',
+    autonomyAdvancedOpen: false, resetArmed: false, updateArmed: false,
+    updateVersionInfo: null, updateCheck: null, updateJob: null,
+    fxStudioTab: 'capsule', fxPreviewModel: 'Gemini 4 Neon', fxPreviewActiveModel: 'Gemini 4 Neon',
     fxPreviewSelectedByModel: buildDefaultPreviewSelectionMap(studioPrefs?.get?.()?.defaultTierByFamily),
     fxPreviewOrchOn: true,
-    aiSuggestionsCfg: null,
-    aiSuggestionsLoading: false,
-    aiSuggestionsTestStatus: null,
-    gitWorkflowStatus: null,
-    gitWorkflowLoading: false,
-    remoteStatus: null,
-    remoteLoading: false,
-    remotePairing: null,
-    remoteDiagnostics: null,
-    remoteDraft: null,
-    remotePairRole: 'observe',
-    remotePairTtl: 120,
+    aiSuggestionsCfg: null, aiSuggestionsLoading: false, aiSuggestionsTestStatus: null,
+    gitWorkflowStatus: null, gitWorkflowLoading: false,
+    remoteStatus: null, remoteLoading: false, remotePairing: null,
+    remoteDiagnostics: null, remoteDraft: null, remotePairRole: 'observe', remotePairTtl: 120,
   };
 
   const isZh = () => isZhUi();
@@ -213,6 +200,7 @@ export function createStudioSettingsRuntime({
     drawerOpen = true;
     viewStack = [{ view: 'l1' }];
     navDir = '';
+    state.autonomyAdvancedOpen = false;
     state.resetArmed = state.updateArmed = false;
     const el = ensureDrawerEl();
     syncDrawerTopInset(el);

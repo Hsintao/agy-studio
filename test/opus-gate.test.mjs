@@ -43,6 +43,7 @@ const {
   computeAttributionHash,
 } = await import('../studio/plugin/maga-opus-gate/hooks/gate-check.mjs');
 const { createOpusGatePillRuntime } = await import('../studio/modules/opus-gate-pill.mjs');
+const { createAutonomyPillRuntime } = await import('../studio/modules/autonomy-pill.mjs');
 const { buildStudioBundle } = await import('../studio/build.mjs');
 
 let JSDOM = null;
@@ -928,82 +929,79 @@ test('opus-gate-pill renders generic label, supports per-click Carbon/Opus switc
     };
 
     const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { opusGateMode: 'semi', opusGateModel: 'opus' } });
-    const runtime = createOpusGatePillRuntime({ studioPrefs });
+    let autonomy = null;
+    const runtime = createOpusGatePillRuntime({
+      studioPrefs,
+      onStateChange: () => autonomy?.sync?.(),
+      onManualTrigger: ({ section } = {}) => autonomy?.openMenu?.({ section }),
+    });
+    autonomy = createAutonomyPillRuntime({ studioPrefs, reviewController: runtime });
     try {
       assert.equal(typeof window.__agyOpusGateTrigger, 'function');
       runtime.sync();
       await tick(30);
 
-      const pill = document.getElementById('agy-opus-gate-pill');
-      assert.ok(pill, 'expected #agy-opus-gate-pill to be rendered');
+      const pill = document.getElementById('agy-autonomy-pill');
+      assert.ok(pill, 'expected unified #agy-autonomy-pill to be rendered');
+      assert.equal(document.getElementById('agy-opus-gate-pill'), null, 'legacy #agy-opus-gate-pill must not mount');
       assert.equal(pill.getAttribute('data-maga-own'), '1');
+      assert.equal(pill.getAttribute('data-state'), 'review');
       assert.equal(pill.getAttribute('data-reviewer-model'), 'opus');
       assert.equal(pill.getAttribute('data-quota-blocked'), '1');
-      assert.equal(pill.querySelector('.agy-opus-label')?.textContent, '审查配额紧');
+      assert.equal(pill.querySelector('.agy-auto-label')?.textContent, '审查配额紧');
 
       // Live pref change to Carbon switches pill to live Gemini pool (89% >= 20% -> unblocked!)
       studioPrefs.patch({ opusGateModel: 'carbon' });
       assert.equal(pill.getAttribute('data-reviewer-model'), 'carbon');
       assert.equal(pill.getAttribute('data-quota-blocked'), '0');
-      assert.equal(pill.querySelector('.agy-opus-label')?.textContent, '请求审查');
+      assert.equal(pill.querySelector('.agy-auto-label')?.textContent, '请求审查');
       studioPrefs.patch({ opusGateModel: 'opus' });
 
       const editor = box.querySelector('[data-lexical-editor="true"]');
       editor.textContent = 'draft text';
       runtime.sync();
-      assert.equal(document.getElementById('agy-opus-gate-pill'), null);
+      assert.equal(pill.getAttribute('data-state'), 'idle', 'proposal recedes to calm idle profile while drafting');
 
       editor.textContent = '';
       runtime.sync();
-      const restored = document.getElementById('agy-opus-gate-pill');
-      assert.ok(restored);
+      assert.equal(pill.getAttribute('data-state'), 'review');
 
-      restored.querySelector('.agy-opus-go').click();
-      const menu = document.getElementById('agy-opus-gate-menu');
+      pill.querySelector('.agy-auto-main').click();
+      const menu = document.getElementById('agy-autonomy-menu');
       assert.ok(menu);
       assert.equal(menu.getAttribute('data-maga-own'), '1');
-      assert.equal(menu.getAttribute('data-open'), '1');
+      assert.equal(menu.getAttribute('data-open'), 'true');
       assert.equal(menu.getAttribute('data-reviewer-model'), 'opus');
-      assert.equal(menu.querySelector('.agy-opus-menu-model')?.textContent, 'Opus High');
-      assert.match(menu.querySelector('.agy-opus-menu-reason')?.textContent || '', /涉及高风险文件：kernel\.mjs/);
-      const readQRows = () =>
-        [...menu.querySelectorAll('.agy-opus-menu-qrow')].map((el) => [
-          el.querySelector('.agy-opus-menu-qlbl')?.textContent || '',
-          el.querySelector('.agy-opus-menu-qval')?.textContent || '',
-        ]);
-      assert.doesNotMatch(menu.querySelector('.agy-opus-menu-quota')?.textContent || '', /Claude/);
-      assert.deepEqual(readQRows(), [['5h', '12%'], ['每周', '64%']]);
-      assert.equal(menu.querySelector('button[data-agy-opus-action="handoff"]'), null);
-      const swarmBtn = menu.querySelector('button[data-agy-opus-action="swarm"]');
+      assert.match(menu.textContent || '', /涉及高风险文件：kernel\.mjs/);
+      assert.match(menu.querySelector('.agy-am-quota')?.textContent || '', /5h 12%.*周 64%/);
+      const swarmBtn = menu.querySelector('button[data-agy-auto-action="review"]');
       assert.ok(swarmBtn);
       assert.doesNotMatch(swarmBtn.textContent || '', /\/swarm/);
 
-      // Per-click switch to Carbon High updates popover in-place WITHOUT mutating studioPrefs
-      const carbonBtn = menu.querySelector('button[data-agy-opus-model="carbon"]');
+      // Switch to Carbon High in unified popover updates live pool quota and persists reviewer model
+      const carbonBtn = menu.querySelector('button[data-agy-auto-model="carbon"]');
       assert.ok(carbonBtn);
       carbonBtn.click();
       assert.equal(menu.getAttribute('data-reviewer-model'), 'carbon');
-      assert.equal(menu.getAttribute('data-open'), '1');
-      assert.equal(menu.querySelector('.agy-opus-menu-model')?.textContent, 'Carbon High');
-      assert.doesNotMatch(menu.querySelector('.agy-opus-menu-quota')?.textContent || '', /Gemini/);
-      assert.deepEqual(readQRows(), [['5h', '89%'], ['每周', '91%']]);
-      assert.equal(studioPrefs.get().opusGateModel, 'opus');
+      assert.equal(menu.getAttribute('data-open'), 'true');
+      assert.match(menu.querySelector('.agy-am-quota')?.textContent || '', /5h 89%.*周 91%/);
+      assert.equal(studioPrefs.get().opusGateModel, 'carbon');
 
-      // Path A passes per-click model='carbon'
-      menu.querySelector('button[data-agy-opus-action="swarm"]').click();
+      // Review CTA passes model='carbon'
+      menu.querySelector('button[data-agy-auto-action="review"]').click();
       await tick(30);
 
       assert.equal(submittedPrompts.length, 1);
       assert.match(submittedPrompts[0], /MAGA Review Gate.*model=carbon/);
       assert.ok(rpcCalls.some((c) => c.action === 'buildOpusHandoffBrief' && c.payload.model === 'carbon'));
       assert.ok(rpcCalls.some((c) => c.action === 'dismissOpusGateProposal'));
-      assert.equal(document.getElementById('agy-opus-gate-pill'), null);
+      assert.equal(pill.getAttribute('data-state'), 'idle');
 
-      studioPrefs.patch({ opusGateMode: 'off' });
-      runtime.sync();
+      // Manual trigger opens unified autonomy menu
       window.__agyOpusGateTrigger('manual');
-      assert.equal(document.getElementById('agy-opus-gate-menu')?.getAttribute('data-open'), null);
+      assert.equal(document.getElementById('agy-autonomy-menu')?.getAttribute('data-open'), 'true');
     } finally {
+      autonomy.dispose();
       runtime.dispose();
       studioPrefs.dispose();
     }
@@ -2026,12 +2024,17 @@ test('opus-gate-pill localizes pre-landing and pre-plan proposal reasons in zh-C
       return { ok: true };
     };
     const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { opusGateMode: 'semi', opusGateModel: 'carbon' } });
-    const runtime = createOpusGatePillRuntime({ studioPrefs });
+    let autonomy = null;
+    const runtime = createOpusGatePillRuntime({
+      studioPrefs,
+      onStateChange: () => autonomy?.sync?.(),
+    });
+    autonomy = createAutonomyPillRuntime({ studioPrefs, reviewController: runtime });
     try {
       runtime.sync();
       await tick(30);
-      document.querySelector('#agy-opus-gate-pill .agy-opus-go')?.click();
-      assert.equal(document.querySelector('#agy-opus-gate-menu .agy-opus-menu-reason')?.textContent, '合并前涉及高风险文件：kernel.mjs');
+      document.querySelector('#agy-autonomy-pill .agy-auto-main')?.click();
+      assert.match(document.querySelector('#agy-autonomy-menu .agy-am-card.is-review .agy-am-card-desc')?.textContent || '', /合并前涉及高风险文件：kernel\.mjs/);
       document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 
       curProposal = {
@@ -2043,8 +2046,8 @@ test('opus-gate-pill localizes pre-landing and pre-plan proposal reasons in zh-C
       window.history.pushState({}, '', '/c/conv_reason_zh_6667');
       runtime.sync();
       await tick(30);
-      document.querySelector('#agy-opus-gate-pill .agy-opus-go')?.click();
-      assert.equal(document.querySelector('#agy-opus-gate-menu .agy-opus-menu-reason')?.textContent, '合并前待审 · 4 个文件，约 180 行');
+      document.querySelector('#agy-autonomy-pill .agy-auto-main')?.click();
+      assert.match(document.querySelector('#agy-autonomy-menu .agy-am-card.is-review .agy-am-card-desc')?.textContent || '', /合并前待审 · 4 个文件，约 180 行/);
       document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 
       curProposal = {
@@ -2056,9 +2059,10 @@ test('opus-gate-pill localizes pre-landing and pre-plan proposal reasons in zh-C
       window.history.pushState({}, '', '/c/conv_reason_zh_6668');
       runtime.sync();
       await tick(30);
-      document.querySelector('#agy-opus-gate-pill .agy-opus-go')?.click();
-      assert.equal(document.querySelector('#agy-opus-gate-menu .agy-opus-menu-reason')?.textContent, '方案文档待确认：implementation_plan.md');
+      document.querySelector('#agy-autonomy-pill .agy-auto-main')?.click();
+      assert.match(document.querySelector('#agy-autonomy-menu .agy-am-card.is-review .agy-am-card-desc')?.textContent || '', /方案文档待确认：implementation_plan\.md/);
     } finally {
+      autonomy.dispose();
       runtime.dispose();
       studioPrefs.dispose();
     }
@@ -2213,11 +2217,17 @@ test('opus-gate-pill morphs to live reviewing state with Effort canvas & panel j
     };
 
     const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { opusGateMode: 'semi', opusGateModel: 'carbon', motionLevel: 'off' } });
+    let autonomy = null;
     const runtime = createOpusGatePillRuntime({
       studioPrefs,
-      motionThemes: () => mockThemes,
       openSubagent: (id, label) => openedSubagents.push([id, label]),
       isSubagentOpen: (id) => Boolean(openId && id === openId),
+      onStateChange: () => autonomy?.sync?.(),
+    });
+    autonomy = createAutonomyPillRuntime({
+      studioPrefs,
+      motionThemes: () => mockThemes,
+      reviewController: runtime,
     });
     const savedRafDesc = Object.getOwnPropertyDescriptor(globalThis, 'requestAnimationFrame');
     const savedCafDesc = Object.getOwnPropertyDescriptor(globalThis, 'cancelAnimationFrame');
@@ -2226,30 +2236,30 @@ test('opus-gate-pill morphs to live reviewing state with Effort canvas & panel j
       assert.ok(runtime.topics.includes('subagent'));
 
       runtime.sync();
-      const pill = document.getElementById('agy-opus-gate-pill');
-      assert.ok(pill, 'expected live reviewing pill even with no proposal');
+      const pill = document.getElementById('agy-autonomy-pill');
+      assert.ok(pill, 'expected live reviewing unified pill even with no proposal');
       assert.equal(pill.getAttribute('data-reviewing'), '1');
       assert.equal(pill.getAttribute('data-reviewer-model'), 'carbon');
       assert.equal(pill.getAttribute('data-linked-open'), '0');
-      assert.equal(pill.querySelector('.agy-opus-label')?.textContent, 'Carbon 审查中');
-      const goBtn = pill.querySelector('.agy-opus-go');
+      assert.equal(pill.querySelector('.agy-auto-label')?.textContent, 'Carbon 审查中');
+      const goBtn = pill.querySelector('.agy-auto-main');
       assert.match(goBtn?.title || '', /3 次调用/);
       assert.match(goBtn?.title || '', /1\.5k tok/);
       assert.match(goBtn?.title || '', /点击查看审查子代理进度/);
-      assert.ok(pill.querySelector('.agy-opus-fx'));
+      assert.ok(pill.querySelector('.agy-auto-fx'));
       assert.equal(geminiPaints >= 1, true);
       assert.equal(lastGeminiOpts?.isLight, true);
 
       // Dark theme toggles isLight to false on canvas paint
       document.documentElement.setAttribute('data-ag-theme-mode', 'dark');
-      runtime.sync();
+      autonomy.sync();
       assert.equal(lastGeminiOpts?.isLight, false);
 
       // Typing in editor does NOT hide active reviewing pill
       const editor = document.querySelector('[data-lexical-editor="true"]');
       editor.textContent = 'follow-up draft while reviewing';
       runtime.sync();
-      assert.ok(document.getElementById('agy-opus-gate-pill'), 'reviewing pill stays visible while typing');
+      assert.equal(pill.getAttribute('data-reviewing'), '1', 'reviewing pill stays visible while typing');
 
       // Linked side panel open state reflects in data-linked-open & tooltip
       openId = 'sub-carbon-1';
@@ -2259,9 +2269,9 @@ test('opus-gate-pill morphs to live reviewing state with Effort canvas & panel j
       openId = '';
       editor.textContent = '';
 
-      pill.querySelector('.agy-opus-go')?.click();
+      pill.querySelector('.agy-auto-main')?.click();
       assert.deepEqual(openedSubagents, [['sub-carbon-1', 'review-carbon']]);
-      assert.equal(document.getElementById('agy-opus-gate-menu'), null);
+      assert.equal(document.getElementById('agy-autonomy-menu'), null);
 
       // Switch active reviewer to Opus
       window.__ag_last_metrics.stats.children = [
@@ -2269,7 +2279,7 @@ test('opus-gate-pill morphs to live reviewing state with Effort canvas & panel j
       ];
       runtime.sync();
       assert.equal(pill.getAttribute('data-reviewer-model'), 'opus');
-      assert.equal(pill.querySelector('.agy-opus-label')?.textContent, 'Opus 审查中');
+      assert.equal(pill.querySelector('.agy-auto-label')?.textContent, 'Opus 审查中');
       assert.equal(claudePaints >= 1, true);
       assert.equal(lastClaudeOpts?.isLight, false);
 
@@ -2279,7 +2289,7 @@ test('opus-gate-pill morphs to live reviewing state with Effort canvas & panel j
       ];
       runtime.sync();
       assert.equal(pill.getAttribute('data-reviewer-model'), 'carbon');
-      assert.equal(pill.querySelector('.agy-opus-label')?.textContent, 'Carbon 审查中');
+      assert.equal(pill.querySelector('.agy-auto-label')?.textContent, 'Carbon 审查中');
 
       // Visibility-aware rAF pauses when document.hidden=true and resumes on visibilitychange
       let hiddenVal = false;
@@ -2295,7 +2305,7 @@ test('opus-gate-pill morphs to live reviewing state with Effort canvas & panel j
         rafCallbacks.delete(id);
       };
       studioPrefs.patch({ motionLevel: 'full' });
-      runtime.sync();
+      autonomy.sync();
       assert.equal(rafCallbacks.size, 1, 'animated reviewing pill schedules rAF when visible');
 
       hiddenVal = true;
@@ -2313,17 +2323,19 @@ test('opus-gate-pill morphs to live reviewing state with Effort canvas & panel j
       resumedTick(132);
       assert.equal(geminiPaints > paintsBeforeResume, true);
 
-      // Stopping reviewer removes pill cleanly
+      // Stopping reviewer transitions unified pill cleanly back to calm idle state
       window.__ag_last_metrics.stats.children = [
         { id: 'sub-title-1', title: 'Carbon Review Check', running: false, killed: false },
       ];
       runtime.sync();
-      assert.equal(document.getElementById('agy-opus-gate-pill'), null);
+      assert.equal(pill.getAttribute('data-reviewing'), '0');
+      assert.equal(pill.getAttribute('data-state'), 'idle');
     } finally {
       if (savedRafDesc) Object.defineProperty(globalThis, 'requestAnimationFrame', savedRafDesc);
       else delete globalThis.requestAnimationFrame;
       if (savedCafDesc) Object.defineProperty(globalThis, 'cancelAnimationFrame', savedCafDesc);
       else delete globalThis.cancelAnimationFrame;
+      autonomy.dispose();
       runtime.dispose();
       studioPrefs.dispose();
     }

@@ -1440,3 +1440,190 @@ html[data-agy-motion="off"] #agy-maga-settings-trigger svg {
   background: var(--ms-accent);
   transition: width 220ms ease;
 }
+
+
+/* ==========================================================================
+ * Autonomy Profile 3-Card Selector & Collapsible Advanced Overrides (L1 Top)
+ * ========================================================================== */
+
+.agy-ms-sec-hdr-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.agy-ms-prof-custom-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.agy-ms-prof-custom-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #D97706 14%, transparent);
+  color: #B45309;
+  letter-spacing: 0;
+  text-transform: none;
+}
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) .agy-ms-prof-custom-badge {
+  color: #FBBF24;
+}
+
+.agy-ms-profile-shell {
+  overflow: hidden;
+}
+
+.agy-ms-profile-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  padding: 10px;
+}
+
+.agy-ms-profile-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--ms-border);
+  background: var(--ms-subtle);
+  color: var(--ms-fg);
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.agy-ms-profile-card:hover {
+  background: var(--ms-hover);
+}
+
+.agy-ms-profile-card.is-active {
+  border-color: color-mix(in srgb, var(--ms-accent) 52%, transparent);
+  background: color-mix(in srgb, var(--ms-accent) 9%, var(--ms-surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ms-accent) 24%, transparent);
+}
+
+.agy-ms-profile-card.is-active[data-custom="1"] {
+  border-color: color-mix(in srgb, #D97706 48%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, #D97706 20%, transparent);
+}
+
+.agy-ms-profile-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  width: 100%;
+}
+
+.agy-ms-profile-name {
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.25;
+  color: var(--ms-fg);
+}
+
+.agy-ms-profile-card.is-active .agy-ms-profile-name {
+  color: var(--ms-accent);
+}
+
+.agy-ms-profile-tag {
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--ms-accent) 14%, transparent);
+  color: var(--ms-accent);
+  flex-shrink: 0;
+}
+
+.agy-ms-profile-desc {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--ms-muted);
+}
+
+.agy-ms-profile-traits {
+  margin-top: auto;
+  padding-top: 3px;
+  font-size: 10px;
+  line-height: 1.25;
+  color: var(--ms-muted);
+  opacity: 0.85;
+}
+
+.agy-ms-adv-wrap {
+  border-top: 1px solid var(--ms-border);
+}
+
+.agy-ms-adv-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 12px;
+  border: none;
+  background: transparent;
+  color: var(--ms-fg);
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.agy-ms-adv-toggle:hover {
+  background: var(--ms-subtle);
+}
+
+.agy-ms-adv-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.agy-ms-adv-chev {
+  font-size: 11px;
+  color: var(--ms-muted);
+  width: 10px;
+  text-align: center;
+}
+
+.agy-ms-adv-title {
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.agy-ms-adv-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #D97706;
+}
+
+.agy-ms-adv-sum {
+  font-size: 11px;
+  color: var(--ms-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.agy-ms-adv-body {
+  border-top: 1px solid var(--ms-border);
+  background: color-mix(in srgb, var(--ms-subtle) 55%, var(--ms-surface));
+}
+
+@media (max-width: 420px) {
+  .agy-ms-profile-grid {
+    grid-template-columns: 1fr;
+  }
+}
