@@ -40,7 +40,7 @@ export const HOST_CONTRACTS = Object.freeze([
     tier: 'read_dom_testid',
     criticality: 'degradable',
     selector: '[data-testid="conversation-list-sidebar"], .bg-sidebar',
-    modulePaths: ['user/src/modules/projects/chrome-geometry.mjs', 'user/src/modules/sidebar-recents.mjs'],
+    modulePaths: ['user/src/modules/projects/chrome-geometry.mjs', 'user/src/modules/sidebar-recents.mjs', 'user/src/modules/sidebar/hide-native-projects.mjs'],
     fallbackBehavior: 'Projects overlay & Unified Recents fall back to stock Antigravity sidebar.',
   },
   {
@@ -64,7 +64,7 @@ export const HOST_CONTRACTS = Object.freeze([
     tier: 'read_dom_testid',
     criticality: 'degradable',
     selector: '[data-testid="automations-button"], [data-testid="project-header"], #ag-claude-projects-nav-btn',
-    modulePaths: ['user/src/modules/projects/chrome-geometry.mjs', 'user/src/modules/projects/index.mjs'],
+    modulePaths: ['user/src/modules/projects/chrome-geometry.mjs', 'user/src/modules/projects/index.mjs', 'user/src/modules/projects/detail-view.mjs'],
     fallbackBehavior: 'Left sidebar geometry resolver falls back to bounding-box heuristic.',
   },
 

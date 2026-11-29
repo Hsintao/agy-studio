@@ -2180,6 +2180,8 @@ test('Stage 5: user/src modular decomposition, zero legacy dead code, and MagaKe
     'user/src/modules/metrics-quota.mjs',
     'user/src/modules/inline-undo.mjs',
     'user/src/modules/sidebar-recents.mjs',
+    'user/src/modules/sidebar/recent-row-menu.mjs',
+    'user/src/modules/sidebar/hide-native-projects.mjs',
     'user/src/modules/sidebar-projects.mjs',
     'user/src/modules/i18n.mjs',
     'user/src/modules/settings-host.mjs',
@@ -2190,6 +2192,7 @@ test('Stage 5: user/src modular decomposition, zero legacy dead code, and MagaKe
     'user/src/modules/projects/workspace-ui.mjs',
     'user/src/modules/projects/conv-topbar.mjs',
     'user/src/modules/projects/worktree-ui.mjs',
+    'user/src/modules/projects/detail-view.mjs',
     'user/src/modules/projects/index.mjs',
     'user/src/modules/customizations.mjs',
     'user/src/modules/overview-panel.mjs',
@@ -5455,6 +5458,361 @@ test('usage-card-core scopes model breakdown to active Day/Week/Month bucket and
     assert.doesNotMatch(usageCss, /\.agy-usage-bars:hover\s+\.agy-usage-bar:(?:hover|\[data-agy-active="1"\])[^{]*\{[^}]*background-color:/);
 
     ovUsage.dispose();
+  } finally {
+    for (const k of keys) {
+      const desc = prev.get(k);
+      if (desc) Object.defineProperty(globalThis, k, desc);
+      else delete globalThis[k];
+    }
+    w.close();
+  }
+});
+
+test('extracted projects detail-view and sidebar submodule factories load hermetically and clean up listeners/observers on dispose', async () => {
+  const { JSDOM } = await import('jsdom');
+  const { createProjectDetailView } = await import(
+    pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'projects', 'detail-view.mjs')).href
+  );
+  const { createSidebarRecentRowMenu } = await import(
+    pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'sidebar', 'recent-row-menu.mjs')).href
+  );
+  const { createSidebarHideNativeProjects } = await import(
+    pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'sidebar', 'hide-native-projects.mjs')).href
+  );
+  const { createSidebarRecentsModule } = await import(
+    pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'sidebar-recents.mjs')).href
+  );
+
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+    url: 'http://127.0.0.1/c/chat-test',
+    runScripts: 'outside-only',
+    pretendToBeVisual: true,
+  });
+  const w = dom.window;
+  const d = w.document;
+  const keys = ['window', 'document', 'navigator', 'MutationObserver', 'Event', 'MouseEvent', 'KeyboardEvent', 'CustomEvent'];
+  const prev = new Map(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  for (const k of keys) {
+    Object.defineProperty(globalThis, k, { value: w[k], configurable: true, writable: true });
+  }
+
+  try {
+    // 1. createProjectDetailView: render detail cockpit, submit prompt, back button, and dispose
+    const pState = {
+      activeProjectId: 'p1',
+      projectsContextMap: { '/tmp/proj': { instructions: 'Read docs first', files: [], extraFolders: [], scheduledTasks: [] } },
+      pdActiveWorktreeByProj: {},
+      projectsWorkspaceStatusMap: {},
+      projectsWorkspaceBusyDirs: new Set(),
+      projectSelectedFolderPath: '',
+      projectChatSearchQuery: '',
+      projectComposerDrafts: new Map(),
+      projectComposerMedia: new Map(),
+      projectSuggestionsMap: {},
+      projectSuggestionsBusyDirs: new Set(),
+      projectFolderDropdownOpen: false,
+      projectFolderSearch: '',
+      pdMentionState: { open: false, projectId: '', items: [], activeIndex: 0 },
+      pdDirtyExpanded: false,
+      pdExpandedCommitHash: '',
+      pdBreadcrumbMenuOpen: false,
+    };
+    let renderCalls = 0;
+    const startedChats = [];
+    const detailView = createProjectDetailView(
+      {
+        FEAT: { i18n: false },
+        L: (_zh, en) => en,
+        later: (fn, ms) => setTimeout(fn, ms),
+        escapeHtml: (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+        pState,
+        ICONS: { SVG_CLAUDE_PROJECTS_ICON: '<svg/>', SVG_PROJ_CHEVRON: '<svg/>', SVG_PROJ_SEND_ARROW: '<svg/>', SVG_PROJ_PLUS: '+', SVG_PROJ_EDIT: 'e' },
+        modelApi: {
+          buildReduxModelSelectorApi: () => ({}),
+          discoverModelSelectorApi: () => null,
+          formatProjectComposerModelParts: () => ({ name: 'Claude', effort: 'High' }),
+        },
+        hasDroppedContextPayload: () => false,
+        extractDroppedContextMentions: () => [],
+        attachConversationDragTransfer: () => {},
+        attachFileDragTransfer: () => {},
+      },
+      {
+        formatShortHomePath: (p) => p,
+        formatProjectTimeAgo: () => '1m',
+        closeProjectActionMenu: () => {},
+        openProjectActionMenu: () => {},
+        pickAndAddFolderToProject: () => {},
+        removeExtraFolderFromProject: () => {},
+        pickAndAddFilesToProject: () => {},
+        addDroppedFilesToProject: () => {},
+        removeFileFromProject: () => {},
+        getProjectMentionMap: () => new Map(),
+        closePdMentionMenu: () => {},
+        renderPdMentionPopover: () => {},
+        syncPdMentionPills: () => {},
+        getProjectMediaList: () => [],
+        extractComposerImageFiles: () => [],
+        stagePdComposerImageFiles: () => {},
+        syncPdMediaStrip: () => {},
+        movePdMentionSelection: () => {},
+        applyPdMentionSelection: () => {},
+        appendDroppedMentionsToPdComposer: () => {},
+        openUrlAtTextareaCaret: () => false,
+        updatePdMentionMenuForInput: () => {},
+        openProjectInstructionsModal: () => {},
+        runProjectScheduledTask: () => {},
+        deleteProjectScheduledTaskFromUi: async () => ({ ok: true }),
+        openProjectScheduledModal: () => {},
+        fetchProjectWorkspaceStatus: () => {},
+        bindProjectWorkspaceEvents: () => {},
+        formatInstructionsPreview: (text) => ({ html: `<div>${text}</div>`, lineCount: 1 }),
+        buildTopbarHtml: () => '<div class="ag-pd-topbar"><button type="button" data-ag-pd-back="true">Back</button></div>',
+        buildProjectHeroHtml: () => '<div class="ag-pd-title-row">Demo</div>',
+        buildWorkspacePulseSectionHtml: () => '',
+        buildQuickActionsStripHtml: () => '',
+        buildRecentsHeaderHtml: () => '<div>Chats</div>',
+        buildDetailChatsHtml: () => '',
+        buildDetailFilesHtml: () => '',
+        buildDetailScheduledHtml: () => '',
+        buildFolderMenuHtml: () => '',
+        suggestionsUi: { applySuggestion: () => {}, loadProjectSuggestions: () => {} },
+        renderProjectsView: () => {
+          renderCalls += 1;
+        },
+        enterProjectWorkspace: () => {},
+        startNewChatInProject: (proj, prompt) => {
+          startedChats.push({ projId: proj.id, prompt });
+        },
+        togglePdModelMenu: () => {},
+        openConversationFromProject: () => {},
+        showProjectsFloatingNotice: () => {},
+        closeProjectsView: () => {},
+      }
+    );
+    assert.equal(typeof detailView.renderProjectDetailView, 'function');
+    assert.equal(typeof detailView.dispose, 'function');
+
+    const hostEl = d.createElement('section');
+    d.body.appendChild(hostEl);
+    detailView.renderProjectDetailView(hostEl, { id: 'p1', name: 'Demo', dirPath: '/tmp/proj', chats: [] }, []);
+    assert.equal(hostEl.getAttribute('data-ag-pd-proj-id'), 'p1');
+    const compInput = hostEl.querySelector('#ag-pd-composer-input');
+    const sendBtn = hostEl.querySelector('[data-ag-pd-send]');
+    assert.ok(compInput && sendBtn);
+    assert.equal(sendBtn.disabled, true);
+    compInput.value = 'Run regression check';
+    compInput.dispatchEvent(new w.Event('input', { bubbles: true }));
+    assert.equal(sendBtn.disabled, false);
+    sendBtn.click();
+    assert.deepEqual(startedChats, [{ projId: 'p1', prompt: 'Run regression check' }]);
+    hostEl.querySelector('[data-ag-pd-back]').click();
+    assert.equal(pState.activeProjectId, null);
+    assert.equal(renderCalls, 1);
+    detailView.dispose();
+
+    // 2. createSidebarRecentRowMenu: open menu, inline rename, symmetric listener add/remove on dispose
+    const docAdded = [];
+    const docRemoved = [];
+    const winAdded = [];
+    const winRemoved = [];
+    const origDocAdd = d.addEventListener.bind(d);
+    const origDocRemove = d.removeEventListener.bind(d);
+    const origWinAdd = w.addEventListener.bind(w);
+    const origWinRemove = w.removeEventListener.bind(w);
+    d.addEventListener = (type, fn, cap) => {
+      docAdded.push({ type, fn, cap });
+      return origDocAdd(type, fn, cap);
+    };
+    d.removeEventListener = (type, fn, cap) => {
+      docRemoved.push({ type, fn, cap });
+      return origDocRemove(type, fn, cap);
+    };
+    w.addEventListener = (type, fn, cap) => {
+      winAdded.push({ type, fn, cap });
+      return origWinAdd(type, fn, cap);
+    };
+    w.removeEventListener = (type, fn, cap) => {
+      winRemoved.push({ type, fn, cap });
+      return origWinRemove(type, fn, cap);
+    };
+
+    const rtMenu = {
+      FEAT: { projects: true, i18n: false },
+      L: (_zh, en) => en,
+      state: { recentLastSig: 'sig' },
+      frame: (fn) => fn(),
+      escapeHtml: (s) => String(s ?? ''),
+      hooks: {},
+    };
+    let menuSyncCount = 0;
+    const recentRowMenu = createSidebarRecentRowMenu(rtMenu, {
+      icons: { RECENT_PIN_SVG: 'p', RECENT_FOLDER_SVG: 'f', RECENT_RENAME_SVG: 'r', RECENT_ARCHIVE_SVG: 'a', RECENT_TRASH_SVG: 't', RECENT_COPY_SVG: 'c' },
+      findSidebarBindings: () => ({}),
+      getSidebarActionsCtx: () => ({ updateConversationAnnotations: async () => true, deleteCascadeTrajectory: async () => true }),
+      openProjectsView: () => {},
+      mutateRecentConversationAnnotation: async () => true,
+      deleteRecentConversation: async () => true,
+      syncSidebarEnhancements: () => {
+        menuSyncCount += 1;
+      },
+    });
+    assert.equal(typeof recentRowMenu.getRecentRenamingId, 'function');
+    assert.equal(typeof recentRowMenu.clearRecentRenamingId, 'function');
+    assert.equal(typeof recentRowMenu.openRecentRowMenu, 'function');
+    assert.equal(typeof recentRowMenu.closeRecentRowMenu, 'function');
+    assert.equal(typeof recentRowMenu.startRecentInlineRename, 'function');
+    assert.equal(typeof recentRowMenu.commitRecentInlineRename, 'function');
+    assert.equal(typeof recentRowMenu.dispose, 'function');
+
+    recentRowMenu.openRecentRowMenu({ id: 'conv-1', title: 'Test Chat', projectId: 'p1', project: 'Demo' }, 20, 40);
+    assert.ok(d.getElementById('ag-recent-row-menu'));
+    assert.deepEqual(docAdded.map((x) => x.type), ['mousedown', 'keydown']);
+    assert.deepEqual(winAdded.map((x) => x.type), ['resize']);
+    recentRowMenu.startRecentInlineRename('conv-1');
+    assert.equal(d.getElementById('ag-recent-row-menu'), null);
+    assert.equal(recentRowMenu.getRecentRenamingId(), 'conv-1');
+    assert.ok(menuSyncCount >= 1);
+    recentRowMenu.openRecentRowMenu({ id: 'conv-1', title: 'Test Chat', projectId: 'p1', project: 'Demo' }, 20, 40);
+    assert.ok(d.getElementById('ag-recent-row-menu'));
+    recentRowMenu.dispose();
+    assert.equal(d.getElementById('ag-recent-row-menu'), null);
+    assert.equal(recentRowMenu.getRecentRenamingId(), '');
+    assert.equal(docRemoved.some((x) => x.type === 'mousedown' && x.fn === docAdded[0].fn), true);
+    assert.equal(docRemoved.some((x) => x.type === 'keydown' && x.fn === docAdded[1].fn), true);
+    assert.equal(winRemoved.some((x) => x.type === 'resize' && x.fn === winAdded[0].fn), true);
+    d.addEventListener = origDocAdd;
+    d.removeEventListener = origDocRemove;
+    w.addEventListener = origWinAdd;
+    w.removeEventListener = origWinRemove;
+
+    // 3. createSidebarHideNativeProjects: virtual list hide/measure + timer/observer/scroll cleanup on dispose
+    const sbWrap = d.createElement('div');
+    const scrollBox = d.createElement('div');
+    scrollBox.setAttribute('data-testid', 'conversation-list-sidebar');
+    const vList = d.createElement('div');
+    const row0 = d.createElement('div');
+    row0.setAttribute('data-index', '0');
+    row0.innerHTML = '<div data-testid="section-header" data-title="Pinned">Pinned</div>';
+    const row1 = d.createElement('div');
+    row1.setAttribute('data-index', '1');
+    row1.setAttribute('style', 'transform: translateY(0px)');
+    row1.innerHTML = '<button data-testid="sidebar-add-project-button"></button>';
+    vList.appendChild(row0);
+    vList.appendChild(row1);
+    scrollBox.appendChild(vList);
+    sbWrap.appendChild(scrollBox);
+    const customRecentSec = d.createElement('section');
+    customRecentSec.id = 'ag-claude-recent-section';
+    sbWrap.appendChild(customRecentSec);
+    d.body.appendChild(sbWrap);
+
+    let scheduledTimerId = 0;
+    const cancelledTimers = [];
+    let nextTimerId = 100;
+    let moConnected = 0;
+    let moDisconnected = 0;
+    const OrigMo = w.MutationObserver;
+    globalThis.MutationObserver = class extends OrigMo {
+      observe(...args) {
+        moConnected += 1;
+        return super.observe(...args);
+      }
+      disconnect() {
+        moDisconnected += 1;
+        return super.disconnect();
+      }
+    };
+    const scrollAdded = [];
+    const scrollRemoved = [];
+    const origSbAdd = scrollBox.addEventListener.bind(scrollBox);
+    const origSbRemove = scrollBox.removeEventListener.bind(scrollBox);
+    scrollBox.addEventListener = (t, fn, opts) => {
+      if (t === 'scroll') scrollAdded.push(fn);
+      return origSbAdd(t, fn, opts);
+    };
+    scrollBox.removeEventListener = (t, fn, opts) => {
+      if (t === 'scroll') scrollRemoved.push(fn);
+      return origSbRemove(t, fn, opts);
+    };
+    const hideNativeProjects = createSidebarHideNativeProjects(
+      {
+        FEAT: { hideSidebarProjects: true },
+        L: (_zh, en) => en,
+        state: { disposed: false },
+        frame: (fn) => fn(),
+        later: (_fn, _ms) => {
+          scheduledTimerId = ++nextTimerId;
+          return scheduledTimerId;
+        },
+        cancelLater: (id) => {
+          cancelledTimers.push(id);
+        },
+        syncAttrTargetSet: () => {},
+        hooks: {},
+      },
+      {
+        findSidebarBindings: () => ({
+          store: {
+            getState: () => ({
+              trajectorySummaries: { summaries: { cPin: { annotations: { pinned: true } } }, indexes: { pinned: ['cPin'] } },
+            }),
+          },
+        }),
+        getSidebarListHost: (sb) => ({ host: sb?.parentElement || null, container: d.body }),
+        getActiveCascadeId: () => '',
+        syncRecentSection: () => {},
+      }
+    );
+    assert.equal(typeof hideNativeProjects.isNativeProjectsHidden, 'function');
+    assert.equal(typeof hideNativeProjects.scheduleSidebarHideSync, 'function');
+    assert.equal(typeof hideNativeProjects.syncSidebarHideNativeProjects, 'function');
+    assert.equal(typeof hideNativeProjects.clearSidebarHideNativeProjects, 'function');
+    assert.equal(typeof hideNativeProjects.syncPinnedSidebarRowTooltips, 'function');
+    assert.equal(typeof hideNativeProjects.clearPinnedSidebarRowTooltips, 'function');
+    assert.equal(typeof hideNativeProjects.clearPinnedMeasureRetry, 'function');
+    assert.equal(typeof hideNativeProjects.dispose, 'function');
+
+    hideNativeProjects.syncSidebarHideNativeProjects();
+    assert.equal(sbWrap.getAttribute('data-ag-sb-unified'), 'pinned');
+    assert.equal(row1.getAttribute('data-ag-sb-hide-proj'), '1');
+    assert.ok(scheduledTimerId > 0, 'schedules retry timer when cutItem transform is still 0px');
+    assert.equal(moConnected, 1, 'attaches virtual-list layout observer');
+    assert.equal(scrollAdded.length, 1, 'attaches scroll listener on sidebar container');
+
+    hideNativeProjects.dispose();
+    assert.ok(cancelledTimers.includes(scheduledTimerId), 'dispose cancels pending retry timer');
+    assert.equal(moDisconnected, 1, 'dispose disconnects virtual-list layout observer');
+    assert.equal(scrollRemoved.length, 1, 'dispose removes exact scroll listener');
+    assert.equal(scrollRemoved[0], scrollAdded[0]);
+    assert.equal(sbWrap.getAttribute('data-ag-sb-unified'), null);
+    assert.equal(row1.getAttribute('data-ag-sb-hide-proj'), null);
+
+    // 4. createSidebarRecentsModule: parent orchestrator instantiates without TDZ and tears down cleanly
+    const parentRecents = createSidebarRecentsModule({
+      FEAT: { i18n: false, projects: false, folderStatus: false, recentSection: false, hideSidebarProjects: false },
+      L: (_zh, en) => en,
+      CFG_UI_STATE: { recentCollapsed: false, unifiedRecentCollapsed: false },
+      trustLocalOverrides: false,
+      docRoot: d.documentElement,
+      state: { disposed: false },
+      frame: (fn) => fn(),
+      later: (fn, ms) => setTimeout(fn, ms),
+      cancelLater: (id) => clearTimeout(id),
+      escapeHtml: (s) => String(s ?? ''),
+      persistUiPrefsToDaemon: () => {},
+      syncAttrTargetSet: () => {},
+      hooks: {},
+    });
+    assert.equal(typeof parentRecents.syncSidebarEnhancements, 'function');
+    assert.equal(typeof parentRecents.openRecentRowMenu, 'function');
+    assert.equal(typeof parentRecents.closeRecentRowMenu, 'function');
+    assert.equal(typeof parentRecents.syncSidebarHideNativeProjects, 'function');
+    assert.equal(typeof parentRecents.dispose, 'function');
+    parentRecents.openRecentRowMenu({ id: 'conv-parent', title: 'Parent Chat' }, 10, 10, 'sbp');
+    assert.ok(d.getElementById('ag-recent-row-menu'));
+    parentRecents.dispose();
+    assert.equal(d.getElementById('ag-recent-row-menu'), null);
   } finally {
     for (const k of keys) {
       const desc = prev.get(k);

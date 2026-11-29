@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **`[cross]` Hot Desktop Module Extraction & Hermetic Lifecycle Tests (`user/src/modules/projects/{index,detail-view}.mjs`, `user/src/modules/sidebar-recents.mjs`, `user/src/modules/sidebar/{recent-row-menu,hide-native-projects}.mjs`, `studio/host/contracts.mjs`, `test/studio.test.mjs`)**: Extracted `createProjectDetailView`, `createSidebarRecentRowMenu`, and `createSidebarHideNativeProjects` verbatim out of the two hot-path renderer modules (`projects/index.mjs`: `1,951` -> `1,281` lines; `sidebar-recents.mjs`: `1,913` -> `1,380` lines) with symmetric listener/timer/observer disposal (teardown now also unconditionally unbinds non-`recent` `#ag-recent-row-menu` document/window listeners), registered all extracted submodules in Stage 5 module/contract checks, and added hermetic JSDOM lifecycle tests.
+
 ## [1.7.0] - 2026-11-29
 
 Focused on **everyday interface clarity, in-app self-updates, low-friction safety flow, and refreshed documentation**: adds persistent intermediate briefs, 5-state sidebar activity indicators with anti-jump sorting and fair `4/8` project caps, rich Projects Overview cards, click-linked usage breakdowns, a detached Settings self-updater, a 3-column Desktop Remote PWA workbench, non-blocking `semi` Review Gate & Desktop/Remote `force_ask` `.agents/locks.json` approval, and overhauled EN/ZH READMEs with real-DOM visual demos.
