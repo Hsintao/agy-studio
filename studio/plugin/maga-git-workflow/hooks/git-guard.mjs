@@ -1002,7 +1002,7 @@ function evaluateShellTamperCommand(commandLine, initialCwd, payload, policy, op
             /\.agents[\\/]locks\.json/.test(expandedText));
         if (hitsRepoLocks) {
           return makeDeny(
-            `Blocked by AGY Studio Lock Guard: modifying '.agents/locks.json' via shell is forbidden; '.agents/locks.json' is user-managed.`,
+            `Blocked by AGY Studio Lock Guard: modifying '.agents/locks.json' via shell is forbidden; use structured file edit tools (edit_file/write_file) so the user can review and approve the exact diff via force_ask.`,
             { ctx, eff, tool: 'run_command', payload }
           );
         }
@@ -1297,10 +1297,16 @@ export function evaluateHookPayloadDetailed(payload, opts = {}) {
         fs.existsSync(path.join(ctx.mainRoot, '.agents', 'locks.json')) ||
         fs.existsSync(path.join(ctx.topLevel, '.agents', 'locks.json')))
     ) {
-      return makeDeny(
-        `Blocked by AGY Studio Lock Guard: editing '.agents/locks.json' directly via agent file tools is forbidden; '.agents/locks.json' is user-managed.`,
-        { ctx, eff, tool: toolName, payload }
-      );
+      return {
+        result: {
+          decision: 'force_ask',
+          reason: `[AGY Studio Lock Guard] '.agents/locks.json' is user-managed. Review the exact diff and approve to apply this lock change.`,
+        },
+        resolvedCtx: null,
+        recordCandidateDir: '',
+        recordProtectedBranches: null,
+        denyEvent: null,
+      };
     }
 
     if (hasLocal) {
