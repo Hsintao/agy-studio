@@ -56,6 +56,15 @@ export const CSS_BEGIN = '/* === BEGIN AGY-STUDIO-CSS === */';
 export const CSS_END = '/* === END AGY-STUDIO-CSS === */';
 
 const STYLE_FILES = [
+  'composer-bar-undo.css',
+  'sidebar-recents-settings.css',
+  'projects-grid-modal.css',
+  'projects-detail-composer.css',
+  'projects-detail-lists.css',
+  'projects-pickers-tasks.css',
+  'customizations-panel.css',
+  'overview-panel.css',
+  'topbar-worktree.css',
   'typography.css',
   'footer-capsules.css',
   'autonomy-pill.css',

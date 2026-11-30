@@ -10,6 +10,17 @@ const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(TEST_DIR, '..');
 const realpathNative = fs.realpathSync.native || fs.realpathSync;
 
+function readDesktopCssSources() {
+  const studioStylesDir = path.join(REPO, 'studio', 'styles');
+  const styleFiles = fs.readdirSync(studioStylesDir)
+    .filter((name) => name.endsWith('.css'))
+    .sort()
+    .map((name) => path.join(studioStylesDir, name));
+  return [path.join(REPO, 'user', 'custom.css'), ...styleFiles]
+    .map((p) => fs.readFileSync(p, 'utf8'))
+    .join('\n');
+}
+
 let JSDOM = null;
 try {
   ({ JSDOM } = await import('jsdom'));
@@ -552,7 +563,7 @@ test('worktree UI (Topbar, #agy-wt-menu, Cockpit strip, chat badges) & compiled 
   // Build bundle once to ensure Overview & Sidebar Recents test uses fresh user/custom.js + CSS invariants hold
   const built = await buildUserCustomJs();
   assert.ok(built && built.bytes > 0);
-  const customCss = fs.readFileSync(path.join(REPO, 'user', 'custom.css'), 'utf8');
+  const customCss = readDesktopCssSources();
   assert.doesNotMatch(customCss, /:has\(/, 'zero global CSS :has() selectors');
   const recentBranchCssMatch = customCss.match(/#ag-claude-recent-section\s+\.ag-recent-branch\s*\{[^}]*\}/s);
   assert.ok(recentBranchCssMatch && /flex-shrink:\s*0/.test(recentBranchCssMatch[0]), '.ag-recent-branch sets flex-shrink: 0');

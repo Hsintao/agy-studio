@@ -9,9 +9,5 @@
     "vendor/": "Vendored third-party MIT snapshot (agy-capsule); preserved verbatim for upstream diffability.",
     "test/": "Hermetic regression test suites; governed by domain splits rather than runtime module ceiling."
   },
-  "oversizeRatchet": {
-    "user/custom.css": 8950,
-    "remote/pwa/src/styles.css": 3342,
-    "install.mjs": 2406
-  }
+  "oversizeRatchet": {}
 }

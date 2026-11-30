@@ -11,6 +11,17 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+function readDesktopCssSources() {
+  const studioStylesDir = path.join(REPO, 'studio', 'styles');
+  const styleFiles = fs.readdirSync(studioStylesDir)
+    .filter((name) => name.endsWith('.css'))
+    .sort()
+    .map((name) => path.join(studioStylesDir, name));
+  return [path.join(REPO, 'user', 'custom.css'), ...styleFiles]
+    .map((p) => fs.readFileSync(p, 'utf8'))
+    .join('\n');
+}
 let JSDOM = null;
 try {
   JSDOM = createRequire(process.env.JSDOM_FROM || import.meta.url)('jsdom').JSDOM;
@@ -682,7 +693,7 @@ test('context ring & quota popover: adds inline compact button and immediately c
   assert.equal(h.window.__ag_last_metrics.tooltipHtml.includes('94%'), false);
 
   /* 3c. Bottom metrics pill CSS centering & centered tooltip positioning in narrow window mode */
-  const customCss = fs.readFileSync(path.join(REPO, 'user', 'custom.css'), 'utf8');
+  const customCss = readDesktopCssSources();
   assert.match(
     customCss,
     /#ag-live-metrics-pill\[data-ag-row-mode="bottom"\][\s\S]*?justify-content:\s*center\s*!important/,
@@ -804,7 +815,7 @@ test('inline pill CJK hygiene & fractional sub-1 tok/s metrics formatting', { sk
 });
 
 test('dictation editor isolation, ask-question icon removal & i18n Orchestrator override protection', { skip }, () => {
-  const customCss = fs.readFileSync(path.join(REPO, 'user', 'custom.css'), 'utf8');
+  const customCss = readDesktopCssSources();
   const configJson = JSON.parse(fs.readFileSync(path.join(REPO, 'user', 'config.json'), 'utf8'));
   const i18nOverride = JSON.parse(fs.readFileSync(path.join(REPO, 'user', 'i18n.override.json'), 'utf8'));
 
@@ -825,7 +836,7 @@ test('dictation editor isolation, ask-question icon removal & i18n Orchestrator 
 });
 
 test('answered ask_question card hides speech-bubble ? icon and running timer stays live while drafting in composer', { skip }, async () => {
-  const css = fs.readFileSync(path.join(REPO, 'user', 'custom.css'), 'utf8');
+  const css = readDesktopCssSources();
   assert.match(css, /\.rounded-xl\.border\s*>\s*div\.border-b\s*>\s*svg\[data-maga-q-icon="1"\]/);
 
   /* Active turn with `<h6>Agent working</h6>` but NO `input-cancel-button` (user drafting a queued message mid-turn) */

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -1979,13 +1979,12 @@ test('MetricsBus renders permanent speed slots via setLeafText with zero childLi
 });
 
 test('Stage 3: eliminates all global CSS :has() rules and applies safe containment isolation', async () => {
-  const globalCssPaths = [
-    path.join(REPO, 'user', 'custom.css'),
-    path.join(REPO, 'studio', 'styles', 'footer-capsules.css'),
-    path.join(REPO, 'studio', 'styles', 'typography.css'),
-    path.join(REPO, 'studio', 'styles', 'overview-usage.css'),
-    path.join(REPO, 'studio', 'styles', 'studio-settings.css'),
-  ];
+  const studioStylesDir = path.join(REPO, 'studio', 'styles');
+  const studioStyleFiles = readdirSync(studioStylesDir)
+    .filter((name) => name.endsWith('.css'))
+    .sort()
+    .map((name) => path.join(studioStylesDir, name));
+  const globalCssPaths = [path.join(REPO, 'user', 'custom.css'), ...studioStyleFiles];
   for (const p of globalCssPaths) {
     const css = readFileSync(p, 'utf8');
     assert.equal(css.includes(':has('), false, `${path.relative(REPO, p)} must contain zero :has() rules`);
@@ -1993,7 +1992,7 @@ test('Stage 3: eliminates all global CSS :has() rules and applies safe containme
   const runtimeJs = readFileSync(path.join(REPO, 'core', 'runtime.js'), 'utf8');
   assert.equal(runtimeJs.includes(':has('), false, 'core/runtime.js must contain zero :has() rules in dynamic CSS');
 
-  const userCss = readFileSync(path.join(REPO, 'user', 'custom.css'), 'utf8');
+  const userCss = globalCssPaths.map((p) => readFileSync(p, 'utf8')).join('\n');
   const footerCss = readFileSync(FOOTER_CSS_PATH, 'utf8');
   const usageCss = readFileSync(path.join(REPO, 'studio', 'styles', 'overview-usage.css'), 'utf8');
   const drawerCss = readFileSync(path.join(REPO, 'studio', 'styles', 'studio-settings.css'), 'utf8');
