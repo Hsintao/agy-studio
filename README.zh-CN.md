@@ -252,7 +252,7 @@
 阅读 https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md 并按步骤为我安装或更新 AGY Studio。
 ```
 
-> **省心维护与无痕卸载**：官方客户端二进制、`~/.gemini/config/config.json` 与个人 `~/.gemini/AGENTS.md` 均不被改写；安装后可在 **AGY Studio 设置抽屉** 内一键检查版本并完成更新（失败自动回滚），随时运行 `bash ./uninstall.sh`（macOS）或 `.\uninstall.ps1`（Windows）即可完整还原。完整安装方式、边界清单与可选参数详见 [INSTALL.md](./INSTALL.md)。
+> **省心维护、秒级暂停与无痕卸载**：官方客户端二进制、`~/.gemini/config/config.json` 与个人 `~/.gemini/AGENTS.md` 均不被改写；安装后可在 **AGY Studio 设置抽屉** 内一键检查版本并完成更新（失败自动回滚），随时运行 `npm run studio:off` / `npm run studio:on` 可在不卸载的前提下秒级暂停或恢复（遇到跨大版本宿主破坏性变更时还会自动进入只读安全模式，维护手册见 [docs/MAINTENANCE.md](./docs/MAINTENANCE.md)），运行 `bash ./uninstall.sh`（macOS）或 `.\uninstall.ps1`（Windows）即可完整还原。完整安装方式、边界清单与可选参数详见 [INSTALL.md](./INSTALL.md)。
 
 <details>
 <summary><b>手动在终端安装（macOS Terminal / Windows PowerShell）</b></summary>
@@ -279,7 +279,7 @@ irm https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.ps1 | 
 
 - **官方客户端 `0 bytes` 改动**：通过单个本地后台服务在运行时挂载，不修改任何官方安装包与可执行文件，代码签名与官方自动更新完好无损。
 - **纯本地只读统计，零遥测、零思维链外泄**：交付回执、决策队列、配额与 Token 用量全部基于本机只读数据计算，无任何远程上报，且严格禁止原始思维链（CoT）写入规则、交接简报或远程控制端。
-- **高速流式输出不掉帧**：全量增强共享单一轻量调度循环与最小化 DOM 更新，长输出与多仓并行下界面依旧跟手；**`350+`** 项跨平台回归与架构守卫测试在 macOS & Windows CI 全部通过，已在 **Antigravity Desktop `2.36.x`** 实机验证。
+- **高速流式输出不掉帧**：全量增强共享单一轻量调度循环与最小化 DOM 更新，长输出与多仓并行下界面依旧跟手；**`370+`** 项跨平台回归与架构守卫测试在 macOS & Windows CI 全部通过，已在 **Antigravity Desktop `2.36.x`** 实机验证。
 
 <details>
 <summary><b>查看底层工程保障与安全机制（面向架构审阅）</b></summary>
