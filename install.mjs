@@ -203,7 +203,7 @@ function finalize(report, { critical = [], warnings = [] } = {}) {
 /* Environment probes                                                         */
 /* -------------------------------------------------------------------------- */
 
-function getAntigravityAppFingerprint() {
+export function getAntigravityAppFingerprint() {
   if (process.platform === 'darwin') {
     const plist = '/Applications/Antigravity.app/Contents/Info.plist';
     const asar = '/Applications/Antigravity.app/Contents/Resources/app.asar';

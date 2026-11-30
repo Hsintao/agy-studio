@@ -33,6 +33,8 @@ let cachedBundleHash = '';
 let cachedVersion = '3.0.2';
 let activeConfig = {
   enabled: true,
+  paused: false,
+  safeModeActive: false,
   autoRelaunch: true,
   contextLimit: 256000,
   contextLimitOverride: 0,
@@ -227,8 +229,10 @@ export function rebuildBundleIfNeeded() {
 
   const diskCfg = readJsonOrFallback(userConfigFile, {});
   const rawCfg = resolveEffectiveUserConfig(userConfigFile, diskCfg);
-  const enabled = rawCfg?.enabled !== false;
   const daemonOptions = readJsonOrFallback(DAEMON_OPTIONS_FILE, null);
+  const paused = daemonOptions?.paused === true;
+  const safeModeActive = daemonOptions?.safeMode?.active === true;
+  const enabled = !paused && !safeModeActive && rawCfg?.enabled !== false;
   const autoRelaunch =
     daemonOptions && typeof daemonOptions.autoRelaunch === 'boolean'
       ? daemonOptions.autoRelaunch
@@ -258,6 +262,8 @@ export function rebuildBundleIfNeeded() {
 
   activeConfig = {
     enabled,
+    paused,
+    safeModeActive,
     autoRelaunch,
     contextLimit: Number(rawCfg?.contextLimit) > 0 ? Number(rawCfg.contextLimit) : 256000,
     contextLimitOverride: Number(rawCfg?.contextLimitOverride) > 0 ? Number(rawCfg.contextLimitOverride) : 0,

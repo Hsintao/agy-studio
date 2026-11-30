@@ -7,7 +7,8 @@
  *   and dispatches background / hidden-window chats via independent `host-tap.mjs` RPC.
  */
 import fs from 'node:fs';
-import { AUTO_COMPACT_REQUESTS_DIR } from '../../core/daemon/env.mjs';
+import path from 'node:path';
+import { AUTO_COMPACT_REQUESTS_DIR, DAEMON_OPTIONS_FILE, readJsonOrFallback } from '../../core/daemon/env.mjs';
 import { inspectCascadeHostPresence, invokeTapOnHost } from '../../core/daemon/host-tap.mjs';
 import {
   AUTO_COMPACT_MAX_AUTO_PER_SESSION,
@@ -103,6 +104,21 @@ export function createAutoCompactRunner(opts = {}) {
         if (vRes?.status === 'verified' || vRes?.status === 'unconfirmed') {
           verifiedCount += 1;
         }
+      }
+
+      const daemonOptionsFile =
+        opts.daemonOptionsFile || (opts.stateDir ? path.join(opts.stateDir, 'daemon-options.json') : DAEMON_OPTIONS_FILE);
+      const daemonOpts = readJsonOrFallback(daemonOptionsFile, null);
+      if (daemonOpts?.paused === true || daemonOpts?.safeMode?.active === true) {
+        return {
+          ok: true,
+          skipped: true,
+          reason: daemonOpts?.safeMode?.active === true ? 'safe_mode' : 'paused',
+          processed: 0,
+          dispatched: 0,
+          deferred: 0,
+          verifiedCount,
+        };
       }
 
       const prefs = loadStudioPrefsForQuiet(mergedOpts);

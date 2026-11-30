@@ -57,6 +57,7 @@ import {
 import { initRemoteBridge, shutdownRemoteBridgeSync } from './daemon/remote-bridge.mjs';
 import { runVerifyOnce, sync } from './daemon/sync-loop.mjs';
 import { createAutoCompactRunner } from '../studio/daemon/auto-compact-runner.mjs';
+import { runHostDriftTripwire } from '../studio/daemon/host-tripwire.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -150,5 +151,8 @@ if (isMainModule) {
     console.log(`[Anti-Claude Daemon] Started (${getCachedVersion()}) | userDir=${USER_DIR} | sqlite=${Boolean(DatabaseSync)}`);
     await sync();
     setInterval(sync, 2500);
+    setTimeout(() => {
+      runHostDriftTripwire().catch(() => {});
+    }, 8000).unref();
   }
 }
