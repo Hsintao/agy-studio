@@ -7,9 +7,16 @@
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+let DatabaseSync = null;
+try {
+  const req = createRequire(import.meta.url);
+  ({ DatabaseSync } = req('node:sqlite'));
+} catch {}
 import {
   HIGH_RISK_PATH_RE,
   detectLandingAction,
@@ -245,8 +252,13 @@ function resolvePaths(opts = {}) {
     opts.stateDir ||
     process.env.ANTI_CLAUDE_STATE_DIR ||
     path.join(os.homedir(), '.gemini', 'antigravity', 'anti-claude');
+  const conversationsDir =
+    opts.conversationsDir ||
+    process.env.ANTI_CLAUDE_CONVERSATIONS_DIR ||
+    path.join(os.homedir(), '.gemini', 'antigravity', 'conversations');
   return {
     stateDir,
+    conversationsDir,
     prefsFile: opts.studioPrefsFile || path.join(stateDir, 'studio-prefs.json'),
     quotaFile: opts.quotaStateFile || path.join(stateDir, 'quota-state.json'),
     proposalsDir: opts.proposalsDir || path.join(stateDir, 'opus-gate-proposals'),
@@ -257,6 +269,81 @@ function resolvePaths(opts = {}) {
 function getSafeCid(raw) {
   const cid = typeof raw === 'string' ? raw.trim() : '';
   return SAFE_CID_RE.test(cid) ? path.basename(cid) : '';
+}
+
+function parseProtoFields(buf) {
+  const bytes = buf instanceof Uint8Array ? buf : Buffer.from(buf || []);
+  const out = new Map();
+  let pos = 0;
+  const len = bytes.length;
+  const readVarint = () => {
+    let result = 0;
+    let shift = 0;
+    while (pos < len) {
+      const b = bytes[pos++];
+      result += (b & 0x7f) * Math.pow(2, shift);
+      if ((b & 0x80) === 0) return result;
+      shift += 7;
+      if (shift > 53) {
+        while (pos < len && (bytes[pos++] & 0x80) !== 0) {}
+        return result;
+      }
+    }
+    return result;
+  };
+  while (pos < len) {
+    const tag = readVarint();
+    if (!tag) break;
+    const fieldNo = Math.floor(tag / 8);
+    const wireType = tag & 7;
+    if (wireType === 0) {
+      out.set(fieldNo, readVarint());
+    } else if (wireType === 1) {
+      pos += 8;
+    } else if (wireType === 2) {
+      const subLen = readVarint();
+      if (subLen < 0 || pos + subLen > len) break;
+      out.set(fieldNo, bytes.subarray(pos, pos + subLen));
+      pos += subLen;
+    } else if (wireType === 5) {
+      pos += 4;
+    } else {
+      break;
+    }
+  }
+  return out;
+}
+
+export function isChildConversation(cid, payload = null, opts = {}) {
+  const safeCid = getSafeCid(cid);
+  if (!safeCid) return false;
+  if (payload && typeof payload === 'object') {
+    if (payload.isSubagent === true) return true;
+    const rawParent = String(payload.parentConversationId || payload.parent_conversation_id || '').trim();
+    if (rawParent && rawParent !== safeCid) return true;
+  }
+  if (!DatabaseSync) return false;
+  const { conversationsDir } = resolvePaths(opts);
+  const dbPath = path.join(conversationsDir, `${safeCid}.db`);
+  if (!fs.existsSync(dbPath)) return false;
+  let db = null;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true, timeout: 30 });
+    const row = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
+    if (!row?.data) return false;
+    const meta = parseProtoFields(row.data);
+    const parentVal = meta.get(5);
+    const rootVal = meta.get(6);
+    const parentId = parentVal instanceof Uint8Array ? Buffer.from(parentVal).toString('utf8').trim() : '';
+    const rootId = rootVal instanceof Uint8Array ? Buffer.from(rootVal).toString('utf8').trim() : '';
+    return Boolean(parentId || (rootId && rootId !== safeCid));
+  } catch {
+    return false;
+  } finally {
+    try {
+      db?.close();
+    } catch {}
+  }
 }
 
 function defaultConvState() {
@@ -590,7 +677,7 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
   const emptyResult = event === 'PreToolUse' ? { decision: 'allow' } : {};
   if (!payload || typeof payload !== 'object') return emptyResult;
 
-  const { stateDir, prefsFile, quotaFile, proposalsDir, pluginDataDir } = resolvePaths(opts);
+  const { stateDir, conversationsDir, prefsFile, quotaFile, proposalsDir, pluginDataDir } = resolvePaths(opts);
   const prefs = loadPrefs(prefsFile);
   if (prefs.opusGateMode === 'off') return emptyResult;
   if (isSelfOrHigherModel(prefs.opusGateModel, payload.modelName)) return emptyResult;
@@ -603,6 +690,12 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
 
   const cid = getSafeCid(payload.conversationId);
   if (!cid) return emptyResult;
+
+  // Subagent / child conversations only communicate with their parent coordinator and must
+  // never publish standalone review proposals or trigger nested auto-review swarms.
+  if (isChildConversation(cid, payload, { conversationsDir })) {
+    return emptyResult;
+  }
 
   const { convFile, touchLogFile, conv, hadLog } = loadConvState(pluginDataDir, cid);
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
@@ -1049,7 +1142,7 @@ export function evaluatePreflight(params = {}, opts = {}) {
   const rawKind = String(params?.kind || '').trim().toLowerCase();
   const kind = VALID_KINDS.has(rawKind) ? rawKind : 'review';
 
-  const { prefsFile, quotaFile, proposalsDir, pluginDataDir } = resolvePaths(opts);
+  const { conversationsDir, prefsFile, quotaFile, proposalsDir, pluginDataDir } = resolvePaths(opts);
   const prefs = loadPrefs(prefsFile);
   if (prefs.opusGateMode === 'off') {
     return { action: 'skip', reason: 'mode_off', mode: 'off' };
@@ -1065,6 +1158,9 @@ export function evaluatePreflight(params = {}, opts = {}) {
   }
 
   const cid = getSafeCid(params?.cid);
+  if (cid && isChildConversation(cid, params, { conversationsDir })) {
+    return { action: 'skip', reason: 'subagent_conversation', kind, mode: prefs.opusGateMode };
+  }
   const { convFile, touchLogFile, conv, hadLog } = loadConvState(pluginDataDir, cid);
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const quota = resolveQuotaSnapshot(quotaFile);

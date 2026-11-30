@@ -599,7 +599,7 @@ export function evaluateActionLoopPostToolUse(payload, opts = {}) {
     escalated.add(sig);
     state.escalatedLoopSigs = Array.from(escalated).slice(-32);
     const prefs = readJsonSafe(paths.prefsFile, {}) || {};
-    if (prefs.opusGateMode !== 'off') {
+    if (prefs.opusGateMode !== 'off' && !isChildConversation(cid, payload, opts)) {
       const opusPropFile = path.join(paths.opusProposalsDir, `${cid}.json`);
       const existingProp = readJsonSafe(opusPropFile, null);
       if (!existingProp || existingProp.dismissed === true) {
@@ -719,12 +719,88 @@ export function readCompactionGenerationCount(cid, opts = {}) {
   }
 }
 
+function parseProtoFields(buf) {
+  const bytes = buf instanceof Uint8Array ? buf : Buffer.from(buf || []);
+  const out = new Map();
+  let pos = 0;
+  const len = bytes.length;
+  const readVarint = () => {
+    let result = 0;
+    let shift = 0;
+    while (pos < len) {
+      const b = bytes[pos++];
+      result += (b & 0x7f) * Math.pow(2, shift);
+      if ((b & 0x80) === 0) return result;
+      shift += 7;
+      if (shift > 53) {
+        while (pos < len && (bytes[pos++] & 0x80) !== 0) {}
+        return result;
+      }
+    }
+    return result;
+  };
+  while (pos < len) {
+    const tag = readVarint();
+    if (!tag) break;
+    const fieldNo = Math.floor(tag / 8);
+    const wireType = tag & 7;
+    if (wireType === 0) {
+      out.set(fieldNo, readVarint());
+    } else if (wireType === 1) {
+      pos += 8;
+    } else if (wireType === 2) {
+      const subLen = readVarint();
+      if (subLen < 0 || pos + subLen > len) break;
+      out.set(fieldNo, bytes.subarray(pos, pos + subLen));
+      pos += subLen;
+    } else if (wireType === 5) {
+      pos += 4;
+    } else {
+      break;
+    }
+  }
+  return out;
+}
+
+export function isChildConversation(cid, payload = null, opts = {}) {
+  const safeCid = getSafeCid(cid);
+  if (!safeCid) return false;
+  if (payload && typeof payload === 'object') {
+    if (payload.isSubagent === true) return true;
+    const rawParent = String(payload.parentConversationId || payload.parent_conversation_id || '').trim();
+    if (rawParent && rawParent !== safeCid) return true;
+  }
+  if (!DatabaseSync) return false;
+  const { conversationsDir } = resolveAnchorPaths(opts);
+  const dbPath = path.join(conversationsDir, `${safeCid}.db`);
+  if (!fs.existsSync(dbPath)) return false;
+  let db = null;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true, timeout: 30 });
+    const row = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
+    if (!row?.data) return false;
+    const meta = parseProtoFields(row.data);
+    const parentVal = meta.get(5);
+    const rootVal = meta.get(6);
+    const parentId = parentVal instanceof Uint8Array ? Buffer.from(parentVal).toString('utf8').trim() : '';
+    const rootId = rootVal instanceof Uint8Array ? Buffer.from(rootVal).toString('utf8').trim() : '';
+    return Boolean(parentId || (rootId && rootId !== safeCid));
+  } catch {
+    return false;
+  } finally {
+    try {
+      db?.close();
+    } catch {}
+  }
+}
+
 export function evaluateStopBoundary(payload, opts = {}) {
   const paths = resolveAnchorPaths(opts);
   if (!isAnchorsEnabled(paths.prefsFile)) return {};
 
   const cid = getSafeCid(payload?.conversationId);
   if (!cid) return {};
+  if (isChildConversation(cid, payload, opts)) return {};
 
   const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid);
 

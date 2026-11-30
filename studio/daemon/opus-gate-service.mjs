@@ -7,13 +7,108 @@
  */
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import {
+  HOME,
   OPUS_GATE_PROPOSALS_DIR,
   QUOTA_STATE_FILE,
   readJsonOrFallback,
   writeAtomicUtf8,
 } from '../../core/daemon/env.mjs';
+
+let DatabaseSync = null;
+try {
+  const req = createRequire(import.meta.url);
+  ({ DatabaseSync } = req('node:sqlite'));
+} catch {}
+
+const subagentDbCache = new Map(); // dbPath -> boolean
+const MAX_SUBAGENT_DB_CACHE = 256;
+
+function parseProtoFields(buf) {
+  const bytes = buf instanceof Uint8Array ? buf : Buffer.from(buf || []);
+  const out = new Map();
+  let pos = 0;
+  const len = bytes.length;
+  const readVarint = () => {
+    let result = 0;
+    let shift = 0;
+    while (pos < len) {
+      const b = bytes[pos++];
+      result += (b & 0x7f) * Math.pow(2, shift);
+      if ((b & 0x80) === 0) return result;
+      shift += 7;
+      if (shift > 53) {
+        while (pos < len && (bytes[pos++] & 0x80) !== 0) {}
+        return result;
+      }
+    }
+    return result;
+  };
+  while (pos < len) {
+    const tag = readVarint();
+    if (!tag) break;
+    const fieldNo = Math.floor(tag / 8);
+    const wireType = tag & 7;
+    if (wireType === 0) {
+      out.set(fieldNo, readVarint());
+    } else if (wireType === 1) {
+      pos += 8;
+    } else if (wireType === 2) {
+      const subLen = readVarint();
+      if (subLen < 0 || pos + subLen > len) break;
+      out.set(fieldNo, bytes.subarray(pos, pos + subLen));
+      pos += subLen;
+    } else if (wireType === 5) {
+      pos += 4;
+    } else {
+      break;
+    }
+  }
+  return out;
+}
+
+/**
+ * Checks whether a conversation ID belongs to a child/subagent session by inspecting
+ * its read-only SQLite `trajectory_metadata_blob` (`parentId` field 5 / `rootId` field 6).
+ */
+export function isSubagentConversationFromDb(cid, opts = {}) {
+  const safeCid = typeof cid === 'string' ? cid.trim() : '';
+  if (!safeCid || !SAFE_CID_RE.test(safeCid) || !DatabaseSync) return false;
+  const conversationsDir =
+    opts.conversationsDir ||
+    process.env.ANTI_CLAUDE_CONVERSATIONS_DIR ||
+    path.join(HOME, '.gemini', 'antigravity', 'conversations');
+  const dbPath = path.join(conversationsDir, `${path.basename(safeCid)}.db`);
+  if (subagentDbCache.has(dbPath)) return subagentDbCache.get(dbPath);
+  if (!fs.existsSync(dbPath)) return false;
+
+  let db = null;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true, timeout: 30 });
+    const row = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
+    if (!row?.data) return false;
+    const meta = parseProtoFields(row.data);
+    const parentVal = meta.get(5);
+    const rootVal = meta.get(6);
+    const parentId = parentVal instanceof Uint8Array ? Buffer.from(parentVal).toString('utf8').trim() : '';
+    const rootId = rootVal instanceof Uint8Array ? Buffer.from(rootVal).toString('utf8').trim() : '';
+    const isChild = Boolean(parentId || (rootId && rootId !== safeCid));
+    subagentDbCache.set(dbPath, isChild);
+    if (subagentDbCache.size > MAX_SUBAGENT_DB_CACHE) {
+      const oldest = subagentDbCache.keys().next().value;
+      if (oldest !== undefined) subagentDbCache.delete(oldest);
+    }
+    return isChild;
+  } catch {
+    return false;
+  } finally {
+    try {
+      db?.close();
+    } catch {}
+  }
+}
 import {
   buildPinnedHooksJsonForPlugin,
   extractPluginHookNodeBin,
@@ -220,7 +315,11 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
   const pluginDir = getPluginTargetDir(opts);
   const pluginInstalled = isOpusGatePluginInstalled(opts);
   const quotaState = loadQuotaState(opts);
-  const rawProp = cid && SAFE_CID_RE.test(cid) ? readActiveProposal(cid, opts, now) : null;
+  const isSubagent =
+    Boolean(payload?.isSubagent) ||
+    Boolean(typeof payload?.parentConversationId === 'string' && payload.parentConversationId.trim()) ||
+    Boolean(cid && SAFE_CID_RE.test(cid) && isSubagentConversationFromDb(cid, opts));
+  const rawProp = !isSubagent && cid && SAFE_CID_RE.test(cid) ? readActiveProposal(cid, opts, now) : null;
   let proposal = rawProp;
   if (rawProp) {
     const live = evaluateLivePoolQuota(prefs, quotaState, prefs?.opusGateModel);
