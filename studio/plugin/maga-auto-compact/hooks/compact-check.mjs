@@ -558,18 +558,24 @@ export function readConversationContextSnapshot(cid, opts = {}) {
       .prepare(
         `SELECT
            MAX(CASE WHEN step_type = 23 AND status > 0 AND status <= 3 THEN idx END) AS lastValidCpIdx,
-           MAX(CASE WHEN step_type = 15 THEN idx END) AS lastPlannerIdx
+           MAX(CASE WHEN step_type = 15 THEN idx END) AS lastPlannerIdx,
+           SUM(CASE WHEN step_type = 23 AND status > 0 AND status <= 3 THEN 1 ELSE 0 END) AS checkpointCount,
+           MAX(idx) AS lastStepIdx
          FROM steps`
       )
       .get();
     const lastValidCpIdx = stepStat?.lastValidCpIdx ?? null;
     const lastPlannerIdx = stepStat?.lastPlannerIdx ?? -1;
+    const checkpointCount = Number(stepStat?.checkpointCount || 0);
+    const lastStepIdx = Number(stepStat?.lastStepIdx ?? -1);
     if (lastValidCpIdx !== null && lastValidCpIdx > lastPlannerIdx) {
       return {
         isChild: false,
         alreadyCompacted: true,
         lastCpIdx: lastValidCpIdx,
         lastPlannerIdx,
+        checkpointCount,
+        lastStepIdx,
       };
     }
 
@@ -614,6 +620,8 @@ export function readConversationContextSnapshot(cid, opts = {}) {
       limit,
       ctxPct,
       lastGenIdx: matchedGen.idx,
+      checkpointCount,
+      lastStepIdx,
       activeTimer,
     };
   } catch {
@@ -666,24 +674,17 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
         return {};
       }
 
+      const ledgerAutoCount = Number(existingReq?.autoCount || 0);
+      const ledgerLastCommittedAt = Number(existingReq?.lastCommittedAt || 0);
+      const ledgerBackoffUntil = Number(existingReq?.backoffUntil || 0);
+      const ledgerLastCommittedGenIdx = Number(existingReq?.lastCommittedGenIdx || 0);
+
+      if (ledgerBackoffUntil > now) {
+        return {};
+      }
+
       const lastGenIdx = Number(ctxSnap.lastGenIdx || 0);
-      if (lastGenIdx > 0 && lastGenIdx === conv.lastRequestedGenIdx) {
-        return {};
-      }
-
-      const isRefreshingActiveReq = Boolean(
-        existingReq &&
-          existingReq.consumed !== true &&
-          existingReq.dismissed !== true &&
-          Number(existingReq.ts || 0) > 0 &&
-          now - Number(existingReq.ts) < REQUEST_TTL_MS &&
-          lastGenIdx > Number(conv.lastRequestedGenIdx || 0)
-      );
-
-      if (!isRefreshingActiveReq && Number(conv.autoCount || 0) >= MAX_AUTO_PER_SESSION) {
-        return {};
-      }
-      if (!isRefreshingActiveReq && conv.lastRequestedAt > 0 && now - conv.lastRequestedAt < COOLDOWN_MS) {
+      if (lastGenIdx > 0 && lastGenIdx === ledgerLastCommittedGenIdx) {
         return {};
       }
 
@@ -693,6 +694,45 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
         now - Number(conv.pendingModelRequest.ts) < MODEL_REQUEST_TTL_MS
           ? conv.pendingModelRequest
           : null;
+
+      const hasActiveExisting = Boolean(
+        existingReq &&
+          existingReq.consumed !== true &&
+          existingReq.dismissed !== true &&
+          Number(existingReq.ts || 0) > 0 &&
+          now - Number(existingReq.ts) < REQUEST_TTL_MS
+      );
+
+      if (
+        hasActiveExisting &&
+        lastGenIdx > 0 &&
+        lastGenIdx === Number(existingReq.genIdx || 0) &&
+        !(prefs.autoCompactTriggers.modelRequest && pendingReq && existingReq.kind !== 'model_request')
+      ) {
+        return {};
+      }
+
+      if (
+        existingReq?.dismissed === true &&
+        lastGenIdx > 0 &&
+        lastGenIdx === Number(existingReq.genIdx || 0) &&
+        Number(existingReq.dismissedAt || 0) > 0 &&
+        now - Number(existingReq.dismissedAt) < REQUEST_TTL_MS &&
+        !(prefs.autoCompactTriggers.modelRequest && pendingReq)
+      ) {
+        return {};
+      }
+
+      const isRefreshingActiveReq = Boolean(
+        hasActiveExisting && lastGenIdx > Number(existingReq.genIdx || 0)
+      );
+
+      if (!isRefreshingActiveReq && ledgerAutoCount >= MAX_AUTO_PER_SESSION) {
+        return {};
+      }
+      if (!isRefreshingActiveReq && ledgerLastCommittedAt > 0 && now - ledgerLastCommittedAt < COOLDOWN_MS) {
+        return {};
+      }
 
       let kind = '';
       let reason = '';
@@ -729,7 +769,8 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
       }
 
       const reqObj = {
-        schema: 1,
+        schema: 2,
+        schemaVersion: 2,
         id: sha1Short(`${cid}:${kind}:${lastGenIdx}:${now}`),
         cid,
         kind,
@@ -740,6 +781,13 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
         limitTokens: Number(ctxSnap.limit || 256000),
         waitSec,
         genIdx: lastGenIdx,
+        lastStepIdx: Number(ctxSnap.lastStepIdx ?? -1),
+        preCommitCpCount: Number(ctxSnap.checkpointCount || 0),
+        autoCount: ledgerAutoCount,
+        lastCommittedAt: ledgerLastCommittedAt,
+        lastCommittedGenIdx: ledgerLastCommittedGenIdx,
+        backoffUntil: ledgerBackoffUntil,
+        blockedReason: '',
         ts: now,
         consumed: false,
         dismissed: false,
@@ -749,9 +797,9 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
       pruneDirFiles(requestsDir, { maxFiles: MAX_DIR_FILES, pruneNow: now });
 
       conv.lastRequestedGenIdx = lastGenIdx;
-      conv.lastRequestedAt = now;
-      if (!isRefreshingActiveReq) conv.autoCount = Number(conv.autoCount || 0) + 1;
-      conv.pendingModelRequest = null;
+      if (conv.pendingModelRequest) {
+        conv.pendingModelRequest = null;
+      }
       persistConvState(convFile, conv, pluginDataDir, now);
       return {};
     },
@@ -760,7 +808,7 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
 }
 
 export function requestAutoCompact(params = {}, opts = {}) {
-  const { prefsFile, pluginDataDir } = resolvePaths(opts);
+  const { prefsFile, requestsDir, pluginDataDir } = resolvePaths(opts);
   const prefs = loadPrefs(prefsFile);
   if (prefs.autoCompactMode === 'off' || !prefs.autoCompactTriggers.modelRequest) {
     return {
@@ -778,9 +826,11 @@ export function requestAutoCompact(params = {}, opts = {}) {
   const reason = sanitizeInlineText(params.reason || 'Model requested end-of-turn compaction', 180);
   conv.pendingModelRequest = { reason, ts: now };
   persistConvState(convFile, conv, pluginDataDir, now);
+  const existingReq = readJsonSafe(path.join(requestsDir, `${cid}.json`), null);
+  const lastCommittedAt = Number(existingReq?.lastCommittedAt || 0);
   const cooldownRemainingSec =
-    conv.lastRequestedAt > 0 && now - conv.lastRequestedAt < COOLDOWN_MS
-      ? Math.ceil((COOLDOWN_MS - (now - conv.lastRequestedAt)) / 1000)
+    lastCommittedAt > 0 && now - lastCommittedAt < COOLDOWN_MS
+      ? Math.ceil((COOLDOWN_MS - (now - lastCommittedAt)) / 1000)
       : 0;
   return {
     ok: true,
@@ -844,21 +894,23 @@ const isMain = (() => {
   }
 })();
 if (isMain) {
-  const cli = parseCliArgs(process.argv.slice(2));
-  if (cli.request) {
-    process.stdout.write(`${JSON.stringify(requestAutoCompact({ cid: cli.cid || '', reason: cli.reason || '' }))}\n`);
-  } else if (cli.clear) {
-    process.stdout.write(`${JSON.stringify(clearCompactState({ cid: cli.cid || '' }))}\n`);
-  } else {
-    let raw = '';
-    for await (const chunk of process.stdin) raw += chunk;
-    let payload = null;
-    try {
-      payload = raw.trim() ? JSON.parse(raw) : null;
-    } catch {
-      payload = null;
+  (async () => {
+    const cli = parseCliArgs(process.argv.slice(2));
+    if (cli.request) {
+      process.stdout.write(`${JSON.stringify(requestAutoCompact({ cid: cli.cid || '', reason: cli.reason || '' }))}\n`);
+    } else if (cli.clear) {
+      process.stdout.write(`${JSON.stringify(clearCompactState({ cid: cli.cid || '' }))}\n`);
+    } else {
+      let raw = '';
+      for await (const chunk of process.stdin) raw += chunk;
+      let payload = null;
+      try {
+        payload = raw.trim() ? JSON.parse(raw) : null;
+      } catch {
+        payload = null;
+      }
+      const out = payload ? evaluateCompactHookEvent(payload) : {};
+      process.stdout.write(`${JSON.stringify(out)}\n`);
     }
-    const out = payload ? evaluateCompactHookEvent(payload) : {};
-    process.stdout.write(`${JSON.stringify(out)}\n`);
-  }
+  })();
 }

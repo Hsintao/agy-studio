@@ -22,6 +22,9 @@ const { createStudioPrefsRuntime } = await import('../studio/modules/studio-pref
 const {
   AUTO_COMPACT_REQUEST_TTL_MS,
   AUTO_COMPACT_LEASE_TTL_MS,
+  AUTO_COMPACT_SETTLE_GRACE_MS,
+  AUTO_COMPACT_VERIFY_TIMEOUT_MS,
+  AUTO_COMPACT_UNCONFIRMED_BACKOFF_MS,
   syncAutoCompactPlugin,
   isAutoCompactPluginInstalled,
   extractHookNodeBin,
@@ -35,8 +38,15 @@ const {
   withRequestLock,
   verifyInstalledHookNodeRuntime,
   verifyLiveScheduleStepDecoder,
+  classifyQuietBoundary,
+  verifyCommittedCompaction,
   handleAutoCompactRpc,
 } = await import('../studio/daemon/auto-compact-service.mjs');
+const { createAutoCompactRunner, sweepAutoCompactRequests } = await import(
+  '../studio/daemon/auto-compact-runner.mjs'
+);
+const { attachedTargets } = await import('../core/daemon/env.mjs');
+const { inspectCascadeHostPresence } = await import('../core/daemon/host-tap.mjs');
 const {
   estimateCronIntervalSec,
   parseScheduleStepPayload,
@@ -934,7 +944,7 @@ test('Opus P2 regressions: O_EXCL stale lock, commit interleave, resync/retry, p
     assert.equal(nodeCheck.ok, true);
     assert.equal(nodeCheck.sqliteSupported, true);
 
-    // 4. requestAutoCompact reports cooldownRemainingSec when within 120s cooldown
+    // 4. requestAutoCompact reports cooldownRemainingSec only after commit (not on intent write)
     fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, autoCompactMode: 'auto' }));
     evaluateCompactHookEvent(
       { hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' },
@@ -944,6 +954,12 @@ test('Opus P2 regressions: O_EXCL stale lock, commit interleave, resync/retry, p
         ctxSnapshot: { isChild: false, alreadyCompacted: false, ctxPct: 60, ctx: 150000, limit: 256000, lastGenIdx: 12, activeTimer: { waitSec: 600, kind: 'timer' } },
       }
     );
+    const qPre = requestAutoCompact({ cid, reason: 'Check pre-commit cooldown' }, { ...dirs, now: 4_010_000 });
+    assert.equal(qPre.action, 'queued');
+    assert.equal(qPre.cooldownRemainingSec, undefined);
+    const writtenReq = readAutoCompactRequest(cid, dirs);
+    const qClaim = claimAutoCompactRequest({ cascadeId: cid, requestId: writtenReq.id }, { ...dirs, now: 4_000_000 });
+    commitAutoCompactRequest({ cascadeId: cid, requestId: writtenReq.id, claimToken: qClaim.claimToken }, { ...dirs, now: 4_000_000 });
     const qRes = requestAutoCompact({ cid, reason: 'Check cooldown' }, { ...dirs, now: 4_030_000 });
     assert.equal(qRes.action, 'queued');
     assert.equal(qRes.cooldownRemainingSec, 90);
@@ -1055,4 +1071,470 @@ test('Opus P2 regressions: O_EXCL stale lock, commit interleave, resync/retry, p
       fbDom.window.close();
     }
   }
+});
+
+function createSummariesFixtureDb(rootDir, rows = []) {
+  const sumPath = path.join(rootDir, 'conversation_summaries.db');
+  const db = new DatabaseSync(sumPath);
+  db.exec(`
+    CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      parent_conversation_id TEXT DEFAULT '',
+      status TEXT DEFAULT 'CASCADE_RUN_STATUS_IDLE',
+      not_fully_idle INTEGER DEFAULT 0,
+      killed INTEGER DEFAULT 0
+    );
+  `);
+  const ins = db.prepare(
+    'INSERT INTO conversation_summaries (conversation_id, parent_conversation_id, status, not_fully_idle, killed) VALUES (?, ?, ?, ?, ?)'
+  );
+  for (const r of rows) {
+    ins.run(r.cid, r.parentCid || '', r.status || 'CASCADE_RUN_STATUS_IDLE', r.notFullyIdle ? 1 : 0, r.killed ? 1 : 0);
+  }
+  db.close();
+  return sumPath;
+}
+
+test('classifyQuietBoundary enforces strict fail-closed quiet boundaries across steps and summaries', () => {
+  const dirs = makeTempDirs('ac-qb-');
+  try {
+    const cid = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const prefs = { ...DEFAULT_STUDIO_PREFS, autoCompactMinWaitSec: 300 };
+
+    // 1. Truly idle conversation -> quiet: true
+    createFixtureDb(dirs.conversationsDir, cid, {
+      steps: [
+        { idx: 0, step_type: 14, status: 3 },
+        { idx: 1, step_type: 15, status: 3 },
+      ],
+    });
+    assert.equal(classifyQuietBoundary(cid, prefs, { ...dirs, requireDb: true }).quiet, true);
+
+    // 2. Active daemon run_command (IsDaemon: true) -> quiet: true
+    const cidDaemon = 'aaaaaaaa-1111-4111-8111-111111111112';
+    createFixtureDb(dirs.conversationsDir, cidDaemon, {
+      steps: [
+        { idx: 0, step_type: 14, status: 3 },
+        { idx: 1, step_type: 132, status: 2, step_payload: encodeScheduleStepPayload('run_command', { CommandLine: 'npm run dev', IsDaemon: true }) },
+        { idx: 2, step_type: 15, status: 3 },
+      ],
+    });
+    assert.equal(classifyQuietBoundary(cidDaemon, prefs, { ...dirs, requireDb: true }).quiet, true);
+
+    // 3. Active non-daemon run_command -> blocks ('running_command')
+    const cidCmd = 'aaaaaaaa-1111-4111-8111-111111111113';
+    createFixtureDb(dirs.conversationsDir, cidCmd, {
+      steps: [
+        { idx: 0, step_type: 14, status: 3 },
+        { idx: 1, step_type: 132, status: 2, step_payload: encodeScheduleStepPayload('run_command', { CommandLine: 'sleep 10', IsDaemon: false }) },
+        { idx: 2, step_type: 15, status: 3 },
+      ],
+    });
+    const rCmd = classifyQuietBoundary(cidCmd, prefs, { ...dirs, requireDb: true });
+    assert.equal(rCmd.quiet, false);
+    assert.equal(rCmd.reason, 'running_command');
+
+    // 4. Short timer -> blocks ('short_timer'); conditioned timer/cron -> blocks ('conditioned_timer'); unconditional long cron -> quiet: true
+    const cidShort = 'aaaaaaaa-1111-4111-8111-111111111114';
+    createFixtureDb(dirs.conversationsDir, cidShort, {
+      steps: [{ idx: 1, step_type: 132, status: 2, step_payload: encodeScheduleStepPayload('schedule', { durationSeconds: 120 }) }],
+    });
+    assert.equal(classifyQuietBoundary(cidShort, prefs, { ...dirs, requireDb: true }).reason, 'short_timer');
+
+    const cidCondTimer = 'aaaaaaaa-1111-4111-8111-111111111115';
+    createFixtureDb(dirs.conversationsDir, cidCondTimer, {
+      steps: [{ idx: 1, step_type: 132, status: 2, step_payload: encodeScheduleStepPayload('schedule', { DurationSeconds: 600, TimerCondition: `${cidCondTimer}/task-242` }) }],
+    });
+    assert.equal(classifyQuietBoundary(cidCondTimer, prefs, { ...dirs, requireDb: true }).reason, 'conditioned_timer');
+
+    const cidCondCron = 'aaaaaaaa-1111-4111-8111-111111111116';
+    createFixtureDb(dirs.conversationsDir, cidCondCron, {
+      steps: [{ idx: 1, step_type: 132, status: 2, step_payload: encodeScheduleStepPayload('schedule', { CronExpression: '*/15 * * * *', TimerCondition: 'any' }) }],
+    });
+    assert.equal(classifyQuietBoundary(cidCondCron, prefs, { ...dirs, requireDb: true }).reason, 'conditioned_timer');
+
+    const cidLongCron = 'aaaaaaaa-1111-4111-8111-111111111117';
+    createFixtureDb(dirs.conversationsDir, cidLongCron, {
+      steps: [{ idx: 1, step_type: 132, status: 2, step_payload: encodeScheduleStepPayload('schedule', { CronExpression: '*/15 * * * *', TimerCondition: 'NEVER' }) }],
+    });
+    assert.equal(classifyQuietBoundary(cidLongCron, prefs, { ...dirs, requireDb: true }).quiet, true);
+
+    // 5. Subagents, ask_question, exit_plan_mode, unknown tools, status 8 approval & running planner step
+    const blockCases = [
+      ['aaaaaaaa-1111-4111-8111-111111111118', { idx: 1, step_type: 127, status: 2 }, 'active_subagent'],
+      ['aaaaaaaa-1111-4111-8111-111111111119', { idx: 1, step_type: 132, status: 2, step_payload: encodeScheduleStepPayload('swarm_wait', {}) }, 'active_subagent'],
+      ['aaaaaaaa-1111-4111-8111-111111111120', { idx: 1, step_type: 132, status: 2, step_payload: encodeScheduleStepPayload('ask_question', {}) }, 'waiting_question'],
+      ['aaaaaaaa-1111-4111-8111-111111111121', { idx: 1, step_type: 132, status: 2, step_payload: encodeScheduleStepPayload('exit_plan_mode', {}) }, 'waiting_plan_approval'],
+      ['aaaaaaaa-1111-4111-8111-111111111122', { idx: 1, step_type: 132, status: 2, step_payload: encodeScheduleStepPayload('unknown_future_tool', {}) }, 'active_unknown_step'],
+      ['aaaaaaaa-1111-4111-8111-111111111123', { idx: 1, step_type: 132, status: 8, step_payload: encodeScheduleStepPayload('run_command', { IsDaemon: true }) }, 'waiting_approval'],
+      ['aaaaaaaa-1111-4111-8111-111111111124', { idx: 1, step_type: 15, status: 2 }, 'planner_running'],
+    ];
+    for (const [bCid, step, expectedReason] of blockCases) {
+      createFixtureDb(dirs.conversationsDir, bCid, { steps: [step] });
+      const res = classifyQuietBoundary(bCid, prefs, { ...dirs, requireDb: true });
+      assert.equal(res.quiet, false, `expected ${bCid} (${expectedReason}) to block`);
+      assert.equal(res.reason, expectedReason);
+    }
+
+    // 6. Parked swarm worker child (CASCADE_RUN_STATUS_IDLE) does NOT block; running child DOES block
+    const cidCoordParked = 'aaaaaaaa-1111-4111-8111-111111111125';
+    const cidCoordBusy = 'aaaaaaaa-1111-4111-8111-111111111126';
+    createFixtureDb(dirs.conversationsDir, cidCoordParked, { steps: [{ idx: 1, step_type: 15, status: 3 }] });
+    createFixtureDb(dirs.conversationsDir, cidCoordBusy, { steps: [{ idx: 1, step_type: 15, status: 3 }] });
+    const summariesDbPath = createSummariesFixtureDb(dirs.root, [
+      { cid: cidCoordParked, status: 'CASCADE_RUN_STATUS_IDLE', notFullyIdle: true },
+      { cid: 'bbbbbbbb-1111-4111-8111-111111111101', parentCid: cidCoordParked, status: 'CASCADE_RUN_STATUS_IDLE', notFullyIdle: false },
+      { cid: cidCoordBusy, status: 'CASCADE_RUN_STATUS_IDLE' },
+      { cid: 'bbbbbbbb-1111-4111-8111-111111111102', parentCid: cidCoordBusy, status: 'CASCADE_RUN_STATUS_RUNNING', notFullyIdle: true },
+    ]);
+    assert.equal(classifyQuietBoundary(cidCoordParked, prefs, { ...dirs, summariesDbPath, requireDb: true }).quiet, true);
+    const busyRes = classifyQuietBoundary(cidCoordBusy, prefs, { ...dirs, summariesDbPath, requireDb: true });
+    assert.equal(busyRes.quiet, false);
+    assert.equal(busyRes.reason, 'active_child_conversation');
+
+    // 7. getAutoCompactStatus blocks active non-daemon command, then surfaces request once step finishes
+    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, autoCompactMode: 'auto' }));
+    writeAutoCompactRequest(cidCmd, { schema: 2, id: 'req_cmd', cid: cidCmd, kind: 'high_water', ctxPct: 85, ts: 5_000_000, consumed: false, dismissed: false }, { ...dirs, now: 5_000_000 });
+    const blockedStatus = getAutoCompactStatus({ cascadeId: cidCmd }, { ...dirs, summariesDbPath, now: 5_005_000 });
+    assert.equal(blockedStatus.request, null);
+    assert.equal(blockedStatus.blocked, true);
+    assert.equal(blockedStatus.blockedReason, 'running_command');
+    const cmdDb = new DatabaseSync(path.join(dirs.conversationsDir, `${cidCmd}.db`));
+    cmdDb.prepare('UPDATE steps SET status = 3 WHERE idx = 1').run();
+    cmdDb.close();
+    const unblockedStatus = getAutoCompactStatus({ cascadeId: cidCmd }, { ...dirs, summariesDbPath, now: 5_006_000 });
+    assert.equal(unblockedStatus.request?.id, 'req_cmd');
+  } finally {
+    dirs.cleanup();
+  }
+});
+
+test('intent-only Stop hook preserves autoCount across expiry and verifyCommittedCompaction rolls back unconfirmed commits', () => {
+  const dirs = makeTempDirs('ac-ledger-');
+  try {
+    const cid = 'cccccccc-1111-4111-8111-111111111111';
+    fs.writeFileSync(
+      dirs.studioPrefsFile,
+      JSON.stringify({
+        ...DEFAULT_STUDIO_PREFS,
+        autoCompactMode: 'auto',
+        autoCompactHighWaterPct: 80,
+        autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: true },
+      })
+    );
+    createFixtureDb(dirs.conversationsDir, cid, {
+      steps: [
+        { idx: 0, step_type: 14, status: 3 },
+        { idx: 1, step_type: 15, status: 3 },
+      ],
+      genRows: [{ idx: 20, data: encodeGenMetadataRow({ inTok: 10_000, cacheRead: 210_000, maxCtx: 256_000 }) }],
+    });
+
+    // 1. Repeated expired unconsumed requests do NOT leak autoCount or trigger cooldown
+    for (let i = 0; i < 14; i++) {
+      const ts = 10_000_000 + i * (AUTO_COMPACT_REQUEST_TTL_MS + 5000);
+      evaluateCompactHookEvent({ hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' }, { ...dirs, now: ts });
+      const req = readAutoCompactRequest(cid, dirs);
+      assert.equal(req?.kind, 'high_water');
+      assert.equal(req?.autoCount, 0, 'unconsumed expired request must not increment autoCount');
+    }
+
+    // 2. Claim & commit increments autoCount to 1 and sets verified=false pending checkpoint check
+    const req1 = readAutoCompactRequest(cid, dirs);
+    const tCommit = req1.ts + 4000;
+    const cl1 = claimAutoCompactRequest({ cascadeId: cid, requestId: req1.id }, { ...dirs, now: tCommit });
+    const cm1 = commitAutoCompactRequest({ cascadeId: cid, requestId: req1.id, claimToken: cl1.claimToken }, { ...dirs, now: tCommit });
+    assert.equal(cm1.matched, true);
+    assert.equal(cm1.autoCount, 1);
+    assert.equal(readAutoCompactRequest(cid, dirs)?.verified, false);
+
+    // Before 60s deadline -> pending
+    assert.equal(verifyCommittedCompaction(cid, { ...dirs, now: tCommit + 10_000 }).status, 'pending');
+
+    // Past 60s deadline with NO checkpoint added -> unconfirmed rollback + backoffUntil
+    const tExpire = tCommit + AUTO_COMPACT_VERIFY_TIMEOUT_MS + 1000;
+    const vUnconf = verifyCommittedCompaction(cid, { ...dirs, now: tExpire });
+    assert.equal(vUnconf.status, 'unconfirmed');
+    assert.equal(vUnconf.autoCount, 0);
+    const afterRollback = readAutoCompactRequest(cid, dirs);
+    assert.equal(afterRollback?.backoffUntil, tExpire + AUTO_COMPACT_UNCONFIRMED_BACKOFF_MS);
+
+    // During backoffUntil -> Stop hook skips
+    evaluateCompactHookEvent({ hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' }, { ...dirs, now: tExpire + 10_000 });
+    assert.equal(readAutoCompactRequest(cid, dirs)?.verified, 'unconfirmed');
+
+    // Past backoffUntil -> Stop hook re-emits, then checkpoint confirms verification
+    const tRetry = tExpire + AUTO_COMPACT_UNCONFIRMED_BACKOFF_MS + 1000;
+    evaluateCompactHookEvent({ hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' }, { ...dirs, now: tRetry });
+    const req2 = readAutoCompactRequest(cid, dirs);
+    assert.equal(req2?.consumed, false);
+    const cl2 = claimAutoCompactRequest({ cascadeId: cid, requestId: req2.id }, { ...dirs, now: tRetry + 4000 });
+    commitAutoCompactRequest({ cascadeId: cid, requestId: req2.id, claimToken: cl2.claimToken }, { ...dirs, now: tRetry + 4000 });
+
+    const db = new DatabaseSync(path.join(dirs.conversationsDir, `${cid}.db`));
+    db.prepare('INSERT INTO steps (idx, step_type, status) VALUES (?, 23, 3)').run(2);
+    db.close();
+    const vOk = verifyCommittedCompaction(cid, { ...dirs, now: tRetry + 15_000 });
+    assert.equal(vOk.status, 'verified');
+    assert.equal(readAutoCompactRequest(cid, dirs)?.autoCount, 1);
+
+    // 3. model_request skips ctxPct threshold (40%) on Stop hook, but quiet boundary still blocks during active run_command
+    const cidMr = 'cccccccc-1111-4111-8111-111111111112';
+    createFixtureDb(dirs.conversationsDir, cidMr, {
+      steps: [
+        { idx: 0, step_type: 14, status: 3 },
+        { idx: 1, step_type: 132, status: 2, step_payload: encodeScheduleStepPayload('run_command', { CommandLine: 'npm test' }) },
+        { idx: 2, step_type: 15, status: 3 },
+      ],
+      genRows: [{ idx: 5, data: encodeGenMetadataRow({ inTok: 10_000, cacheRead: 92_400, maxCtx: 256_000 }) }], // 40%
+    });
+    const tMr = tRetry + 20_000;
+    assert.equal(requestAutoCompact({ cid: cidMr, reason: 'Finish stage 1' }, { ...dirs, now: tMr }).action, 'queued');
+    evaluateCompactHookEvent({ hookEventName: 'Stop', conversationId: cidMr, terminationReason: 'NO_TOOL_CALL' }, { ...dirs, now: tMr + 1000 });
+    const mrReq = readAutoCompactRequest(cidMr, dirs);
+    assert.equal(mrReq?.kind, 'model_request');
+    assert.equal(mrReq?.ctxPct, 40);
+    const mrBlocked = getAutoCompactStatus({ cascadeId: cidMr }, { ...dirs, now: tMr + 5000 });
+    assert.equal(mrBlocked.request, null);
+    assert.equal(mrBlocked.blocked, true);
+    assert.equal(mrBlocked.blockedReason, 'running_command');
+    const dbMr = new DatabaseSync(path.join(dirs.conversationsDir, `${cidMr}.db`));
+    dbMr.prepare('UPDATE steps SET status = 3 WHERE idx = 1').run();
+    dbMr.close();
+    const mrReady = getAutoCompactStatus({ cascadeId: cidMr }, { ...dirs, now: tMr + 6000 });
+    assert.equal(mrReady.request?.id, mrReq.id);
+    assert.equal(mrReady.request?.kind, 'model_request');
+  } finally {
+    dirs.cleanup();
+  }
+});
+
+test('auto-compact-runner dispatches background & hidden chats only after settle grace and quiet boundary', async () => {
+  const dirs = makeTempDirs('ac-runner-');
+  try {
+    const cidBg = 'dddddddd-1111-4111-8111-111111111111';
+    const cidFg = 'dddddddd-1111-4111-8111-111111111112';
+    const cidHidden = 'dddddddd-1111-4111-8111-111111111113';
+    fs.writeFileSync(
+      dirs.studioPrefsFile,
+      JSON.stringify({
+        ...DEFAULT_STUDIO_PREFS,
+        autoCompactMode: 'auto',
+        autoCompactHighWaterPct: 80,
+        autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: true },
+      })
+    );
+
+    createFixtureDb(dirs.conversationsDir, cidBg, {
+      steps: [
+        { idx: 0, step_type: 14, status: 3 },
+        { idx: 1, step_type: 132, status: 2, step_payload: encodeScheduleStepPayload('run_command', { CommandLine: 'pytest' }) },
+      ],
+    });
+    createFixtureDb(dirs.conversationsDir, cidFg, { steps: [{ idx: 0, step_type: 15, status: 3 }] });
+    createFixtureDb(dirs.conversationsDir, cidHidden, { steps: [{ idx: 0, step_type: 15, status: 3 }] });
+
+    const t0 = 20_000_000;
+    writeAutoCompactRequest(cidBg, { schema: 2, id: 'r_bg', cid: cidBg, kind: 'high_water', ctxPct: 85, genIdx: 10, ts: t0, consumed: false, dismissed: false }, { ...dirs, now: t0 });
+    writeAutoCompactRequest(cidFg, { schema: 2, id: 'r_fg', cid: cidFg, kind: 'high_water', ctxPct: 88, genIdx: 11, ts: t0, consumed: false, dismissed: false }, { ...dirs, now: t0 });
+    writeAutoCompactRequest(cidHidden, { schema: 2, id: 'r_hid', cid: cidHidden, kind: 'high_water', ctxPct: 86, genIdx: 12, ts: t0, consumed: false, dismissed: false }, { ...dirs, now: t0 });
+
+    const dispatchedCids = [];
+    const presenceMap = {
+      [cidBg]: { host: { id: 'h1' }, owned: true, active: false, visible: true, hasVisibleActiveHost: false, probeOk: true },
+      [cidFg]: { host: { id: 'h1' }, owned: true, active: true, visible: true, hasVisibleActiveHost: true, probeOk: true },
+      [cidHidden]: { host: { id: 'h1' }, owned: true, active: true, visible: false, hasVisibleActiveHost: false, probeOk: true },
+    };
+
+    // 1. Before settleGraceMs (t0 + 1000) -> nothing dispatched
+    const sEarly = await sweepAutoCompactRequests({
+      ...dirs,
+      now: t0 + 1000,
+      inspectHostPresence: async (cid) => presenceMap[cid],
+      dispatchCompact: async (_host, cid) => {
+        dispatchedCids.push(cid);
+        return { ok: true, value: { ok: true } };
+      },
+    });
+    assert.equal(sEarly.dispatched, 0);
+
+    // 2. After settleGraceMs -> cidHidden dispatches; cidFg skipped (visible foreground); cidBg deferred ('running_command')
+    const sQuiet = await sweepAutoCompactRequests({
+      ...dirs,
+      now: t0 + AUTO_COMPACT_SETTLE_GRACE_MS + 500,
+      inspectHostPresence: async (cid) => presenceMap[cid],
+      dispatchCompact: async (_host, cid) => {
+        dispatchedCids.push(cid);
+        return { ok: true, value: { ok: true } };
+      },
+    });
+    assert.equal(sQuiet.dispatched, 1);
+    assert.deepEqual(dispatchedCids, [cidHidden]);
+    assert.equal(readAutoCompactRequest(cidHidden, dirs)?.consumed, true);
+    assert.equal(readAutoCompactRequest(cidFg, dirs)?.consumed, false);
+    assert.equal(readAutoCompactRequest(cidBg, dirs)?.blockedReason, 'running_command');
+
+    // 3. Once cidBg command finishes (status -> 3), runner dispatches cidBg on next sweep
+    const dbBg = new DatabaseSync(path.join(dirs.conversationsDir, `${cidBg}.db`));
+    dbBg.prepare('UPDATE steps SET status = 3 WHERE idx = 1').run();
+    dbBg.close();
+    const sBg = await sweepAutoCompactRequests({
+      ...dirs,
+      now: t0 + AUTO_COMPACT_SETTLE_GRACE_MS + 4000,
+      inspectHostPresence: async (cid) => presenceMap[cid],
+      dispatchCompact: async (_host, cid) => {
+        dispatchedCids.push(cid);
+        return { ok: true, value: { ok: true } };
+      },
+    });
+    assert.equal(sBg.dispatched, 1);
+    assert.deepEqual(dispatchedCids, [cidHidden, cidBg]);
+    assert.equal(readAutoCompactRequest(cidBg, dirs)?.consumed, true);
+
+    // 4. Semi mode does not auto-dispatch
+    const cidSemi = 'dddddddd-1111-4111-8111-111111111114';
+    createFixtureDb(dirs.conversationsDir, cidSemi, { steps: [{ idx: 0, step_type: 15, status: 3 }] });
+    writeAutoCompactRequest(cidSemi, { schema: 2, id: 'r_semi', cid: cidSemi, kind: 'high_water', ctxPct: 90, genIdx: 13, ts: t0, consumed: false, dismissed: false }, { ...dirs, now: t0 });
+    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, autoCompactMode: 'semi' }));
+    const sSemi = await sweepAutoCompactRequests({
+      ...dirs,
+      now: t0 + 10_000,
+      inspectHostPresence: async () => presenceMap[cidBg],
+      dispatchCompact: async () => ({ ok: true, value: { ok: true } }),
+    });
+    assert.equal(sSemi.dispatched, 0);
+    assert.equal(readAutoCompactRequest(cidSemi, dirs)?.consumed, false);
+
+    // 5. Rejected RPC releases lease cleanly without committing
+    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, autoCompactMode: 'auto' }));
+    const sRej = await sweepAutoCompactRequests({
+      ...dirs,
+      now: t0 + 12_000,
+      inspectHostPresence: async () => presenceMap[cidBg],
+      dispatchCompact: async () => ({ ok: true, value: { ok: false, error: 'compact_rejected_or_busy' } }),
+    });
+    assert.equal(sRej.dispatched, 0);
+    const semiReq = readAutoCompactRequest(cidSemi, dirs);
+    assert.equal(semiReq?.consumed, false);
+    assert.equal(semiReq?.claimToken, undefined);
+    assert.equal(semiReq?.blockedReason, 'compact_rejected_or_busy');
+
+    // 6. inspectCascadeHostPresence handles visible active vs background hosts via attachedTargets
+    const prevEntries = Array.from(attachedTargets.entries());
+    attachedTargets.clear();
+    try {
+      attachedTargets.set('host-bg', {
+        id: 'host-bg',
+        hostConfirmed: true,
+        type: 'page',
+        trustedContextId: null,
+        ws: { readyState: 1 },
+        send: async (_method, params) => {
+          if (params.expression.includes('getCapabilities')) {
+            return { result: { result: { value: { capabilities: { reduxSummaries: true } } } } };
+          }
+          return { result: { result: { value: { ok: true, owned: true, active: false, visible: true } } } };
+        },
+      });
+      const pBg = await inspectCascadeHostPresence(cidBg);
+      assert.equal(pBg.probeOk, true);
+      assert.equal(pBg.owned, true);
+      assert.equal(pBg.hasVisibleActiveHost, false);
+
+      attachedTargets.set('host-fg', {
+        id: 'host-fg',
+        hostConfirmed: true,
+        type: 'page',
+        trustedContextId: null,
+        ws: { readyState: 1 },
+        send: async (_method, params) => {
+          if (params.expression.includes('getCapabilities')) {
+            return { result: { result: { value: { capabilities: { reduxSummaries: true } } } } };
+          }
+          return { result: { result: { value: { ok: true, owned: true, active: true, visible: true } } } };
+        },
+      });
+      const pFg = await inspectCascadeHostPresence(cidBg);
+      assert.equal(pFg.hasVisibleActiveHost, true);
+    } finally {
+      attachedTargets.clear();
+      for (const [k, v] of prevEntries) attachedTargets.set(k, v);
+    }
+  } finally {
+    dirs.cleanup();
+  }
+});
+
+test('createAutoCompactRuntime refreshes on visibilitychange and retries across multi-step settle schedule', { skip: skipDom }, async () => {
+  const dom = new JSDOM(
+    `<!doctype html><html><body>
+      <div data-testid="conversation-view" data-cascade-id="conv-vis-1">
+        <div id="antigravity.agentSidePanelInputBox">
+          <div data-lexical-editor="true"></div>
+          <div class="agy-composer-footer"><div></div><div></div></div>
+        </div>
+      </div>
+    </body></html>`,
+    { url: 'http://127.0.0.1/c/conv-vis-1' }
+  );
+
+  await withMockDom(dom, async () => {
+    let statusCalls = 0;
+    let triggerCalls = 0;
+    let currentRequest = null;
+
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+    window.__agClaudeUxBridge = {
+      detectCompactStatus: () => 'idle',
+      triggerConversationCompact: async () => {
+        triggerCalls += 1;
+        return true;
+      },
+    };
+    window.__agProjectCall = async (action) => {
+      if (action === 'getAutoCompactStatus') {
+        statusCalls += 1;
+        // Return request on 3rd status poll during multi-step settle retry
+        if (statusCalls === 3) {
+          currentRequest = { schema: 2, id: 'req_retry_3', cid: 'conv-vis-1', kind: 'high_water', ctxPct: 85, ts: Date.now() };
+        }
+        return { ok: true, request: currentRequest };
+      }
+      if (action === 'claimAutoCompactRequest') return { ok: true, matched: true, claimToken: 'tok_vis' };
+      if (action === 'commitAutoCompactRequest') {
+        currentRequest = null;
+        return { ok: true, matched: true };
+      }
+      return { ok: true, matched: true };
+    };
+
+    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { autoCompactMode: 'auto' } });
+    const runtime = createAutoCompactRuntime({
+      studioPrefs,
+      settleDelayMs: 10,
+      retryDelaysMs: [15, 20],
+    });
+    try {
+      const box = document.getElementById('antigravity.agentSidePanelInputBox');
+      const footer = box.querySelector('.agy-composer-footer');
+      // 1. Multi-step settle retries catch request appearing on 3rd probe
+      runtime.write(null, { enabled: true, mode: 'auto', cid: 'conv-vis-1', box, footer, leftGroup: footer.children[0], running: true, editorEmpty: true, langTag: 'zh' });
+      runtime.write(null, { enabled: true, mode: 'auto', cid: 'conv-vis-1', box, footer, leftGroup: footer.children[0], running: false, editorEmpty: true, langTag: 'zh' });
+      await tick(120);
+      assert.ok(statusCalls >= 3, `expected >= 3 status polls across multi-step retry, got ${statusCalls}`);
+      assert.equal(triggerCalls, 1);
+
+      // 2. visibilitychange from hidden -> visible triggers fetchStatus on already-idle active chat
+      currentRequest = { schema: 2, id: 'req_vis_wake', cid: 'conv-vis-1', kind: 'long_timer', ctxPct: 64, ts: Date.now() };
+      const callsBefore = statusCalls;
+      Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+      document.dispatchEvent(new window.Event('visibilitychange'));
+      await tick(60);
+      assert.ok(statusCalls > callsBefore, 'visibilitychange to visible must re-fetch status on idle chat');
+      assert.equal(triggerCalls, 2);
+    } finally {
+      runtime.dispose();
+      studioPrefs.dispose();
+    }
+  });
 });

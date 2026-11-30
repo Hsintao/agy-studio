@@ -683,7 +683,8 @@ export function createRemoteTapModule(rt, modelApi = null) {
         typeof window.location?.pathname === 'string' &&
         window.location.pathname.includes(cid)
     );
-    return { ok: true, owned, active };
+    const visible = typeof document !== 'undefined' ? !document.hidden : true;
+    return { ok: true, owned, active, visible };
   }
 
   function decodeBase64ToBytes(b64) {
