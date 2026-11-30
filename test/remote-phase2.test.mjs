@@ -31,6 +31,13 @@ function collectCssFilesRecursive(dir) {
   }
   return out;
 }
+
+function readAllPwaCss() {
+  return collectCssFilesRecursive(path.join(PWA_DIR, 'src'))
+    .sort()
+    .map((p) => fs.readFileSync(p, 'utf8'))
+    .join('\n');
+}
 const serverMod = await import(pathToFileURL(path.join(GW_DIR, 'server.mjs')).href);
 const lockMod = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'remote', 'cascade-lock.mjs')).href);
 const studioBridgeMod = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'remote', 'studio-bridge.mjs')).href);
@@ -981,7 +988,7 @@ test('Phase 2 Dual-Form UI regressions: layout mode, Overview panel, code copy &
 
     // 5. Dual-UI polish regressions: Overview sync on host_status/onStatus, auto-refresh & read-only dock CSS
     const appSrc = fs.readFileSync(path.join(PWA_DIR, 'src', 'app.mjs'), 'utf8');
-    const cssSrc = fs.readFileSync(path.join(PWA_DIR, 'src', 'styles.css'), 'utf8');
+    const cssSrc = readAllPwaCss();
     assert.match(appSrc, /if\s*\(kind\s*===\s*'host_status'\)[\s\S]*?renderStudioPanels\(\)/);
     assert.match(appSrc, /if\s*\(!wasAttached\s*&&\s*state\.hostAttached\)\s*\{\s*refreshAllData\(\);/);
     assert.match(appSrc, /onStatus:[\s\S]*?renderStudioPanels\(\)/);
@@ -2074,7 +2081,7 @@ test('Remote Desktop Parity: synced studioPrefs, elemental model capsule/picker 
     );
     assert.equal(compactUserNoTime.querySelector('.rc-step-foot'), null, 'compact DONE bubble without timestamp should omit footer');
 
-    const chatCss = fs.readFileSync(path.join(PWA_DIR, 'src', 'styles.css'), 'utf8');
+    const chatCss = readAllPwaCss();
     assert.ok(chatCss.includes('--rc-chat-bg:') && chatCss.includes('--rc-assistant-bubble:') && chatCss.includes('--rc-user-bubble:'));
     assert.ok(chatCss.includes('align-self: flex-end;') && chatCss.includes('align-self: flex-start;'));
     assert.equal(chatCss.includes(':has('), false, 'styles.css must never contain :has(');
@@ -2184,7 +2191,7 @@ test('Remote Mobile Polish V2: stale worktree branch cleanup, Markdown tables, a
     assert.equal(refs.composerFooter.querySelector('.rc-metrics-ttft')?.textContent, ' · TTFT 4.0s');
     assert.match(refs.contextPopover.textContent, /首字延迟 \(TTFT\)/);
     assert.match(refs.contextPopover.textContent, /4\.0s/);
-    const cssSrc = fs.readFileSync(path.join(PWA_DIR, 'src', 'styles.css'), 'utf8');
+    const cssSrc = readAllPwaCss();
     assert.ok(cssSrc.includes('.rc-app[data-layout-mode="mobile"] .rc-metrics-ttft'));
     assert.equal(cssSrc.includes(':has('), false);
 
