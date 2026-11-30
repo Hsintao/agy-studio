@@ -70,8 +70,16 @@ export function resolveAutonomyPillViewModel(input = {}) {
   const resumeAvail = Boolean(cid && input.resume?.available);
   const reviewProp = cid && !activeReview ? input.review?.proposal || null : null;
   const compactAvail = Boolean(cid && input.compact?.available && input.compact?.request);
-  const handoffRec = Boolean(cid && input.handoff?.enabled && Number(input.handoff?.compactionCount || 0) >= 3);
   const handoffGen = Math.max(0, Number(input.handoff?.compactionCount || 0));
+  const handoffTargetCid = String(input.handoff?.handoffTarget?.cid || '');
+  const handoffTargetTitle = String(input.handoff?.handoffTarget?.title || '');
+  const handedOff = Boolean(cid && input.handoff?.enabled && input.handoff?.handedOff && handoffTargetCid);
+  const handoffRec = Boolean(
+    cid &&
+      input.handoff?.enabled &&
+      (input.handoff?.recommended !== undefined ? input.handoff.recommended : handoffGen >= 3) &&
+      !handedOff
+  );
 
   const readyActionCount =
     (resumeAvail ? 1 : 0) +
@@ -208,6 +216,34 @@ export function resolveAutonomyPillViewModel(input = {}) {
       tip: tr(
         `当前会话已历经 G=${handoffGen} 次压缩，点击打开无损里程碑交接`,
         `Compaction G=${handoffGen}; click to open Milestone Handoff`
+      ),
+      canDismiss: false,
+      dismissTarget: '',
+      reviewing: false,
+      reviewerModel: input.review?.defaultModel || 'opus',
+      quotaBlocked: false,
+      linkedOpen: false,
+      readyActionCount,
+    };
+  }
+
+  if (handedOff) {
+    const tgtName = handoffTargetTitle || handoffTargetCid.slice(0, 8);
+    return {
+      cid,
+      state: 'handed_off',
+      tone: 'neutral',
+      profile,
+      isCustom,
+      inboxCount,
+      icon: '↪',
+      iconKind: 'handed_off',
+      label: tr('↪ 已交接', '↪ Handed off'),
+      tightLabel: '↪',
+      badgeText: inboxCount > 0 ? String(inboxCount) : '',
+      tip: tr(
+        `本会话已在「${tgtName}」中继续，点击打开交接面板`,
+        `Continued in "${tgtName}" — click to open handoff panel`
       ),
       canDismiss: false,
       dismissTarget: '',
@@ -643,11 +679,17 @@ export function createAutonomyPillRuntime({
         return;
       case 'handoff-draft':
         if (handoff?.composerDraft) {
-          handoffController?.setNextStep?.(cid, handoff.composerDraft.slice(0, 500));
+          handoffController?.setNextStep?.(cid, handoff.composerDraft.slice(0, 2000));
           renderMenuContents({ force: true });
           menuEl?.querySelector('.agy-am-input')?.focus?.();
         }
         return;
+      case 'handoff-open-target': {
+        const targetCid = handoff?.handoffTarget?.cid;
+        closeMenu();
+        if (targetCid) handoffController?.openHandoffTarget?.(targetCid);
+        return;
+      }
       case 'handoff-launch':
         void handoffController?.executeHandoff?.({ cid, copyOnly: false, onSuccessClose: closeMenu });
         return;
@@ -903,7 +945,12 @@ export function createAutonomyPillRuntime({
     const ar = review?.activeReview;
     const prop = review?.proposal;
     const genCount = cid && handoff?.enabled ? Number(handoff?.compactionCount || 0) : 0;
-    const showHandoff = Boolean(cid && handoff?.enabled && genCount >= 1);
+    const showHandoff = Boolean(
+      cid && handoff?.enabled && (genCount >= 1 || handoff?.handedOff || handoff?.handoffTarget?.cid)
+    );
+    const metaSig = handoff?.handoffMeta
+      ? `${handoff.handoffMeta.approxKb || 0}:${handoff.handoffMeta.hasCheckpoint ? 1 : 0}:${handoff.handoffMeta.postTurnCount || 0}`
+      : '';
     return [
       cid,
       isZh ? 'zh' : 'en',
@@ -918,7 +965,7 @@ export function createAutonomyPillRuntime({
         ? `cmp:${compact.request.id || ''}:${compact.label || ''}:${compact.tip || ''}:${compact.inFlight ? 1 : 0}`
         : '',
       showHandoff
-        ? `ho:${genCount}:${handoff.projectName || ''}:${handoff.repoRoot || ''}:${handoff.composerDraft || ''}:${handoff.nextStep || ''}:${handoff.inFlight ? 1 : 0}:${handoff.feedback?.tone || ''}:${handoff.feedback?.text || ''}`
+        ? `ho:${genCount}:${handoff.handedOff ? 1 : 0}:${handoff.handoffTarget?.cid || ''}:${handoff.handoffTarget?.title || ''}:${metaSig}:${handoff.projectName || ''}:${handoff.repoRoot || ''}:${handoff.composerDraft || ''}:${handoff.nextStep || ''}:${handoff.inFlight ? 1 : 0}:${handoff.feedback?.tone || ''}:${handoff.feedback?.text || ''}`
         : '',
       handoff?.legacyAnchorsFile ? `leg:${handoff.legacyAnchorsFile}` : '',
     ].join('||');
@@ -1026,24 +1073,25 @@ export function createAutonomyPillRuntime({
       frag.appendChild(card);
     }
 
-    // 2e. Compaction Handoff Card (G >= 1 visible in menu; highlighted when G >= 3)
+    // 2e. Compaction Handoff Card (G >= 1 or handed off visible in menu; highlighted when recommended)
     const genCount = Number(handoff?.compactionCount || 0);
-    if (cid && handoff?.enabled && genCount >= 1) {
-      const card = makeEl('div', `agy-am-card${genCount >= 3 ? ' is-warn' : ''}`);
+    if (cid && handoff?.enabled && (genCount >= 1 || handoff?.handedOff || handoff?.handoffTarget?.cid)) {
+      const highlightWarn = Boolean(handoff?.recommended ?? genCount >= 3) && !handoff?.handedOff;
+      const card = makeEl('div', `agy-am-card${highlightWarn ? ' is-warn' : ''}`);
       const scopeLabel =
         handoff.projectName || (handoff.repoRoot ? String(handoff.repoRoot).split(/[\\/]/).filter(Boolean).pop() : '');
       card.append(
         makeEl(
           'div',
           'agy-am-card-title',
-          genCount >= 3
+          highlightWarn
             ? tr(`⚓ 已历经 G=${genCount} 次压缩 · 建议换窗`, `⚓ Compaction G=${genCount} · Handoff Suggested`)
             : tr(`⚓ 里程碑交接 (G=${genCount})`, `⚓ Milestone Handoff (G=${genCount})`)
         ),
         makeEl(
           'div',
           'agy-am-card-desc',
-          genCount >= 3
+          highlightWarn
             ? tr(
                 `未固化约束半衰期 2–3 次压缩${scopeLabel ? ` · ${scopeLabel}` : ''}，一键打包进展与 Git 快照至新会话。`,
                 `Constraints decay after 2–3 compactions${scopeLabel ? ` · ${scopeLabel}` : ''}. Package progress & Git snapshot into a fresh chat.`
@@ -1055,20 +1103,58 @@ export function createAutonomyPillRuntime({
         )
       );
 
-      const nextInput = document.createElement('input');
-      nextInput.type = 'text';
-      nextInput.className = 'agy-am-input';
-      nextInput.maxLength = 500;
+      if (handoff?.handoffTarget?.cid) {
+        const tgtTitle = handoff.handoffTarget.title || handoff.handoffTarget.cid.slice(0, 8);
+        const banner = makeEl('div', 'agy-am-handed-banner');
+        const lbl = makeEl(
+          'span',
+          'agy-am-handed-label',
+          tr(`已交接至「${tgtTitle}」`, `Handed off to "${tgtTitle}"`)
+        );
+        lbl.title = tgtTitle;
+        const jumpBtn = makeEl('button', 'agy-am-btn is-primary', tr('前往继续 →', 'Open →'));
+        jumpBtn.type = 'button';
+        jumpBtn.setAttribute('data-agy-auto-action', 'handoff-open-target');
+        banner.append(lbl, jumpBtn);
+        card.appendChild(banner);
+        card.appendChild(
+          makeEl(
+            'div',
+            'agy-am-handed-sub',
+            tr('仍要基于当前会话再开一个新窗口？', 'Need another handoff from this chat?')
+          )
+        );
+      }
+
+      const nextInput = document.createElement('textarea');
+      nextInput.className = 'agy-am-input agy-am-textarea';
+      nextInput.rows = 2;
+      nextInput.maxLength = 2000;
       nextInput.placeholder = tr(
-        '新窗口接着做什么？（可选，留空则接管后待命）',
-        'Next instruction for new chat (optional; blank = standby)'
+        '新窗口重点做什么？（可选 · 留空则自动接续未完成的下一步）',
+        'What should the new chat focus on? (optional · blank continues the next unfinished step)'
       );
       nextInput.value = handoff.nextStep || '';
       nextInput.disabled = Boolean(handoff.inFlight);
+      const syncTextareaHeight = () => {
+        if (!nextInput.style || !nextInput.scrollHeight) return;
+        nextInput.style.height = 'auto';
+        nextInput.style.height = `${Math.max(44, Math.min(120, nextInput.scrollHeight))}px`;
+      };
       nextInput.addEventListener('input', () => {
         handoffController?.setNextStep?.(cid, nextInput.value);
+        syncTextareaHeight();
       });
       card.appendChild(nextInput);
+
+      const meta = handoff.handoffMeta;
+      if (meta && (meta.approxKb > 0 || meta.hasCheckpoint || meta.postTurnCount > 0)) {
+        const metaText = tr(
+          `交接单 ~${meta.approxKb || 1} KB · ${meta.hasCheckpoint ? 'CHECKPOINT ✓' : '无压缩快照'} · ${meta.postTurnCount || 0} 轮对话`,
+          `Brief ~${meta.approxKb || 1} KB · ${meta.hasCheckpoint ? 'CHECKPOINT ✓' : 'No checkpoint'} · ${meta.postTurnCount || 0} turns`
+        );
+        card.appendChild(makeEl('div', 'agy-am-trust-meta', metaText));
+      }
 
       if (handoff.composerDraft && handoff.composerDraft !== String(handoff.nextStep || '').trim()) {
         const draftChip = makeEl('button', 'agy-am-draft-chip', tr('带入当前草稿', 'Use unsent draft'));

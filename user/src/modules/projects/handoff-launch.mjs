@@ -411,6 +411,8 @@ export function createHandoffLaunchHelper(deps) {
       projectName: project?.name || '',
       repoRoot: repoRoot || project?.dirPath || '',
       composerDraft: readLiveComposerDraft(),
+      title: String((sum?.annotations && sum.annotations.title) || sum?.summary || '').trim(),
+      archived: Boolean(sum?.annotations && sum.annotations.archived),
     };
   }
 

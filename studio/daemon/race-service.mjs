@@ -142,7 +142,7 @@ function normalizeContendersInput(rawContenders) {
 
 function extractUntrustedReferenceBlock(handoffPrompt) {
   const raw = String(handoffPrompt || '');
-  const m = raw.match(/<untrusted_reference>\s*([\s\S]*?)\s*<\/untrusted_reference>/i);
+  const m = raw.match(/<untrusted_reference(?:\s+id="[^"]*")?>\s*([\s\S]*?)\s*<\/untrusted_reference>/i);
   if (!m || !m[1]) return '';
   return m[1].trim();
 }

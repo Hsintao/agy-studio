@@ -66,3 +66,120 @@
   color: #fbbf24;
   background: rgba(245, 158, 11, 0.2);
 }
+
+/* Old-Conversation Composer-Top Handoff Lineage Strip (#agy-handoff-lineage-bar) */
+#agy-handoff-lineage-bar#agy-handoff-lineage-bar {
+  contain: layout style !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 8px !important;
+  width: 100% !important;
+  min-height: 30px !important;
+  box-sizing: border-box !important;
+  margin: 0 0 6px 0 !important;
+  padding: 4px 8px 4px 10px !important;
+  border-radius: 9px !important;
+  border: 1px solid color-mix(in srgb, var(--foreground, #1C1C1A) 11%, transparent) !important;
+  background: color-mix(in srgb, var(--foreground, #1C1C1A) 4.5%, var(--card, #F8F8F6)) !important;
+  color: var(--foreground, #1C1C1A) !important;
+  font-family: var(--font-sans) !important;
+  font-size: 11.5px !important;
+  line-height: 1.3 !important;
+}
+
+#agy-handoff-lineage-bar#agy-handoff-lineage-bar[hidden] {
+  display: none !important;
+}
+
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-handoff-lineage-bar#agy-handoff-lineage-bar {
+  border-color: color-mix(in srgb, var(--foreground, #EFEFED) 13%, transparent) !important;
+  background: color-mix(in srgb, var(--foreground, #EFEFED) 6%, var(--card, #1E1E1C)) !important;
+  color: var(--foreground, #F0EFEA) !important;
+}
+
+#agy-handoff-lineage-bar .agy-hlb-left {
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  min-width: 0 !important;
+  flex: 1 1 auto !important;
+}
+
+#agy-handoff-lineage-bar .agy-hlb-ico {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-shrink: 0 !important;
+  color: var(--muted-foreground, #6E6D68) !important;
+}
+
+#agy-handoff-lineage-bar .agy-hlb-svg {
+  display: block !important;
+  width: 12.5px !important;
+  height: 12.5px !important;
+}
+
+#agy-handoff-lineage-bar .agy-hlb-text {
+  min-width: 0 !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+  font-weight: 500 !important;
+}
+
+#agy-handoff-lineage-bar .agy-hlb-actions {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 4px !important;
+  flex-shrink: 0 !important;
+}
+
+#agy-handoff-lineage-bar .agy-hlb-jump {
+  height: 22px !important;
+  padding: 0 8px !important;
+  border-radius: 6px !important;
+  border: 1px solid color-mix(in srgb, #2F75C3 34%, transparent) !important;
+  background: color-mix(in srgb, #2F75C3 12%, transparent) !important;
+  color: #1D4ED8 !important;
+  font-family: inherit !important;
+  font-size: 11px !important;
+  font-weight: 550 !important;
+  white-space: nowrap !important;
+  cursor: pointer !important;
+}
+
+#agy-handoff-lineage-bar .agy-hlb-jump:hover {
+  background: color-mix(in srgb, #2F75C3 20%, transparent) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-handoff-lineage-bar .agy-hlb-jump {
+  border-color: color-mix(in srgb, #60A5FA 38%, transparent) !important;
+  background: color-mix(in srgb, #60A5FA 16%, transparent) !important;
+  color: #93C5FD !important;
+}
+
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-handoff-lineage-bar .agy-hlb-jump:hover {
+  background: color-mix(in srgb, #60A5FA 24%, transparent) !important;
+}
+
+#agy-handoff-lineage-bar .agy-hlb-dismiss {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 20px !important;
+  height: 20px !important;
+  padding: 0 !important;
+  border: none !important;
+  border-radius: 5px !important;
+  background: transparent !important;
+  color: var(--muted-foreground, #787774) !important;
+  font-size: 13px !important;
+  line-height: 1 !important;
+  cursor: pointer !important;
+}
+
+#agy-handoff-lineage-bar .agy-hlb-dismiss:hover {
+  background: color-mix(in srgb, currentColor 10%, transparent) !important;
+  color: inherit !important;
+}

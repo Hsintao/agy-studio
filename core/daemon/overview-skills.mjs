@@ -821,6 +821,8 @@ export async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
     if (
       action === 'getAnchorsStatus' ||
       action === 'createMilestoneHandoff' ||
+      action === 'recordHandoffLineage' ||
+      action === 'generateHandoffTitle' ||
       action === 'syncAnchorsPlugin' ||
       action === 'cleanupRetiredLocalAnchors'
     ) {

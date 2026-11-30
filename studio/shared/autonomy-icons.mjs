@@ -78,6 +78,15 @@ export const AUTONOMY_ICON_SPECS = Object.freeze({
       Object.freeze(['path', Object.freeze({ d: 'M8 5.05v8.75M5.2 7.3h5.6M3.4 10.3a4.6 4.6 0 0 0 9.2 0' })]),
     ]),
   }),
+
+  // Contextual: Handed Off Lineage (forward continuation arrow)
+  handed_off: Object.freeze({
+    strokeWidth: '1.5',
+    shapes: Object.freeze([
+      Object.freeze(['path', Object.freeze({ d: 'M3.2 4.2v4.1a2.6 2.6 0 0 0 2.6 2.6h6.9' })]),
+      Object.freeze(['path', Object.freeze({ d: 'M9.6 7.8l3.1 3.1-3.1 3.1' })]),
+    ]),
+  }),
 });
 
 export function normalizeAutonomyIconKind(kind) {
