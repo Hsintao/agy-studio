@@ -11,6 +11,17 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+function readDesktopCssSources() {
+  const studioStylesDir = path.join(REPO, 'studio', 'styles');
+  const styleFiles = fs.readdirSync(studioStylesDir)
+    .filter((name) => name.endsWith('.css'))
+    .sort()
+    .map((name) => path.join(studioStylesDir, name));
+  return [path.join(REPO, 'user', 'custom.css'), ...styleFiles]
+    .map((p) => fs.readFileSync(p, 'utf8'))
+    .join('\n');
+}
 const INSTALL = path.join(REPO, 'install.mjs');
 const HERMETIC_DAEMON_STATE = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-daemon-state-'));
 process.env.ANTI_CLAUDE_STATE_DIR = HERMETIC_DAEMON_STATE;
@@ -1742,7 +1753,7 @@ test('[Pinned History & Image Paste] Pinned conversations (excluded from indexes
 });
 
 test('[Pinned Sidebar Single-Line] hides redundant project folder subtitle line in Pinned Conversations, exposes project on hover tooltip, and compacts --ag-sb-pinned-height on virtual translateY reflow', { skip: skipDom }, async () => {
-  const customCssSrc = fs.readFileSync(path.join(REPO, 'user', 'custom.css'), 'utf8');
+  const customCssSrc = readDesktopCssSources();
   assert.match(
     customCssSrc,
     /\[data-testid="conversation-row-sidebar"\]\[data-pinned="true"\]\s+span\[data-maga-pin-glyph="1"\][\s\S]*?display:\s*none\s*!important/,
@@ -1913,7 +1924,7 @@ test('[Language Persistence Across Ephemeral Port Restarts] persists Chinese/Eng
 });
 
 test('[v2.34 Conversation Drag, URL Auto-Link & Skill Pill] supports dragging Unified Recents & Project chats as context-scope-item-cider mentions, styles Lexical/bubble URL links, and preserves clickable skill-scope-item-pill', { skip: skipDom }, async () => {
-  const customCssSrc = fs.readFileSync(path.join(REPO, 'user', 'custom.css'), 'utf8');
+  const customCssSrc = readDesktopCssSources();
   assert.match(
     customCssSrc,
     /\[data-lexical-editor="true"\]\s*:is\(a\.text-link,\s*a\[href\]\)[\s\S]*?text-decoration-line:\s*underline\s*!important/,
@@ -2088,7 +2099,7 @@ test('[v2.34 Conversation Drag, URL Auto-Link & Skill Pill] supports dragging Un
 });
 
 test('[Pinned Drag Drop Animation] dispatches layout/setDragOverChatCascadeId across conversation-view and suppresses competing split preview when dragging a Pinned row', { skip: skipDom }, async () => {
-  const customCssSrc = fs.readFileSync(path.join(REPO, 'user', 'custom.css'), 'utf8');
+  const customCssSrc = readDesktopCssSources();
   assert.match(
     customCssSrc,
     /html\[data-ag-pinned-chat-drop="true"\]\s+body\s*>\s*div\.fixed\.pointer-events-none\.bg-primary\.opacity-15:not\(\[data-testid\]\)\s*\{\s*display:\s*none\s*!important;/,
@@ -2191,7 +2202,7 @@ test('[Pinned Drag Drop Animation] dispatches layout/setDragOverChatCascadeId ac
 });
 
 test('[Code Fold & Sticky Header] collapses native code blocks over 40 lines, remembers expand across remount, and leaves short blocks untouched', { skip: skipDom }, async () => {
-  const customCssSrc = fs.readFileSync(path.join(REPO, 'user', 'custom.css'), 'utf8');
+  const customCssSrc = readDesktopCssSources();
   assert.match(
     customCssSrc,
     /\[data-ag-code-wrap="true"\]\s*>\s*div\.min-h-7:first-child\s*\{[^}]*position:\s*sticky/,
@@ -3229,7 +3240,7 @@ test('[Audit-2026-11-21 · Pill & Checklists] pill restore preserves streamed su
 
 test('[Audit-2026-11-21 · Sidebar & Settings Safety] refuses to hide sidebar or lock scroll when Recents fails to mount; settings CSS guard leaves drifted headers visible', { skip: skipDom }, () => {
   const customJsSrc = fs.readFileSync(path.join(REPO, 'user', 'custom.js'), 'utf8');
-  const customCssSrc = fs.readFileSync(path.join(REPO, 'user', 'custom.css'), 'utf8');
+  const customCssSrc = readDesktopCssSources();
 
   /* Bug #17: CSS FOUC shield must be gated on data-ag-stats-ready="1" */
   assert.match(
@@ -3367,7 +3378,7 @@ test('[claudeUxOverviewPanel] collectOverviewSnapshot reads local config safely 
 
 test('[claudeUxOverviewPanel] enhances right Overview panel with Google Blue Used-% quotas, model-switch pool reactivity, promoted Artifact & clean teardown', { skip: skipDom }, async () => {
   const customJsSrc = fs.readFileSync(path.join(REPO, 'user', 'custom.js'), 'utf8');
-  const customCssSrc = fs.readFileSync(path.join(REPO, 'user', 'custom.css'), 'utf8');
+  const customCssSrc = readDesktopCssSources();
 
   assert.match(customCssSrc, /--ag-ov-blue:\s*var\(--primary,\s*#2F75C3\)/);
   assert.match(customCssSrc, /--ag-ov-blue:\s*var\(--primary,\s*#2F71E3\)/);
@@ -3563,7 +3574,7 @@ test('[claudeUxOverviewPanel] enhances right Overview panel with Google Blue Use
 
 test('[v3.1.4 · v2.34 Models i18n & Clean Titlebar] omits titlebar theme pill, localizes Models/Quota strings, and exposes whitelisted executor roles via bridge', { skip: !JSDOM }, async () => {
   const customJsSrc = fs.readFileSync(path.join(REPO, 'user', 'custom.js'), 'utf8');
-  const customCssSrc = fs.readFileSync(path.join(REPO, 'user', 'custom.css'), 'utf8');
+  const customCssSrc = readDesktopCssSources();
   const i18nDict = JSON.parse(fs.readFileSync(path.join(REPO, 'core', 'i18n.json'), 'utf8'));
 
   assert.doesNotMatch(
@@ -3964,7 +3975,7 @@ test('[Live Auto Quota Refresh] bypasses stale forceRefresh:false server cache a
 });
 
 test('Overview Review shortcut tile replaces icon slot with in-flow diff stats instead of overlapping', () => {
-  const css = fs.readFileSync(path.join(REPO, 'user', 'custom.css'), 'utf8');
+  const css = readDesktopCssSources();
   assert.match(
     css,
     /button\[data-testid="overview-panel-row-review"\]\[data-ag-has-detail="1"\]\s*>\s*svg\s*\{[\s\S]*?display:\s*none\s*!important;/,
@@ -3984,7 +3995,7 @@ test('Overview Review shortcut tile replaces icon slot with in-flow diff stats i
 
 test('[Windows Projects Overlay] skips full-width top menu bar .bg-sidebar, tracks width-animating shell & uses Alt tooltip', { skip: skipDom }, async () => {
   const customJsSrc = fs.readFileSync(path.join(REPO, 'user', 'custom.js'), 'utf8');
-  const customCssSrc = fs.readFileSync(path.join(REPO, 'user', 'custom.css'), 'utf8');
+  const customCssSrc = readDesktopCssSources();
   const inlineUndoSrc = fs.readFileSync(path.join(REPO, 'user', 'src', 'modules', 'inline-undo.mjs'), 'utf8');
   assert.match(customCssSrc, /#ag-claude-projects-view\s*\{[\s\S]*?top:\s*var\(--ag-proj-top,\s*0px\)\s*!important;/);
   assert.match(customCssSrc, /#ag-claude-project-modal\s*\{[\s\S]*?top:\s*var\(--ag-win-top-bar,\s*0px\)\s*!important;/);
