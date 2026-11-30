@@ -83,6 +83,15 @@ function renderInboxCard(item, { onJumpToConversation, onOpenReceipt }) {
   if (item.meta?.isSubagent) {
     headerChildren.push(el('span', { className: 'rc-inbox-tag', 'data-tone': 'review', text: '子代理冒泡' }));
   }
+  if (item.kind === 'swarm_alert' && item.meta?.alertType === 'collision' && item.meta?.collisionMode) {
+    const modeLabel =
+      item.meta.collisionMode === 'merge_conflict'
+        ? { tone: 'danger', text: '合并冲突' }
+        : item.meta.collisionMode === 'mixed'
+          ? { tone: 'danger', text: '并发编辑+冲突' }
+          : { tone: 'warn', text: '并发编辑' };
+    headerChildren.push(el('span', { className: 'rc-inbox-tag', 'data-tone': modeLabel.tone, text: modeLabel.text }));
+  }
   if (item.project) {
     headerChildren.push(el('span', { className: 'rc-inbox-tag', text: item.project }));
   }

@@ -115,6 +115,30 @@ function getDismissalsFile(opts = {}) {
   return path.join(opts.stateDir || STATE_DIR, 'inbox-dismissals.json');
 }
 
+const VALID_COLLISION_MODES = new Set(['live_dirty', 'merge_conflict', 'mixed']);
+
+function sanitizeSuppressedFiles(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of rawList) {
+    if (typeof raw !== 'string') continue;
+    const p = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '').slice(0, 200);
+    if (!p || seen.has(p)) continue;
+    seen.add(p);
+    out.push(p);
+    if (out.length >= 64) break;
+  }
+  return out;
+}
+
+function formatCollisionBranchesSummary(branches = []) {
+  if (!Array.isArray(branches) || branches.length === 0) return '';
+  if (branches.length <= 2) return branches.join(' ↔ ');
+  if (branches.length === 3) return branches.join(', ');
+  return `${branches.slice(0, 3).join(', ')} +${branches.length - 3}`;
+}
+
 export function loadInboxDismissals(opts = {}) {
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const filePath = getDismissalsFile(opts);
@@ -125,10 +149,12 @@ export function loadInboxDismissals(opts = {}) {
     if (!SAFE_ITEM_ID_RE.test(id) || !rec || typeof rec !== 'object') continue;
     const dismissedAt = Number(rec.dismissedAt || 0);
     if (!dismissedAt || now - dismissedAt > DISMISSAL_TTL_MS) continue;
+    const suppressedFiles = sanitizeSuppressedFiles(rec.suppressedFiles);
     alive[id] = {
       dismissedAt,
       fingerprint: typeof rec.fingerprint === 'string' ? rec.fingerprint.slice(0, 64) : '',
       kind: typeof rec.kind === 'string' ? rec.kind.slice(0, 32) : '',
+      ...(suppressedFiles.length > 0 ? { suppressedFiles } : {}),
     };
   }
   return alive;
@@ -152,6 +178,19 @@ function isItemDismissed(dismissals, item) {
   if (!item || BLOCKING_INBOX_KINDS.has(item.kind)) return false;
   const rec = dismissals[item.id];
   if (!rec) return false;
+  // For collision clusters, stay dismissed as long as every current colliding file
+  // was already acknowledged (so resolving a file doesn't re-alert, while a new file resurfaces).
+  if (
+    item.kind === 'swarm_alert' &&
+    item.meta?.alertType === 'collision' &&
+    Array.isArray(rec.suppressedFiles) &&
+    rec.suppressedFiles.length > 0 &&
+    Array.isArray(item.meta?.collisionFiles) &&
+    item.meta.collisionFiles.length > 0
+  ) {
+    const suppressed = new Set(rec.suppressedFiles);
+    return item.meta.collisionFiles.every((f) => suppressed.has(f));
+  }
   if (!rec.fingerprint || !item.fingerprint) return true;
   return rec.fingerprint === item.fingerprint;
 }
@@ -192,11 +231,13 @@ export function dismissInboxItem(payload = {}, opts = {}) {
     }
   }
 
+  const suppressedFiles = sanitizeSuppressedFiles(payload?.collisionFiles || payload?.suppressedFiles);
   const dismissals = loadInboxDismissals({ ...opts, now });
   dismissals[id] = {
     dismissedAt: now,
     fingerprint: typeof payload?.fingerprint === 'string' ? payload.fingerprint.trim().slice(0, 64) : '',
     kind: inferredKind,
+    ...(suppressedFiles.length > 0 ? { suppressedFiles } : {}),
   };
   saveInboxDismissals(dismissals, { ...opts, now });
   return { ok: true, id, kind: inferredKind, dismissedAt: now };
@@ -789,13 +830,15 @@ function buildGitLayerItems(gitScan, convoById, { activeConversationCids = new S
   const items = [];
 
   for (const col of gitScan?.collisions || []) {
+    const branches = Array.isArray(col.collisionBranches) ? col.collisionBranches : [];
     const shown = col.collisionFiles.slice(0, 4);
     const more = col.collisionFiles.length > 4 ? ` +${col.collisionFiles.length - 4}` : '';
-    const branchesTxt = col.collisionBranches.join(' ↔ ');
+    const branchesTxt = formatCollisionBranchesSummary(branches);
     const colBoundCids = Array.isArray(col.boundCids) ? col.boundCids : [];
     const activeColCid = colBoundCids.find((id) => activeConversationCids.has(id)) || '';
     const resolvedCid = activeColCid || col.cid || colBoundCids[0] || '';
     const convo = resolvedCid ? convoById.get(resolvedCid) : null;
+    const titleSuffix = branches.length > 2 ? ` (${branches.length} branches)` : '';
     items.push({
       schema: INBOX_SCHEMA_VERSION,
       id: col.id,
@@ -804,7 +847,7 @@ function buildGitLayerItems(gitScan, convoById, { activeConversationCids = new S
       priority: 78,
       cid: resolvedCid,
       parentCid: convo?.parentConversationId || '',
-      title: `${col.project || 'Repo'} · Worktree Collision`,
+      title: `${col.project || 'Repo'} · Worktree Collision${titleSuffix}`,
       project: col.project || '',
       repoRoot: col.repoRoot || '',
       worktreePath: col.worktreePath || '',
@@ -819,8 +862,13 @@ function buildGitLayerItems(gitScan, convoById, { activeConversationCids = new S
       ],
       meta: {
         alertType: 'collision',
-        collisionBranches: col.collisionBranches,
-        collisionFiles: col.collisionFiles.slice(0, 12),
+        collisionBranches: branches.slice(0, 12),
+        collisionFiles: col.collisionFiles.slice(0, 16),
+        ...(Number(col.collisionPairCount) > 0 ? { collisionPairCount: Number(col.collisionPairCount) } : {}),
+        ...(Array.isArray(col.collisionPairs) && col.collisionPairs.length > 0
+          ? { collisionPairs: col.collisionPairs.slice(0, 8) }
+          : {}),
+        ...(VALID_COLLISION_MODES.has(col.collisionMode) ? { collisionMode: col.collisionMode } : {}),
         ...(col.projectId ? { projectId: col.projectId } : {}),
       },
     });
@@ -1066,7 +1114,7 @@ export function sanitizeInboxForRemote(inbox, { homeDir = HOME } = {}) {
       ? rawMeta.collisionFiles.slice(0, 8).map(redactRemotePathEntry).filter(Boolean)
       : undefined;
     const safeCollisionBranches = Array.isArray(rawMeta.collisionBranches)
-      ? rawMeta.collisionBranches.slice(0, 4).map((b) => sanitizeInline(b, 64)).filter(Boolean)
+      ? rawMeta.collisionBranches.slice(0, 8).map((b) => sanitizeInline(b, 64)).filter(Boolean)
       : undefined;
 
     const meta = {};
@@ -1105,6 +1153,12 @@ export function sanitizeInboxForRemote(inbox, { homeDir = HOME } = {}) {
     if (safeCollisionFiles && safeCollisionFiles.length > 0) {
       meta.collisionFiles = safeCollisionFiles;
     }
+    if (Number.isInteger(rawMeta.collisionPairCount) && rawMeta.collisionPairCount > 0) {
+      meta.collisionPairCount = Math.min(999, rawMeta.collisionPairCount);
+    }
+    if (typeof rawMeta.collisionMode === 'string' && VALID_COLLISION_MODES.has(rawMeta.collisionMode)) {
+      meta.collisionMode = rawMeta.collisionMode;
+    }
     if (typeof rawMeta.proposalKind === 'string' && rawMeta.proposalKind) {
       meta.proposalKind = sanitizeInline(rawMeta.proposalKind, 32);
     }
@@ -1123,7 +1177,11 @@ export function sanitizeInboxForRemote(inbox, { homeDir = HOME } = {}) {
     if (raw.kind === 'swarm_alert' && rawMeta.alertType === 'collision' && safeCollisionFiles && safeCollisionBranches) {
       const shown = safeCollisionFiles.slice(0, 4);
       const more = safeCollisionFiles.length > 4 ? ` +${safeCollisionFiles.length - 4}` : '';
-      safeSummary = sanitizeRemoteSafeText(`${safeCollisionBranches.join(' ↔ ')} overlap on ${shown.join(', ')}${more}`, homeDir, 180);
+      safeSummary = sanitizeRemoteSafeText(
+        `${formatCollisionBranchesSummary(safeCollisionBranches)} overlap on ${shown.join(', ')}${more}`,
+        homeDir,
+        180
+      );
     }
 
     items.push({

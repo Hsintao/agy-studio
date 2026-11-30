@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **`[cross]` Decision Inbox Worktree Collision Precision & Cluster Aggregation (`studio/daemon/{inbox-git-scan,inbox-service}.mjs`, `studio/modules/decision-inbox.mjs`, `remote/pwa/src/inbox-view.mjs`, `test/inbox-collision.test.mjs`)**: Replaced naive `baseBranch...HEAD` pairwise path-intersection alerts with true `git merge-base` fork-point diffing (`git diff --raw --no-abbrev -z`), identical-blob filtering (eliminating cherry-pick/squash/stacked/sibling false positives), and in-memory `git merge-tree --write-tree` real-conflict verification (with Git `< 2.38` graceful fallback); collapsed connected colliding worktrees per repository into a single cluster card with collision mode badges (`Live Edit` / `Merge Conflict`), involved-branch pills, and subset-stable dismissal (resolving files stays dismissed; new colliding files resurface).
+
 ## [2.0.2] - 2026-11-30
 
 Resolves the Windows empty-pinned sidebar 360px flicker loop and five groups of Windows compatibility issues (Issue #2), hardens Windows prebuilt archive packaging/extraction and non-ASCII CI coverage, and introduces low-friction repository governance with unified repo profiles, Git-boundary secret scanning, and T0 irreversible safety guards.

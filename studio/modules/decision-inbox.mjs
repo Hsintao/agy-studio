@@ -809,6 +809,11 @@ export function createDecisionInboxRuntime({
         fingerprint: item.fingerprint || '',
         diffHash: item.meta?.proposalDiffHash || '',
         ts: Number(item.meta?.proposalTs || 0),
+        ...(item.kind === 'swarm_alert' &&
+        item.meta?.alertType === 'collision' &&
+        Array.isArray(item.meta?.collisionFiles)
+          ? { collisionFiles: item.meta.collisionFiles }
+          : {}),
       },
       8000
     );
@@ -866,6 +871,17 @@ export function createDecisionInboxRuntime({
         })
       );
     }
+    if (item.kind === 'swarm_alert' && item.meta?.alertType === 'collision' && item.meta?.collisionMode) {
+      const modeMap = {
+        live_dirty: { tone: 'warn', zh: '并发编辑', en: 'Live Edit' },
+        merge_conflict: { tone: 'danger', zh: '合并冲突', en: 'Merge Conflict' },
+        mixed: { tone: 'danger', zh: '并发编辑 + 合并冲突', en: 'Live Edit & Conflict' },
+      };
+      const cm = modeMap[item.meta.collisionMode];
+      if (cm) {
+        metaBadges.push(dom('span', { className: 'agy-inbox-pill', 'data-tone': cm.tone, text: L(cm.zh, cm.en) }));
+      }
+    }
     if (item.project) {
       metaBadges.push(dom('span', { className: 'agy-inbox-pill', 'data-tone': 'neutral', text: item.project }));
     }
@@ -888,6 +904,29 @@ export function createDecisionInboxRuntime({
     }
 
     // Extra details per kind
+    if (
+      item.kind === 'swarm_alert' &&
+      Array.isArray(item.meta?.collisionBranches) &&
+      item.meta.collisionBranches.length > 2
+    ) {
+      const brBox = dom('div', { className: 'agy-inbox-section' });
+      brBox.appendChild(
+        dom('div', {
+          className: 'agy-inbox-sec-lbl',
+          text: L(
+            `涉及分支 (${item.meta.collisionBranches.length})`,
+            `Involved Branches (${item.meta.collisionBranches.length})`
+          ),
+        })
+      );
+      const brRow = dom('div', { className: 'agy-inbox-detail-badges' });
+      for (const br of item.meta.collisionBranches.slice(0, 12)) {
+        brRow.appendChild(dom('span', { className: 'agy-inbox-pill is-mono', 'data-tone': 'info', text: `⎇ ${br}` }));
+      }
+      brBox.appendChild(brRow);
+      wrap.appendChild(brBox);
+    }
+
     if (item.kind === 'swarm_alert' && Array.isArray(item.meta?.collisionFiles) && item.meta.collisionFiles.length > 0) {
       const box = dom('div', { className: 'agy-inbox-section' });
       box.appendChild(
@@ -900,8 +939,19 @@ export function createDecisionInboxRuntime({
         })
       );
       const ul = dom('ul', { className: 'agy-inbox-file-list' });
-      for (const f of item.meta.collisionFiles.slice(0, 8)) {
+      for (const f of item.meta.collisionFiles.slice(0, 12)) {
         ul.appendChild(dom('li', { className: 'is-mono', text: f }));
+      }
+      if (item.meta.collisionFiles.length > 12) {
+        ul.appendChild(
+          dom('li', {
+            className: 'is-mono',
+            text: L(
+              `… 另有 ${item.meta.collisionFiles.length - 12} 个文件`,
+              `… +${item.meta.collisionFiles.length - 12} more files`
+            ),
+          })
+        );
       }
       box.appendChild(ul);
       wrap.appendChild(box);

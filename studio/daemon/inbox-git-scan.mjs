@@ -283,6 +283,195 @@ function parseNullPaths(stdout) {
     .filter(Boolean);
 }
 
+const ZERO_SHA40 = '0'.repeat(40);
+
+export function parseDiffRawZ(stdout) {
+  const map = new Map();
+  if (!stdout) return map;
+  const tokens = String(stdout).split('\0');
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (!tok || !tok.startsWith(':')) continue;
+    const fields = tok.slice(1).trim().split(/\s+/);
+    if (fields.length < 5) continue;
+    const newSha = String(fields[3] || '').trim().toLowerCase();
+    const statusRaw = String(fields[4] || '').trim().toUpperCase();
+    const status = statusRaw[0] || 'M';
+    if (status === 'R' || status === 'C') {
+      const srcPath = String(tokens[i + 1] || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+      const dstPath = String(tokens[i + 2] || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+      i += 2;
+      if (status === 'R' && srcPath) {
+        map.set(srcPath, { status: 'D', newSha: ZERO_SHA40 });
+      }
+      if (dstPath) {
+        map.set(dstPath, { status, newSha });
+      }
+    } else {
+      const filePath = String(tokens[i + 1] || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+      i += 1;
+      if (filePath) {
+        map.set(filePath, { status, newSha });
+      }
+    }
+  }
+  return map;
+}
+
+export function parseMergeTreeConflictPaths(stdout) {
+  const tokens = String(stdout || '').split('\0');
+  if (tokens.length === 0 || !SHA40_RE.test(tokens[0].trim())) return null;
+  const out = [];
+  const seen = new Set();
+  for (let i = 1; i < tokens.length; i += 1) {
+    const raw = tokens[i];
+    if (raw === '') break;
+    const filePath = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+    if (filePath && !seen.has(filePath)) {
+      seen.add(filePath);
+      out.push(filePath);
+    }
+  }
+  return out;
+}
+
+function buildCollisionClusters(rawPairs, valid, { mainReal, repoEntry, now }) {
+  if (!Array.isArray(rawPairs) || rawPairs.length === 0) return [];
+
+  // Disjoint-set union over worktree indices so overlapping worktrees in the same repo
+  // collapse into 1 connected collision cluster instead of O(N^2) pairwise alerts.
+  const parent = new Map();
+  const find = (x) => {
+    let cur = x;
+    while (parent.get(cur) !== cur) cur = parent.get(cur);
+    let walk = x;
+    while (parent.get(walk) !== cur) {
+      const next = parent.get(walk);
+      parent.set(walk, cur);
+      walk = next;
+    }
+    return cur;
+  };
+  const union = (a, b) => {
+    if (!parent.has(a)) parent.set(a, a);
+    if (!parent.has(b)) parent.set(b, b);
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent.set(rb, ra);
+  };
+
+  for (const p of rawPairs) {
+    union(p.idxA, p.idxB);
+  }
+
+  const groups = new Map();
+  for (const p of rawPairs) {
+    const root = find(p.idxA);
+    let grp = groups.get(root);
+    if (!grp) {
+      grp = { memberIndices: new Set(), pairs: [] };
+      groups.set(root, grp);
+    }
+    grp.memberIndices.add(p.idxA);
+    grp.memberIndices.add(p.idxB);
+    grp.pairs.push(p);
+  }
+
+  const repoNorm = normalizeRealPath(mainReal);
+  const collisions = [];
+
+  for (const grp of groups.values()) {
+    const members = Array.from(grp.memberIndices)
+      .map((idx) => valid[idx])
+      .filter(Boolean);
+    if (members.length < 2) continue;
+
+    const branchLabel = (m) => m.branch || path.basename(m.realPath);
+    const sortedBranches = Array.from(new Set(members.map(branchLabel))).sort();
+
+    // Rank overlapping files by how many colliding pairs/branches touch them, then alphabetically
+    const fileBranches = new Map();
+    let hasDirty = false;
+    let hasMergeConflict = false;
+    const pairSummaries = [];
+
+    for (const p of grp.pairs) {
+      if (p.hasDirtyOverlap) hasDirty = true;
+      if (p.hasMergeConflict) hasMergeConflict = true;
+      const bA = branchLabel(p.a);
+      const bB = branchLabel(p.b);
+      const sortedPairBranches = [bA, bB].sort();
+      pairSummaries.push({
+        branches: sortedPairBranches,
+        fileCount: p.overlap.length,
+        hasDirty: Boolean(p.hasDirtyOverlap),
+        hasMergeConflict: Boolean(p.hasMergeConflict),
+      });
+      for (const f of p.overlap) {
+        let set = fileBranches.get(f);
+        if (!set) {
+          set = new Set();
+          fileBranches.set(f, set);
+        }
+        set.add(bA);
+        set.add(bB);
+      }
+    }
+
+    const sortedFiles = Array.from(fileBranches.entries())
+      .sort((a, b) => b[1].size - a[1].size || a[0].localeCompare(b[0]))
+      .map(([f]) => f);
+    if (sortedFiles.length === 0) continue;
+
+    pairSummaries.sort(
+      (a, b) =>
+        b.fileCount - a.fileCount ||
+        a.branches[0].localeCompare(b.branches[0]) ||
+        a.branches[1].localeCompare(b.branches[1])
+    );
+
+    // Prefer the most recently active linked worktree as primary anchor
+    const linkedMembers = members
+      .filter((m) => !m.isMain)
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || branchLabel(a).localeCompare(branchLabel(b)));
+    const primary = linkedMembers[0] || members[0];
+
+    const boundCidSet = new Set();
+    for (const m of [...linkedMembers, ...members.filter((x) => x.isMain)]) {
+      for (const c of m.boundCids || []) boundCidSet.add(c);
+    }
+    const collisionBoundCids = Array.from(boundCidSet);
+
+    const clusterKey = `${repoNorm}::${sortedBranches.join('<->')}`;
+    const id = `swarm_alert:collision:${sha1Short(clusterKey, 16)}`;
+    const fingerprint = sha1Short(`${clusterKey}::${sortedFiles.slice(0, 64).join('|')}`, 16);
+    const updatedAt = Math.max(...members.map((m) => Number(m.updatedAt || 0)), 0) || now;
+    const collisionMode =
+      hasDirty && hasMergeConflict ? 'mixed' : hasMergeConflict ? 'merge_conflict' : 'live_dirty';
+
+    collisions.push({
+      id,
+      fingerprint,
+      repoRoot: mainReal,
+      project: repoEntry.name,
+      projectId: repoEntry.id,
+      worktreePath: primary.realPath,
+      branch: primary.branch,
+      cid: primary.boundCid || collisionBoundCids[0] || '',
+      boundCids: collisionBoundCids,
+      collisionBranches: sortedBranches,
+      collisionFiles: sortedFiles.slice(0, 64),
+      collisionPairCount: grp.pairs.length,
+      collisionPairs: pairSummaries.slice(0, 8),
+      collisionMode,
+      updatedAt,
+    });
+  }
+
+  collisions.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || a.id.localeCompare(b.id));
+  return collisions;
+}
+
 function runReadOnlyGit(absDir, args, { execGit = execGitStrict, limiter = defaultGitLimiter, timeoutMs = 2500 } = {}) {
   return limiter(() =>
     execGit(absDir, ['--no-optional-locks', ...args], {
@@ -345,7 +534,9 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
 
   const listRes = await limiter(() =>
     listWorktreesFn(repoEntry.dirPath, {
-      force: false,
+      // scanInboxGitLayerAsync already gates re-scans via fast stat signature + 20s TTL,
+      // so whenever scanSingleRepoAsync runs we need a fresh worktree list & HEAD SHAs.
+      force: true,
       includeStats: false,
       convWtDir,
     })
@@ -383,21 +574,33 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
       if (!target.realPath) return null;
       const statusRes = await runReadOnlyGit(target.realPath, ['status', '--porcelain=v1', '-z'], { execGit, limiter });
       const dirtyPaths = statusRes.ok ? parsePorcelainZPaths(statusRes.stdout) : [];
+      const dirtySet = new Set(dirtyPaths);
+      let headSha = SHA40_RE.test(String(target.wt.head || '').trim())
+        ? String(target.wt.head).trim().toLowerCase()
+        : '';
       let committedPaths = [];
       let ahead = 0;
 
       if (!target.isMain && baseBranch && !target.wt.detached && target.wt.branch) {
-        const [diffRes, aheadRes] = await Promise.all([
+        const jobs = [
           runReadOnlyGit(target.realPath, ['diff', '--name-only', '-z', `${baseBranch}...HEAD`], { execGit, limiter }),
           runReadOnlyGit(mainReal, ['rev-list', '--count', `refs/heads/${baseBranch}..refs/heads/${target.wt.branch}`], {
             execGit,
             limiter,
           }),
-        ]);
+        ];
+        if (!headSha) {
+          jobs.push(runReadOnlyGit(target.realPath, ['rev-parse', '--verify', 'HEAD'], { execGit, limiter }));
+        }
+        const [diffRes, aheadRes, headRes] = await Promise.all(jobs);
         if (diffRes.ok) committedPaths = parseNullPaths(diffRes.stdout);
         if (aheadRes.ok) {
           const parsedAhead = Number.parseInt(aheadRes.stdout.trim(), 10);
           if (Number.isFinite(parsedAhead) && parsedAhead > 0) ahead = parsedAhead;
+        }
+        if (!headSha && headRes?.ok) {
+          const parsedHead = headRes.stdout.trim().toLowerCase();
+          if (SHA40_RE.test(parsedHead)) headSha = parsedHead;
         }
       }
 
@@ -414,8 +617,10 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
         isMain: target.isMain,
         wt: target.wt,
         realPath: target.realPath,
+        headSha,
         branch: String(target.wt.branch || (target.wt.detached ? 'detached' : '')),
         dirtyPaths,
+        dirtySet,
         dirtyCount: dirtyPaths.length,
         committedPaths,
         touchedSet,
@@ -429,9 +634,67 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
   );
 
   const valid = inspected.filter(Boolean);
-  const collisions = [];
 
-  // Pairwise file overlap detection (requires at least one linked worktree in the pair)
+  // Per-scan memoized Git topology helpers (bounded by MAX_GIT_CONCURRENCY)
+  const mergeBaseMemo = new Map();
+  const diffRawMemo = new Map();
+  let mergeTreeSupported = true;
+
+  const getMergeBaseAsync = async (shaA, shaB) => {
+    if (!shaA || !shaB) return '';
+    if (shaA === shaB) return shaA;
+    const key = shaA < shaB ? `${shaA}:${shaB}` : `${shaB}:${shaA}`;
+    if (mergeBaseMemo.has(key)) return mergeBaseMemo.get(key);
+    const p = runReadOnlyGit(mainReal, ['merge-base', shaA, shaB], { execGit, limiter }).then((res) => {
+      if (!res.ok) return '';
+      const mb = res.stdout.trim().toLowerCase();
+      return SHA40_RE.test(mb) ? mb : '';
+    });
+    mergeBaseMemo.set(key, p);
+    return p;
+  };
+
+  const getDiffRawAsync = async (baseSha, headSha) => {
+    if (!baseSha || !headSha || baseSha === headSha) return new Map();
+    const key = `${baseSha}..${headSha}`;
+    if (diffRawMemo.has(key)) return diffRawMemo.get(key);
+    const p = runReadOnlyGit(mainReal, ['diff', '--raw', '--no-abbrev', '-z', key], { execGit, limiter }).then(
+      (res) => (res.ok ? parseDiffRawZ(res.stdout) : null)
+    );
+    diffRawMemo.set(key, p);
+    return p;
+  };
+
+  const verifyMergeTreeConflictsAsync = async (shaA, shaB) => {
+    if (!mergeTreeSupported || !shaA || !shaB || shaA === shaB) {
+      return { supported: false, conflicted: null };
+    }
+    const res = await runReadOnlyGit(
+      mainReal,
+      ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', shaA, shaB],
+      { execGit, limiter, timeoutMs: 3500 }
+    );
+    if (res.ok) {
+      const parsed = parseMergeTreeConflictPaths(res.stdout);
+      if (parsed !== null) return { supported: true, conflicted: [] };
+      return { supported: false, conflicted: null };
+    }
+    if (res.code === 1) {
+      const parsed = parseMergeTreeConflictPaths(res.stdout);
+      if (parsed !== null && parsed.length > 0) {
+        return { supported: true, conflicted: parsed };
+      }
+      return { supported: false, conflicted: null };
+    }
+    // Exit 129 = unknown option (Git < 2.38): disable merge-tree for rest of this scan
+    if (res.code === 129) {
+      mergeTreeSupported = false;
+    }
+    return { supported: false, conflicted: null };
+  };
+
+  // Step 1: Collect broad candidate pairs whose touched sets intersect
+  const candidatePairs = [];
   for (let i = 0; i < valid.length; i += 1) {
     const a = valid[i];
     if (a.touchedSet.size === 0) continue;
@@ -440,40 +703,129 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
       if (b.touchedSet.size === 0) continue;
       if (a.isMain && b.isMain) continue;
 
-      const overlap = [];
+      const broadOverlap = [];
       for (const filePath of a.touchedSet) {
-        if (b.touchedSet.has(filePath)) overlap.push(filePath);
+        if (b.touchedSet.has(filePath)) broadOverlap.push(filePath);
       }
-      if (overlap.length === 0) continue;
-
-      overlap.sort();
-      const pairBranches = [a.branch || path.basename(a.realPath), b.branch || path.basename(b.realPath)].sort();
-      const primary = !a.isMain ? a : b;
-      const secondary = primary === a ? b : a;
-      const pairKey = `${normalizeRealPath(mainReal)}::${pairBranches.join('<->')}`;
-      const id = `swarm_alert:collision:${sha1Short(pairKey, 16)}`;
-      const fingerprint = sha1Short(`${pairKey}::${overlap.slice(0, 64).join('|')}`, 16);
-
-      const collisionBoundCids = Array.from(
-        new Set([...(primary.boundCids || []), ...(secondary.boundCids || [])])
-      );
-
-      collisions.push({
-        id,
-        fingerprint,
-        repoRoot: mainReal,
-        project: repoEntry.name,
-        projectId: repoEntry.id,
-        worktreePath: primary.realPath,
-        branch: primary.branch,
-        cid: primary.boundCid || secondary.boundCid || '',
-        boundCids: collisionBoundCids,
-        collisionBranches: pairBranches,
-        collisionFiles: overlap.slice(0, 64),
-        updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0, 0) || now,
-      });
+      if (broadOverlap.length === 0) continue;
+      candidatePairs.push({ idxA: i, idxB: j, a, b, broadOverlap });
     }
   }
+
+  // Step 2: Refine each candidate pair using true merge-base topology, blob SHA equality,
+  // and in-memory `git merge-tree --write-tree` conflict verification.
+  const refinedPairs = await Promise.all(
+    candidatePairs.map(async ({ idxA, idxB, a, b, broadOverlap }) => {
+      // Main-vs-linked: main only contributes uncommitted dirty files -> live dirty overlap
+      if (a.isMain || b.isMain) {
+        const overlap = [...broadOverlap].sort();
+        return { idxA, idxB, a, b, overlap, hasDirtyOverlap: true, hasMergeConflict: false };
+      }
+
+      const headA = a.headSha;
+      const headB = b.headSha;
+
+      // Without both HEAD SHAs, keep only live dirty overlaps
+      if (!headA || !headB) {
+        const dirtyOnly = broadOverlap.filter((f) => a.dirtySet.has(f) || b.dirtySet.has(f)).sort();
+        if (dirtyOnly.length === 0) return null;
+        return { idxA, idxB, a, b, overlap: dirtyOnly, hasDirtyOverlap: true, hasMergeConflict: false };
+      }
+
+      // Same commit: only concurrent dirty edits on the same file can collide
+      if (headA === headB) {
+        const bothDirty = [];
+        for (const f of a.dirtySet) {
+          if (b.dirtySet.has(f)) bothDirty.push(f);
+        }
+        if (bothDirty.length === 0) return null;
+        bothDirty.sort();
+        return { idxA, idxB, a, b, overlap: bothDirty, hasDirtyOverlap: true, hasMergeConflict: false };
+      }
+
+      const mb = await getMergeBaseAsync(headA, headB);
+      if (!mb) {
+        // Unrelated histories or lookup failure: fail-soft on dirty overlap
+        const dirtyFallback = broadOverlap.filter((f) => a.dirtySet.has(f) || b.dirtySet.has(f)).sort();
+        if (dirtyFallback.length === 0) return null;
+        return { idxA, idxB, a, b, overlap: dirtyFallback, hasDirtyOverlap: true, hasMergeConflict: false };
+      }
+
+      // Ancestor/stacked fast-path: if one branch is a direct ancestor of the other AND clean,
+      // it has ZERO independent edits relative to its descendant -> no collision!
+      if (mb === headA && a.dirtySet.size === 0) return null;
+      if (mb === headB && b.dirtySet.size === 0) return null;
+
+      const [diffMapA, diffMapB] = await Promise.all([
+        mb === headA ? Promise.resolve(new Map()) : getDiffRawAsync(mb, headA),
+        mb === headB ? Promise.resolve(new Map()) : getDiffRawAsync(mb, headB),
+      ]);
+
+      const indepA = new Set(a.dirtySet);
+      if (diffMapA) {
+        for (const p of diffMapA.keys()) indepA.add(p);
+      } else if (mb !== headA) {
+        for (const p of a.committedPaths) indepA.add(p);
+      }
+
+      const indepB = new Set(b.dirtySet);
+      if (diffMapB) {
+        for (const p of diffMapB.keys()) indepB.add(p);
+      } else if (mb !== headB) {
+        for (const p of b.committedPaths) indepB.add(p);
+      }
+
+      const dirtyOverlap = [];
+      const committedOverlap = [];
+      for (const filePath of indepA) {
+        if (!indepB.has(filePath)) continue;
+        if (a.dirtySet.has(filePath) || b.dirtySet.has(filePath)) {
+          dirtyOverlap.push(filePath);
+          continue;
+        }
+        const recA = diffMapA?.get(filePath) || null;
+        const recB = diffMapB?.get(filePath) || null;
+        // Identical blob & status after fork (cherry-pick / squash-merge / mutual delete) -> zero conflict
+        if (recA && recB && recA.newSha && recA.newSha === recB.newSha && recA.status === recB.status) {
+          continue;
+        }
+        committedOverlap.push(filePath);
+      }
+
+      let verifiedCommitted = committedOverlap;
+      let hasMergeConflict = false;
+      if (committedOverlap.length > 0 && mb !== headA && mb !== headB) {
+        const mt = await verifyMergeTreeConflictsAsync(headA, headB);
+        if (mt.supported) {
+          verifiedCommitted = mt.conflicted;
+          hasMergeConflict = mt.conflicted.length > 0;
+        } else {
+          // Git < 2.38 fallback: keep merge-base + blob-SHA filtered overlaps
+          hasMergeConflict = committedOverlap.length > 0;
+        }
+      }
+
+      const finalSet = new Set([...dirtyOverlap, ...verifiedCommitted]);
+      if (finalSet.size === 0) return null;
+      const overlap = Array.from(finalSet).sort();
+      return {
+        idxA,
+        idxB,
+        a,
+        b,
+        overlap,
+        hasDirtyOverlap: dirtyOverlap.length > 0,
+        hasMergeConflict,
+      };
+    })
+  );
+
+  // Step 3: Aggregate connected colliding worktrees into minimal per-repo cluster cards
+  const collisions = buildCollisionClusters(refinedPairs.filter(Boolean), valid, {
+    mainReal,
+    repoEntry,
+    now,
+  });
 
   // Landable linked worktrees (clean, non-protected, ahead > 0, verified via buildEvidenceReceipt)
   const landables = [];
