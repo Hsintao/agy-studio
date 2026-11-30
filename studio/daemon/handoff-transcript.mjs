@@ -17,12 +17,15 @@ import { redactCommandText } from './receipt-transcript.mjs';
 
 const DEFAULT_CHUNK_BYTES = 256 * 1024;
 const DEFAULT_HEAD_SCAN_BYTES = 64 * 1024;
+const MAX_HEAD_SCAN_BYTES = 1024 * 1024;
 const DEFAULT_MAX_TAIL_SCAN_BYTES = 32 * 1024 * 1024;
 const DEFAULT_MAX_TOTAL_CHARS = 36_000;
 const MAX_CHECKPOINT_CHARS = 26_000;
 const MAX_LEDGER_CHARS = 4_000;
 const MAX_ARTIFACTS = 12;
 const SUMMARY_META_CACHE_MAX = 64;
+const SUMMARY_META_TTL_MS = 30_000;
+const SUMMARY_META_MAX_SCAN_BYTES = 2 * 1024 * 1024;
 
 const EDIT_TOOL_NAMES = new Set([
   'edit_file',
@@ -90,35 +93,43 @@ function extractTailPreservingCheckpoint(rawContent, maxBudget = MAX_CHECKPOINT_
 
 function readFirstUserGoal(fd, fileSize, headBytes = DEFAULT_HEAD_SCAN_BYTES) {
   if (!fileSize || fileSize <= 0) return '';
-  const readLen = Math.min(fileSize, Math.max(4096, headBytes));
-  const buf = Buffer.allocUnsafe(readLen);
-  let bytesRead = 0;
-  try {
-    bytesRead = fs.readSync(fd, buf, 0, readLen, 0);
-  } catch {
-    return '';
-  }
-  if (bytesRead <= 0) return '';
-  const valid = buf.subarray(0, bytesRead);
-  let sliceEnd = bytesRead;
-  if (fileSize > readLen) {
-    const lastNl = valid.lastIndexOf(0x0a);
-    if (lastNl > 0) sliceEnd = lastNl;
-  }
-  const lines = valid.subarray(0, sliceEnd).toString('utf8').split(/\r?\n/).filter(Boolean);
-  for (const line of lines) {
-    let step;
+  const maxHead = Math.min(fileSize, MAX_HEAD_SCAN_BYTES);
+  let readLen = Math.min(fileSize, Math.max(4096, headBytes));
+
+  while (readLen <= maxHead) {
+    const buf = Buffer.allocUnsafe(readLen);
+    let bytesRead = 0;
     try {
-      step = JSON.parse(line);
+      bytesRead = fs.readSync(fd, buf, 0, readLen, 0);
     } catch {
-      continue;
+      return '';
     }
-    if (!step || typeof step !== 'object') continue;
-    const isUser = (step.source === 'USER_EXPLICIT' || step.source === 'USER') && step.type === 'USER_INPUT';
-    if (!isUser || typeof step.content !== 'string') continue;
-    const cleanReq = extractCleanHandoffUserRequest(step.content);
-    if (!cleanReq || /^\/compact\b/i.test(cleanReq)) continue;
-    return sanitizeUntrustedSummaryBlock(redactSensitiveText(cleanReq), 800);
+    if (bytesRead <= 0) return '';
+    const valid = buf.subarray(0, bytesRead);
+    let sliceEnd = bytesRead;
+    if (fileSize > readLen) {
+      const lastNl = valid.lastIndexOf(0x0a);
+      sliceEnd = lastNl > 0 ? lastNl : 0;
+    }
+    if (sliceEnd > 0) {
+      const lines = valid.subarray(0, sliceEnd).toString('utf8').split(/\r?\n/).filter(Boolean);
+      for (const line of lines) {
+        let step;
+        try {
+          step = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (!step || typeof step !== 'object') continue;
+        const isUser = (step.source === 'USER_EXPLICIT' || step.source === 'USER') && step.type === 'USER_INPUT';
+        if (!isUser || typeof step.content !== 'string') continue;
+        const cleanReq = extractCleanHandoffUserRequest(step.content);
+        if (!cleanReq || /^\/compact\b/i.test(cleanReq)) continue;
+        return sanitizeUntrustedSummaryBlock(redactSensitiveText(cleanReq), 800);
+      }
+    }
+    if (readLen >= maxHead || bytesRead >= fileSize) break;
+    readLen = Math.min(maxHead, readLen * 2);
   }
   return '';
 }
@@ -190,7 +201,7 @@ function scanFromTailToLatestCheckpoint(
 
   let offset = fileSize;
   let bytesScanned = 0;
-  let tailCarryBuf = Buffer.alloc(0);
+  let carryChunks = [];
   let postChunks = [];
   let checkpointStep = null;
 
@@ -206,21 +217,23 @@ function scanFromTailToLatestCheckpoint(
     }
     if (n <= 0) break;
 
-    const combined = tailCarryBuf.length ? Buffer.concat([chunkBuf.subarray(0, n), tailCarryBuf]) : chunkBuf.subarray(0, n);
-    let completeSlice = combined;
+    const chunkSlice = chunkBuf.subarray(0, n);
+    let completeSlice;
     if (readStart > 0) {
-      const firstNl = combined.indexOf(0x0a);
+      const firstNl = chunkSlice.indexOf(0x0a);
       if (firstNl === -1) {
-        // Carry giant single lines (e.g., 24 KB+ CHECKPOINT) intact across chunk boundaries.
-        tailCarryBuf = Buffer.from(combined);
+        // Carry giant single lines (e.g., 24 KB+ CHECKPOINT) via O(1) array prepend until `\n`.
+        carryChunks.unshift(Buffer.from(chunkSlice));
         offset = readStart;
         bytesScanned += n;
         continue;
       }
-      tailCarryBuf = Buffer.from(combined.subarray(0, firstNl));
-      completeSlice = combined.subarray(firstNl + 1);
+      const suffixPart = chunkSlice.subarray(firstNl + 1);
+      completeSlice = carryChunks.length ? Buffer.concat([suffixPart, ...carryChunks]) : suffixPart;
+      carryChunks = firstNl > 0 ? [Buffer.from(chunkSlice.subarray(0, firstNl))] : [];
     } else {
-      tailCarryBuf = Buffer.alloc(0);
+      completeSlice = carryChunks.length ? Buffer.concat([chunkSlice, ...carryChunks]) : chunkSlice;
+      carryChunks = [];
     }
 
     const lines = completeSlice.toString('utf8').split(/\r?\n/).filter(Boolean);
@@ -555,11 +568,17 @@ export function extractLosslessHandoffTranscript(cid, paths, opts = {}) {
     approxKb,
   };
 
-  setCachedSummaryMeta(transcriptPath, st.size, st.mtimeMs, {
-    hasCheckpoint: stats.hasCheckpoint,
-    postTurnCount: stats.postTurnCount,
-    approxKb: stats.approxKb,
-  });
+  setCachedSummaryMeta(
+    transcriptPath,
+    st.size,
+    st.mtimeMs,
+    {
+      hasCheckpoint: stats.hasCheckpoint,
+      postTurnCount: stats.postTurnCount,
+      approxKb: stats.approxKb,
+    },
+    Number(opts.now) || Date.now()
+  );
 
   return {
     firstUserGoal: budgeted.firstUserGoal,
@@ -575,15 +594,15 @@ export function extractLosslessHandoffTranscript(cid, paths, opts = {}) {
   };
 }
 
-function setCachedSummaryMeta(transcriptPath, size, mtimeMs, meta) {
+function setCachedSummaryMeta(transcriptPath, size, mtimeMs, meta, cachedAt = Date.now()) {
   if (summaryMetaCache.size >= SUMMARY_META_CACHE_MAX) {
     const firstKey = summaryMetaCache.keys().next().value;
     if (firstKey !== undefined) summaryMetaCache.delete(firstKey);
   }
-  summaryMetaCache.set(transcriptPath, { size, mtimeMs, meta });
+  summaryMetaCache.set(transcriptPath, { size, mtimeMs, cachedAt, meta });
 }
 
-export function getCachedHandoffSummaryMeta(cid, paths) {
+export function getCachedHandoffSummaryMeta(cid, paths, opts = {}) {
   if (!cid || !paths?.brainDir) return null;
   const transcriptPath = path.join(paths.brainDir, cid, '.system_generated', 'logs', 'transcript_full.jsonl');
   let st;
@@ -593,11 +612,15 @@ export function getCachedHandoffSummaryMeta(cid, paths) {
     return null;
   }
   if (!st || !st.isFile() || st.size <= 0) return null;
+  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const hit = summaryMetaCache.get(transcriptPath);
-  if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) {
+  if (hit && ((hit.size === st.size && hit.mtimeMs === st.mtimeMs) || now - hit.cachedAt < SUMMARY_META_TTL_MS)) {
     return { ...hit.meta };
   }
-  const extracted = extractLosslessHandoffTranscript(cid, paths);
+  const extracted = extractLosslessHandoffTranscript(cid, paths, {
+    maxScanBytes: SUMMARY_META_MAX_SCAN_BYTES,
+    now,
+  });
   return extracted?.stats
     ? {
         hasCheckpoint: Boolean(extracted.stats.hasCheckpoint),

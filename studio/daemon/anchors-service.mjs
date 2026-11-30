@@ -229,7 +229,10 @@ export function getAnchorsStatus(payload = {}, opts = {}) {
   const canonicalRepo = gitRoots?.mainRoot || gitRoots?.topLevel || inferredRepoRoot;
   const legacyAnchorsFile = canonicalRepo ? inspectLegacyLocalAnchorsFile(canonicalRepo) : '';
   const handoffLineage = cid ? resolveHandoffLineageForCid(cid, opts) : null;
-  const handoffSummaryMeta = cid ? getCachedHandoffSummaryMeta(cid, paths) : null;
+  const handoffSummaryMeta =
+    cid && (compactionCount >= 1 || handoffLineage?.chainTip)
+      ? getCachedHandoffSummaryMeta(cid, paths)
+      : null;
   const handoffReArmed = Boolean(
     handoffLineage?.chainTip &&
       compactionCount > Number(handoffLineage.latestCompactionCountAtHandoff || 0)
@@ -537,17 +540,19 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
         wireFallbackReason: 'missing_conversation_id_postcondition',
       };
     }
-    recordHandoffLineage(
-      {
-        fromCid: cid,
-        toCid: newId,
-        nonce: handoffNonce,
-        title: String(payload.title || '').trim().slice(0, 120) || fallbackTitle,
-        fromTitle,
-        compactionCountAtHandoff: status.compactionCount,
-      },
-      opts
-    );
+    try {
+      recordHandoffLineage(
+        {
+          fromCid: cid,
+          toCid: newId,
+          nonce: handoffNonce,
+          title: String(payload.title || '').trim().slice(0, 120) || fallbackTitle,
+          fromTitle,
+          compactionCountAtHandoff: status.compactionCount,
+        },
+        opts
+      );
+    } catch {}
     return {
       ok: true,
       mode: 'created',

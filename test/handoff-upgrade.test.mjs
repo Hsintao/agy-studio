@@ -673,3 +673,128 @@ test('JSDOM lifecycle: Autonomy Pill handed_off state, composer-top lineage bar 
     if (prevLsDesc) Object.defineProperty(globalThis, 'localStorage', prevLsDesc);
   }
 });
+
+test('Opus gate P1/P2 regressions: isolated lineage error, bounded 30s meta TTL, one-time nonce consumption, >70KB head/chunk carry & child cap', async () => {
+  clearPendingHandoffNonces();
+  const { root, stateDir, brainDir, conversationsDir } = createTempHandoffEnv('agy-ho-opus-');
+  try {
+    // P1-1: Unwritable lineageFile path must NOT fail CreateConversation or trigger duplicate prompt_ready fallback
+    const cidP1 = 'conv-p1-1';
+    const logsP1 = path.join(brainDir, cidP1, '.system_generated', 'logs');
+    fs.mkdirSync(logsP1, { recursive: true });
+    fs.writeFileSync(
+      path.join(logsP1, 'transcript_full.jsonl'),
+      `${JSON.stringify({ step_index: 1, source: 'SYSTEM', type: 'CHECKPOINT', content: 'CP1' })}\n`,
+      'utf8'
+    );
+    const badLinTarget = path.join(stateDir, 'as-dir-lineage');
+    fs.mkdirSync(badLinTarget, { recursive: true });
+    const createdP1 = await createMilestoneHandoff(
+      { cascadeId: cidP1, userInitiated: true },
+      {
+        stateDir,
+        brainDir,
+        conversationsDir,
+        lineageFile: badLinTarget,
+        lsAddress: '127.0.0.1:59999',
+        csrfToken: 'tok',
+        gitSnapshotOverride: null,
+        activeParentSchedulesOverride: [],
+        fetchImpl: async () => ({
+          ok: true,
+          json: async () => ({ conversation: { id: 'new-cid-p1-1' } }),
+        }),
+      }
+    );
+    assert.equal(createdP1.mode, 'created');
+    assert.equal(createdP1.newConversationId, 'new-cid-p1-1');
+
+    // P1-2: compactionCount === 0 skips meta scan; cached meta honors 30s TTL even when transcript grows
+    const cidZero = 'conv-zero-compaction';
+    const logsZero = path.join(brainDir, cidZero, '.system_generated', 'logs');
+    fs.mkdirSync(logsZero, { recursive: true });
+    fs.writeFileSync(
+      path.join(logsZero, 'transcript_full.jsonl'),
+      `${JSON.stringify({ step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Hi</USER_REQUEST>' })}\n`,
+      'utf8'
+    );
+    const stZero = getAnchorsStatus({ cascadeId: cidZero }, { stateDir, brainDir, conversationsDir });
+    assert.equal(stZero.compactionCount, 0);
+    assert.equal(stZero.handoffSummaryMeta, null);
+
+    const t0 = 1_796_000_000_000;
+    const meta1 = getCachedHandoffSummaryMeta(cidZero, { brainDir }, { now: t0 });
+    assert.equal(meta1.postTurnCount, 1);
+    fs.appendFileSync(
+      path.join(logsZero, 'transcript_full.jsonl'),
+      `${JSON.stringify({ step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Turn 2</USER_REQUEST>' })}\n`,
+      'utf8'
+    );
+    const metaTtlHit = getCachedHandoffSummaryMeta(cidZero, { brainDir }, { now: t0 + 10_000 });
+    assert.equal(metaTtlHit.postTurnCount, 1, 'TTL prevents rescan within 30s');
+    const metaTtlExpired = getCachedHandoffSummaryMeta(cidZero, { brainDir }, { now: t0 + 35_000 });
+    assert.equal(metaTtlExpired.postTurnCount, 2, 'Rescans once 30s TTL expires');
+
+    // P2-1: Pending nonce consumed after first recordHandoffLineage; rejects different toCid, allows idempotent retry
+    const linOpts = { stateDir, brainDir, conversationsDir };
+    registerPendingHandoffNonce({ nonce: 'cafe1234', fromCid: 'conv-p2-nonce', compactionCount: 3 });
+    const firstRec = recordHandoffLineage(
+      { fromCid: 'conv-p2-nonce', toCid: 'conv-child-1', nonce: 'cafe1234', title: 'Child 1' },
+      linOpts
+    );
+    assert.equal(firstRec.ok, true);
+    const replayDifferent = recordHandoffLineage(
+      { fromCid: 'conv-p2-nonce', toCid: 'conv-child-2', nonce: 'cafe1234', title: 'Hijack' },
+      linOpts
+    );
+    assert.equal(replayDifferent.ok, false);
+    assert.equal(replayDifferent.error, 'invalid_handoff_nonce');
+    const idempSame = recordHandoffLineage(
+      { fromCid: 'conv-p2-nonce', toCid: 'conv-child-1', nonce: 'cafe1234' },
+      linOpts
+    );
+    assert.equal(idempSame.ok, true);
+
+    // P2-2: >70 KB Turn-1 line + giant single 42 KB line spanning multiple 16 KB chunks
+    const cidBig = 'conv-p2-bigline';
+    const logsBig = path.join(brainDir, cidBig, '.system_generated', 'logs');
+    fs.mkdirSync(logsBig, { recursive: true });
+    const hugeMetaPad = `<ADDITIONAL_METADATA>${'meta '.repeat(14_500)}</ADDITIONAL_METADATA>`;
+    const bigTurn1 = `${hugeMetaPad}<USER_REQUEST>GIANT_TURN_1_GOAL</USER_REQUEST>`;
+    const giantCp = `## Task Overview\n${'ChunkCarry '.repeat(3500)}\n## Next Steps\nGIANT_CP_TAIL_OK`;
+    fs.writeFileSync(
+      path.join(logsBig, 'transcript_full.jsonl'),
+      [
+        JSON.stringify({ step_index: 0, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: 'sys' }),
+        JSON.stringify({ step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: bigTurn1 }),
+        JSON.stringify({ step_index: 2, source: 'SYSTEM', type: 'CHECKPOINT', content: giantCp }),
+        JSON.stringify({ step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'Post-CP turn' }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const bigExtracted = extractLosslessHandoffTranscript(cidBig, { brainDir }, { chunkSize: 16_384 });
+    assert.match(bigExtracted.firstUserGoal, /GIANT_TURN_1_GOAL/);
+    assert.equal(bigExtracted.hasCheckpoint, true);
+    assert.match(bigExtracted.checkpointText, /GIANT_CP_TAIL_OK/);
+    assert.match(bigExtracted.postDialogueText, /Post-CP turn/);
+
+    // P2-3: Per-from children capped to 20 and dropped early children purged from byTo
+    for (let i = 1; i <= 25; i += 1) {
+      const nHex = i.toString(16).padStart(8, '0');
+      registerPendingHandoffNonce({ nonce: nHex, fromCid: 'conv-p2-many', compactionCount: 3 });
+      recordHandoffLineage(
+        { fromCid: 'conv-p2-many', toCid: `child-many-${i}`, nonce: nHex, title: `Child ${i}`, ts: 1000 + i },
+        linOpts
+      );
+    }
+    const rawDoc = JSON.parse(fs.readFileSync(path.join(stateDir, 'handoff-lineage.json'), 'utf8'));
+    assert.equal(rawDoc.byFrom['conv-p2-many'].length, 20);
+    assert.equal(rawDoc.byFrom['conv-p2-many'][0].toCid, 'child-many-6');
+    assert.equal(rawDoc.byTo['child-many-1'], undefined);
+    assert.equal(rawDoc.byTo['child-many-5'], undefined);
+    assert.ok(rawDoc.byTo['child-many-25']);
+  } finally {
+    clearPendingHandoffNonces();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

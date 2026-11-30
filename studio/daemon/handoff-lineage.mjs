@@ -23,6 +23,7 @@ const NONCE_RE = /^[0-9a-f]{8}$/i;
 const PENDING_NONCE_TTL_MS = 15 * 60 * 1000;
 const MAX_PENDING_NONCES = 64;
 const MAX_LINEAGE_FROM_ENTRIES = 200;
+const MAX_CHILDREN_PER_FROM = 20;
 const MAX_CHAIN_HOPS = 16;
 const DEFAULT_TITLE_TIMEOUT_MS = 5000;
 
@@ -86,6 +87,20 @@ function readLineageStore(opts = {}) {
 }
 
 function pruneLineageDoc(doc) {
+  for (const [fromKey, list] of Object.entries(doc.byFrom)) {
+    if (!Array.isArray(list) || list.length <= MAX_CHILDREN_PER_FROM) continue;
+    const splitAt = list.length - MAX_CHILDREN_PER_FROM;
+    const dropped = list.slice(0, splitAt);
+    const kept = list.slice(splitAt);
+    const keptToCids = new Set(kept.map((e) => e.toCid));
+    for (const ent of dropped) {
+      if (!keptToCids.has(ent.toCid) && doc.byTo[ent.toCid]?.fromCid === fromKey) {
+        delete doc.byTo[ent.toCid];
+      }
+    }
+    doc.byFrom[fromKey] = kept;
+  }
+
   const keys = Object.keys(doc.byFrom);
   if (keys.length <= MAX_LINEAGE_FROM_ENTRIES) return doc;
   const scored = keys.map((k) => {
@@ -253,6 +268,7 @@ export function recordHandoffLineage(payload = {}, opts = {}) {
   };
 
   writeLineageStore(filePath, doc);
+  if (pendingRec) pendingNonces.delete(pendingKey);
   return {
     ok: true,
     lineage: resolveHandoffLineageForCid(fromCid, opts),
