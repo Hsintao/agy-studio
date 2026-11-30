@@ -53,6 +53,8 @@ npm run studio:on
      npm run doctor && npm run smoke:live
      ```
 
+> **CI Schedule Note**: GitHub Actions automatically disables the weekly Monday `schedule` cron in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) after 60 days of repository inactivity, and CI verifies Node/dependency/unit invariants rather than a live Antigravity Desktop binary. Always rely on `npm run probe:host` + `npm run smoke:live` on your own machine after an Antigravity upgrade.
+
 ---
 
 ## 3. Intentionally Frozen Boundaries (Do Not Refactor Casually)

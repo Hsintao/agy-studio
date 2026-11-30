@@ -24,10 +24,12 @@ import {
   isAllowedOrigin,
   isAntigravityFallbackPort
 } from './cdp-attach.mjs';
+import { createHostDriftMonitor } from '../../studio/daemon/host-tripwire.mjs';
 
 let isSyncing = false;
 let syncTickCount = 0;
 const endpointConsecutiveFailures = new Map();
+const hostDriftMonitor = createHostDriftMonitor();
 
 export async function sync(opts = {}) {
   const readOnly = Boolean(opts && opts.readOnly);
@@ -168,6 +170,9 @@ export async function sync(opts = {}) {
       for (const id of skippedNonHostTargets.keys()) {
         if (!seenRawTargetIds.has(id)) skippedNonHostTargets.delete(id);
       }
+    }
+    if (!readOnly && !RUN_ONCE) {
+      hostDriftMonitor.tick({ cdpReachable: pendingPages.length > 0 || attachedTargets.size > 0 }).catch(() => {});
     }
   } finally {
     isSyncing = false;

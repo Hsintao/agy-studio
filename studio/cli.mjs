@@ -468,7 +468,13 @@ if (isMainModule) {
         )
       );
     } else if (cmd === 'on') {
-      const res = setPausedState(false, { clearSafeMode: true });
+      let overrideHostVersion = '';
+      try {
+        const inst = await import(pathToFileURL(path.join(REPO_ROOT, 'install.mjs')).href);
+        const fp = typeof inst?.getAntigravityAppFingerprint === 'function' ? inst.getAntigravityAppFingerprint() : null;
+        if (fp?.version && fp.version !== 'unknown') overrideHostVersion = fp.version;
+      } catch {}
+      const res = setPausedState(false, { clearSafeMode: true, overrideHostVersion });
       console.log(
         JSON.stringify(
           {

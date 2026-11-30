@@ -1,6 +1,7 @@
 /**
  * AGY Studio v2.1.0 LTS Consolidation Regressions:
- *  - Host-drift tripwire, safe mode & one-switch `off`/`on` persistence (hermetic)
+ *  - Host-drift tripwire (2-step confirmation, auto-clear within baseline, user_override,
+ *    in-place update monitor & retry on CDP attach), pause/safe-mode persistence (hermetic)
  *  - Daemon `prefs-bundle` & `auto-compact-runner` pause/safe-mode gating (hermetic)
  *  - Canonical `studio/daemon/lib/proto-wire.mjs` + standalone plugin hook drift guard
  */
@@ -55,7 +56,7 @@ function extractStandaloneProtoDecoder(relPath) {
   return new Function(`"use strict"; ${m[0]}; return parseProtoFields;`)();
 }
 
-test('Track A: host version helpers, pause/safe-mode toggle, and host-drift tripwire', async () => {
+test('Track A: host version helpers, 2-probe tripwire confirmation, baseline auto-clear & user_override', async () => {
   assert.equal(contractsMod.VERIFIED_HOST_BASELINES.latestVerifiedVersion, '2.36.0');
   assert.equal(contractsMod.compareHostVersions('2.36.0', '2.36.0'), 0);
   assert.equal(contractsMod.compareHostVersions('2.37.0', '2.36.0'), 1);
@@ -70,6 +71,7 @@ test('Track A: host version helpers, pause/safe-mode toggle, and host-drift trip
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maga-lts-tripwire-'));
   const optsFile = path.join(tmpDir, 'daemon-options.json');
+  tripwireMod.resetHostDriftTripwireState();
   try {
     // Preserve unrelated options across pause/resume/safe-mode transitions
     fs.writeFileSync(optsFile, JSON.stringify({ autoRelaunch: false }, null, 2));
@@ -132,39 +134,196 @@ test('Track A: host version helpers, pause/safe-mode toggle, and host-drift trip
     });
     assert.equal(cached.action, 'already_verified');
 
-    // Newer host (2.38.0) breaks critical contract while CDP connected -> engages safeMode
-    const broken = await tripwireMod.runHostDriftTripwire({
+    // P1-b: Newer host (2.38.0) 1st failing probe -> failure_pending_confirm (does NOT trigger safeMode yet)
+    const failingProbe = async () => ({
+      ok: false,
+      status: 'broken',
+      hostVersion: '2.38.0',
+      cdpStatus: 'connected',
+      summary: { sqliteStatus: 'pass' },
+      results: [
+        { id: 'dom.composer_input_box', status: 'fail' },
+        { id: 'fiber.react_root_attachment', status: 'pass' },
+      ],
+    });
+    const fail1 = await tripwireMod.runHostDriftTripwire({
       optionsFile: optsFile,
       baselineVersion: '2.36.0',
+      confirmDelayMs: 20_000,
       detectHostVersionFn: async () => '2.38.0',
-      probeFn: async () => ({
-        ok: false,
-        status: 'broken',
-        hostVersion: '2.38.0',
-        cdpStatus: 'connected',
-        summary: { sqliteStatus: 'pass' },
-        results: [
-          { id: 'dom.composer_input_box', status: 'fail' },
-          { id: 'fiber.react_root_attachment', status: 'pass' },
-        ],
-      }),
+      probeFn: failingProbe,
       now: 3000,
     });
-    assert.equal(broken.ok, false);
-    assert.equal(broken.action, 'safe_mode_engaged');
-    assert.deepEqual(broken.failedContracts, ['dom.composer_input_box']);
+    assert.equal(fail1.ok, true);
+    assert.equal(fail1.action, 'failure_pending_confirm');
+    assert.equal(tripwireMod.readDaemonControlState(optsFile).safeMode, null);
+
+    // Earlier than confirmDelayMs still holds pending instead of tripping immediately
+    const failEarly = await tripwireMod.runHostDriftTripwire({
+      optionsFile: optsFile,
+      baselineVersion: '2.36.0',
+      confirmDelayMs: 20_000,
+      detectHostVersionFn: async () => '2.38.0',
+      probeFn: failingProbe,
+      now: 10_000,
+    });
+    assert.equal(failEarly.action, 'failure_pending_confirm');
+    assert.equal(failEarly.attempts, 2);
+    assert.equal(tripwireMod.readDaemonControlState(optsFile).safeMode, null);
+
+    // 2nd confirmed failure after confirmDelayMs engages safeMode
+    const fail2 = await tripwireMod.runHostDriftTripwire({
+      optionsFile: optsFile,
+      baselineVersion: '2.36.0',
+      confirmDelayMs: 20_000,
+      detectHostVersionFn: async () => '2.38.0',
+      probeFn: failingProbe,
+      now: 25_000,
+    });
+    assert.equal(fail2.ok, false);
+    assert.equal(fail2.action, 'safe_mode_engaged');
+    assert.deepEqual(fail2.failedContracts, ['dom.composer_input_box']);
     const ctrl = tripwireMod.readDaemonControlState(optsFile);
     assert.equal(ctrl.safeMode?.active, true);
     assert.equal(ctrl.safeMode?.hostVersion, '2.38.0');
 
-    // `on` clears both paused and safeMode while preserving autoRelaunch
-    const onRes = tripwireMod.setPausedState(false, { optionsFile: optsFile, now: 4000 });
+    // P2-1: Stale `host_contract_drift` safeMode auto-clears once baseline catches up to hostVersion
+    const cleared = await tripwireMod.runHostDriftTripwire({
+      optionsFile: optsFile,
+      baselineVersion: '2.38.0',
+      detectHostVersionFn: async () => '2.38.0',
+      now: 26_000,
+    });
+    assert.equal(cleared.action, 'cleared_within_baseline');
+    assert.equal(tripwireMod.readDaemonControlState(optsFile).safeMode, null);
+
+    // Manual safeMode is NOT auto-cleared by baseline check
+    tripwireMod.setSafeModeState(
+      { active: true, reason: 'manual_safe_mode', hostVersion: 'manual', failedContracts: [] },
+      { optionsFile: optsFile, now: 27_000 }
+    );
+    const manualKept = await tripwireMod.runHostDriftTripwire({
+      optionsFile: optsFile,
+      baselineVersion: '2.38.0',
+      detectHostVersionFn: async () => '2.38.0',
+      now: 28_000,
+    });
+    assert.equal(manualKept.action, 'within_baseline');
+    assert.equal(tripwireMod.readDaemonControlState(optsFile).safeMode?.reason, 'manual_safe_mode');
+
+    // P2-2: `on` clears paused + safeMode and records user_override so same host is not re-probed
+    const onRes = tripwireMod.setPausedState(false, {
+      optionsFile: optsFile,
+      overrideHostVersion: '2.39.0',
+      now: 30_000,
+    });
     assert.equal(onRes.paused, false);
     assert.equal(onRes.safeMode, null);
+    assert.equal(onRes.lastVerifiedHostCheck?.status, 'user_override');
+
+    const skipOverride = await tripwireMod.runHostDriftTripwire({
+      optionsFile: optsFile,
+      baselineVersion: '2.36.0',
+      detectHostVersionFn: async () => '2.39.0',
+      probeFn: async () => {
+        throw new Error('user_override must suppress re-probing');
+      },
+      now: 31_000,
+    });
+    assert.equal(skipOverride.action, 'already_verified');
+    assert.equal(skipOverride.status, 'user_override');
+
     const saved = JSON.parse(fs.readFileSync(optsFile, 'utf8'));
     assert.equal(saved.autoRelaunch, false);
     assert.equal(saved.paused, false);
     assert.equal(saved.safeMode, null);
+  } finally {
+    tripwireMod.resetHostDriftTripwireState();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Track A (P1-a): sync-loop hostDriftMonitor detects in-place upgrade, retries offline on CDP attach & confirms', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maga-lts-monitor-'));
+  const optsFile = path.join(tmpDir, 'daemon-options.json');
+  const tracker = new Map();
+  let now = 1000;
+  let hostVer = '2.36.0';
+  let hostSig = '2.36.0|aaa';
+  let cdpUp = false;
+  let probeCalls = 0;
+
+  try {
+    const monitor = tripwireMod.createHostDriftMonitor({
+      pollIntervalMs: 60_000,
+      confirmDelayMs: 20_000,
+      optionsFile: optsFile,
+      nowFn: () => now,
+      detectFingerprintFn: async () => ({ version: hostVer, sig: hostSig }),
+      runTripwireFn: (args) =>
+        tripwireMod.runHostDriftTripwire({
+          ...args,
+          baselineVersion: '2.36.0',
+          failureTracker: tracker,
+          detectHostVersionFn: async () => hostVer,
+          probeFn: async () => {
+            probeCalls += 1;
+            if (!cdpUp) return { ok: false, cdpStatus: 'unreachable', summary: { sqliteStatus: 'pass' } };
+            return {
+              ok: false,
+              status: 'broken',
+              hostVersion: hostVer,
+              cdpStatus: 'connected',
+              summary: { sqliteStatus: 'pass' },
+              results: [{ id: 'dom.composer_input_box', status: 'fail' }],
+            };
+          },
+        }),
+    });
+
+    // Initial tick at baseline 2.36.0 -> within_baseline, 0 probes
+    const t1 = await monitor.tick({ cdpReachable: false });
+    assert.equal(t1.action, 'within_baseline');
+    assert.equal(probeCalls, 0);
+
+    // 10s later, same sig -> skipped (idle) without re-statting
+    now += 10_000;
+    const t2 = await monitor.tick({ cdpReachable: false });
+    assert.equal(t2.skipped, true);
+
+    // 60s later, AGY auto-updated in-place to 2.38.0 while CDP is still down -> defers
+    now += 55_000;
+    hostVer = '2.38.0';
+    hostSig = '2.38.0|bbb';
+    const t3 = await monitor.tick({ cdpReachable: false });
+    assert.equal(t3.action, 'deferred_host_offline');
+    assert.equal(probeCalls, 1);
+
+    // 2s later, CDP attaches -> retries immediately without waiting another 60s, gets 1st failure pending confirm
+    now += 2000;
+    cdpUp = true;
+    const t4 = await monitor.tick({ cdpReachable: true });
+    assert.equal(t4.action, 'failure_pending_confirm');
+    assert.equal(probeCalls, 2);
+    assert.equal(tripwireMod.readDaemonControlState(optsFile).safeMode, null);
+
+    // Before confirmDelayMs -> idle (respects backoff)
+    now += 10_000;
+    const t5 = await monitor.tick({ cdpReachable: true });
+    assert.equal(t5.skipped, true);
+
+    // After confirmDelayMs -> 2nd failing probe engages safeMode
+    now += 12_000;
+    const t6 = await monitor.tick({ cdpReachable: true });
+    assert.equal(t6.action, 'safe_mode_engaged');
+    assert.equal(probeCalls, 3);
+    assert.equal(tripwireMod.readDaemonControlState(optsFile).safeMode?.active, true);
+
+    // Subsequent ticks stay idle once resolved
+    now += 70_000;
+    const t7 = await monitor.tick({ cdpReachable: true });
+    assert.equal(t7.skipped, true);
+    assert.equal(probeCalls, 3);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
