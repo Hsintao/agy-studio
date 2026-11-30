@@ -49,7 +49,12 @@ import {
   sha1Short,
   verifyWaitingStepAgainstLocks,
 } from './inbox-git-scan.mjs';
-import { dismissOpusGateProposal, loadQuotaState, resolveReviewerSpec } from './opus-gate-service.mjs';
+import {
+  dismissOpusGateProposal,
+  isSubagentConversationFromDb,
+  loadQuotaState,
+  resolveReviewerSpec,
+} from './opus-gate-service.mjs';
 import { formatRemoteSafePath, redactCommandText, sanitizeInline } from './receipt-transcript.mjs';
 
 export { invalidateInboxGitCache, resetInboxGitCache };
@@ -564,7 +569,7 @@ function buildActiveStateMaps(conversations, blockingCids, convWtMap) {
     }
   }
 
-  return { activeConversationCids, activeChildrenByParent, childrenByParent, activeWorktreeNorms };
+  return { activeConversationCids, activeChildrenByParent, childrenByParent, parentByCid, activeWorktreeNorms };
 }
 
 /* ---- Opus Gate Pending Proposals & Unresolved REVISE/HOLD Verdicts ---- */
@@ -572,14 +577,27 @@ function buildActiveStateMaps(conversations, blockingCids, convWtMap) {
 function collectReviewItems(convoById, convWtMap, catalog, opts = {}) {
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const stateDir = opts.stateDir || STATE_DIR;
+  const conversationsDir =
+    opts.conversationsDir ||
+    process.env.ANTI_CLAUDE_CONVERSATIONS_DIR ||
+    path.join(HOME, '.gemini', 'antigravity', 'conversations');
   const proposalsDir = opts.proposalsDir || path.join(stateDir, 'opus-gate-proposals') || OPUS_GATE_PROPOSALS_DIR;
   const pluginDataDir = opts.pluginDataDir || path.join(stateDir, 'opus-gate-data');
   const activeChildrenByParent = opts.activeChildrenByParent || new Map();
+  const parentByCid = opts.parentByCid || new Map();
   const quotaState = (opts.loadQuotaState || loadQuotaState)(opts.quotaStateFile ? { quotaStateFile: opts.quotaStateFile } : {});
   const items = [];
   const cidsWithProposal = new Set();
 
-  // 1. Active proposals (suppress while chat is RUNNING or an active child reviewer is already in flight)
+  // Subagent / child conversations report to their parent coordinator and must never
+  // appear as standalone "Review" items (even after they finish and transition to IDLE).
+  const isSubagentCid = (cid, convo) => {
+    if (convo?.parentConversationId) return true;
+    if (parentByCid.has(cid)) return true;
+    return isSubagentConversationFromDb(cid, { conversationsDir });
+  };
+
+  // 1. Active proposals (suppress subagents, and suppress while chat is RUNNING or an active child reviewer is already in flight)
   try {
     if (proposalsDir && fs.existsSync(proposalsDir)) {
       const ents = fs.readdirSync(proposalsDir, { withFileTypes: true }).slice(0, MAX_PROPOSAL_FILES * 2);
@@ -594,6 +612,10 @@ function collectReviewItems(convoById, convWtMap, catalog, opts = {}) {
         if (!ts || now - ts >= OPUS_PROPOSAL_TTL_MS) continue;
 
         const convo = convoById.get(cid);
+        if (isSubagentCid(cid, convo)) {
+          cidsWithProposal.add(cid);
+          continue;
+        }
         const hasActiveChild = (activeChildrenByParent.get(cid)?.length || 0) > 0;
         if (convo?.status === 'RUNNING' || convo?.hasRunningSubagents || hasActiveChild) {
           cidsWithProposal.add(cid);
@@ -671,6 +693,7 @@ function collectReviewItems(convoById, convWtMap, catalog, opts = {}) {
         }
 
         const convo = convoById.get(cid);
+        if (isSubagentCid(cid, convo)) continue;
         const binding = resolveAuthorizedBindingForCid(cid, convWtMap, catalog);
         const reviewer = sanitizeInline(rec.lastReviewerModel || 'opus', 64);
 
@@ -972,11 +995,12 @@ export async function buildDecisionInbox(params = {}, opts = {}) {
   // Fast Layer (uncached — never collides across Desktop & Remote snapshots)
   const blockingItems = collectBlockingItems(conversations, convWtMap, catalog, now);
   const blockingCids = new Set(blockingItems.map((it) => it.cid).filter(Boolean));
-  const { activeConversationCids, activeChildrenByParent, childrenByParent, activeWorktreeNorms } =
+  const { activeConversationCids, activeChildrenByParent, childrenByParent, parentByCid, activeWorktreeNorms } =
     buildActiveStateMaps(conversations, blockingCids, convWtMap);
   const reviewItems = collectReviewItems(convoById, convWtMap, catalog, {
     ...opts,
     activeChildrenByParent,
+    parentByCid,
     now,
   });
   const stallItems = collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog, {
