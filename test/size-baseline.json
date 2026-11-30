@@ -10,7 +10,6 @@
     "test/": "Hermetic regression test suites; governed by domain splits rather than runtime module ceiling."
   },
   "oversizeRatchet": {
-    "user/custom.css": 8950,
-    "install.mjs": 2406
+    "user/custom.css": 8950
   }
 }

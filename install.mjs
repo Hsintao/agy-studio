@@ -25,212 +25,92 @@
  * Exit codes: 0 = ok / partial (see "status"), 1 = failed.
  */
 
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { copyPathRecursiveSync, isDirectEntryExecution, renameWithWinRetry } from './core/daemon/env.mjs';
+import { copyPathRecursiveSync, isDirectEntryExecution } from './core/daemon/env.mjs';
+import { buildWinStartupVbs, getWinAntigravityFingerprint } from './core/daemon/win-service.mjs';
 import {
-  buildWinStartupVbs,
-  disableWinCoreDaemon,
-  ensureWinCoreDaemon,
-  getWinAntigravityFingerprint,
-  getWinShortcutPath,
-  getWinStartupVbsPath,
-  inspectWinCoreDaemon,
-  stableWinNodePath,
-} from './core/daemon/win-service.mjs';
+  AGY_CLI_DIR,
+  AGY_CLI_SETTINGS_JSON,
+  AGY_CLI_STATUSLINE_FILE,
+  AGY_CLI_STATUSLINE_NAME,
+  AGY_DIR,
+  AGENTS_MD,
+  BACKUP_DIR,
+  BASE_DIR,
+  CDP_TIMEOUT_MS,
+  CORE_DAEMON_SCRIPT,
+  DAEMON_LOG_FILE,
+  FAST_IO_RULE_BEGIN,
+  GEMINI_DIR,
+  HOME,
+  INCOMING_DIR,
+  LAUNCHD_LOG_FILE,
+  LEGACY_AUTOSYNC_PLIST,
+  LEGACY_BACKUP_DIR,
+  LEGACY_RULE_BEGIN,
+  LEGACY_RULE_END,
+  LEGACY_SYNC_LOG_FILE,
+  LEGACY_THEME_DAEMON_PLIST,
+  LEGACY_THEME_PATCH_DIR,
+  LEGACY_V2_STATE_DIR,
+  LEGACY_V2_STATE_FILE,
+  LOCAL_SAVE_DIR,
+  NO_CDP,
+  NO_CLI,
+  NO_FONTS,
+  NO_LAUNCHD,
+  NO_NETWORK,
+  PID_FILE,
+  PROJECT_RULE_BEGIN,
+  PROJECT_RULE_END,
+  PROJECTS_REGISTRY_FILE,
+  REMOTE_CHECK_INTERVAL_MS,
+  RULE_BEGIN,
+  RULE_END,
+  SIDECARS_DIR,
+  STATE_DIR,
+  STATE_FILE,
+  STUB_CONTENT,
+  SYNC_LOG_FILE,
+  UI_PREFS_FILE,
+  USER_DIR,
+  USER_LAYER_FILES,
+  WIN_DAEMON_META_FILE,
+  WIN_STOP_SIGNAL_FILE,
+  appendSyncLog,
+  isMatchingDaemonPid,
+  readJsonSafe,
+  readTextSafe,
+  removeDirIfEmpty,
+  sha256Text,
+  stableNodePath,
+  writeFileAtomic,
+  writeJsonAtomic,
+} from './core/install/paths.mjs';
+import { loadState, newState, retireLegacyThemePatch, saveState } from './core/install/state.mjs';
+import {
+  disableCoreDaemon,
+  disableMacAutoUpdateAgent,
+  enableMacAutoUpdateAgent,
+  ensureCoreDaemon,
+  inspectAutoUpdateAgent,
+  inspectCoreDaemon,
+} from './core/install/service.mjs';
 
-export { buildWinStartupVbs };
+export { buildWinStartupVbs, isMatchingDaemonPid, stableNodePath };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const HOME = os.homedir();
-const GEMINI_DIR = path.join(HOME, '.gemini');
-const AGY_DIR = path.join(GEMINI_DIR, 'antigravity');
 const AGY_STATE_PBTXT = path.join(AGY_DIR, 'antigravity_state.pbtxt');
 const AGY_CONFIG_JSON = path.join(GEMINI_DIR, 'config', 'config.json');
-const AGENTS_MD = path.join(GEMINI_DIR, 'AGENTS.md');
-const AGY_CLI_DIR = path.join(GEMINI_DIR, 'antigravity-cli');
-const AGY_CLI_SETTINGS_JSON = path.join(AGY_CLI_DIR, 'settings.json');
-const AGY_CLI_STATUSLINE_NAME = 'anti-claude-statusline.mjs';
-const AGY_CLI_STATUSLINE_FILE = path.join(AGY_CLI_DIR, AGY_CLI_STATUSLINE_NAME);
-
-const STATE_DIR = path.join(AGY_DIR, 'anti-claude');
-const USER_DIR = path.join(STATE_DIR, 'user');
-const STATE_FILE = path.join(STATE_DIR, 'install-state.json');
-const PID_FILE = path.join(STATE_DIR, 'daemon.pid');
-const PROJECTS_REGISTRY_FILE = path.join(STATE_DIR, 'projects-registry.json');
-const UI_PREFS_FILE = path.join(STATE_DIR, 'ui-prefs.json');
-const BACKUP_DIR = path.join(STATE_DIR, 'backup');
-const BASE_DIR = path.join(STATE_DIR, 'base');
-const INCOMING_DIR = path.join(STATE_DIR, 'incoming');
-const LOCAL_SAVE_DIR = path.join(STATE_DIR, 'local-saves');
-const SYNC_LOG_FILE = path.join(STATE_DIR, 'auto-sync.log');
-const LAUNCHD_LOG_FILE = path.join(STATE_DIR, 'launchd.log');
-const DAEMON_LOG_FILE = path.join(STATE_DIR, 'daemon.log');
-const CORE_DAEMON_SCRIPT = path.join(__dirname, 'core', 'daemon.mjs');
-const SIDECARS_DIR = path.join(GEMINI_DIR, 'config', 'sidecars');
-const PROJECT_RULE_BEGIN = '<!-- BEGIN anti-claude-project -->';
-const PROJECT_RULE_END = '<!-- END anti-claude-project -->';
-
-/* Own LaunchAgent / background service identifiers */
-const DAEMON_LABEL = 'com.antigravity.anti-claude.daemon';
-const DAEMON_PLIST = path.join(HOME, 'Library', 'LaunchAgents', `${DAEMON_LABEL}.plist`);
-const AUTOSYNC_LABEL = 'com.antigravity.anti-claude.autosync';
-const AUTOSYNC_PLIST = path.join(HOME, 'Library', 'LaunchAgents', `${AUTOSYNC_LABEL}.plist`);
-
-/* Legacy paths (v1, pre-rename claude-ux, and retired upstream theme-patch) — migrated & cleaned up automatically */
-const LEGACY_V2_STATE_DIR = path.join(AGY_DIR, 'claude-ux');
-const LEGACY_V2_STATE_FILE = path.join(LEGACY_V2_STATE_DIR, 'install-state.json');
-const LEGACY_THEME_PATCH_DIR = path.join(AGY_DIR, 'theme-patch');
-const LEGACY_THEME_USER_DIR = path.join(LEGACY_THEME_PATCH_DIR, 'user');
-const LEGACY_BACKUP_DIR = path.join(LEGACY_THEME_USER_DIR, '.backup-before-claude-ux');
-const LEGACY_SYNC_STATE_FILE = path.join(LEGACY_THEME_USER_DIR, '.claude-ux-sync-state.json');
-const LEGACY_SYNC_LOG_FILE = path.join(LEGACY_THEME_USER_DIR, 'auto-sync.log');
-const LEGACY_AUTOSYNC_LABEL = 'com.antigravity.claude-ux.autosync';
-const LEGACY_AUTOSYNC_PLIST = path.join(HOME, 'Library', 'LaunchAgents', `${LEGACY_AUTOSYNC_LABEL}.plist`);
-const LEGACY_THEME_DAEMON_LABEL = 'com.antigravity.theme';
-const LEGACY_THEME_DAEMON_PLIST = path.join(HOME, 'Library', 'LaunchAgents', `${LEGACY_THEME_DAEMON_LABEL}.plist`);
-const LEGACY_DAEMON_WRAPPER_FILE = path.join(AGY_DIR, 'scripts', 'antigravity-font-daemon.mjs');
-const LEGACY_AG2_SYNC_SCRIPT = path.join(AGY_DIR, 'scripts', 'sync-antigravity-2.mjs');
-
-const SELF_REPO = 'https://github.com/LiWithDream/agy-studio.git';
-const FAST_IO_RULE_BEGIN = '<!-- BEGIN agy-fast-io-pruned -->';
-const RULE_BEGIN = '<!-- BEGIN anti-claude -->';
-const RULE_END = '<!-- END anti-claude -->';
-const LEGACY_RULE_BEGIN = '<!-- BEGIN antigravity-claude-ux -->';
-const LEGACY_RULE_END = '<!-- END antigravity-claude-ux -->';
-const USER_LAYER_FILES = ['config.json', 'custom.css', 'custom.js', 'i18n.override.json'];
-const STUB_CONTENT = { 'custom.css': '/* user/custom.css */\n', 'custom.js': '/* user/custom.js */\n' };
-
-const REMOTE_CHECK_INTERVAL_MS = 11 * 3600 * 1000; // < launchd StartInterval (12h)
-const NO_NETWORK = process.env.ANTI_CLAUDE_NO_NETWORK === '1' || process.env.CLAUDE_UX_NO_NETWORK === '1';
-const NO_LAUNCHD = process.env.ANTI_CLAUDE_NO_LAUNCHD === '1' || process.env.CLAUDE_UX_NO_LAUNCHD === '1';
-const NO_CDP = process.env.ANTI_CLAUDE_NO_CDP === '1' || process.env.CLAUDE_UX_NO_CDP === '1';
-const NO_FONTS = process.env.ANTI_CLAUDE_NO_FONTS === '1' || process.env.CLAUDE_UX_NO_FONTS === '1';
-const NO_CLI = process.env.ANTI_CLAUDE_NO_CLI === '1' || process.env.CLAUDE_UX_NO_CLI === '1';
-const CDP_TIMEOUT_MS = Number(process.env.ANTI_CLAUDE_CDP_TIMEOUT_MS || process.env.CLAUDE_UX_CDP_TIMEOUT_MS) || 5000;
-const STATE_SCHEMA = 2;
 
 /* -------------------------------------------------------------------------- */
 /* Generic helpers                                                            */
 /* -------------------------------------------------------------------------- */
-
-function readTextSafe(p) {
-  try {
-    return fs.readFileSync(p, 'utf8');
-  } catch {
-    return null;
-  }
-}
-
-function readJsonSafe(p, fallback = null) {
-  try {
-    return JSON.parse(fs.readFileSync(p, 'utf8'));
-  } catch {
-    return arguments.length >= 2 ? fallback : null;
-  }
-}
-
-function readProcessCommandLineSync(pid) {
-  if (process.platform === 'linux') {
-    try {
-      const raw = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8');
-      if (raw) return raw.replace(/\0+/g, ' ').trim();
-    } catch {}
-  }
-  if (process.platform === 'win32') {
-    try {
-      const ps = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; (Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}").CommandLine`;
-      return execFileSync(
-        'powershell',
-        ['-NoProfile', '-Command', ps],
-        { encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
-      ).trim();
-    } catch {
-      return '';
-    }
-  }
-  try {
-    return execFileSync('ps', ['-ww', '-p', String(pid), '-o', 'command='], {
-      encoding: 'utf8',
-      timeout: 1500,
-      stdio: ['ignore', 'pipe', 'ignore']
-    }).trim();
-  } catch {
-    return '';
-  }
-}
-
-export function isMatchingDaemonPid(pid, pattern = /(?:^|[\\/ "'])daemon\.mjs(?:\s|$|["'])|anti-claude[\\/]+core[\\/]+daemon\.mjs/i, { commandReader = readProcessCommandLineSync, killProbe = process.kill } = {}) {
-  const num = Number(pid);
-  if (!Number.isInteger(num) || num <= 0 || num === process.pid) return false;
-  try {
-    killProbe(num, 0);
-  } catch {
-    return false;
-  }
-  const cmd = String(commandReader(num) || '');
-  return Boolean(cmd && pattern.test(cmd));
-}
-
-function resolveAtomicWriteTarget(p) {
-  try {
-    const lst = fs.lstatSync(p);
-    if (lst.isSymbolicLink()) {
-      try {
-        return fs.realpathSync(p);
-      } catch {
-        return path.resolve(path.dirname(p), fs.readlinkSync(p));
-      }
-    }
-  } catch {}
-  return p;
-}
-
-function writeFileAtomic(p, content) {
-  const target = resolveAtomicWriteTarget(p);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  let prevMode = null;
-  try {
-    const st = fs.statSync(target, { throwIfNoEntry: false });
-    if (st && st.isFile()) prevMode = st.mode & 0o777;
-  } catch {}
-  const tmp = `${target}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
-  try {
-    fs.writeFileSync(tmp, content, prevMode !== null ? { encoding: 'utf8', mode: prevMode } : 'utf8');
-    if (prevMode !== null) {
-      try {
-        fs.chmodSync(tmp, prevMode);
-      } catch {}
-    }
-    renameWithWinRetry(tmp, target);
-  } catch (err) {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {}
-    throw err;
-  }
-}
-
-function writeJsonAtomic(p, obj) {
-  writeFileAtomic(p, `${JSON.stringify(obj, null, 2)}\n`);
-}
-
-function sha256Text(t) {
-  return t === null || t === undefined ? '' : crypto.createHash('sha256').update(t).digest('hex');
-}
-
-function sha256File(p) {
-  try {
-    return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
-  } catch {
-    return '';
-  }
-}
 
 function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -307,29 +187,6 @@ export function shouldCheckRemote(sync, { now = Date.now(), force = false, appCh
   if (force || appChanged) return true;
   const last = Number(sync && sync.lastRemoteCheckAt) || 0;
   return now - last >= REMOTE_CHECK_INTERVAL_MS;
-}
-
-function xmlEscape(s) {
-  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
-
-function appendSyncLog(msg) {
-  try {
-    fs.mkdirSync(STATE_DIR, { recursive: true });
-    const line = `[${new Date().toISOString()}] ${msg}`;
-    const prev = readTextSafe(SYNC_LOG_FILE);
-    const lines = prev ? prev.trim().split('\n').slice(-199) : [];
-    lines.push(line);
-    writeFileAtomic(SYNC_LOG_FILE, `${lines.join('\n')}\n`);
-  } catch {}
-}
-
-function removeDirIfEmpty(dirPath) {
-  try {
-    if (fs.existsSync(dirPath) && fs.readdirSync(dirPath).length === 0) {
-      fs.rmdirSync(dirPath);
-    }
-  } catch {}
 }
 
 function finalize(report, { critical = [], warnings = [] } = {}) {
@@ -487,292 +344,6 @@ function detectAntigravityCli() {
     statusLineInstalled,
     statusLineEnabled
   };
-}
-
-/** Prefer a version-independent node path so `brew upgrade node` does not break LaunchAgents. */
-export function stableNodePath(execPath = process.execPath) {
-  if (process.platform === 'win32') {
-    return stableWinNodePath(execPath);
-  }
-  const candidates = ['/opt/homebrew/bin/node', '/usr/local/bin/node'];
-  let realExec = execPath;
-  try {
-    realExec = fs.realpathSync(execPath);
-  } catch {}
-  for (const c of candidates) {
-    try {
-      if (fs.realpathSync(c) === realExec) return c;
-    } catch {}
-  }
-  if (/\/Cellar\/node(@[\d.]+)?\//.test(execPath)) {
-    for (const c of candidates) if (fs.existsSync(c)) return c;
-  }
-  return execPath;
-}
-
-/* -------------------------------------------------------------------------- */
-/* State (ownership manifest) & Legacy Migration                              */
-/* -------------------------------------------------------------------------- */
-
-function newState() {
-  return {
-    schema: STATE_SCHEMA,
-    installedAt: Date.now(),
-    repoUrl: SELF_REPO,
-    options: { desktop: true, cli: false, cliStatusLine: true, stepUnlock: false, agentsRule: true, autoUpdate: true },
-    files: {},
-    cli: {},
-    settings: {},
-    agentsRule: { inserted: false },
-    sync: {}
-  };
-}
-
-function migrateLegacyState() {
-  const hasLegacyBackup = fs.existsSync(LEGACY_BACKUP_DIR);
-  const legacySync = readJsonSafe(LEGACY_SYNC_STATE_FILE, null);
-  if (!hasLegacyBackup && !legacySync) return null;
-  const state = newState();
-  state.migratedFrom = 'v1';
-  fs.mkdirSync(BACKUP_DIR, { recursive: true });
-  fs.mkdirSync(BASE_DIR, { recursive: true });
-  fs.mkdirSync(USER_DIR, { recursive: true });
-  for (const f of USER_LAYER_FILES) {
-    const legacyBak = path.join(LEGACY_BACKUP_DIR, f);
-    const live = path.join(LEGACY_THEME_USER_DIR, f);
-    const hasBak = hasLegacyBackup && fs.existsSync(legacyBak);
-    if (hasBak) fs.copyFileSync(legacyBak, path.join(BACKUP_DIR, f));
-    if (fs.existsSync(live)) {
-      const liveText = readTextSafe(live);
-      const srcText = readTextSafe(path.join(__dirname, 'user', f));
-      fs.copyFileSync(live, path.join(USER_DIR, f));
-      /* Only establish a base snapshot when the v1 file matches a verifiable template/stub;
-         otherwise leave base unset so modified v1 CSS/JS is preserved and new template is saved to incoming/ */
-      if (liveText !== null && srcText !== null && liveText === srcText) {
-        writeFileAtomic(path.join(BASE_DIR, f), srcText);
-        state.files[f] = { existedBefore: false, deployedSha: sha256Text(srcText) };
-      } else if (liveText !== null && STUB_CONTENT[f] && liveText === STUB_CONTENT[f]) {
-        writeFileAtomic(path.join(BASE_DIR, f), STUB_CONTENT[f]);
-        state.files[f] = { existedBefore: false, deployedSha: sha256Text(STUB_CONTENT[f]) };
-      } else if (f.endsWith('.json')) {
-        const emptyJson = '{}\n';
-        writeFileAtomic(path.join(BASE_DIR, f), emptyJson);
-        state.files[f] = { existedBefore: false, deployedSha: sha256Text(emptyJson) };
-      } else {
-        state.files[f] = { existedBefore: false, deployedSha: '' };
-      }
-    }
-  }
-  state.settings = { legacyUnknown: true };
-  if (legacySync) {
-    state.installedAt = Number(legacySync.lastSyncAt) || state.installedAt;
-    state.sync = {
-      appVersion: legacySync.appVersion,
-      appSig: legacySync.appSig,
-      lastAppliedAt: legacySync.lastSyncAt,
-      lastRemoteCheckAt: 0
-    };
-  }
-  const agentsRaw = readTextSafe(AGENTS_MD) || '';
-  state.agentsRule.inserted = agentsRaw.includes(RULE_BEGIN) || agentsRaw.includes(LEGACY_RULE_BEGIN);
-  state.options.autoUpdate = fs.existsSync(AUTOSYNC_PLIST) || fs.existsSync(LEGACY_AUTOSYNC_PLIST);
-  saveState(state);
-  fs.rmSync(LEGACY_BACKUP_DIR, { recursive: true, force: true });
-  fs.rmSync(LEGACY_SYNC_STATE_FILE, { force: true });
-  return state;
-}
-
-function migrateLegacyV2State() {
-  const legacyState = readJsonSafe(LEGACY_V2_STATE_FILE, null);
-  if (!legacyState || legacyState.schema !== STATE_SCHEMA) return null;
-  if (!fs.existsSync(STATE_DIR)) {
-    fs.mkdirSync(path.dirname(STATE_DIR), { recursive: true });
-    try {
-      renameWithWinRetry(LEGACY_V2_STATE_DIR, STATE_DIR);
-    } catch {
-      copyPathRecursiveSync(LEGACY_V2_STATE_DIR, STATE_DIR);
-      fs.rmSync(LEGACY_V2_STATE_DIR, { recursive: true, force: true });
-    }
-  } else {
-    copyPathRecursiveSync(LEGACY_V2_STATE_DIR, STATE_DIR, { force: false });
-    fs.rmSync(LEGACY_V2_STATE_DIR, { recursive: true, force: true });
-  }
-  legacyState.migratedFrom = legacyState.migratedFrom || 'claude-ux';
-  legacyState.repoUrl = SELF_REPO;
-  saveState(legacyState);
-  return legacyState;
-}
-
-/**
- * Migrate live user customizations from legacy `~/.gemini/antigravity/theme-patch/user/`
- * into `~/.gemini/antigravity/anti-claude/user/`, preserve a recoverable backup whenever
- * retiring an independent `theme-patch` install or unmigrated custom files, then retire
- * the external `theme-patch` daemon, wrapper scripts, and directory.
- */
-function retireLegacyThemePatch(state) {
-  const out = { migratedFiles: [], retiredDaemon: false, removedDir: false, backupDir: null };
-  const hadLegacyPatchDir = fs.existsSync(LEGACY_THEME_PATCH_DIR);
-  const hadLegacyUserDir = fs.existsSync(LEGACY_THEME_USER_DIR);
-  const hadExistingState = Boolean(state && Object.keys(state.files || {}).length > 0);
-  const isKnownAntiClaudeLegacy = Boolean(
-    hadExistingState ||
-      state?.migratedFrom ||
-      fs.existsSync(LEGACY_DAEMON_WRAPPER_FILE) ||
-      fs.existsSync(LEGACY_SYNC_STATE_FILE) ||
-      fs.existsSync(LEGACY_BACKUP_DIR)
-  );
-
-  let hasUnmigratedContent = !isKnownAntiClaudeLegacy && hadLegacyPatchDir;
-  let copyVerified = true;
-
-  if (hadLegacyUserDir) {
-    fs.mkdirSync(USER_DIR, { recursive: true });
-    for (const f of USER_LAYER_FILES) {
-      const legacyLive = path.join(LEGACY_THEME_USER_DIR, f);
-      const newLive = path.join(USER_DIR, f);
-      if (fs.existsSync(legacyLive)) {
-        if (!fs.existsSync(newLive)) {
-          fs.copyFileSync(legacyLive, newLive);
-          if (sha256File(newLive) !== sha256File(legacyLive)) {
-            copyVerified = false;
-          } else {
-            out.migratedFiles.push(f);
-          }
-        } else if (sha256File(newLive) !== sha256File(legacyLive)) {
-          hasUnmigratedContent = true;
-        }
-      }
-      /* Legacy backups from Anti-Claude <= v2.3.9 were stock upstream theme-patch files;
-         for standalone theme-patch (!isKnownAntiClaudeLegacy), installUserLayer backs up newLive into BACKUP_DIR */
-      if (isKnownAntiClaudeLegacy && state?.files?.[f] && !state.retiredThemePatch) {
-        state.files[f].existedBefore = false;
-        fs.rmSync(path.join(BACKUP_DIR, f), { force: true });
-      }
-    }
-
-    const ignoredLegacyUserNames = new Set([
-      ...USER_LAYER_FILES,
-      '.DS_Store',
-      '.backup-before-claude-ux',
-      '.claude-ux-sync-state.json',
-      'auto-sync.log'
-    ]);
-    try {
-      for (const name of fs.readdirSync(LEGACY_THEME_USER_DIR)) {
-        if (!ignoredLegacyUserNames.has(name)) {
-          hasUnmigratedContent = true;
-          break;
-        }
-      }
-    } catch {}
-    if (state) state.retiredThemePatch = true;
-  }
-
-  /* Stop legacy com.antigravity.theme LaunchAgent / Windows VBS / PID if present */
-  if (process.platform === 'darwin' && fs.existsSync(LEGACY_THEME_DAEMON_PLIST)) {
-    if (!NO_LAUNCHD) {
-      const uid = typeof process.getuid === 'function' ? process.getuid() : 501;
-      try {
-        execFileSync('launchctl', ['bootout', `gui/${uid}`, LEGACY_THEME_DAEMON_PLIST], { stdio: 'ignore' });
-      } catch {}
-    }
-    fs.rmSync(LEGACY_THEME_DAEMON_PLIST, { force: true });
-    out.retiredDaemon = true;
-  } else if (process.platform === 'win32' && !NO_LAUNCHD) {
-    const appData = process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming');
-    const legacyVbs = path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'AntigravityThemeDaemon.vbs');
-    if (fs.existsSync(legacyVbs)) {
-      fs.rmSync(legacyVbs, { force: true });
-      out.retiredDaemon = true;
-    }
-  }
-
-  const legacyPidFile = path.join(AGY_DIR, 'theme-daemon.pid');
-  if (fs.existsSync(legacyPidFile)) {
-    const pid = parseInt(readTextSafe(legacyPidFile) || '0', 10);
-    if (
-      pid > 0 &&
-      !NO_LAUNCHD &&
-      isMatchingDaemonPid(pid, /theme-patch|antigravity-font-daemon|theme.*daemon/i)
-    ) {
-      try {
-        process.kill(pid, 'SIGTERM');
-      } catch {}
-    }
-    fs.rmSync(legacyPidFile, { force: true });
-    out.retiredDaemon = true;
-  }
-
-  for (const oldScript of [LEGACY_DAEMON_WRAPPER_FILE, LEGACY_AG2_SYNC_SCRIPT]) {
-    if (fs.existsSync(oldScript)) {
-      fs.rmSync(oldScript, { force: true });
-    }
-  }
-  removeDirIfEmpty(path.join(AGY_DIR, 'scripts'));
-
-  if (hadLegacyPatchDir && copyVerified) {
-    if (hasUnmigratedContent) {
-      const ts = new Date().toISOString().replace(/[:.]/g, '-');
-      const archiveDir = path.join(AGY_DIR, `theme-patch-backup-${ts}`);
-      copyPathRecursiveSync(LEGACY_THEME_PATCH_DIR, archiveDir);
-      if (!fs.existsSync(archiveDir)) {
-        return out;
-      }
-      out.backupDir = archiveDir;
-    }
-    fs.rmSync(LEGACY_THEME_PATCH_DIR, { recursive: true, force: true });
-    out.removedDir = true;
-  }
-  return out;
-}
-
-function recoverStateFromDisk() {
-  const hasBase = fs.existsSync(BASE_DIR);
-  const hasBackup = fs.existsSync(BACKUP_DIR);
-  if (!hasBase && !hasBackup) return null;
-  const recovered = newState();
-  let foundAny = false;
-  for (const f of USER_LAYER_FILES) {
-    const baseFile = path.join(BASE_DIR, f);
-    const bakFile = path.join(BACKUP_DIR, f);
-    const hasBaseFile = fs.existsSync(baseFile);
-    const hasBakFile = fs.existsSync(bakFile);
-    if (!hasBaseFile && !hasBakFile) continue;
-    foundAny = true;
-    recovered.files[f] = {
-      existedBefore: hasBakFile,
-      deployedSha: hasBaseFile ? sha256File(baseFile) : ''
-    };
-  }
-  const cliBase = path.join(BASE_DIR, AGY_CLI_STATUSLINE_NAME);
-  const cliBak = path.join(BACKUP_DIR, AGY_CLI_STATUSLINE_NAME);
-  if (fs.existsSync(cliBase) || fs.existsSync(cliBak)) {
-    foundAny = true;
-    recovered.cli.statusLineScript = {
-      existedBefore: fs.existsSync(cliBak),
-      deployedSha: fs.existsSync(cliBase) ? sha256File(cliBase) : ''
-    };
-  }
-  return foundAny ? recovered : null;
-}
-
-function loadState() {
-  const raw = readTextSafe(STATE_FILE);
-  if (raw !== null) {
-    const st = readJsonSafe(STATE_FILE, null);
-    if (st && st.schema === STATE_SCHEMA) return st;
-    /* Preserve corrupt or incompatible state file instead of silently treating as fresh install */
-    try {
-      const ts = new Date().toISOString().replace(/[:.]/g, '-');
-      fs.writeFileSync(path.join(STATE_DIR, `install-state.corrupt-${ts}.json`), raw, 'utf8');
-    } catch {}
-    return migrateLegacyV2State() || migrateLegacyState() || recoverStateFromDisk();
-  }
-  return migrateLegacyV2State() || migrateLegacyState();
-}
-
-function saveState(state) {
-  writeJsonAtomic(STATE_FILE, state);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1340,406 +911,6 @@ function runLiveTeardownOnce() {
   } finally {
     fs.rmSync(tmpTeardownDir, { recursive: true, force: true });
   }
-}
-
-/* -------------------------------------------------------------------------- */
-/* Standalone Core Daemon & Auto-Update Service Management                    */
-/* -------------------------------------------------------------------------- */
-
-const WIN_STOP_SIGNAL_FILE = path.join(STATE_DIR, 'daemon-stop.signal');
-const WIN_DAEMON_META_FILE = path.join(STATE_DIR, 'win-daemon-meta.json');
-
-function getWinStartupVbsFile() {
-  return getWinStartupVbsPath(HOME, process.env);
-}
-
-function getLinuxSystemdUnitPath() {
-  return path.join(HOME, '.config', 'systemd', 'user', 'anti-claude-daemon.service');
-}
-
-function sleepSync(ms) {
-  if (ms <= 0) return;
-  try {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-  } catch {
-    const end = Date.now() + ms;
-    while (Date.now() < end) {}
-  }
-}
-
-function waitForActiveRelaunchWindow(maxWaitMs = 5000) {
-  const intentFile = path.join(STATE_DIR, 'relaunch-intent.json');
-  const deadline = Date.now() + maxWaitMs;
-  while (Date.now() < deadline) {
-    const intent = readJsonSafe(intentFile, null);
-    if (!intent || typeof intent.startedAt !== 'number' || Date.now() - intent.startedAt > 15000) {
-      return;
-    }
-    sleepSync(200);
-  }
-}
-
-function spawnDetachedDaemon(nodePath) {
-  let logFd = null;
-  let stdio = 'ignore';
-  try {
-    fs.mkdirSync(path.dirname(DAEMON_LOG_FILE), { recursive: true });
-    logFd = fs.openSync(DAEMON_LOG_FILE, 'a');
-    stdio = ['ignore', logFd, logFd];
-  } catch {}
-  try {
-    const child = spawn(nodePath, [CORE_DAEMON_SCRIPT, '--user-dir', USER_DIR], {
-      detached: true,
-      windowsHide: true,
-      stdio
-    });
-    child.unref();
-    return child.pid;
-  } finally {
-    if (logFd !== null) {
-      try {
-        fs.closeSync(logFd);
-      } catch {}
-    }
-  }
-}
-
-function ensureCoreDaemon({ createShortcut = true } = {}) {
-  if (NO_LAUNCHD) return { ok: true, skipped: 'launchd_disabled' };
-  fs.mkdirSync(STATE_DIR, { recursive: true });
-  fs.mkdirSync(USER_DIR, { recursive: true });
-  const nodePath = stableNodePath();
-
-  if (process.platform === 'darwin') {
-    const tmpRoot = fs.realpathSync(os.tmpdir());
-    if (fs.realpathSync(__dirname).startsWith(tmpRoot)) {
-      const pid = spawnDetachedDaemon(nodePath);
-      return { ok: true, mode: 'detached_temp', pid };
-    }
-    fs.mkdirSync(path.dirname(DAEMON_PLIST), { recursive: true });
-    const envPath = Array.from(
-      new Set(['/opt/homebrew/bin', '/usr/local/bin', path.dirname(nodePath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'])
-    ).join(':');
-    const plistXml = `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>${DAEMON_LABEL}</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>${xmlEscape(nodePath)}</string>
-    <string>${xmlEscape(CORE_DAEMON_SCRIPT)}</string>
-    <string>--user-dir</string>
-    <string>${xmlEscape(USER_DIR)}</string>
-  </array>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>PATH</key>
-    <string>${xmlEscape(envPath)}</string>
-  </dict>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <true/>
-  <key>ThrottleInterval</key>
-  <integer>5</integer>
-  <key>StandardOutPath</key>
-  <string>${xmlEscape(DAEMON_LOG_FILE)}</string>
-  <key>StandardErrorPath</key>
-  <string>${xmlEscape(DAEMON_LOG_FILE)}</string>
-</dict>
-</plist>
-`;
-    writeFileAtomic(DAEMON_PLIST, plistXml);
-    waitForActiveRelaunchWindow(5000);
-    const uid = typeof process.getuid === 'function' ? process.getuid() : 501;
-    const serviceTarget = `gui/${uid}/${DAEMON_LABEL}`;
-    let hadLoaded = false;
-    try {
-      execFileSync('launchctl', ['print', serviceTarget], { stdio: 'ignore', timeout: 2000 });
-      hadLoaded = true;
-    } catch {}
-    if (hadLoaded) {
-      try {
-        execFileSync('launchctl', ['bootout', `gui/${uid}`, DAEMON_PLIST], { stdio: 'ignore', timeout: 4000 });
-      } catch {}
-      /* Wait for launchd teardown to complete before calling bootstrap (prevents race -> Bootstrap failed: 5) */
-      const teardownDeadline = Date.now() + 1800;
-      while (Date.now() < teardownDeadline) {
-        try {
-          execFileSync('launchctl', ['print', serviceTarget], { stdio: 'ignore', timeout: 1000 });
-          sleepSync(120);
-        } catch {
-          break;
-        }
-      }
-    }
-    try {
-      execFileSync('launchctl', ['enable', serviceTarget], { stdio: 'ignore', timeout: 2000 });
-    } catch {}
-    let bootErr = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        execFileSync('launchctl', ['bootstrap', `gui/${uid}`, DAEMON_PLIST], { stdio: 'pipe', timeout: 5000 });
-        bootErr = null;
-        break;
-      } catch (err) {
-        bootErr = err;
-        const msg = String(err?.stderr || err?.message || '');
-        if (/already loaded|already bootstrapped/i.test(msg)) {
-          try {
-            execFileSync('launchctl', ['kickstart', '-k', serviceTarget], { stdio: 'ignore', timeout: 4000 });
-            bootErr = null;
-            break;
-          } catch (kErr) {
-            bootErr = kErr;
-          }
-        }
-        if (attempt < 2) sleepSync(250 * (attempt + 1));
-      }
-    }
-    if (bootErr) {
-      const pid = spawnDetachedDaemon(nodePath);
-      if (pid) {
-        return {
-          ok: true,
-          label: DAEMON_LABEL,
-          plist: DAEMON_PLIST,
-          node: nodePath,
-          pid,
-          fallbackDetached: true,
-          launchctlNote: String(bootErr?.stderr || bootErr?.message).trim()
-        };
-      }
-      return { ok: false, reason: `launchctl_bootstrap_failed: ${String(bootErr?.stderr || bootErr?.message).trim()}`, plist: DAEMON_PLIST };
-    }
-    /* plist sets RunAtLoad=true + KeepAlive=true, so successful bootstrap already starts the daemon once */
-    return { ok: true, label: DAEMON_LABEL, plist: DAEMON_PLIST, node: nodePath };
-  }
-
-  if (process.platform === 'win32') {
-    return ensureWinCoreDaemon({
-      nodePath,
-      daemonScript: CORE_DAEMON_SCRIPT,
-      userDir: USER_DIR,
-      stateDir: STATE_DIR,
-      pidFile: PID_FILE,
-      stopFile: WIN_STOP_SIGNAL_FILE,
-      metaFile: WIN_DAEMON_META_FILE,
-      vbsPath: getWinStartupVbsFile(),
-      shortcutPath: getWinShortcutPath(HOME, process.env),
-      createShortcut,
-      noLaunchd: NO_LAUNCHD,
-      spawnDetachedFn: spawnDetachedDaemon,
-      isMatchingPidFn: isMatchingDaemonPid,
-    });
-  }
-
-  const unitPath = getLinuxSystemdUnitPath();
-  const unit = `[Unit]\nDescription=Anti-Claude CDP Daemon\nAfter=default.target\n\n[Service]\nExecStart="${nodePath}" "${CORE_DAEMON_SCRIPT}" --user-dir "${USER_DIR}"\nRestart=always\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n`;
-  try {
-    writeFileAtomic(unitPath, unit);
-    execFileSync('systemctl', ['--user', 'daemon-reload'], { stdio: 'ignore', timeout: 4000 });
-    execFileSync('systemctl', ['--user', 'enable', '--now', 'anti-claude-daemon.service'], { stdio: 'ignore', timeout: 5000 });
-    execFileSync('systemctl', ['--user', 'restart', 'anti-claude-daemon.service'], { stdio: 'ignore', timeout: 5000 });
-    return { ok: true, systemdUnit: unitPath };
-  } catch {
-    const pid = spawnDetachedDaemon(nodePath);
-    return { ok: true, mode: 'detached', pid };
-  }
-}
-
-function disableCoreDaemon() {
-  if (process.platform === 'win32') {
-    return disableWinCoreDaemon({
-      pidFile: PID_FILE,
-      stopFile: WIN_STOP_SIGNAL_FILE,
-      metaFile: WIN_DAEMON_META_FILE,
-      vbsPath: getWinStartupVbsFile(),
-      shortcutPath: getWinShortcutPath(HOME, process.env),
-      noLaunchd: NO_LAUNCHD,
-      isMatchingPidFn: isMatchingDaemonPid,
-    });
-  }
-  let stopped = false;
-  if (process.platform === 'darwin' && fs.existsSync(DAEMON_PLIST)) {
-    if (!NO_LAUNCHD) {
-      const uid = typeof process.getuid === 'function' ? process.getuid() : 501;
-      try {
-        execFileSync('launchctl', ['bootout', `gui/${uid}`, DAEMON_PLIST], { stdio: 'ignore' });
-      } catch {}
-    }
-    fs.rmSync(DAEMON_PLIST, { force: true });
-    stopped = true;
-  } else {
-    const unitPath = getLinuxSystemdUnitPath();
-    if (fs.existsSync(unitPath)) {
-      if (!NO_LAUNCHD) {
-        try {
-          execFileSync('systemctl', ['--user', 'disable', '--now', 'anti-claude-daemon.service'], { stdio: 'ignore', timeout: 4000 });
-        } catch {}
-      }
-      fs.rmSync(unitPath, { force: true });
-      stopped = true;
-    }
-  }
-
-  if (fs.existsSync(PID_FILE)) {
-    const pid = parseInt(readTextSafe(PID_FILE) || '0', 10);
-    if (pid > 0 && !NO_LAUNCHD && isMatchingDaemonPid(pid)) {
-      try {
-        process.kill(pid, 'SIGTERM');
-      } catch {}
-    }
-    fs.rmSync(PID_FILE, { force: true });
-    stopped = true;
-  }
-  return { stopped };
-}
-
-function inspectCoreDaemon() {
-  if (process.platform === 'win32') {
-    return inspectWinCoreDaemon({
-      pidFile: PID_FILE,
-      metaFile: WIN_DAEMON_META_FILE,
-      vbsPath: getWinStartupVbsFile(),
-      isMatchingPidFn: isMatchingDaemonPid,
-    });
-  }
-  let pidAlive = false;
-  let pid = null;
-  if (fs.existsSync(PID_FILE)) {
-    const parsed = parseInt(readTextSafe(PID_FILE) || '0', 10);
-    if (parsed > 0) {
-      pid = parsed;
-      pidAlive = isMatchingDaemonPid(parsed);
-    }
-  }
-  if (process.platform === 'darwin') {
-    const xml = fs.existsSync(DAEMON_PLIST) ? readTextSafe(DAEMON_PLIST) : null;
-    if (!xml) return { installed: false, running: pidAlive, pid };
-    const m = xml.match(/<key>ProgramArguments<\/key>\s*<array>\s*<string>([^<]+)<\/string>\s*<string>([^<]+)<\/string>/);
-    const nodePath = m ? m[1].replace(/&amp;/g, '&') : null;
-    const scriptPath = m ? m[2].replace(/&amp;/g, '&') : null;
-    return {
-      installed: true,
-      running: pidAlive,
-      pid,
-      label: DAEMON_LABEL,
-      nodePath,
-      nodeExists: Boolean(nodePath && fs.existsSync(nodePath)),
-      scriptPath,
-      scriptExists: Boolean(scriptPath && fs.existsSync(scriptPath))
-    };
-  }
-  const unitPath = getLinuxSystemdUnitPath();
-  return { installed: fs.existsSync(unitPath), running: pidAlive, pid, systemdUnit: unitPath };
-}
-
-function enableMacAutoUpdateAgent() {
-  if (process.platform !== 'darwin') return { ok: false, reason: 'macos_launchd_only' };
-  if (NO_LAUNCHD) return { ok: false, reason: 'launchd_disabled' };
-  const tmpRoot = fs.realpathSync(os.tmpdir());
-  if (fs.realpathSync(__dirname).startsWith(tmpRoot)) {
-    return { ok: false, reason: 'repo_in_temp_dir: clone to a permanent path (e.g. ~/Developer) before enabling auto-update' };
-  }
-  fs.mkdirSync(path.dirname(AUTOSYNC_PLIST), { recursive: true });
-  fs.mkdirSync(STATE_DIR, { recursive: true });
-  const nodePath = stableNodePath();
-  const envPath = Array.from(
-    new Set(['/opt/homebrew/bin', '/usr/local/bin', path.dirname(nodePath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'])
-  ).join(':');
-  const plistXml = `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>${AUTOSYNC_LABEL}</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>${xmlEscape(nodePath)}</string>
-    <string>${xmlEscape(path.join(__dirname, 'install.mjs'))}</string>
-    <string>sync-upgrade</string>
-  </array>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>PATH</key>
-    <string>${xmlEscape(envPath)}</string>
-  </dict>
-  <key>WatchPaths</key>
-  <array>
-    <string>/Applications/Antigravity.app/Contents/Info.plist</string>
-    <string>/Applications/Antigravity.app/Contents/Resources/app.asar</string>
-  </array>
-  <key>StartInterval</key>
-  <integer>43200</integer>
-  <key>ThrottleInterval</key>
-  <integer>30</integer>
-  <key>RunAtLoad</key>
-  <false/>
-  <key>StandardOutPath</key>
-  <string>${xmlEscape(LAUNCHD_LOG_FILE)}</string>
-  <key>StandardErrorPath</key>
-  <string>${xmlEscape(LAUNCHD_LOG_FILE)}</string>
-</dict>
-</plist>
-`;
-  writeFileAtomic(AUTOSYNC_PLIST, plistXml);
-  const uid = typeof process.getuid === 'function' ? process.getuid() : 501;
-  if (fs.existsSync(LEGACY_AUTOSYNC_PLIST)) {
-    try {
-      execFileSync('launchctl', ['bootout', `gui/${uid}`, LEGACY_AUTOSYNC_PLIST], { stdio: 'ignore' });
-    } catch {}
-    fs.rmSync(LEGACY_AUTOSYNC_PLIST, { force: true });
-  }
-  try {
-    execFileSync('launchctl', ['bootout', `gui/${uid}`, AUTOSYNC_PLIST], { stdio: 'ignore' });
-  } catch {}
-  try {
-    execFileSync('launchctl', ['enable', `gui/${uid}/${AUTOSYNC_LABEL}`], { stdio: 'ignore' });
-  } catch {}
-  try {
-    execFileSync('launchctl', ['bootstrap', `gui/${uid}`, AUTOSYNC_PLIST], { stdio: 'pipe' });
-  } catch (err) {
-    return { ok: false, reason: `launchctl_bootstrap_failed: ${String(err?.stderr || err?.message).trim()}`, plist: AUTOSYNC_PLIST };
-  }
-  return { ok: true, label: AUTOSYNC_LABEL, plist: AUTOSYNC_PLIST, node: nodePath };
-}
-
-function disableMacAutoUpdateAgent() {
-  if (process.platform !== 'darwin') return { removed: false };
-  const uid = typeof process.getuid === 'function' ? process.getuid() : 501;
-  let removed = false;
-  for (const plist of [AUTOSYNC_PLIST, LEGACY_AUTOSYNC_PLIST]) {
-    if (!fs.existsSync(plist)) continue;
-    if (!NO_LAUNCHD) {
-      try {
-        execFileSync('launchctl', ['bootout', `gui/${uid}`, plist], { stdio: 'ignore' });
-      } catch {}
-    }
-    fs.rmSync(plist, { force: true });
-    removed = true;
-  }
-  return removed ? { removed: true, label: AUTOSYNC_LABEL } : { removed: false };
-}
-
-function inspectAutoUpdateAgent() {
-  const activePlist = fs.existsSync(AUTOSYNC_PLIST) ? AUTOSYNC_PLIST : fs.existsSync(LEGACY_AUTOSYNC_PLIST) ? LEGACY_AUTOSYNC_PLIST : null;
-  const xml = activePlist ? readTextSafe(activePlist) : null;
-  if (!xml) return { installed: false };
-  const m = xml.match(/<key>ProgramArguments<\/key>\s*<array>\s*<string>([^<]+)<\/string>\s*<string>([^<]+)<\/string>/);
-  const nodePath = m ? m[1].replace(/&amp;/g, '&') : null;
-  const scriptPath = m ? m[2].replace(/&amp;/g, '&') : null;
-  return {
-    installed: true,
-    legacyPlist: activePlist === LEGACY_AUTOSYNC_PLIST,
-    nodePath,
-    nodeExists: Boolean(nodePath && fs.existsSync(nodePath)),
-    nodeVersionPinned: Boolean(nodePath && /\/Cellar\/|\/\.nvm\/versions\//.test(nodePath)),
-    scriptPath,
-    scriptExists: Boolean(scriptPath && fs.existsSync(scriptPath))
-  };
 }
 
 /* -------------------------------------------------------------------------- */
