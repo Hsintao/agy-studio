@@ -272,8 +272,9 @@ function getSafeCid(raw) {
 }
 
 function parseProtoFields(buf) {
-  const bytes = buf instanceof Uint8Array ? buf : Buffer.from(buf || []);
   const out = new Map();
+  if (!buf) return out;
+  const bytes = buf instanceof Uint8Array ? buf : Buffer.from(buf);
   let pos = 0;
   const len = bytes.length;
   const readVarint = () => {
@@ -299,6 +300,7 @@ function parseProtoFields(buf) {
     if (wireType === 0) {
       out.set(fieldNo, readVarint());
     } else if (wireType === 1) {
+      if (pos + 8 > len) break;
       pos += 8;
     } else if (wireType === 2) {
       const subLen = readVarint();
@@ -306,6 +308,7 @@ function parseProtoFields(buf) {
       out.set(fieldNo, bytes.subarray(pos, pos + subLen));
       pos += subLen;
     } else if (wireType === 5) {
+      if (pos + 4 > len) break;
       pos += 4;
     } else {
       break;
