@@ -1,6 +1,6 @@
 {
   "name": "agy-studio",
-  "version": "2.0.2",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -16,6 +16,8 @@
     "doctor": "node studio/cli.mjs doctor",
     "probe:host": "node studio/probe-host.mjs",
     "smoke:live": "node studio/smoke-live.mjs",
+    "studio:off": "node studio/cli.mjs off",
+    "studio:on": "node studio/cli.mjs on",
     "sync-rules": "node studio/cli.mjs sync-rules",
     "rollback": "node studio/cli.mjs rollback",
     "setup:hooks": "node studio/setup-hooks.mjs",

@@ -16,6 +16,7 @@ import {
   readJsonOrFallback,
   writeAtomicUtf8,
 } from '../../core/daemon/env.mjs';
+import { parseProtoFieldsLast as parseProtoFields } from './lib/proto-wire.mjs';
 
 let DatabaseSync = null;
 try {
@@ -25,49 +26,6 @@ try {
 
 const subagentDbCache = new Map(); // dbPath -> boolean
 const MAX_SUBAGENT_DB_CACHE = 256;
-
-function parseProtoFields(buf) {
-  const bytes = buf instanceof Uint8Array ? buf : Buffer.from(buf || []);
-  const out = new Map();
-  let pos = 0;
-  const len = bytes.length;
-  const readVarint = () => {
-    let result = 0;
-    let shift = 0;
-    while (pos < len) {
-      const b = bytes[pos++];
-      result += (b & 0x7f) * Math.pow(2, shift);
-      if ((b & 0x80) === 0) return result;
-      shift += 7;
-      if (shift > 53) {
-        while (pos < len && (bytes[pos++] & 0x80) !== 0) {}
-        return result;
-      }
-    }
-    return result;
-  };
-  while (pos < len) {
-    const tag = readVarint();
-    if (!tag) break;
-    const fieldNo = Math.floor(tag / 8);
-    const wireType = tag & 7;
-    if (wireType === 0) {
-      out.set(fieldNo, readVarint());
-    } else if (wireType === 1) {
-      pos += 8;
-    } else if (wireType === 2) {
-      const subLen = readVarint();
-      if (subLen < 0 || pos + subLen > len) break;
-      out.set(fieldNo, bytes.subarray(pos, pos + subLen));
-      pos += subLen;
-    } else if (wireType === 5) {
-      pos += 4;
-    } else {
-      break;
-    }
-  }
-  return out;
-}
 
 /**
  * Checks whether a conversation ID belongs to a child/subagent session by inspecting

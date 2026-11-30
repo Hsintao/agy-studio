@@ -252,7 +252,7 @@ Running parallel chats against one local checkout causes branch switches in one 
 Read https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md and follow it to install or update AGY Studio for me.
 ```
 
-> **One-click updates & clean uninstall**: Official client binaries, `~/.gemini/config/config.json`, and personal `~/.gemini/AGENTS.md` stay untouched. Check and install future updates directly inside the **AGY Studio Settings drawer** with automatic rollback on failure, or run `bash ./uninstall.sh` (macOS) / `.\uninstall.ps1` (Windows) anytime to restore completely. See [INSTALL.md](./INSTALL.md) for all install methods, transparent boundaries, and optional flags.
+> **One-click updates, safe pause & clean uninstall**: Official client binaries, `~/.gemini/config/config.json`, and personal `~/.gemini/AGENTS.md` stay untouched. Check and install future updates directly inside the **AGY Studio Settings drawer** with automatic rollback on failure, run `npm run studio:off` / `npm run studio:on` anytime to pause or resume without uninstalling (with automatic read-only safe mode on breaking host drift — see [docs/MAINTENANCE.md](./docs/MAINTENANCE.md)), or run `bash ./uninstall.sh` (macOS) / `.\uninstall.ps1` (Windows) to restore completely. See [INSTALL.md](./INSTALL.md) for all install methods, transparent boundaries, and optional flags.
 
 <details>
 <summary><b>Manual terminal install (macOS Terminal / Windows PowerShell)</b></summary>
@@ -279,7 +279,7 @@ For prebuilt no-`npm` Release archives, optional flags (`--with-rules`, `--no-au
 
 - **`0 bytes` modified in official app binaries**: Attaches at runtime via a single local daemon without touching `/Applications/Antigravity.app` or `Antigravity.exe` / `app.asar`, keeping code signatures and official auto-updates intact.
 - **Strictly local read-only telemetry & zero CoT leakage**: Receipts, Decision Inbox, quotas, and token spend read local state strictly read-only with zero remote telemetry and zero raw Chain-of-Thought leakage into rules, handoff briefs, or Remote Control.
-- **Smooth high-speed streaming**: All UI modules share a lightweight single-scheduler loop with minimal DOM updates so fast streaming and multi-repo sessions stay crisp (**`350+`** cross-platform regression and invariant tests passing on macOS & Windows CI, verified live on **Antigravity Desktop `2.36.x`**).
+- **Smooth high-speed streaming**: All UI modules share a lightweight single-scheduler loop with minimal DOM updates so fast streaming and multi-repo sessions stay crisp (**`370+`** cross-platform regression and invariant tests passing on macOS & Windows CI, verified live on **Antigravity Desktop `2.36.x`**).
 
 <details>
 <summary><b>Architecture &amp; safety internals (for technical reviewers)</b></summary>

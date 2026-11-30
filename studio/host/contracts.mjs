@@ -22,8 +22,38 @@ export const HOST_CONTRACT_TIERS = Object.freeze([
 export const VERIFIED_HOST_BASELINES = Object.freeze({
   productName: 'antigravity',
   minVerifiedVersion: '2.33.0',
-  latestVerifiedVersion: '2.35.2',
+  latestVerifiedVersion: '2.36.0',
 });
+
+/**
+ * Compares two numeric host version strings (`major.minor.patch`).
+ * Returns -1 | 0 | 1, or null if either string is missing/non-numeric.
+ */
+export function compareHostVersions(a, b) {
+  const parse = (raw) => {
+    const m = String(raw || '').trim().match(/^(\d+)\.(\d+)(?:\.(\d+))?/);
+    if (!m) return null;
+    return [Number(m[1]), Number(m[2]), Number(m[3] || 0)];
+  };
+  const va = parse(a);
+  const vb = parse(b);
+  if (!va || !vb) return null;
+  for (let i = 0; i < 3; i += 1) {
+    if (va[i] !== vb[i]) return va[i] > vb[i] ? 1 : -1;
+  }
+  return 0;
+}
+
+/**
+ * Returns true when `hostVersion` is strictly newer than `latestVerified`.
+ */
+export function isHostVersionAboveBaseline(
+  hostVersion,
+  latestVerified = VERIFIED_HOST_BASELINES.latestVerifiedVersion
+) {
+  const cmp = compareHostVersions(hostVersion, latestVerified);
+  return cmp !== null && cmp > 0;
+}
 
 export const HOST_CONTRACTS = Object.freeze([
   // 1. DOM Landmarks (`read_dom_testid`)

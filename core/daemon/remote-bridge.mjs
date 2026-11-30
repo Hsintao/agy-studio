@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { DatabaseSync, REPO_ROOT, UUID_RE, runtimeState } from './env.mjs';
+import { getActiveConfig } from './prefs-bundle.mjs';
 import {
   evalOnHost,
   getConfirmedHostEntries,
@@ -888,6 +889,10 @@ async function dispatchUdsRpc(client, req) {
 
   if (WRITE_UDS_METHODS.has(method) && !verifyUdsWriteToken(req?.udsToken, bridgeState?.udsWriteToken)) {
     reply(false, null, 'uds_unauthorized');
+    return;
+  }
+  if (WRITE_UDS_METHODS.has(method) && getActiveConfig()?.safeModeActive === true) {
+    reply(false, null, 'safe_mode_active');
     return;
   }
 

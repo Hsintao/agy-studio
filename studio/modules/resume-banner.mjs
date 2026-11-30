@@ -14,7 +14,6 @@ import { getActiveRouteCid, isComposerRunning, isZhUi, L } from '../core/env.mjs
 const ABNORMAL_TERM_REASONS = new Set([1, 2, 3, 6, 11]);
 
 export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
-  const LEGACY_PILL_ID = 'agy-resume-pill';
   const DISMISS_STORAGE_KEY = 'agy_studio_resume_dismissed_v1';
   const MAX_DISMISSED = 120;
   const RESUME_SENTINEL = '\u2063\u200B\u2063';
@@ -49,15 +48,8 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
     } catch {}
   }
 
-  function removeLegacyPill() {
-    if (typeof document !== 'undefined') {
-      document.getElementById(LEGACY_PILL_ID)?.remove();
-    }
-  }
-
   const offStudioPrefs = studioPrefs?.subscribe?.(() => {
     if (disposed) return;
-    removeLegacyPill();
     emitChange();
   });
 
@@ -589,7 +581,6 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
 
   function mount({ markDirty } = {}) {
     if (disposed) return;
-    removeLegacyPill();
     if (typeof markDirty === 'function') kernelMarkDirty = markDirty;
     if (!visibilityBound && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       document.addEventListener('visibilitychange', onVisibilityChange);
@@ -636,7 +627,6 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
     if (!plan) return;
     writeStepTags(plan.stepTags);
     ensureStoreSubscription();
-    removeLegacyPill();
 
     const autonomyRunsInFlush = Boolean(
       snapshot &&
@@ -745,7 +735,6 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
     }
     for (const id of fallbackTimers) clearTimeout(id);
     fallbackTimers.clear();
-    removeLegacyPill();
     document.querySelectorAll('[data-agy-resumed-step="1"]').forEach((el) => {
       el.removeAttribute('data-agy-resumed-step');
       el.removeAttribute('data-agy-resumed-label');

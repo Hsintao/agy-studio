@@ -9,6 +9,8 @@
  *   node studio/cli.mjs sync-rules      (Deprecated) Install optional `maga-fast-io` plugin & strip legacy AGENTS.md block
  *   node studio/cli.mjs doctor          Verify daemon, plist, CDP, usage stats, bundle markers & config
  *   node studio/cli.mjs rollback        Strip studio blocks, remove managed plugins & restore stock defaults
+ *   node studio/cli.mjs off | on        Pause or resume AGY Studio UI injection without uninstalling
+ *   node studio/cli.mjs safe-mode       Inspect or clear host-drift read-only safe mode (status|off|on)
  *   node studio/cli.mjs remote <subcmd> Manage AGY Studio Remote gateway & paired devices (on|off|status|pair|devices|revoke)
  */
 import { execFileSync } from 'node:child_process';
@@ -70,6 +72,8 @@ import {
 } from './daemon/anchors-service.mjs';
 import { collectWinProxyDiagnostics, inspectWinCoreDaemon } from '../core/daemon/win-service.mjs';
 import { evaluateDeployGuard, readDeployMeta } from './deploy-meta.mjs';
+import { readDaemonControlState, setPausedState, setSafeModeState } from './daemon/host-tripwire.mjs';
+import { VERIFIED_HOST_BASELINES, isHostVersionAboveBaseline } from './host/contracts.mjs';
 import { collectRemoteControlDiagnostics, handleRemoteCommand } from './remote-cli.mjs';
 
 export { collectRemoteControlDiagnostics } from './remote-cli.mjs';
@@ -220,6 +224,21 @@ export async function runDoctor() {
   const usage = await collectUsageStatsAsync({ force: true });
   const deployMeta = readDeployMeta();
   const remoteControl = collectRemoteControlDiagnostics();
+  const controlState = readDaemonControlState();
+  const installedHostVersion = baseDoctor?.antigravityAppVersion || 'unknown';
+  const hostBaseline = {
+    minVerified: VERIFIED_HOST_BASELINES.minVerifiedVersion,
+    latestVerified: VERIFIED_HOST_BASELINES.latestVerifiedVersion,
+    installed: installedHostVersion,
+    aboveBaseline: isHostVersionAboveBaseline(installedHostVersion),
+    lastVerifiedHostCheck: controlState.lastVerifiedHostCheck,
+  };
+  const pausedHint = controlState.paused
+    ? 'AGY Studio UI injection is currently paused (`studio:off`). Run `npm run studio:on` or `node studio/cli.mjs on` to resume.'
+    : null;
+  const safeModeHint = controlState.safeMode?.active
+    ? `AGY Studio is in read-only safe mode (${controlState.safeMode.reason || 'host_contract_drift'} on ${controlState.safeMode.hostVersion || 'unknown'}). Run \`npm run probe:host\` and \`npm run studio:on\` after verifying.`
+    : null;
 
   const baseDoctorOk = Boolean(
     baseDoctor && !baseDoctor.error && (baseDoctor.ok === true || baseDoctor.status === 'partial')
@@ -253,8 +272,14 @@ export async function runDoctor() {
       hasJsMarker &&
       hasCssMarker &&
       usage?.ok &&
-      remoteControl.ok
+      remoteControl.ok &&
+      !controlState.safeMode?.active
     ),
+    paused: controlState.paused,
+    ...(pausedHint ? { pausedHint } : {}),
+    safeMode: controlState.safeMode,
+    ...(safeModeHint ? { safeModeHint } : {}),
+    hostBaseline,
     cdpStatus,
     restartRequired,
     ...(restartHint ? { restartHint } : {}),
@@ -429,11 +454,70 @@ if (isMainModule) {
       const gitWorkflowPluginRes = syncGitWorkflowPlugin({ remove: true });
       const anchorsPluginRes = syncAnchorsPlugin({ remove: true });
       console.log(JSON.stringify({ ...rollbackRes, rules: rulesRes, fastIoPlugin: rulesRes, opusGatePlugin: pluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes }, null, 2));
+    } else if (cmd === 'off') {
+      const res = setPausedState(true);
+      console.log(
+        JSON.stringify(
+          {
+            ...res,
+            command: 'off',
+            note: 'AGY Studio UI injection paused without uninstalling. Run `node studio/cli.mjs on` to resume.',
+          },
+          null,
+          2
+        )
+      );
+    } else if (cmd === 'on') {
+      let overrideHostVersion = '';
+      try {
+        const inst = await import(pathToFileURL(path.join(REPO_ROOT, 'install.mjs')).href);
+        const fp = typeof inst?.getAntigravityAppFingerprint === 'function' ? inst.getAntigravityAppFingerprint() : null;
+        if (fp?.version && fp.version !== 'unknown') overrideHostVersion = fp.version;
+      } catch {}
+      const res = setPausedState(false, { clearSafeMode: true, overrideHostVersion });
+      console.log(
+        JSON.stringify(
+          {
+            ...res,
+            command: 'on',
+            note: 'AGY Studio resumed.',
+          },
+          null,
+          2
+        )
+      );
+    } else if (cmd === 'safe-mode') {
+      const sub = cliArgs[0] || 'status';
+      if (sub === 'status') {
+        console.log(JSON.stringify({ ok: true, command: 'safe-mode', ...readDaemonControlState() }, null, 2));
+      } else if (sub === 'off') {
+        console.log(JSON.stringify({ ...setSafeModeState(null), command: 'safe-mode', sub: 'off' }, null, 2));
+      } else if (sub === 'on') {
+        console.log(
+          JSON.stringify(
+            {
+              ...setSafeModeState({
+                active: true,
+                reason: 'manual_safe_mode',
+                hostVersion: 'manual',
+                failedContracts: [],
+              }),
+              command: 'safe-mode',
+              sub: 'on',
+            },
+            null,
+            2
+          )
+        );
+      } else {
+        console.error(`Unknown safe-mode subcommand: ${sub}\nUse: status | off | on`);
+        process.exit(1);
+      }
     } else if (cmd === 'remote') {
       const res = await handleRemoteCommand(cliArgs);
       console.log(JSON.stringify(res, null, 2));
     } else {
-      console.error(`Unknown command: ${cmd}\nUse: install | plan | deploy | sync-rules | doctor | rollback | remote`);
+      console.error(`Unknown command: ${cmd}\nUse: install | plan | deploy | sync-rules | doctor | rollback | off | on | safe-mode | remote`);
       process.exit(1);
     }
   } catch (err) {

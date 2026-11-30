@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { parseProtoFields, readUtf8 } from './lib/proto-wire.mjs';
 
 let DefaultDatabaseSync = null;
 try {
@@ -84,69 +85,6 @@ function withReadOnlyDb(dbPath, meta, fn, DbCtor) {
   } catch {
     return run(false);
   }
-}
-
-function parseProtoFields(buf) {
-  const out = new Map();
-  if (!buf) return out;
-  const bytes = buf instanceof Uint8Array ? buf : Buffer.from(buf);
-  const len = bytes.length;
-  let pos = 0;
-
-  const readVarint = () => {
-    let result = 0;
-    let shift = 0;
-    while (pos < len) {
-      const b = bytes[pos++];
-      result += (b & 0x7f) * Math.pow(2, shift);
-      if ((b & 0x80) === 0) return result;
-      shift += 7;
-      if (shift > 53) {
-        while (pos < len && (bytes[pos++] & 0x80) !== 0) {}
-        return result;
-      }
-    }
-    return result;
-  };
-
-  while (pos < len) {
-    const tag = readVarint();
-    if (!tag) break;
-    const fieldNo = Math.floor(tag / 8);
-    const wireType = tag & 7;
-    if (wireType === 0) {
-      let arr = out.get(fieldNo);
-      if (!arr) {
-        arr = [];
-        out.set(fieldNo, arr);
-      }
-      arr.push(readVarint());
-    } else if (wireType === 1) {
-      if (pos + 8 > len) break;
-      pos += 8;
-    } else if (wireType === 2) {
-      const subLen = readVarint();
-      if (subLen < 0 || pos + subLen > len) break;
-      let arr = out.get(fieldNo);
-      if (!arr) {
-        arr = [];
-        out.set(fieldNo, arr);
-      }
-      arr.push(bytes.subarray(pos, pos + subLen));
-      pos += subLen;
-    } else if (wireType === 5) {
-      if (pos + 4 > len) break;
-      pos += 4;
-    } else {
-      break;
-    }
-  }
-  return out;
-}
-
-function readUtf8(val) {
-  if (!(val instanceof Uint8Array)) return '';
-  return Buffer.from(val.buffer, val.byteOffset, val.byteLength).toString('utf8');
 }
 
 function parseArgsJson(rawStr) {
