@@ -500,7 +500,9 @@ test('Handoff packager: async git snapshot, CoT sentinel zero-leakage, strict sa
     assert.doesNotMatch(res.handoffPrompt, /sk-userleak123456/, 'user secrets must be redacted in post-checkpoint excerpt');
     assert.match(res.handoffPrompt, /\[REDACTED_TOKEN\]/);
     assert.match(res.handoffPrompt, /Fixed Row 1 layout cleanly/);
-    const innerUntrusted = res.handoffPrompt.split('<untrusted_reference>')[1]?.split('</untrusted_reference>')[0] || '';
+    const openTag = `<untrusted_reference id="${res.handoffNonce}">`;
+    assert.ok(res.handoffPrompt.includes(openTag), 'handoffPrompt uses nonce-scoped untrusted_reference tag');
+    const innerUntrusted = res.handoffPrompt.split(openTag)[1]?.split('</untrusted_reference>')[0] || '';
     assert.ok(innerUntrusted.includes('README.md'), 'dirty files sit inside untrusted_reference wrapper');
     assert.doesNotMatch(innerUntrusted, /<\s*\/?\s*untrusted_reference\b/i, 'variant untrusted_reference tags escaped');
     const afterWrapper = res.handoffPrompt.split('</untrusted_reference>')[1] || '';
@@ -783,11 +785,16 @@ test('Unified Autonomy popover Handoff UI: 1-click launch, double-submit lock, r
 
       // 7. Double-submit lock + successful launch switches & closes menu + shows floating notice
       const rpcCountBefore = rpcCalls.length;
+      const launchCountBefore = launchCalls.length;
       nextLaunchOutcome = { ok: true, status: 'created', newConversationId: 'new-cid-99' };
       menu.querySelector('[data-agy-auto-action="handoff-launch"]').click();
       menu.querySelector('[data-agy-auto-action="handoff-launch"]').click();
       await new Promise((r) => setTimeout(r, 25));
-      assert.equal(rpcCalls.length - rpcCountBefore, 1, 'module-scope lock prevents duplicate launches');
+      const createRpcCount = rpcCalls
+        .slice(rpcCountBefore)
+        .filter((c) => c.action === 'createMilestoneHandoff').length;
+      assert.equal(createRpcCount, 1, 'module-scope lock prevents duplicate launches');
+      assert.equal(launchCalls.length - launchCountBefore, 1, 'module-scope lock allows only one launch call');
       assert.notEqual(menu.getAttribute('data-open'), 'true');
       assert.equal(notices.length, 1);
     } finally {

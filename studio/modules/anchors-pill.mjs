@@ -1,14 +1,19 @@
 /**
- * Headless Compaction Generation (`G`) & One-Click Milestone Handoff Controller:
+ * Headless Compaction Generation (`G`), One-Click Milestone Handoff, Async Auto-Title
+ * & Lineage Controller (`studio/modules/anchors-pill.mjs`):
  * - Single-observer MagaKernel citizen (zero standalone Row-1 pill, zero Pillar 2 proposal cards).
- * - Tracks per-conversation compaction generation `G` (live metrics + daemon `getAnchorsStatus`)
- *   and executes 1-click Milestone Handoff chat creation or prompt copy on behalf of `#agy-autonomy-pill`.
+ * - Tracks per-conversation compaction generation `G`, lossless context summary meta, and
+ *   durable handoff lineage (`fromCid -> toCid` chain resolution with deleted/archived pruning).
+ * - Launches deterministic lossless Milestone Handoffs without blocking on AI, then persists
+ *   lineage, sets an immediate fallback title, and refines the title asynchronously via Flash.
  */
-import { getActiveRouteCid, isComposerRunning, L } from '../core/env.mjs';
+import { getActiveRouteCid, isComposerRunning, isZhUi, L } from '../core/env.mjs';
 
 export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   const LEGACY_PILL_ID = 'agy-anchors-pill';
   const LEGACY_MENU_ID = 'agy-anchors-menu';
+  const STRIP_DISMISS_STORAGE_KEY = 'agy_studio_handoff_strip_dismissed_v1';
+  const MAX_DISMISSED_STRIPS = 120;
 
   let disposed = false;
   let prevCid = '';
@@ -17,11 +22,69 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   let statusCache = { cid: '', ts: 0, inFlight: false, data: null };
   let handoffInFlight = false;
   const nextStepByCid = new Map();
+  const activeTimers = new Set();
   let handoffFeedback = { cid: '', tone: '', text: '' };
   let handoffFeedbackTimer = 0;
   let lastEmittedSignalSig = '';
 
+  const dismissedStripKeys = new Set();
+  try {
+    const raw =
+      typeof localStorage === 'object' && localStorage ? localStorage.getItem(STRIP_DISMISS_STORAGE_KEY) : null;
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const k of parsed) {
+          if (typeof k === 'string' && k) dismissedStripKeys.add(k);
+        }
+      }
+    }
+  } catch {}
+
+  function persistDismissedStrips() {
+    try {
+      if (typeof localStorage !== 'object' || !localStorage) return;
+      const arr = Array.from(dismissedStripKeys);
+      const trimmed = arr.length > MAX_DISMISSED_STRIPS ? arr.slice(-MAX_DISMISSED_STRIPS) : arr;
+      localStorage.setItem(STRIP_DISMISS_STORAGE_KEY, JSON.stringify(trimmed));
+    } catch {}
+  }
+
+  function stripKey(cid, targetCid) {
+    return `${cid}:${targetCid}`;
+  }
+
+  function isStripDismissed(cid, targetCid) {
+    if (!cid || !targetCid) return false;
+    return dismissedStripKeys.has(stripKey(cid, targetCid));
+  }
+
+  function dismissStrip(cid = getActiveRouteCid(), targetCid = '') {
+    const cleanCid = String(cid || '').trim();
+    const cleanTarget = String(targetCid || resolveLiveHandoffTarget(cleanCid).target?.cid || '').trim();
+    if (!cleanCid || !cleanTarget) return false;
+    dismissedStripKeys.add(stripKey(cleanCid, cleanTarget));
+    persistDismissedStrips();
+    emitChange(true);
+    return true;
+  }
+
   const isEnabled = () => (studioPrefs?.get?.()?.anchorsMode || 'semi') !== 'off';
+
+  function trackWait(ms) {
+    if (ms <= 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      if (disposed) {
+        resolve();
+        return;
+      }
+      const id = setTimeout(() => {
+        activeTimers.delete(id);
+        resolve();
+      }, ms);
+      activeTimers.add(id);
+    });
+  }
 
   function removeLegacyDom() {
     if (typeof document === 'undefined') return;
@@ -32,7 +95,11 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   function computeSignalSig(sig) {
     if (!sig) return '';
     const fb = sig.feedback ? `${sig.feedback.tone || ''}:${sig.feedback.text || ''}` : '';
-    return `${sig.enabled ? 1 : 0}|${sig.cid}|${sig.compactionCount}|${sig.recommended ? 1 : 0}|${sig.repoRoot}|${sig.projectName}|${sig.composerDraft}|${sig.inFlight ? 1 : 0}|${fb}|${sig.legacyAnchorsFile || ''}`;
+    const tgt = sig.handoffTarget ? `${sig.handoffTarget.cid}:${sig.handoffTarget.title}` : '';
+    const meta = sig.handoffMeta
+      ? `${sig.handoffMeta.approxKb || 0}:${sig.handoffMeta.hasCheckpoint ? 1 : 0}:${sig.handoffMeta.postTurnCount || 0}`
+      : '';
+    return `${sig.enabled ? 1 : 0}|${sig.cid}|${sig.compactionCount}|${sig.recommended ? 1 : 0}|${sig.handedOff ? 1 : 0}|${tgt}|${sig.stripDismissed ? 1 : 0}|${meta}|${sig.repoRoot}|${sig.projectName}|${sig.composerDraft}|${sig.inFlight ? 1 : 0}|${fb}|${sig.legacyAnchorsFile || ''}`;
   }
 
   function emitChange(force = false, precomputedSig = null) {
@@ -122,6 +189,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
       projectName: String(base?.projectName || ''),
       repoRoot,
       composerDraft: String(base?.composerDraft || ''),
+      title: String(base?.title || ''),
     };
   }
 
@@ -148,7 +216,135 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
 
   function setNextStep(cid = getActiveRouteCid(), text = '') {
     if (!cid) return;
-    nextStepByCid.set(cid, String(text ?? '').slice(0, 500));
+    nextStepByCid.set(cid, String(text ?? '').slice(0, 2000));
+  }
+
+  function openHandoffTarget(targetCid) {
+    const clean = String(targetCid || '').trim();
+    if (!clean) return false;
+    window.__agClaudeUxBridge?.openConversationFromProject?.(clean);
+    return true;
+  }
+
+  async function renameConversationWithRetry(targetCid, nextTitle, { expectedPreviousTitle = '' } = {}) {
+    const cleanCid = String(targetCid || '').trim();
+    const cleanTitle = String(nextTitle || '').trim().slice(0, 120);
+    if (disposed || !cleanCid || !cleanTitle) return false;
+    const bridge = typeof window !== 'undefined' ? window.__agClaudeUxBridge : null;
+    if (typeof bridge?.renameConversation !== 'function') return false;
+
+    const retryDelays = [0, 800, 2500];
+    let prevWait = 0;
+    for (const totalDelay of retryDelays) {
+      const delta = totalDelay - prevWait;
+      prevWait = totalDelay;
+      if (delta > 0) await trackWait(delta);
+      if (disposed) return false;
+
+      const info = typeof bridge.getConversationInfo === 'function' ? bridge.getConversationInfo(cleanCid) : null;
+      if (info?.storeReady) {
+        if (!info.exists) continue;
+        if (info.customTitle === cleanTitle) return true;
+        if (info.customTitle && info.customTitle !== expectedPreviousTitle) {
+          // User already gave this conversation a custom title; never overwrite it.
+          return false;
+        }
+      }
+
+      let ok = false;
+      try {
+        ok = Boolean(await bridge.renameConversation(cleanCid, cleanTitle));
+      } catch {
+        ok = false;
+      }
+      if (disposed) return false;
+      if (ok) {
+        const after = typeof bridge.getConversationInfo === 'function' ? bridge.getConversationInfo(cleanCid) : null;
+        if (!after || after.customTitle === cleanTitle || !after.storeReady) {
+          emitChange(true);
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function finalizeCreatedHandoff({ fromCid, newCid, daemonRes, currentGen, fromTitle, nextStep, lang }) {
+    if (disposed || !fromCid || !newCid || typeof window.__agProjectCall !== 'function') return;
+    const fallbackTitle = String(daemonRes?.fallbackTitle || '').trim();
+
+    if (daemonRes?.handoffNonce) {
+      Promise.resolve(
+        window.__agProjectCall(
+          'recordHandoffLineage',
+          {
+            fromCid,
+            toCid: newCid,
+            nonce: daemonRes.handoffNonce,
+            title: fallbackTitle,
+            fromTitle,
+            compactionCountAtHandoff: currentGen,
+          },
+          4000
+        )
+      )
+        .then((res) => {
+          if (disposed || !res?.ok || !res.lineage) return;
+          if (statusCache.cid === fromCid && statusCache.data) {
+            statusCache.data = {
+              ...statusCache.data,
+              handoffLineage: res.lineage,
+              handoffReArmed: false,
+              handoffRecommended: false,
+            };
+          }
+          emitChange(true);
+        })
+        .catch(() => {});
+    }
+
+    if (fallbackTitle) {
+      void renameConversationWithRetry(newCid, fallbackTitle, { expectedPreviousTitle: '' });
+    }
+
+    Promise.resolve(
+      window.__agProjectCall(
+        'generateHandoffTitle',
+        {
+          fromCid,
+          toCid: newCid,
+          oldTitle: fromTitle,
+          nextStep,
+          lang,
+        },
+        6500
+      )
+    )
+      .then((res) => {
+        if (disposed || !res?.ok || res.source !== 'ai' || !res.title) return;
+        if (statusCache.cid === fromCid && statusCache.data?.handoffLineage) {
+          const lin = statusCache.data.handoffLineage;
+          const patchList = (arr) =>
+            Array.isArray(arr)
+              ? arr.map((item) => (item && (item.toCid === newCid || item.cid === newCid) ? { ...item, title: res.title } : item))
+              : arr;
+          statusCache.data = {
+            ...statusCache.data,
+            handoffLineage: {
+              ...lin,
+              directChildren: patchList(lin.directChildren),
+              chain: patchList(lin.chain),
+              chainTip:
+                lin.chainTip && lin.chainTip.cid === newCid ? { ...lin.chainTip, title: res.title } : lin.chainTip,
+            },
+          };
+          emitChange(true);
+        }
+        if (res.title !== fallbackTitle) {
+          void renameConversationWithRetry(newCid, res.title, { expectedPreviousTitle: fallbackTitle });
+        }
+      })
+      .catch(() => {});
   }
 
   async function executeHandoff({ cid: cidArg = getActiveRouteCid(), copyOnly = false, onSuccessClose = null } = {}) {
@@ -167,6 +363,8 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     const hCtx = resolveHandoffContext(cid);
     const cached = statusCache.cid === cid ? statusCache.data : null;
     const repoRoot = cached?.repoRoot || hCtx.repoRoot || '';
+    const currentGen = Math.max(Number(cached?.compactionCount || 0), readMetricsGenForCid(cid));
+    const lang = isZhUi() ? 'zh' : 'en';
 
     handoffInFlight = true;
     emitChange();
@@ -189,6 +387,8 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
           cascadeId: cid,
           repoRoot,
           projectId: hCtx.projectId || '',
+          fromTitle: hCtx.title || '',
+          lang,
           userInitiated: true,
           nextStep,
           promptOnly: Boolean(copyOnly),
@@ -226,6 +426,15 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
       if (daemonRes.mode === 'created' && daemonRes.newConversationId) {
         nextStepByCid.delete(cid);
         await copyToClipboard(daemonRes.handoffPrompt);
+        finalizeCreatedHandoff({
+          fromCid: cid,
+          newCid: daemonRes.newConversationId,
+          daemonRes,
+          currentGen,
+          fromTitle: hCtx.title || '',
+          nextStep,
+          lang,
+        });
         window.__agClaudeUxBridge?.openConversationFromProject?.(daemonRes.newConversationId);
         window.__agClaudeUxBridge?.showProjectsFloatingNotice?.(
           L('已完成里程碑换窗交接 ✓', 'Milestone handoff chat started ✓')
@@ -258,6 +467,17 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
 
       if (launchRes?.ok && launchRes?.status === 'created') {
         nextStepByCid.delete(cid);
+        if (launchRes.newConversationId) {
+          finalizeCreatedHandoff({
+            fromCid: cid,
+            newCid: launchRes.newConversationId,
+            daemonRes,
+            currentGen,
+            fromTitle: hCtx.title || '',
+            nextStep,
+            lang,
+          });
+        }
         onSuccessClose?.();
         window.__agClaudeUxBridge?.showProjectsFloatingNotice?.(
           L('已新建并切换到交接窗口 ✓', 'Switched to new handoff chat ✓')
@@ -336,6 +556,51 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     return false;
   }
 
+  function resolveLiveHandoffTarget(cid) {
+    const cached = cid && statusCache.cid === cid ? statusCache.data : null;
+    const lineage = cached?.handoffLineage || null;
+    const chain = Array.isArray(lineage?.chain) ? lineage.chain : [];
+    if (!chain.length) return { target: null, reArmed: false };
+
+    const getConvInfo =
+      typeof window !== 'undefined' && typeof window.__agClaudeUxBridge?.getConversationInfo === 'function'
+        ? window.__agClaudeUxBridge.getConversationInfo
+        : null;
+
+    let liveNode = null;
+    let liveTitle = '';
+    for (let i = chain.length - 1; i >= 0; i -= 1) {
+      const node = chain[i];
+      if (!node?.cid) continue;
+      if (getConvInfo) {
+        const info = getConvInfo(node.cid);
+        if (info?.storeReady && (!info.exists || info.archived)) {
+          continue;
+        }
+        liveTitle = String(info?.title || node.title || '').trim();
+      } else {
+        liveTitle = String(node.title || '').trim();
+      }
+      liveNode = node;
+      break;
+    }
+
+    if (!liveNode) return { target: null, reArmed: false };
+
+    const compactionCount = Math.max(Number(cached?.compactionCount || 0), readMetricsGenForCid(cid));
+    const atHandoff = Number(lineage?.latestCompactionCountAtHandoff || 0);
+    const reArmed = Boolean(cached?.handoffReArmed) || compactionCount > atHandoff;
+    return {
+      target: {
+        cid: liveNode.cid,
+        title: liveTitle || liveNode.cid.slice(0, 8),
+        ts: Number(liveNode.ts || 0),
+        hops: Number(liveNode.hops || 1),
+      },
+      reArmed,
+    };
+  }
+
   function getSignal(cidArg = getActiveRouteCid()) {
     const enabled = isEnabled();
     const cid = cidArg || '';
@@ -345,6 +610,10 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
         cid,
         compactionCount: 0,
         recommended: false,
+        handedOff: false,
+        handoffTarget: null,
+        stripDismissed: false,
+        handoffMeta: null,
         repoRoot: '',
         projectName: '',
         composerDraft: '',
@@ -358,11 +627,17 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     const compactionCount = Math.max(Number(cached?.compactionCount || 0), metricsGen);
     const hCtx = resolveHandoffContext(cid);
     const repoRoot = cached?.repoRoot || hCtx.repoRoot || '';
+    const { target, reArmed } = resolveLiveHandoffTarget(cid);
+    const handedOff = Boolean(target && !reArmed);
     return {
       enabled,
       cid,
       compactionCount,
-      recommended: compactionCount >= 3,
+      recommended: compactionCount >= 3 && (!target || reArmed),
+      handedOff,
+      handoffTarget: target,
+      stripDismissed: Boolean(target && isStripDismissed(cid, target.cid)),
+      handoffMeta: cached?.handoffSummaryMeta || null,
       repoRoot,
       projectName: hCtx.projectName || '',
       composerDraft: hCtx.composerDraft || '',
@@ -429,6 +704,8 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     handoffFeedback = { cid: '', tone: '', text: '' };
     if (handoffFeedbackTimer) clearTimeout(handoffFeedbackTimer);
     if (settleTimer) clearTimeout(settleTimer);
+    for (const tid of activeTimers) clearTimeout(tid);
+    activeTimers.clear();
     removeLegacyDom();
   }
 
@@ -443,6 +720,8 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     getNextStep,
     setNextStep,
     executeHandoff,
+    openHandoffTarget,
+    dismissStrip,
     cleanupLegacyAnchors,
   };
 }

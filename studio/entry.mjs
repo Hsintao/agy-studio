@@ -11,6 +11,7 @@ import { createOverviewUsageRuntime } from './modules/overview-usage.mjs';
 import { createOpusGatePillRuntime } from './modules/opus-gate-pill.mjs';
 import { createAutoCompactRuntime } from './modules/auto-compact.mjs';
 import { createAnchorsPillRuntime } from './modules/anchors-pill.mjs';
+import { createHandoffLineageBarRuntime } from './modules/handoff-lineage-bar.mjs';
 import { cleanupLegacyRow1Pills, createAutonomyPillRuntime } from './modules/autonomy-pill.mjs';
 import { createProjectUsageRuntime } from './modules/project-usage.mjs';
 import { createReceiptDrawerRuntime } from './modules/receipt-drawer.mjs';
@@ -89,10 +90,12 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   const receiptDrawer = createReceiptDrawerRuntime();
   const forkRace = createForkRaceRuntime();
   let autonomyPill = null;
+  let handoffLineageBar = null;
   let decisionInbox = null;
   const onAutonomySignalChange = () => {
     const pillVisualChanged = Boolean(autonomyPill?.sync?.());
-    if (pillVisualChanged) {
+    const barChanged = Boolean(handoffLineageBar?.sync?.());
+    if (pillVisualChanged || barChanged) {
       kernel.markDirty('composer', false);
     }
   };
@@ -107,6 +110,7 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   });
   const autoCompact = createAutoCompactRuntime({ studioPrefs, onStateChange: onAutonomySignalChange });
   const anchorsPill = createAnchorsPillRuntime({ studioPrefs, onStateChange: onAutonomySignalChange });
+  handoffLineageBar = createHandoffLineageBarRuntime({ handoffController: anchorsPill });
   decisionInbox = createDecisionInboxRuntime({
     openSubagent: subagentFooter.openSubagent,
     openReceipt: (params) => receiptDrawer.open(params),
@@ -164,6 +168,7 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   kernel.register({ id: 'opus-gate-pill', ...opusGatePill });
   kernel.register({ id: 'auto-compact', ...autoCompact });
   kernel.register({ id: 'anchors-pill', ...anchorsPill });
+  kernel.register({ id: 'handoff-lineage-bar', ...handoffLineageBar });
   kernel.register({ id: 'autonomy-pill', ...autonomyPill });
   kernel.register({ id: 'scrollbar-clamp', ...scrollbarClamp });
   kernel.register({

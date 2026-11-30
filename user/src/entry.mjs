@@ -434,6 +434,36 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
     showProjectsFloatingNotice(msg) {
       return projects.showProjectsFloatingNotice(msg);
     },
+    renameConversation(cid, title) {
+      const cleanId = String(cid || '').trim();
+      const cleanTitle = String(title || '').trim().slice(0, 120);
+      if (!cleanId || !cleanTitle) return Promise.resolve(false);
+      return sidebarRecents.mutateRecentConversationAnnotation(
+        cleanId,
+        { title: cleanTitle },
+        sidebarRecents.findSidebarBindings()
+      );
+    },
+    getConversationInfo(cid) {
+      const cleanId = String(cid || '').trim();
+      if (!cleanId) return { storeReady: false, exists: false, archived: false, title: '', customTitle: '' };
+      const bindings = sidebarRecents.findSidebarBindings?.();
+      const summaries = bindings?.store?.getState?.()?.trajectorySummaries?.summaries;
+      if (!summaries || typeof summaries !== 'object') {
+        return { storeReady: false, exists: false, archived: false, title: '', customTitle: '' };
+      }
+      const sum = summaries[cleanId];
+      if (!sum) return { storeReady: true, exists: false, archived: false, title: '', customTitle: '' };
+      const customTitle = String(sum?.annotations?.title || '').trim();
+      const summaryTitle = String(sum?.summary || '').trim();
+      return {
+        storeReady: true,
+        exists: true,
+        archived: Boolean(sum?.annotations?.archived),
+        title: customTitle || summaryTitle,
+        customTitle,
+      };
+    },
   };
 
   if (typeof window !== 'undefined') {
