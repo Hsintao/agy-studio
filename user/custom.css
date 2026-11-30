@@ -395,7 +395,6 @@ div[contenteditable="true"] :is(p, span, div, li),
   :is(
     #ag-claude-quota-popover .ag-qp-compact-btn > span,
     #ag-claude-quota-popover .ag-qp-tab,
-    .ag-claude-todo-badge,
     .ag-ux-tt-badge,
     .ag-claude-folder-badge,
     .ag-claude-inline-file-chip,

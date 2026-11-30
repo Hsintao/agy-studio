@@ -6,12 +6,12 @@
  *   durable handoff lineage (`fromCid -> toCid` chain resolution with deleted/archived pruning).
  * - Launches deterministic lossless Milestone Handoffs without blocking on AI, then persists
  *   lineage, sets an immediate fallback title, and refines the title asynchronously via Flash.
+ * - Intentionally retained under this filename/kernel ID as a headless state controller;
+ *   legacy Row-1 pill DOM cleanup is owned centrally by `cleanupLegacyRow1Pills` in `autonomy-pill.mjs`.
  */
 import { getActiveRouteCid, isComposerRunning, isZhUi, L } from '../core/env.mjs';
 
 export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
-  const LEGACY_PILL_ID = 'agy-anchors-pill';
-  const LEGACY_MENU_ID = 'agy-anchors-menu';
   const STRIP_DISMISS_STORAGE_KEY = 'agy_studio_handoff_strip_dismissed_v1';
   const MAX_DISMISSED_STRIPS = 120;
 
@@ -84,12 +84,6 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
       }, ms);
       activeTimers.add(id);
     });
-  }
-
-  function removeLegacyDom() {
-    if (typeof document === 'undefined') return;
-    document.getElementById(LEGACY_PILL_ID)?.remove();
-    document.getElementById(LEGACY_MENU_ID)?.remove();
   }
 
   function computeSignalSig(sig) {
@@ -650,7 +644,6 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
 
   const offStudioPrefs = studioPrefs?.subscribe?.(() => {
     if (disposed) return;
-    removeLegacyDom();
     if (isEnabled()) {
       const curCid = getActiveRouteCid();
       if (curCid && statusCache.cid !== curCid) fetchStatus(curCid, true);
@@ -668,7 +661,6 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     if (disposed) return;
     const plan = planArg !== undefined ? planArg : read(snapshot);
     if (!plan) return;
-    removeLegacyDom();
     const { cid, running } = plan;
     if (cid !== prevCid) {
       prevCid = cid;
@@ -706,7 +698,6 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     if (settleTimer) clearTimeout(settleTimer);
     for (const tid of activeTimers) clearTimeout(tid);
     activeTimers.clear();
-    removeLegacyDom();
   }
 
   return {

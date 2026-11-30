@@ -323,48 +323,9 @@
   background-color: #D97706 !important;
 }
 
-#ag-claude-projects-view .ag-pd-hero-actions {
-  display: inline-flex !important;
-  align-items: center !important;
-  gap: 4px !important;
-  flex-shrink: 0 !important;
-}
-
-#ag-claude-projects-view .ag-pd-icon-btn[data-busy="true"] svg {
-  animation: agPdSpin 0.8s linear infinite !important;
-}
-
 @keyframes agPdSpin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
-}
-
-#ag-claude-projects-view .ag-pd-icon-btn {
-  display: inline-flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  width: 30px !important;
-  height: 30px !important;
-  border-radius: 8px !important;
-  border: none !important;
-  background: transparent !important;
-  color: #6B6A66 !important;
-  cursor: pointer !important;
-  transition: background-color 110ms ease, color 110ms ease !important;
-}
-
-#ag-claude-projects-view .ag-pd-icon-btn:hover {
-  background-color: #F4F4F2 !important;
-  color: #191918 !important;
-}
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-pd-icon-btn {
-  color: #A8A7A1 !important;
-}
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-pd-icon-btn:hover {
-  background-color: #2F2F2D !important;
-  color: #FAF9F5 !important;
 }
 
 #ag-claude-projects-view .ag-pd-columns {

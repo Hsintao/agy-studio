@@ -5,6 +5,8 @@
  *   pending checkpoint proposals, and live per-pool quota state to `#agy-autonomy-pill`.
  * - Supports Carbon High (`gemini-4-carbon-high`) & Opus High (`claude-opus-5-5-high`) with
  *   on-demand invocation via `window.__agyOpusGateTrigger` delegating to the unified autonomy menu.
+ * - Intentionally retained under this filename/kernel ID as a headless state controller;
+ *   legacy Row-1 pill DOM cleanup is owned centrally by `cleanupLegacyRow1Pills` in `autonomy-pill.mjs`.
  */
 import { getActiveRouteCid, isComposerRunning, isZhUi, L } from '../core/env.mjs';
 
@@ -39,8 +41,6 @@ export function createOpusGatePillRuntime({
   onStateChange,
   onManualTrigger,
 } = {}) {
-  const LEGACY_PILL_ID = 'agy-opus-gate-pill';
-  const LEGACY_MENU_ID = 'agy-opus-gate-menu';
   const DISMISS_STORAGE_KEY = 'agy_studio_opus_gate_dismissed_v1';
   const MAX_DISMISSED = 120;
 
@@ -68,12 +68,6 @@ export function createOpusGatePillRuntime({
   };
   const isEnabled = () => getMode() !== 'off';
   const getDefaultReviewerModel = () => normalizeReviewerModel(studioPrefs?.get?.()?.opusGateModel, 'opus');
-
-  function removeLegacyDom() {
-    if (typeof document === 'undefined') return;
-    document.getElementById(LEGACY_PILL_ID)?.remove();
-    document.getElementById(LEGACY_MENU_ID)?.remove();
-  }
 
   function computeSignalSig(sig) {
     if (!sig) return '';
@@ -576,7 +570,6 @@ export function createOpusGatePillRuntime({
 
   const offStudioPrefs = studioPrefs?.subscribe?.(() => {
     if (disposed) return;
-    removeLegacyDom();
     emitChange();
   });
 
@@ -594,7 +587,6 @@ export function createOpusGatePillRuntime({
     if (disposed) return;
     const plan = planArg !== undefined ? planArg : read(snapshot);
     if (!plan) return;
-    removeLegacyDom();
 
     const { cid, running } = plan;
     if (cid !== prevCid) {
@@ -666,7 +658,6 @@ export function createOpusGatePillRuntime({
     }
     for (const id of fallbackTimers) clearTimeout(id);
     fallbackTimers.clear();
-    removeLegacyDom();
     if (typeof window === 'object' && window.__agyOpusGateTrigger === openManualMenu) {
       window.__agyOpusGateTrigger = null;
     }

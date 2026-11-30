@@ -63,12 +63,6 @@
   margin-bottom: 28px !important;
 }
 
-#ag-claude-projects-view .ag-proj-header-left {
-  display: flex !important;
-  flex-direction: column !important;
-  gap: 4px !important;
-}
-
 #ag-claude-projects-view .ag-proj-heading {
   margin: 0 !important;
   font-size: 24px !important;
@@ -80,15 +74,6 @@
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-heading {
   color: #ECECEA !important;
-}
-
-#ag-claude-projects-view .ag-proj-subtitle {
-  font-size: 13px !important;
-  color: #73726C !important;
-}
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-subtitle {
-  color: #9A9994 !important;
 }
 
 #ag-claude-projects-view .ag-proj-header-controls {
@@ -216,30 +201,6 @@
   border-color: rgba(255, 255, 255, 0.15) !important;
 }
 
-#ag-claude-projects-view .ag-proj-card-top {
-  display: flex !important;
-  align-items: flex-start !important;
-  gap: 10px !important;
-}
-
-#ag-claude-projects-view .ag-proj-card-icon {
-  display: inline-flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  margin-top: 2px !important;
-  color: #575652 !important;
-  flex-shrink: 0 !important;
-}
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-icon {
-  color: #A8A7A1 !important;
-}
-
-#ag-claude-projects-view .ag-proj-card-title-wrap {
-  min-width: 0 !important;
-  flex: 1 !important;
-}
-
 #ag-claude-projects-view .ag-proj-card-head {
   display: flex !important;
   align-items: center !important;
@@ -345,29 +306,6 @@
   color: #ECECEA !important;
 }
 
-#ag-claude-projects-view .ag-proj-card-path {
-  margin-top: 2px !important;
-  font-size: 12px !important;
-  color: #7D7C77 !important;
-  overflow: hidden !important;
-  text-overflow: ellipsis !important;
-  white-space: nowrap !important;
-}
-
-#ag-claude-projects-view .ag-proj-card-preview {
-  font-size: 12.5px !important;
-  line-height: 1.45 !important;
-  color: #5E5D59 !important;
-  display: -webkit-box !important;
-  -webkit-line-clamp: 2 !important;
-  -webkit-box-orient: vertical !important;
-  overflow: hidden !important;
-}
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-card-preview {
-  color: #A8A7A1 !important;
-}
-
 #ag-claude-projects-view .ag-proj-card-foot {
   display: flex !important;
   align-items: center !important;
@@ -435,36 +373,6 @@
   background-color: rgba(96, 165, 250, 0.13) !important;
   border-color: rgba(96, 165, 250, 0.24) !important;
   color: #7BB7F8 !important;
-}
-
-#ag-claude-projects-view .ag-proj-card-actions {
-  display: flex !important;
-  align-items: center !important;
-  gap: 6px !important;
-  flex-shrink: 0 !important;
-}
-
-#ag-claude-projects-view .ag-proj-mini-btn {
-  height: 26px !important;
-  padding: 0 9px !important;
-  border-radius: 7px !important;
-  border: 1px solid rgba(31, 30, 29, 0.1) !important;
-  background-color: #FFFFFF !important;
-  color: #3D3D3A !important;
-  font-size: 11.5px !important;
-  font-weight: 500 !important;
-  cursor: pointer !important;
-}
-
-#ag-claude-projects-view .ag-proj-mini-btn:hover {
-  border-color: rgba(31, 30, 29, 0.22) !important;
-  color: #191918 !important;
-}
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-proj-mini-btn {
-  background-color: #212120 !important;
-  border-color: rgba(255, 255, 255, 0.12) !important;
-  color: #D6D5D0 !important;
 }
 
 #ag-claude-projects-view .ag-proj-empty {
@@ -589,41 +497,6 @@
   margin-bottom: 14px !important;
 }
 
-#ag-claude-project-modal .ag-pm-label {
-  display: block !important;
-  margin-bottom: 6px !important;
-  font-size: 13px !important;
-  font-weight: 500 !important;
-}
-
-#ag-claude-project-modal .ag-pm-folder-row {
-  display: flex !important;
-  align-items: center !important;
-  gap: 8px !important;
-}
-
-#ag-claude-project-modal .ag-pm-folder-path {
-  flex: 1 !important;
-  min-width: 0 !important;
-  height: 36px !important;
-  line-height: 34px !important;
-  padding: 0 12px !important;
-  border-radius: 10px !important;
-  border: 1px solid rgba(31, 30, 29, 0.12) !important;
-  background-color: #FAFAFA !important;
-  font-size: 13px !important;
-  color: #3D3D3A !important;
-  overflow: hidden !important;
-  text-overflow: ellipsis !important;
-  white-space: nowrap !important;
-}
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-project-modal .ag-pm-folder-path {
-  background-color: #212120 !important;
-  border-color: rgba(255, 255, 255, 0.12) !important;
-  color: #D6D5D0 !important;
-}
-
 #ag-claude-project-modal .ag-pm-textarea {
   width: 100% !important;
   min-height: 108px !important;
@@ -650,43 +523,6 @@
   border-color: rgba(255, 255, 255, 0.14) !important;
 }
 
-#ag-claude-project-modal .ag-pm-dropzone {
-  display: flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  gap: 8px !important;
-  height: 76px !important;
-  padding: 0 16px !important;
-  border-radius: 12px !important;
-  border: 1.5px dashed rgba(31, 30, 29, 0.18) !important;
-  background-color: #FAFAFA !important;
-  color: #575652 !important;
-  font-size: 13px !important;
-  cursor: pointer !important;
-  transition: border-color 120ms ease, background-color 120ms ease !important;
-}
-
-#ag-claude-project-modal .ag-pm-dropzone:hover,
-#ag-claude-project-modal .ag-pm-dropzone[data-drag="true"] {
-  border-color: #2F75C3 !important;
-  background-color: rgba(47, 117, 195, 0.06) !important;
-  color: #191918 !important;
-}
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-project-modal .ag-pm-dropzone {
-  background-color: #212120 !important;
-  border-color: rgba(255, 255, 255, 0.16) !important;
-  color: #B4B3AE !important;
-}
-
-#ag-claude-project-modal .ag-pm-hint,
-#ag-claude-project-modal .ag-pm-note {
-  margin-top: 6px !important;
-  font-size: 11.5px !important;
-  line-height: 1.45 !important;
-  color: #7D7C77 !important;
-}
-
 #ag-claude-project-modal .ag-pm-error {
   margin: 8px 0 !important;
   padding: 8px 10px !important;
@@ -694,57 +530,6 @@
   background-color: rgba(220, 38, 38, 0.08) !important;
   color: #DC2626 !important;
   font-size: 12.5px !important;
-}
-
-#ag-claude-project-modal .ag-pm-file-list {
-  display: flex !important;
-  flex-direction: column !important;
-  gap: 6px !important;
-  margin-top: 10px !important;
-  max-height: 168px !important;
-  overflow-y: auto !important;
-}
-
-#ag-claude-project-modal .ag-pm-file-row {
-  display: flex !important;
-  align-items: center !important;
-  gap: 8px !important;
-  padding: 6px 10px !important;
-  border-radius: 9px !important;
-  background-color: #F6F6F4 !important;
-  font-size: 12.5px !important;
-}
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-project-modal .ag-pm-file-row {
-  background-color: #212120 !important;
-}
-
-#ag-claude-project-modal .ag-pm-file-name {
-  flex: 1 !important;
-  min-width: 0 !important;
-  border: none !important;
-  background: transparent !important;
-  padding: 0 !important;
-  text-align: left !important;
-  color: inherit !important;
-  font-size: 12.5px !important;
-  cursor: pointer !important;
-  overflow: hidden !important;
-  text-overflow: ellipsis !important;
-  white-space: nowrap !important;
-}
-
-#ag-claude-project-modal .ag-pm-file-name:hover {
-  text-decoration: underline !important;
-}
-
-#ag-claude-project-modal .ag-pm-file-meta {
-  display: inline-flex !important;
-  align-items: center !important;
-  gap: 5px !important;
-  font-size: 11px !important;
-  color: #7D7C77 !important;
-  flex-shrink: 0 !important;
 }
 
 :is(#ag-claude-project-modal, #ag-claude-projects-view) .ag-pm-tag {
@@ -764,11 +549,6 @@
   color: #2460A8 !important;
 }
 
-:is(#ag-claude-project-modal, #ag-claude-projects-view) .ag-pm-tag-new {
-  background-color: rgba(217, 119, 6, 0.14) !important;
-  color: #B45309 !important;
-}
-
 :is(html[data-ag-theme-mode="dark"] body, body.dark) :is(#ag-claude-project-modal, #ag-claude-projects-view) .ag-pm-tag {
   background-color: rgba(255, 255, 255, 0.09) !important;
   color: #B4B3AE !important;
@@ -777,28 +557,6 @@
 :is(html[data-ag-theme-mode="dark"] body, body.dark) :is(#ag-claude-project-modal, #ag-claude-projects-view) .ag-pm-tag-inline {
   background-color: rgba(96, 165, 250, 0.16) !important;
   color: #7BB7F8 !important;
-}
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) :is(#ag-claude-project-modal, #ag-claude-projects-view) .ag-pm-tag-new {
-  background-color: rgba(245, 158, 11, 0.18) !important;
-  color: #FBBF24 !important;
-}
-
-#ag-claude-project-modal .ag-pm-file-del {
-  width: 22px !important;
-  height: 22px !important;
-  border-radius: 6px !important;
-  border: none !important;
-  background: transparent !important;
-  color: #8A8984 !important;
-  font-size: 16px !important;
-  line-height: 1 !important;
-  cursor: pointer !important;
-}
-
-#ag-claude-project-modal .ag-pm-file-del:hover {
-  background-color: rgba(220, 38, 38, 0.1) !important;
-  color: #DC2626 !important;
 }
 
 #ag-claude-project-modal .ag-pm-footer {

@@ -19,7 +19,6 @@ export function createAutoCompactRuntime({
   commitRetryDelayMs = 150,
   onStateChange,
 } = {}) {
-  const LEGACY_PILL_ID = 'agy-auto-compact-pill';
   const DISMISS_STORAGE_KEY = 'agy_studio_auto_compact_dismissed_v1';
   const MAX_DISMISSED = 120;
   const retrySchedule = Array.isArray(retryDelaysMs)
@@ -59,12 +58,6 @@ export function createAutoCompactRuntime({
       const arr = Array.from(dismissedSet);
       localStorage.setItem(DISMISS_STORAGE_KEY, JSON.stringify(arr.slice(-MAX_DISMISSED)));
     } catch {}
-  }
-
-  function removeLegacyPill() {
-    if (typeof document !== 'undefined') {
-      document.getElementById(LEGACY_PILL_ID)?.remove();
-    }
   }
 
   function computeSignalSig(sig) {
@@ -378,7 +371,6 @@ export function createAutoCompactRuntime({
 
   const offStudioPrefs = studioPrefs?.subscribe?.(() => {
     if (disposed) return;
-    removeLegacyPill();
     const mode = getLiveMode();
     const curCid = getActiveRouteCid();
     const curReq = statusCache.cid === curCid ? statusCache.data?.request : null;
@@ -417,7 +409,6 @@ export function createAutoCompactRuntime({
     if (disposed) return;
     const plan = planArg !== undefined ? planArg : read(snapshot);
     if (!plan) return;
-    removeLegacyPill();
     if (!plan.enabled) {
       clearTimers();
       const nextSig = computeSignalSig(getSignal(plan.cid, plan));
@@ -481,7 +472,6 @@ export function createAutoCompactRuntime({
     }
     offStudioPrefs?.();
     clearTimers();
-    removeLegacyPill();
   }
 
   return {
