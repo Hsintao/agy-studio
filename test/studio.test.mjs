@@ -4460,6 +4460,26 @@ function encodeRawSummaryTermReason(terminationReason) {
   return encodeProtoFieldTest(28, terminationReason);
 }
 
+function encodeUserInputPayload({ text = '', slashCmd = '', extraText = '', extraScopeField = 0 } = {}) {
+  const uiParts = [];
+  if (text) uiParts.push(encodeProtoFieldTest(2, text));
+  if (slashCmd) {
+    uiParts.push(
+      encodeProtoFieldTest(
+        3,
+        encodeProtoFieldTest(2, encodeProtoFieldTest(27, encodeProtoFieldTest(1, encodeProtoFieldTest(1, slashCmd))))
+      )
+    );
+  }
+  if (extraText) {
+    uiParts.push(encodeProtoFieldTest(3, encodeProtoFieldTest(1, extraText)));
+  }
+  if (extraScopeField) {
+    uiParts.push(encodeProtoFieldTest(3, encodeProtoFieldTest(2, encodeProtoFieldTest(extraScopeField, encodeProtoFieldTest(1, 'scope')))));
+  }
+  return encodeProtoFieldTest(19, Buffer.concat(uiParts));
+}
+
 function setupResumeFixtureDir(prefix = 'agy-resume-suite-') {
   const root = mkdtempSync(path.join(tmpdir(), prefix));
   const convDir = path.join(root, 'conversations');
@@ -5029,6 +5049,108 @@ test('resume-detector handles P2 hardening cases: malformed protobuf, WAL cache 
     assert.equal(rNoIdx.ok, true);
     assert.equal(rNoIdx.interrupted, true);
     assert.equal(rNoIdx.reason, 'canceled');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('resume-detector suppresses false-positive unanswered resume after completed bare /compact', () => {
+  const { root, convDir } = setupResumeFixtureDir('agy-resume-compact-');
+  try {
+    // 1. UI bare /compact + completed checkpoint (23) (+ optional trailing SYSTEM_MESSAGE 101)
+    const cidUi = 'conv_compact_ui_001';
+    writeConvDb(
+      convDir,
+      cidUi,
+      [
+        { idx: 1, stepType: 15, status: 3, stepPayload: encodePlannerPayload({ stopReason: 2 }) },
+        { idx: 2, stepType: 14, status: 3, stepPayload: encodeUserInputPayload({ text: '/compact ', slashCmd: 'compact', extraText: ' ' }) },
+        { idx: 3, stepType: 101, status: 3 },
+        { idx: 4, stepType: 23, status: 3 },
+      ],
+      [{ idx: 0, data: encodeExecMetadata(9, 4) }]
+    );
+    for (const liveIdle of [false, true]) {
+      const res = collectResumeState({ cascadeId: cidUi, liveIdle }, { conversationsDir: convDir });
+      assert.equal(res.ok, true);
+      assert.equal(res.interrupted, false);
+      assert.equal(res.reason, 'compacted');
+    }
+
+    // 2. Headless RPC convo.compact (empty field 19.2 + SlashCommandScopeItem 'compact') + SYSTEM_MESSAGE after checkpoint
+    const cidRpc = 'conv_compact_rpc_002';
+    writeConvDb(
+      convDir,
+      cidRpc,
+      [
+        { idx: 1, stepType: 15, status: 3, stepPayload: encodePlannerPayload({ stopReason: 2 }) },
+        { idx: 2, stepType: 14, status: 3, stepPayload: encodeUserInputPayload({ text: '', slashCmd: 'compact', extraText: ' ' }) },
+        { idx: 3, stepType: 23, status: 3 },
+        { idx: 4, stepType: 101, status: 3 },
+      ],
+      [{ idx: 0, data: encodeExecMetadata(9, 4) }]
+    );
+    const rRpc = collectResumeState({ cascadeId: cidRpc, liveIdle: true }, { conversationsDir: convDir });
+    assert.equal(rRpc.interrupted, false);
+    assert.equal(rRpc.reason, 'compacted');
+
+    // 3. Plain-text /compact without chip + completed checkpoint
+    const cidPlain = 'conv_compact_plain_003';
+    writeConvDb(convDir, cidPlain, [
+      { idx: 1, stepType: 14, status: 3, stepPayload: encodeUserInputPayload({ text: '/compact' }) },
+      { idx: 2, stepType: 23, status: 3 },
+    ]);
+    const rPlain = collectResumeState({ cascadeId: cidPlain }, { conversationsDir: convDir });
+    assert.equal(rPlain.interrupted, false);
+    assert.equal(rPlain.reason, 'compacted');
+
+    // 4. /compact with extra prompt text + checkpoint without PLANNER_RESPONSE -> still unanswered
+    const cidPrompt = 'conv_compact_prompt_004';
+    writeConvDb(convDir, cidPrompt, [
+      { idx: 1, stepType: 14, status: 3, stepPayload: encodeUserInputPayload({ text: '/compact fix bug', slashCmd: 'compact', extraText: ' fix bug' }) },
+      { idx: 2, stepType: 23, status: 3 },
+    ]);
+    const rPrompt = collectResumeState({ cascadeId: cidPrompt }, { conversationsDir: convDir });
+    assert.equal(rPrompt.interrupted, true);
+    assert.equal(rPrompt.reason, 'unanswered');
+
+    // 4b. /compact with non-compact extra scope item -> still unanswered
+    const cidExtraScope = 'conv_compact_scope_004b';
+    writeConvDb(convDir, cidExtraScope, [
+      { idx: 1, stepType: 14, status: 3, stepPayload: encodeUserInputPayload({ text: '', slashCmd: 'compact', extraScopeField: 5 }) },
+      { idx: 2, stepType: 23, status: 3 },
+    ]);
+    const rExtraScope = collectResumeState({ cascadeId: cidExtraScope }, { conversationsDir: convDir });
+    assert.equal(rExtraScope.interrupted, true);
+    assert.equal(rExtraScope.reason, 'unanswered');
+
+    // 5. Bare /compact without checkpoint OR with errored checkpoint (status=7) -> interrupted
+    const cidNoCp = 'conv_compact_no_cp_005';
+    writeConvDb(convDir, cidNoCp, [
+      { idx: 1, stepType: 14, status: 3, stepPayload: encodeUserInputPayload({ text: '/compact ', slashCmd: 'compact' }) },
+    ]);
+    const rNoCp = collectResumeState({ cascadeId: cidNoCp }, { conversationsDir: convDir });
+    assert.equal(rNoCp.interrupted, true);
+    assert.equal(rNoCp.reason, 'unanswered');
+
+    const cidErrCp = 'conv_compact_err_cp_005b';
+    writeConvDb(convDir, cidErrCp, [
+      { idx: 1, stepType: 14, status: 3, stepPayload: encodeUserInputPayload({ text: '/compact ', slashCmd: 'compact' }) },
+      { idx: 2, stepType: 23, status: 7 },
+    ]);
+    const rErrCp = collectResumeState({ cascadeId: cidErrCp }, { conversationsDir: convDir });
+    assert.equal(rErrCp.interrupted, true);
+    assert.equal(rErrCp.reason, 'error');
+
+    // 6. Normal user message followed by checkpoint without PLANNER_RESPONSE -> still unanswered
+    const cidNormalMsg = 'conv_compact_normal_msg_006';
+    writeConvDb(convDir, cidNormalMsg, [
+      { idx: 1, stepType: 14, status: 3, stepPayload: encodeUserInputPayload({ text: 'hello' }) },
+      { idx: 2, stepType: 23, status: 3 },
+    ]);
+    const rNormal = collectResumeState({ cascadeId: cidNormalMsg }, { conversationsDir: convDir });
+    assert.equal(rNormal.interrupted, true);
+    assert.equal(rNormal.reason, 'unanswered');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

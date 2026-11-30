@@ -14,13 +14,21 @@ import { getActiveRouteCid, isComposerRunning, L } from '../core/env.mjs';
 export function createAutoCompactRuntime({
   studioPrefs,
   settleDelayMs = 750,
-  retryDelayMs = 1050,
+  retryDelayMs = undefined,
+  retryDelaysMs = undefined,
   commitRetryDelayMs = 150,
   onStateChange,
 } = {}) {
   const LEGACY_PILL_ID = 'agy-auto-compact-pill';
   const DISMISS_STORAGE_KEY = 'agy_studio_auto_compact_dismissed_v1';
   const MAX_DISMISSED = 120;
+  const retrySchedule = Array.isArray(retryDelaysMs)
+    ? retryDelaysMs.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0)
+    : retryDelayMs !== undefined
+      ? Number(retryDelayMs) > 0
+        ? [Number(retryDelayMs)]
+        : []
+      : [1250, 2500];
 
   let disposed = false;
   let prevCid = '';
@@ -254,7 +262,7 @@ export function createAutoCompactRuntime({
     }
   }
 
-  function fetchStatus(cid, { force = false, allowRetry = false } = {}) {
+  function fetchStatus(cid, { force = false, allowRetry = false, retryIndex = 0 } = {}) {
     if (disposed || !cid || typeof window?.__agProjectCall !== 'function') return;
     const mode = getLiveMode();
     if (
@@ -277,14 +285,25 @@ export function createAutoCompactRuntime({
           statusCache.data = res;
           statusCache.ts = Date.now();
           if (res.request) {
+            if (retryTimer) {
+              clearTimeout(retryTimer);
+              retryTimer = 0;
+            }
             processFetchedRequest(cid, res.request);
-          } else if (allowRetry && retryDelayMs > 0 && mode !== 'off' && !retryTimer) {
+          } else if (
+            allowRetry &&
+            mode !== 'off' &&
+            res.blockedReason !== 'already_compacted' &&
+            retryIndex < retrySchedule.length &&
+            !retryTimer
+          ) {
+            const delay = retrySchedule[retryIndex];
             retryTimer = setTimeout(() => {
               retryTimer = 0;
               if (!disposed && getLiveMode() !== 'off' && !isComposerRunning() && getActiveRouteCid() === cid) {
-                fetchStatus(cid, { force: true, allowRetry: false });
+                fetchStatus(cid, { force: true, allowRetry: true, retryIndex: retryIndex + 1 });
               }
-            }, retryDelayMs);
+            }, delay);
           }
         }
       })
@@ -442,9 +461,24 @@ export function createAutoCompactRuntime({
     write(null, read(null));
   }
 
+  const onVisibilityChange = () => {
+    if (disposed || typeof document === 'undefined' || document.hidden) return;
+    const cid = getActiveRouteCid();
+    if (cid && getLiveMode() !== 'off' && !isComposerRunning()) {
+      clearTimers();
+      fetchStatus(cid, { force: true, allowRetry: true, retryIndex: 0 });
+    }
+  };
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
+
   function dispose() {
     if (disposed) return;
     disposed = true;
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
     offStudioPrefs?.();
     clearTimers();
     removeLegacyPill();

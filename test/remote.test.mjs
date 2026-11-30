@@ -1890,7 +1890,7 @@ test('Phase 1 Bridge & Tap: per-boot UDS token, zero-disk-write, multi-window co
       assert.equal((await api.invoke('eval.arbitrary', { cascadeId: cid1 })).error, 'disallowed_invoke_method');
 
       const owns = await api.invoke('convo.owns', { cascadeId: cid1 });
-      assert.deepEqual(owns, { ok: true, owned: true, active: true });
+      assert.deepEqual(owns, { ok: true, owned: true, active: true, visible: !dom.window.document.hidden });
 
       const turboBlocked = await api.invoke('convo.send', { cascadeId: cid1, text: 'hello' });
       assert.equal(turboBlocked.error, 'turbo_write_confirmation_required');

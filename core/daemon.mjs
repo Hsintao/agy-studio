@@ -56,6 +56,7 @@ import {
 } from './daemon/cdp-attach.mjs';
 import { initRemoteBridge, shutdownRemoteBridgeSync } from './daemon/remote-bridge.mjs';
 import { runVerifyOnce, sync } from './daemon/sync-loop.mjs';
+import { createAutoCompactRunner } from '../studio/daemon/auto-compact-runner.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -132,7 +133,11 @@ if (isMainModule) {
   } else {
     rebuildBundleIfNeeded();
     if (!RUN_ONCE && !VERIFY_ONCE) {
+      const autoCompactRunner = createAutoCompactRunner();
       process.on('exit', () => {
+        try {
+          autoCompactRunner.stop();
+        } catch {}
         try {
           shutdownRemoteBridgeSync();
         } catch {}
@@ -140,6 +145,7 @@ if (isMainModule) {
       await initRemoteBridge().catch((err) => {
         console.warn(`[Anti-Claude Daemon] Remote bridge init failed: ${err?.message || err}`);
       });
+      autoCompactRunner.start();
     }
     console.log(`[Anti-Claude Daemon] Started (${getCachedVersion()}) | userDir=${USER_DIR} | sqlite=${Boolean(DatabaseSync)}`);
     await sync();

@@ -190,6 +190,54 @@ function extractPlannerMeta(stepPayloadBuf) {
   };
 }
 
+/**
+ * Checks whether a STEP_USER_INPUT payload represents a bare `/compact` command
+ * (UI text/chip or headless `convo.compact` SlashCommandScopeItem) with no extra prompt.
+ */
+function isBareCompactUserInput(stepPayloadBuf) {
+  if (!stepPayloadBuf) return false;
+  const top = parseProtoFields(stepPayloadBuf);
+  const uiRaw = top.get(19)?.[0];
+  if (!(uiRaw instanceof Uint8Array)) return false;
+
+  const ui = parseProtoFields(uiRaw);
+  const userResponse = readUtf8(ui.get(2)?.[0]).trim();
+  const textChunks = [];
+  let hasCompactSlashItem = false;
+
+  for (const itemRaw of ui.get(3) || []) {
+    if (!(itemRaw instanceof Uint8Array)) return false;
+    const item = parseProtoFields(itemRaw);
+    for (const fieldNo of item.keys()) {
+      if (fieldNo !== 1 && fieldNo !== 2) return false;
+    }
+    for (const chunkRaw of item.get(1) || []) {
+      const text = readUtf8(chunkRaw).trim();
+      if (text) textChunks.push(text);
+    }
+    for (const scopeRaw of item.get(2) || []) {
+      if (!(scopeRaw instanceof Uint8Array)) return false;
+      const scope = parseProtoFields(scopeRaw);
+      if (scope.size !== 1 || !scope.has(27)) return false;
+      const cmdRaw = scope.get(27)[0];
+      if (!(cmdRaw instanceof Uint8Array)) return false;
+      const cmd = parseProtoFields(cmdRaw);
+      const infoRaw = cmd.get(1)?.[0];
+      if (!(infoRaw instanceof Uint8Array)) return false;
+      const info = parseProtoFields(infoRaw);
+      const cmdName = readUtf8(info.get(1)?.[0]).trim().toLowerCase();
+      if (cmdName !== 'compact') return false;
+      hasCompactSlashItem = true;
+    }
+  }
+
+  const isCompactToken = (s) => /^\/compact$/i.test(s);
+  const chunkText = textChunks.join(' ').trim();
+  if (userResponse && !isCompactToken(userResponse)) return false;
+  if (chunkText && !isCompactToken(chunkText)) return false;
+  return Boolean(hasCompactSlashItem || isCompactToken(userResponse) || isCompactToken(chunkText));
+}
+
 function extractExecMeta(dataBuf) {
   if (!dataBuf) return null;
   const f = parseProtoFields(dataBuf);
@@ -348,12 +396,14 @@ export function collectResumeState(payload, { conversationsDir = CONV_DIR } = {}
 
     // A. Effective Tail Step: skip trailing system/ephemeral/checkpoint metadata markers
     let effectiveRow = rows[0];
+    let sawTrailingCheckpoint = false;
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
       const t = Number(r.step_type ?? 0);
       const s = Number(r.status ?? 0);
       const err = Number(r.err_len || 0) > 0;
       if (META_STEP_TYPES.has(t) && s === STATUS_DONE && !err) {
+        if (t === STEP_CHECKPOINT) sawTrailingCheckpoint = true;
         continue;
       }
       effectiveRow = r;
@@ -481,8 +531,13 @@ export function collectResumeState(payload, { conversationsDir = CONV_DIR } = {}
         interrupted = true;
         reason = 'error';
       } else if (stepType === STEP_USER_INPUT) {
-        interrupted = true;
-        reason = 'unanswered';
+        if (sawTrailingCheckpoint && isBareCompactUserInput(effectiveRow.step_payload)) {
+          interrupted = false;
+          reason = 'compacted';
+        } else {
+          interrupted = true;
+          reason = 'unanswered';
+        }
       } else if (stepType === STEP_PLANNER_RESPONSE && status === STATUS_DONE) {
         const plannerMeta = extractPlannerMeta(effectiveRow.step_payload);
         if (plannerMeta.stopReason === 16) {
