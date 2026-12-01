@@ -645,14 +645,14 @@ function normPolicyPathKey(p) {
     : s.replace(/^[A-Z]:(?=\/)/, (m) => m.toLowerCase());
 }
 
-function isExplicitResearchClusterRepo(cwd, stateDir) {
-  if (!cwd || !stateDir) return false;
+function resolveProjectReviewGateMode(cwd, stateDir) {
+  if (!cwd || !stateDir) return '';
   const policy = readJsonSafe(path.join(stateDir, 'git-workflow-policy.json'), null);
   const projects = policy?.projects && typeof policy.projects === 'object' ? policy.projects : null;
-  if (!projects) return false;
+  if (!projects) return '';
 
   const gitRoot = findGitRootSync(cwd);
-  if (!gitRoot) return false;
+  if (!gitRoot) return '';
   const commonDir = getGitCommonDirNoSpawn(gitRoot) || path.join(gitRoot, '.git');
   const mainRoot = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : gitRoot;
   const commonKey = normPolicyPathKey(realpathSafe(commonDir));
@@ -697,11 +697,18 @@ function isExplicitResearchClusterRepo(cwd, stateDir) {
   }
   if (!matched || typeof matched !== 'object') {
     const researchKey = normPolicyPathKey(realpathSafe(path.join(os.homedir(), 'Research')));
-    return Boolean(rootKey && (rootKey === researchKey || rootKey.startsWith(`${researchKey}/`)));
+    return rootKey && (rootKey === researchKey || rootKey.startsWith(`${researchKey}/`)) ? 'off' : '';
   }
-  if (matched.mode === 'observe') return true;
-  if (matched.mode === 'protect-main' || matched.mode === 'worktree-only') return false;
-  return matched.profile === 'research-cluster';
+  const explicitReview =
+    matched.gates && typeof matched.gates === 'object' && typeof matched.gates.review === 'string'
+      ? matched.gates.review.trim()
+      : '';
+  if (explicitReview === 'off' || explicitReview === 'semi' || explicitReview === 'auto') {
+    return explicitReview;
+  }
+  if (matched.mode === 'observe') return 'off';
+  if (matched.mode === 'protect-main' || matched.mode === 'worktree-only') return '';
+  return matched.profile === 'research-cluster' ? 'off' : '';
 }
 
 /**
@@ -714,15 +721,20 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
   if (!payload || typeof payload !== 'object') return emptyResult;
 
   const { stateDir, conversationsDir, prefsFile, quotaFile, proposalsDir, pluginDataDir } = resolvePaths(opts);
-  const prefs = loadPrefs(prefsFile);
-  if (prefs.opusGateMode === 'off') return emptyResult;
-  if (isSelfOrHigherModel(prefs.opusGateModel, payload.modelName)) return emptyResult;
+  const basePrefs = loadPrefs(prefsFile);
+  if (basePrefs.opusGateMode === 'off') return emptyResult;
+  if (isSelfOrHigherModel(basePrefs.opusGateModel, payload.modelName)) return emptyResult;
 
-  // Explicit `research-cluster` repos suppress routine plan/risk/stop review gate friction
+  // Per-project explicit review gate (`off` | `semi` | `auto`), falling back to legacy research-cluster silence
   // (on-demand `/swarm` remains available whenever explicitly requested).
-  if (isExplicitResearchClusterRepo(payload.cwd || '', stateDir)) {
+  const projectReviewMode = resolveProjectReviewGateMode(payload.cwd || '', stateDir);
+  if (projectReviewMode === 'off') {
     return emptyResult;
   }
+  const prefs =
+    projectReviewMode === 'semi' || projectReviewMode === 'auto'
+      ? { ...basePrefs, opusGateMode: projectReviewMode }
+      : basePrefs;
 
   const cid = getSafeCid(payload.conversationId);
   if (!cid) return emptyResult;

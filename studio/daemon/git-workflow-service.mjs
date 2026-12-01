@@ -32,10 +32,20 @@ import {
 import {
   inferRepoProfileFromMode,
   inferWorkflowModeFromProfile,
+  isValidProjectArchetype,
   isValidRepoProfile,
   resolveEffectiveProfileForEntry,
   sanitizeExcludeList,
+  sanitizeProjectGates,
+  sanitizeProjectTraits,
 } from '../plugin/maga-git-workflow/lib/repo-profile.mjs';
+import {
+  composeGovernanceRecommendation,
+  inferPassiveUserPrior,
+  probeProjectNeighborhood,
+  readUserGovernancePersona,
+} from '../plugin/maga-git-workflow/lib/governance-probe.mjs';
+import { runCounterfactualReplay } from '../plugin/maga-git-workflow/lib/governance-replay.mjs';
 import {
   normalizePolicyKey,
   resolveCommonGitDirAsync,
@@ -48,13 +58,17 @@ const PLUGIN_FILES = [
   'hooks.json',
   'rules/AGENTS.md',
   'skills/git-workflow/SKILL.md',
+  'skills/project-governance/SKILL.md',
   'hooks/git-guard.mjs',
   'lib/shell-parser.mjs',
   'lib/worktree-core.mjs',
   'lib/repo-profile.mjs',
   'lib/secret-scanner.mjs',
   'lib/t0-guards.mjs',
+  'lib/governance-probe.mjs',
+  'lib/governance-replay.mjs',
   'bin/wt.mjs',
+  'bin/gov.mjs',
 ];
 const REQUIRED_PLUGIN_FILES = [
   'plugin.json',
@@ -65,15 +79,20 @@ const REQUIRED_PLUGIN_FILES = [
   'lib/repo-profile.mjs',
   'lib/secret-scanner.mjs',
   'lib/t0-guards.mjs',
+  'lib/governance-probe.mjs',
+  'lib/governance-replay.mjs',
   'bin/wt.mjs',
+  'bin/gov.mjs',
 ];
-const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/git-guard.mjs', 'bin/wt.mjs']);
+const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/git-guard.mjs', 'bin/wt.mjs', 'bin/gov.mjs']);
 const LOCK_STALE_MS = 5000;
 
 export const GIT_WORKFLOW_ACTIONS = new Set([
   'getGitWorkflowPolicy',
   'setGitWorkflowPolicy',
   'syncGitWorkflowPlugin',
+  'probeProjectGovernance',
+  'replayProjectGovernance',
 ]);
 
 function withPolicyLock(policyFile, fn, { maxWaitMs = 400 } = {}) {
@@ -175,15 +194,23 @@ function normalizeProjectPolicyEntry(key, val) {
   const cleanLocalOnly = sanitizeLocalOnlyPaths(val.localOnlyPaths);
   const cleanSanitizeExclude = sanitizeExcludeList(val.sanitizeExclude);
   const profile = resolveEffectiveProfileForEntry(val, derivedMode);
+  const archetype = isValidProjectArchetype(val.archetype) ? val.archetype.trim() : '';
+  const traits = sanitizeProjectTraits(val.traits);
+  const gates = sanitizeProjectGates(val.gates);
+  const overrideReason = typeof val.overrideReason === 'string' && val.overrideReason.trim() ? val.overrideReason.trim().slice(0, 200) : '';
   return {
     mode: derivedMode,
     profile,
+    ...(archetype ? { archetype } : {}),
+    ...(traits ? { traits } : {}),
+    ...(gates ? { gates } : {}),
     displayRoot: typeof val.displayRoot === 'string' ? val.displayRoot : '',
     commonDir: typeof val.commonDir === 'string' ? val.commonDir : key,
     ...(Array.isArray(val.protectedBranches) ? { protectedBranches: val.protectedBranches.filter(Boolean) } : {}),
     ...(typeof val.blockPushTags === 'boolean' ? { blockPushTags: val.blockPushTags } : {}),
     ...(cleanLocalOnly && cleanLocalOnly.length > 0 ? { localOnlyPaths: cleanLocalOnly } : {}),
     ...(cleanSanitizeExclude.length > 0 ? { sanitizeExclude: cleanSanitizeExclude } : {}),
+    ...(overrideReason ? { overrideReason } : {}),
     updatedAt: Number(val.updatedAt) > 0 ? Number(val.updatedAt) : Date.now(),
   };
 }
@@ -264,6 +291,12 @@ export function readRecentGuardEvents(opts = {}) {
   return { denyCount24h, totalStored: all.length, recentEvents };
 }
 
+function resolveEffectiveStateDir(opts = {}) {
+  if (opts.stateDir) return opts.stateDir;
+  if (opts.policyFile) return path.dirname(opts.policyFile);
+  return '';
+}
+
 export async function getProjectWorkflowPolicyBadgeAsync(dirPath, opts = {}) {
   const absDir = resolveLocalProjectDir(dirPath);
   if (!absDir) return null;
@@ -278,16 +311,49 @@ export async function getProjectWorkflowPolicyBadgeAsync(dirPath, opts = {}) {
       localGuardrailActive: true,
       commonDirKey: gitCtx.commonDirKey,
       mainRoot: gitCtx.mainRoot,
+      archetype: 'app',
+      traits: { liveCheckout: true, shared: false, remoteBlast: false },
+      gates: null,
     };
   }
   const eff = resolveEffectiveProjectPolicy(gitCtx, policy);
-  return {
+  const badge = {
     mode: eff.mode,
     source: eff.source,
     localGuardrailActive: false,
     commonDirKey: gitCtx.commonDirKey,
     mainRoot: gitCtx.mainRoot,
+    archetype: eff.entry?.archetype || 'unclassified',
+    traits: eff.entry?.traits || null,
+    gates: eff.entry?.gates || null,
   };
+  if (eff.source === 'default') {
+    const effectiveStateDir = resolveEffectiveStateDir(opts);
+    const probe = probeProjectNeighborhood(gitCtx.mainRoot, { policy, stateDir: effectiveStateDir });
+    const personaState = readUserGovernancePersona({ stateDir: effectiveStateDir });
+    const effectivePersona = personaState.profile || inferPassiveUserPrior({ policy, stateDir: effectiveStateDir });
+    const rec = composeGovernanceRecommendation({
+      archetype: probe.archetype,
+      traits: probe.traits,
+      userPersona: effectivePersona,
+      matchedSibling: probe.matchedSibling,
+      detectedSignals: probe.signals,
+      confidence: probe.confidence,
+    });
+    badge.recommendation = {
+      mode: rec.mode,
+      profile: rec.profile,
+      archetype: rec.archetype,
+      traits: rec.traits,
+      gates: rec.gates,
+      confidence: rec.confidence,
+      reasons: rec.evidence.slice(0, 2),
+      matchedSibling: rec.matchedSibling || '',
+      suggestedLocalOnlyPaths: rec.suggestedLocalOnlyPaths,
+      plainLanguageMode: rec.plainLanguageMode,
+    };
+  }
+  return badge;
 }
 
 export async function getGitWorkflowStatus(payload = {}, opts = {}) {
@@ -389,7 +455,20 @@ export async function setGitWorkflowPolicy(payload = {}, opts = {}) {
     if (nextMode && nextMode !== 'default' && !VALID_WORKFLOW_MODES.includes(nextMode)) {
       return { ok: false, error: 'invalid_workflow_mode' };
     }
-    projectChange = { gitCtx, nextMode, nextProfile: rawProfile && rawProfile !== 'default' ? rawProfile : '' };
+    const rawArch = typeof payload.archetype === 'string' ? payload.archetype.trim() : '';
+    if (rawArch && !isValidProjectArchetype(rawArch)) {
+      return { ok: false, error: 'invalid_project_archetype' };
+    }
+    projectChange = {
+      gitCtx,
+      nextMode,
+      nextProfile: rawProfile && rawProfile !== 'default' ? rawProfile : '',
+      nextArchetype: rawArch,
+      nextTraits: payload.traits !== undefined ? sanitizeProjectTraits(payload.traits) : undefined,
+      nextGates: payload.gates !== undefined ? sanitizeProjectGates(payload.gates) : undefined,
+      nextOverrideReason:
+        typeof payload.overrideReason === 'string' ? payload.overrideReason.trim().slice(0, 200) : undefined,
+    };
   } else if (typeof payload.commonDirKey === 'string' && payload.commonDirKey.trim() && (payload.mode === 'default' || !payload.mode)) {
     projectChange = { deleteKey: payload.commonDirKey.trim() };
   } else if (!updatesGlobal) {
@@ -430,15 +509,30 @@ export async function setGitWorkflowPolicy(payload = {}, opts = {}) {
           ? sanitizeExcludeList(payload.sanitizeExclude)
           : sanitizeExcludeList(prevEntry.sanitizeExclude);
         const resolvedProfile = projectChange.nextProfile || inferRepoProfileFromMode(nextMode);
+        const resolvedArch = projectChange.nextArchetype || (isValidProjectArchetype(prevEntry.archetype) ? prevEntry.archetype : '');
+        const resolvedTraits =
+          projectChange.nextTraits !== undefined ? projectChange.nextTraits : sanitizeProjectTraits(prevEntry.traits);
+        const resolvedGates =
+          projectChange.nextGates !== undefined ? projectChange.nextGates : sanitizeProjectGates(prevEntry.gates);
+        const resolvedReason =
+          projectChange.nextOverrideReason !== undefined
+            ? projectChange.nextOverrideReason
+            : typeof prevEntry.overrideReason === 'string'
+              ? prevEntry.overrideReason.trim().slice(0, 200)
+              : '';
         draft.projects[gitCtx.commonDirKey] = {
           mode: nextMode,
           profile: resolvedProfile,
+          ...(resolvedArch ? { archetype: resolvedArch } : {}),
+          ...(resolvedTraits ? { traits: resolvedTraits } : {}),
+          ...(resolvedGates ? { gates: resolvedGates } : {}),
           displayRoot: gitCtx.mainRoot,
           commonDir: gitCtx.commonDir,
           ...(Array.isArray(prevEntry.protectedBranches) ? { protectedBranches: prevEntry.protectedBranches } : {}),
           ...(typeof prevEntry.blockPushTags === 'boolean' ? { blockPushTags: prevEntry.blockPushTags } : {}),
           ...(nextLocalOnly && nextLocalOnly.length > 0 ? { localOnlyPaths: nextLocalOnly } : {}),
           ...(nextSanitizeExclude.length > 0 ? { sanitizeExclude: nextSanitizeExclude } : {}),
+          ...(resolvedReason ? { overrideReason: resolvedReason } : {}),
           updatedAt: Date.now(),
         };
       }
@@ -457,6 +551,78 @@ export async function setGitWorkflowPolicy(payload = {}, opts = {}) {
   return getGitWorkflowStatus(payload, opts);
 }
 
+function authorizeProjectGovernanceDir(dirPath, opts = {}) {
+  const absProj = resolveLocalProjectDir(dirPath);
+  if (!absProj) return { ok: false, error: 'invalid_project_dir', absProj: '' };
+  if (
+    !opts.allowUnregistered &&
+    !isAuthorizedProjectDir(absProj, {
+      authorizedDirs: opts.authorizedDirs || null,
+      nativeProjectsDir: opts.nativeProjectsDir || NATIVE_PROJECTS_DIR,
+    })
+  ) {
+    return { ok: false, error: 'unregistered_project_dir', absProj: '' };
+  }
+  return { ok: true, absProj };
+}
+
+export async function probeProjectGovernance(payload = {}, opts = {}) {
+  const auth = authorizeProjectGovernanceDir(payload.dirPath, opts);
+  if (!auth.ok) return { ok: false, error: auth.error };
+
+  const effectiveStateDir = resolveEffectiveStateDir(opts);
+  const policy = loadGitWorkflowPolicy(opts);
+  const personaState = readUserGovernancePersona({ stateDir: effectiveStateDir });
+  const passivePrior = inferPassiveUserPrior({ policy, stateDir: effectiveStateDir });
+  const effectivePersona = personaState.profile || passivePrior;
+  const probe = probeProjectNeighborhood(auth.absProj, {
+    policy,
+    intent: typeof payload.intent === 'string' ? payload.intent : '',
+    stateDir: effectiveStateDir,
+    homeDir: opts.homeDir,
+    launchAgentsDir: opts.launchAgentsDir,
+    sshConfigPath: opts.sshConfigPath,
+  });
+  const recommendation = composeGovernanceRecommendation({
+    archetype: probe.archetype,
+    traits: probe.traits,
+    userPersona: effectivePersona,
+    matchedSibling: probe.matchedSibling,
+    detectedSignals: probe.signals,
+    confidence: probe.confidence,
+  });
+  return {
+    ok: true,
+    personaExists: personaState.exists,
+    probe,
+    recommendation,
+  };
+}
+
+export async function replayProjectGovernance(payload = {}, opts = {}) {
+  const auth = authorizeProjectGovernanceDir(payload.dirPath, opts);
+  if (!auth.ok) return { ok: false, error: auth.error };
+
+  const effectiveStateDir = resolveEffectiveStateDir(opts);
+  const replay = runCounterfactualReplay(auth.absProj, {
+    candidateMode: typeof payload.candidateMode === 'string' ? payload.candidateMode : 'observe',
+    candidateProfile: typeof payload.candidateProfile === 'string' ? payload.candidateProfile : '',
+    candidateArchetype: typeof payload.candidateArchetype === 'string' ? payload.candidateArchetype : '',
+    candidateTraits: payload.candidateTraits && typeof payload.candidateTraits === 'object' ? payload.candidateTraits : null,
+    candidateGates: payload.candidateGates && typeof payload.candidateGates === 'object' ? payload.candidateGates : null,
+    candidateLocalOnlyPaths: Array.isArray(payload.candidateLocalOnlyPaths) ? payload.candidateLocalOnlyPaths : [],
+    stateDir: effectiveStateDir,
+    brainDir: opts.brainDir,
+    convWtDir: opts.convWtDir,
+    pluginsDir: opts.pluginsDir,
+    homeDir: opts.homeDir,
+    maxSessions: Number(payload.maxSessions) > 0 ? Math.min(24, Number(payload.maxSessions)) : 12,
+    cids: Array.isArray(payload.cids) ? payload.cids : [],
+    transcriptPaths: opts.transcriptPaths,
+  });
+  return { ok: true, replay };
+}
+
 export async function handleGitWorkflowRpc(action, payload = {}, opts = {}) {
   switch (action) {
     case 'getGitWorkflowPolicy':
@@ -465,6 +631,10 @@ export async function handleGitWorkflowRpc(action, payload = {}, opts = {}) {
       return setGitWorkflowPolicy(payload, opts);
     case 'syncGitWorkflowPlugin':
       return syncGitWorkflowPlugin(payload, opts);
+    case 'probeProjectGovernance':
+      return probeProjectGovernance(payload, opts);
+    case 'replayProjectGovernance':
+      return replayProjectGovernance(payload, opts);
     default:
       return { ok: false, error: 'unknown_git_workflow_action' };
   }
