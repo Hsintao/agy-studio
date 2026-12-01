@@ -340,11 +340,37 @@ function resolveExplicitRepoProfile(startDir, stateDir) {
   let matched = projects[commonKey] || projects[rootKey] || null;
   if (!matched) {
     for (const [k, entry] of Object.entries(projects)) {
+      if (!entry || typeof entry !== 'object') continue;
       const ck = normKey(k);
-      const disp = entry?.displayRoot ? normKey(resolveExistingPrefixRealpath(entry.displayRoot)) : '';
+      const disp = entry.displayRoot ? normKey(resolveExistingPrefixRealpath(entry.displayRoot)) : '';
       if (ck === commonKey || ck === rootKey || (disp && disp === rootKey)) {
         matched = entry;
         break;
+      }
+    }
+  }
+  if (!matched) {
+    let bestLen = -1;
+    for (const [k, entry] of Object.entries(projects)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const ck = normKey(k);
+      if (commonKey && ck && commonKey.startsWith(`${ck}/modules/`)) {
+        if (ck.length > bestLen) {
+          matched = entry;
+          bestLen = ck.length;
+        }
+        continue;
+      }
+      const entryRoot = entry.displayRoot
+        ? normKey(resolveExistingPrefixRealpath(entry.displayRoot))
+        : ck.endsWith('/.git')
+          ? ck.slice(0, -'/.git'.length)
+          : ck;
+      if (rootKey && entryRoot && entryRoot.length > 1 && rootKey !== entryRoot && rootKey.startsWith(`${entryRoot}/`)) {
+        if (entryRoot.length > bestLen) {
+          matched = entry;
+          bestLen = entryRoot.length;
+        }
       }
     }
   }
@@ -353,10 +379,10 @@ function resolveExplicitRepoProfile(startDir, stateDir) {
     if (mainRoot && isInsideDirPath(mainRoot, researchRoot)) return 'research-cluster';
     return '';
   }
-  if (typeof matched.profile === 'string' && matched.profile.trim()) return matched.profile.trim();
   if (matched.mode === 'observe') return 'research-cluster';
   if (matched.mode === 'protect-main') return 'app-repo';
   if (matched.mode === 'worktree-only') return 'live-daemon';
+  if (typeof matched.profile === 'string' && matched.profile.trim()) return matched.profile.trim();
   return '';
 }
 

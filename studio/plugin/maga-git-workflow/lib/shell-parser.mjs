@@ -106,7 +106,7 @@ export function expandHome(inputPath) {
   return inputPath;
 }
 
-export function splitShellSegmentsWithOps(commandLine, platform = process.platform) {
+export function splitShellSegmentsWithOffsets(commandLine, platform = process.platform) {
   if (!commandLine || typeof commandLine !== 'string') return [];
   const isWin = platform === 'win32';
   const segments = [];
@@ -115,14 +115,16 @@ export function splitShellSegmentsWithOps(commandLine, platform = process.platfo
   let inDouble = false;
   let escaped = false;
   let sepBefore = '';
+  let segStart = 0;
 
-  const flush = (sepAfter = '') => {
+  const flush = (sepAfter = '', rawEnd = commandLine.length) => {
     const trimmed = buf.trim();
     if (trimmed) {
-      segments.push({ text: trimmed, sepBefore, sepAfter });
+      segments.push({ text: trimmed, sepBefore, sepAfter, start: segStart, end: rawEnd });
     }
     buf = '';
     sepBefore = sepAfter;
+    segStart = rawEnd;
   };
 
   for (let i = 0; i < commandLine.length; i += 1) {
@@ -181,29 +183,34 @@ export function splitShellSegmentsWithOps(commandLine, platform = process.platfo
     }
 
     if (ch === ';' || ch === '\n' || ch === '\r') {
-      flush(';');
+      flush(';', i);
+      segStart = i + 1;
       continue;
     }
 
     if (ch === '&') {
       if (next === '&') {
-        flush('&&');
+        flush('&&', i);
         i += 1;
+        segStart = i + 1;
         continue;
       }
       const prev = i > 0 ? commandLine[i - 1] : '';
       if (prev !== '>' && prev !== '<' && next !== '>') {
-        flush('&');
+        flush('&', i);
+        segStart = i + 1;
         continue;
       }
     }
 
     if (ch === '|') {
       if (next === '|') {
-        flush('||');
+        flush('||', i);
         i += 1;
+        segStart = i + 1;
       } else {
-        flush('|');
+        flush('|', i);
+        segStart = i + 1;
       }
       continue;
     }
@@ -211,8 +218,16 @@ export function splitShellSegmentsWithOps(commandLine, platform = process.platfo
     buf += ch;
   }
 
-  flush('');
+  flush('', commandLine.length);
   return segments;
+}
+
+export function splitShellSegmentsWithOps(commandLine, platform = process.platform) {
+  return splitShellSegmentsWithOffsets(commandLine, platform).map(({ text, sepBefore, sepAfter }) => ({
+    text,
+    sepBefore,
+    sepAfter,
+  }));
 }
 
 export function splitShellSegments(commandLine, platform = process.platform) {
@@ -722,7 +737,11 @@ export function extractGitInvocations(commandLine, initialCwd = process.cwd(), p
   return extractGitInvocationsDetailed(commandLine, initialCwd, 0, platform).invocations;
 }
 
-export function extractWriteRedirectTargets(segmentText, platform = process.platform) {
+export function extractWriteRedirectTargets(
+  segmentText,
+  platform = process.platform,
+  { stdoutOnly = false, includeDevNull = false } = {}
+) {
   const targets = [];
   if (!segmentText || !segmentText.includes('>')) return targets;
   const isWin = platform === 'win32';
@@ -771,6 +790,14 @@ export function extractWriteRedirectTargets(segmentText, platform = process.plat
       // `<>` read-write open IS mutating; fall through
     } else if (i > 0 && segmentText[i - 1] === '<') {
       continue;
+    }
+    if (stdoutOnly) {
+      let d = i - 1;
+      while (d >= 0 && /[0-9]/.test(segmentText[d])) d -= 1;
+      if (d < i - 1 && (d === -1 || /[\s;|&()<>]/.test(segmentText[d]))) {
+        const fd = segmentText.slice(d + 1, i);
+        if (fd !== '1') continue;
+      }
     }
 
     let j = i + 1;
@@ -831,7 +858,9 @@ export function extractWriteRedirectTargets(segmentText, platform = process.plat
       tok += c;
       j += 1;
     }
-    if (tok && tok !== '/dev/null' && (!isWin || tok.toLowerCase() !== 'nul')) targets.push(tok);
+    if (tok && (includeDevNull || (tok !== '/dev/null' && (!isWin || tok.toLowerCase() !== 'nul')))) {
+      targets.push(tok);
+    }
     i = Math.max(i, j - 1);
   }
   return targets;
@@ -864,4 +893,425 @@ export function getShellSegmentWriteInfo(cmdTokens, rawSegText, platform = proce
     if (mutatingGit) return { mutating: true, inlineScript: false };
   }
   return { mutating: false, inlineScript: false };
+}
+
+const SSH_VALUE_FLAGS = new Set([
+  '-B', '-b', '-c', '-D', '-E', '-e', '-F', '-I', '-i', '-J',
+  '-L', '-l', '-m', '-O', '-o', '-p', '-Q', '-R', '-S', '-W', '-w',
+]);
+
+export function extractSshRemoteCommand(cmdTokens, platform = process.platform) {
+  if (!Array.isArray(cmdTokens) || cmdTokens.length < 2) return '';
+  let i = 1;
+  while (i < cmdTokens.length) {
+    const tok = String(cmdTokens[i] || '');
+    if (!tok) {
+      i += 1;
+      continue;
+    }
+    if (tok === '--') {
+      i += 1;
+      break;
+    }
+    if (SSH_VALUE_FLAGS.has(tok)) {
+      i += 2;
+      continue;
+    }
+    if (tok.startsWith('-') && tok.length > 2 && SSH_VALUE_FLAGS.has(tok.slice(0, 2))) {
+      i += 1;
+      continue;
+    }
+    if (tok.startsWith('-')) {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  if (i >= cmdTokens.length) return '';
+  // cmdTokens[i] is the remote host; everything after it is the remote command.
+  const remoteTokens = cmdTokens.slice(i + 1);
+  if (remoteTokens.length === 0) return '';
+  if (remoteTokens.length === 1) return String(remoteTokens[0] || '');
+  const unwrapped = extractInlineShellString(remoteTokens, platform);
+  if (unwrapped) return unwrapped;
+  return remoteTokens.join(' ');
+}
+
+/**
+ * Extract `$(...)` and backtick command substitutions from an unquoted heredoc body.
+ * Inside an unquoted heredoc, single and double quotes are literal characters (only `\$` and `\`` escape).
+ */
+export function extractCommandSubstitutions(bodyText, platform = process.platform) {
+  const subs = [];
+  if (!bodyText || typeof bodyText !== 'string') return subs;
+  const isWin = platform === 'win32';
+  for (let i = 0; i < bodyText.length; i += 1) {
+    const ch = bodyText[i];
+    if (!isWin && ch === '\\') {
+      const next = bodyText[i + 1];
+      if (next === '$' || next === '`' || next === '\\') i += 1;
+      continue;
+    }
+    if (ch === '$' && bodyText[i + 1] === '(') {
+      let depth = 1;
+      let j = i + 2;
+      let inS = false;
+      let inD = false;
+      let esc = false;
+      while (j < bodyText.length && depth > 0) {
+        const c = bodyText[j];
+        if (esc) {
+          esc = false;
+          j += 1;
+          continue;
+        }
+        if (inS) {
+          if (c === "'") inS = false;
+          j += 1;
+          continue;
+        }
+        if (inD) {
+          if (!isWin && c === '\\') esc = true;
+          else if (c === '"') inD = false;
+          j += 1;
+          continue;
+        }
+        if (!isWin && c === '\\') {
+          esc = true;
+          j += 1;
+          continue;
+        }
+        if (c === "'") inS = true;
+        else if (c === '"') inD = true;
+        else if (c === '(') depth += 1;
+        else if (c === ')') depth -= 1;
+        j += 1;
+      }
+      const end = depth === 0 ? j - 1 : bodyText.length;
+      const inner = bodyText.slice(i + 2, end).trim();
+      if (inner) subs.push(inner);
+      i = depth === 0 ? end : bodyText.length - 1;
+      continue;
+    }
+    if (ch === '`') {
+      let j = i + 1;
+      let inner = '';
+      while (j < bodyText.length) {
+        const c = bodyText[j];
+        if (!isWin && c === '\\' && (bodyText[j + 1] === '`' || bodyText[j + 1] === '\\' || bodyText[j + 1] === '$')) {
+          inner += bodyText[j + 1];
+          j += 2;
+          continue;
+        }
+        if (c === '`') break;
+        inner += c;
+        j += 1;
+      }
+      if (inner.trim()) subs.push(inner.trim());
+      i = j;
+    }
+  }
+  return subs;
+}
+
+function stripLeadingShellKeywords(tokens) {
+  const out = [...tokens];
+  while (out.length > 0 && (out[0] === 'then' || out[0] === 'else' || out[0] === 'do')) {
+    out.shift();
+  }
+  return out;
+}
+
+function hasTeeFileOperand(cmdTokens) {
+  let afterDD = false;
+  for (let i = 1; i < cmdTokens.length; i += 1) {
+    const t = String(cmdTokens[i] || '');
+    if (!t) continue;
+    if (afterDD) {
+      if (t !== '-') return true;
+      continue;
+    }
+    if (t === '--') {
+      afterDD = true;
+      continue;
+    }
+    if (t.startsWith('-') && t.length > 1) continue;
+    if (/^(?:\d*(?:>>?|<<?|<>)|&>>?)/.test(t)) continue;
+    if (t !== '-') return true;
+  }
+  return false;
+}
+
+function isPureFileWriteCommand(segText, cmdTokens, sepAfter, platform) {
+  if (sepAfter === '|') return false;
+  const base = stripWinExeSuffix(basenameForPlatform(cmdTokens[0], platform), platform).toLowerCase();
+  if (base !== 'cat' && base !== 'tee') return false;
+  const hasStdoutRedir = extractWriteRedirectTargets(segText, platform, { stdoutOnly: true, includeDevNull: true }).length > 0;
+  if (base === 'cat') return hasStdoutRedir;
+  return hasStdoutRedir || hasTeeFileOperand(cmdTokens);
+}
+
+function classifyCompletedHeredoc(seg, nextSeg, platform) {
+  const cleanedSeg = stripUnquotedGroupDelimiters(seg.text);
+  const rawTokens = tokenizeSegment(cleanedSeg, null, platform);
+  const { cmdTokens: wrapped } = parseCommandWrapper(rawTokens, platform);
+  const cmdTokens = stripLeadingShellKeywords(wrapped);
+  if (cmdTokens.length === 0) return 'inline-exec';
+
+  const bin = stripWinExeSuffix(basenameForPlatform(cmdTokens[0], platform), platform).toLowerCase();
+  if (bin === 'ssh') {
+    const remoteCmd = extractSshRemoteCommand(cmdTokens, platform);
+    if (remoteCmd) {
+      const remoteSegs = splitShellSegmentsWithOffsets(remoteCmd, 'linux');
+      if (remoteSegs.length === 1) {
+        const rClean = stripUnquotedGroupDelimiters(remoteSegs[0].text);
+        const rWrap = parseCommandWrapper(tokenizeSegment(rClean, null, 'linux'), 'linux');
+        const rCmd = stripLeadingShellKeywords(rWrap.cmdTokens);
+        if (rCmd.length > 0 && isPureFileWriteCommand(remoteSegs[0].text, rCmd, remoteSegs[0].sepAfter, 'linux')) {
+          return 'file-write';
+        }
+      }
+    }
+    return 'ssh';
+  }
+
+  if (isPureFileWriteCommand(seg.text, cmdTokens, seg.sepAfter, platform)) {
+    return 'file-write';
+  }
+
+  if (bin === 'cat' && seg.sepAfter === '|' && nextSeg) {
+    const nextClean = stripUnquotedGroupDelimiters(nextSeg.text);
+    const nextWrap = parseCommandWrapper(tokenizeSegment(nextClean, null, platform), platform);
+    const nextCmd = stripLeadingShellKeywords(nextWrap.cmdTokens);
+    if (nextCmd.length > 0) {
+      const nextBin = stripWinExeSuffix(basenameForPlatform(nextCmd[0], platform), platform).toLowerCase();
+      if (nextBin === 'ssh') return 'ssh';
+    }
+  }
+
+  return 'inline-exec';
+}
+
+/**
+ * Parse POSIX heredocs (`<<` / `<<-`) line-by-line before command segmentation:
+ * - File-write heredocs (`cat`/`tee` to file, not piped onward) have their body stripped (unquoted bodies retain `$(...)`/`...` substitutions).
+ * - SSH heredocs are stripped from local commands and returned separately in `sshBodies` for remote-scoped evaluation.
+ * - Unterminated heredocs are NEVER stripped (fail closed).
+ */
+export function stripAndExtractHeredocs(commandLine, platform = process.platform) {
+  if (!commandLine || typeof commandLine !== 'string' || !commandLine.includes('<<')) {
+    return {
+      sanitizedCommand: typeof commandLine === 'string' ? commandLine : '',
+      sshBodies: [],
+      inlineSubstitutions: [],
+      unterminatedCount: 0,
+    };
+  }
+
+  const isWin = platform === 'win32';
+  const lines = commandLine.split(/\r?\n/);
+  const dropLineIdx = new Set();
+  const pendingQueue = [];
+  const completedHeredocs = [];
+  let consumingBody = false;
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  let logicalLines = [];
+  let logicalStartLine = 0;
+
+  for (let li = 0; li < lines.length; li += 1) {
+    const line = lines[li];
+    if (consumingBody && pendingQueue.length > 0) {
+      const cur = pendingQueue[0];
+      const matchCandidate = cur.stripTabs ? line.replace(/^\t+/, '') : line;
+      if (matchCandidate === cur.delimiter) {
+        cur.terminated = true;
+        cur.closeLineIdx = li;
+        pendingQueue.shift();
+        completedHeredocs.push(cur);
+        if (pendingQueue.length === 0) {
+          consumingBody = false;
+          logicalLines = [];
+          logicalStartLine = li + 1;
+        }
+      } else {
+        cur.bodyLineIndices.push(li);
+        cur.bodyLines.push(line);
+      }
+      continue;
+    }
+
+    if (logicalLines.length === 0) logicalStartLine = li;
+    const prefixLen = logicalLines.reduce((sum, l) => sum + l.length + 1, 0);
+    logicalLines.push(line);
+
+    let lineEndsWithContinuation = false;
+    for (let i = 0; i < line.length; i += 1) {
+      const ch = line[i];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (inSingle) {
+        if (ch === "'") inSingle = false;
+        continue;
+      }
+      if (inDouble) {
+        if (!isWin && ch === '\\') {
+          if (i === line.length - 1) lineEndsWithContinuation = true;
+          escaped = true;
+          continue;
+        }
+        if (isWin && ch === '`') {
+          escaped = true;
+          continue;
+        }
+        if (ch === '"') inDouble = false;
+        continue;
+      }
+      if (!isWin && ch === '\\') {
+        if (i === line.length - 1) lineEndsWithContinuation = true;
+        else escaped = true;
+        continue;
+      }
+      if (isWin && ch === '`') {
+        escaped = true;
+        continue;
+      }
+      if (ch === "'") {
+        inSingle = true;
+        continue;
+      }
+      if (ch === '"') {
+        inDouble = true;
+        continue;
+      }
+      if (ch === '<' && line[i + 1] === '<' && line[i + 2] !== '<') {
+        const stripTabs = line[i + 2] === '-';
+        let j = stripTabs ? i + 3 : i + 2;
+        while (j < line.length && (line[j] === ' ' || line[j] === '\t')) j += 1;
+        let delim = '';
+        let quoted = false;
+        let dSingle = false;
+        let dDouble = false;
+        let dEsc = false;
+        while (j < line.length) {
+          const c = line[j];
+          if (dEsc) {
+            delim += c;
+            quoted = true;
+            dEsc = false;
+            j += 1;
+            continue;
+          }
+          if (dSingle) {
+            if (c === "'") dSingle = false;
+            else delim += c;
+            j += 1;
+            continue;
+          }
+          if (dDouble) {
+            if (!isWin && c === '\\' && (line[j + 1] === '"' || line[j + 1] === '\\' || line[j + 1] === '$')) {
+              dEsc = true;
+              j += 1;
+              continue;
+            }
+            if (c === '"') dDouble = false;
+            else delim += c;
+            j += 1;
+            continue;
+          }
+          if (!isWin && c === '\\') {
+            dEsc = true;
+            quoted = true;
+            j += 1;
+            continue;
+          }
+          if (c === "'") {
+            dSingle = true;
+            quoted = true;
+            j += 1;
+            continue;
+          }
+          if (c === '"') {
+            dDouble = true;
+            quoted = true;
+            j += 1;
+            continue;
+          }
+          if (/[\s;|&()<>]/.test(c)) break;
+          delim += c;
+          j += 1;
+        }
+        if (delim) {
+          pendingQueue.push({
+            delimiter: delim,
+            stripTabs,
+            quoted,
+            headerOffset: prefixLen + i,
+            headerText: '',
+            logicalStartLine,
+            bodyLineIndices: [],
+            bodyLines: [],
+            closeLineIdx: -1,
+            terminated: false,
+          });
+          i = j - 1;
+        }
+      }
+    }
+
+    if (lineEndsWithContinuation) {
+      escaped = false;
+      continue;
+    }
+
+    if (!inSingle && !inDouble) {
+      if (pendingQueue.length > 0) {
+        const headerText = logicalLines.join('\n');
+        for (const h of pendingQueue) {
+          if (!h.headerText) h.headerText = headerText;
+        }
+        consumingBody = true;
+      } else {
+        logicalLines = [];
+      }
+    }
+  }
+
+  const sshBodies = [];
+  const inlineSubstitutions = [];
+
+  for (const h of completedHeredocs) {
+    const segs = splitShellSegmentsWithOffsets(h.headerText, platform);
+    let segIdx = segs.findIndex((s) => h.headerOffset >= s.start && h.headerOffset <= s.end);
+    if (segIdx === -1) segIdx = segs.length - 1;
+    const seg = segIdx >= 0 ? segs[segIdx] : { text: h.headerText, sepBefore: '', sepAfter: '' };
+    const nextSeg = segIdx >= 0 && segIdx + 1 < segs.length ? segs[segIdx + 1] : null;
+    const kind = classifyCompletedHeredoc(seg, nextSeg, platform);
+    const body = h.bodyLines.join('\n');
+
+    if (kind === 'file-write') {
+      for (const idx of h.bodyLineIndices) dropLineIdx.add(idx);
+      if (h.closeLineIdx >= 0) dropLineIdx.add(h.closeLineIdx);
+      if (!h.quoted) {
+        inlineSubstitutions.push(...extractCommandSubstitutions(body, platform));
+      }
+    } else if (kind === 'ssh') {
+      for (const idx of h.bodyLineIndices) dropLineIdx.add(idx);
+      if (h.closeLineIdx >= 0) dropLineIdx.add(h.closeLineIdx);
+      sshBodies.push({ body, quoted: h.quoted, headerText: seg.text });
+    } else {
+      // inline-exec: keep body lines inside sanitizedCommand so executed lines are scanned; drop closing delimiter line
+      if (h.closeLineIdx >= 0) dropLineIdx.add(h.closeLineIdx);
+    }
+  }
+
+  return {
+    sanitizedCommand: lines.filter((_, idx) => !dropLineIdx.has(idx)).join('\n'),
+    sshBodies,
+    inlineSubstitutions,
+    unterminatedCount: pendingQueue.length,
+  };
 }

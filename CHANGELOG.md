@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **`[cross]` Heredoc-Aware T0 Safety Guards, Relaxed Research Boundaries & Symmetric Repo Profile Inheritance (`studio/plugin/maga-git-workflow/{lib/{shell-parser,t0-guards,repo-profile},hooks/git-guard}.mjs`, `studio/daemon/git-workflow-service.mjs`, `studio/plugin/maga-anchors/hooks/anchor-guard.mjs`, `studio/plugin/maga-opus-gate/hooks/gate-check.mjs`, `test/low-friction-governance.test.mjs`)**: Added POSIX heredoc parsing (`stripAndExtractHeredocs`) so `cat`/`tee` script-write heredocs never trigger remote/local execution guards (while still scanning unquoted `$(...)`/backtick substitutions, piped heredocs, and unterminated heredocs fail-closed) and `ssh ... <<'REMOTE'` bodies stay isolated in a fresh remote variable scope; fixed `parseRmTargets` redirection/mktemp/variable/glob handling and narrowed local & remote T0 `rm -rf`/`kill`/`git reset --hard` thresholds (allowing repo subdirs, `work_dirs/<run>`, `checkpoint_utils/`, numeric PID `kill -9` / `pkill -P`, and `git reset --hard origin/*`); and fixed `resolveEffectiveProfileForEntry` + `setGitWorkflowPolicy` mode-over-stale-profile drift alongside nearest-registered-ancestor inheritance for nested Git repositories across `git-guard`, `anchor-guard`, and `opus-gate`.
+
 ## [2.1.0] - 2026-12-01
 
 Long-term maintenance (LTS) consolidation release: introduces automatic host-drift safe-mode circuit breaking against newer unverified Antigravity Desktop builds (`2.36.0` verified baseline), one-command pause/resume (`studio:off` / `studio:on`) without uninstalling, canonical daemon protobuf wire decoding with standalone-hook drift guards, cleared oversize module/CSS ratchets (`{}`), pruned dead UI styles, and a concise maintenance runbook.

@@ -22,8 +22,15 @@ import {
   evaluateActionLoopPostToolUse,
   evaluateLocksPreToolUse,
 } from '../studio/plugin/maga-anchors/hooks/anchor-guard.mjs';
-import { evaluateHookPayload } from '../studio/plugin/maga-git-workflow/hooks/git-guard.mjs';
-import { setGitWorkflowPolicy } from '../studio/daemon/git-workflow-service.mjs';
+import {
+  evaluateHookPayload,
+  resolveEffectiveProjectPolicy,
+} from '../studio/plugin/maga-git-workflow/hooks/git-guard.mjs';
+import {
+  resolveEffectiveProfileForEntry,
+  resolveRepoProfileForDir,
+} from '../studio/plugin/maga-git-workflow/lib/repo-profile.mjs';
+import { loadGitWorkflowPolicy, setGitWorkflowPolicy } from '../studio/daemon/git-workflow-service.mjs';
 import { evaluateHookEvent } from '../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
 import { createMilestoneHandoff } from '../studio/daemon/anchors-service.mjs';
 import {
@@ -481,7 +488,7 @@ test('T0 Irreversible Guards: DeleteConversation, high-value rm -rf, cluster kil
       'rm -rf /tmp/smoke_test_dir',
       `rm -rf "${ownScratch}"`,
       `ssh ascend64-0 'rm -rf "/tmp/quoted_smoke"'`,
-      `ssh ascend64-0 'bash -s' <<'EOF'\ncat > /mnt/shared/VisionEncoder/cfg.yaml <<'Y'\nbs: 2\nY\nrm -rf /tmp/smoke\nEOF`,
+      `ssh ascend64-0 'bash -s' <<'EOF'\ncat > ${'/mnt/' + 'shared/VisionProj/cfg.yaml'} <<'Y'\nbs: 2\nY\nrm -rf /tmp/smoke\nEOF`,
     ]) {
       assert.deepEqual(
         evaluateHookPayload(
@@ -621,6 +628,250 @@ test('Fleet non-blocking migration, research-cluster opus-gate suppression & tai
     assert.match(handoff.handoffPrompt, /continue directly with the unfinished next step/i);
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('Relaxed T0 guards & heredoc-aware parsing: real levi/sscl script creation replays allow while Opus P0/P1 boundaries hold', () => {
+  const stateDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-lfg-relaxed-')));
+  const agRoot = path.dirname(stateDir);
+  const cid = 'conv-relaxed-t0-01';
+  const researchCwd = path.join(os.homedir(), 'Research', 'code', 'proj-a', 'upstream', 'VisionProj');
+  const sharedProj = '/mnt/' + 'shared/VisionProj';
+  const vmProj = '/VM/' + 'testuser/proj_b';
+  const localWtCache = path.join(os.homedir(), 'Research', 'code', 'proj-a', 'upstream', 'VisionProj-wt', 'eval-chat', 'pkg', '**', '__pycache__');
+
+  const evalCmd = (CommandLine, cwd = researchCwd) =>
+    evaluateHookPayload(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: cid,
+        cwd,
+        toolCall: { name: 'run_command', args: { CommandLine } },
+      },
+      { stateDir, agRoot }
+    );
+
+  try {
+    // 1. Real research false-positive replays MUST all allow:
+    const safeCorpus = [
+      // SSH heredoc writing remote .sh script containing rm -rf "$BASE_CACHE"
+      `ssh -o BatchMode=yes -o ConnectTimeout=10 host-a bash -s <<'REMOTE'\nset -euo pipefail\ncd ${sharedProj}\ncat <<'EOF' > scripts/eval/run_dp_task.sh\n#!/bin/bash\nBASE_CACHE="/tmp/lmms_eval_hf_datasets_dp_\${MASTER_PORT}"\nif [ ! -f "$BASE_CACHE/.ready" ]; then\n  rm -rf "$BASE_CACHE"\nfi\nEOF\nchmod +x scripts/eval/run_dp_task.sh\nREMOTE`,
+      // SSH heredoc writing script containing rm -rf "$out_path" + local __pycache__ 2>/dev/null
+      `ssh -o BatchMode=yes host-b 'bash -s' <<'EOF'\nset -euo pipefail\ncat > scripts/eval/run_eval.sh <<'EOS'\n#!/bin/bash\nrm -rf "$out_path"\nmkdir -p "$out_path"\nEOS\nEOF`,
+      `rm -rf ${localWtCache} 2>/dev/null`,
+      // Nested docker exec inside ssh <<'REMOTE' with BASE_CACHE=/tmp/...
+      `ssh -o BatchMode=yes host-a bash -s <<'REMOTE'\ndocker exec -i npu-box bash -s <<'DOCKER'\nBASE_CACHE="/tmp/lmms_eval_hf_datasets_dp_base"\nrm -rf "$BASE_CACHE"\nDOCKER\nREMOTE`,
+      // rsync + remote ssh clearing __pycache__ & stray subdir
+      `rsync -avz -e "ssh -o BatchMode=yes" ./main.py "host-c:${vmProj}/code/downstream/pkg/" && ssh -o BatchMode=yes host-c 'ROOT=${vmProj}\nrm -rf "$ROOT/code/downstream/pkg/src/__pycache__"\nrm -rf "$ROOT/code/downstream/pkg/Users"'`,
+      // Remote .tmp_* smoke dirs (literal and via var)
+      `ssh -o BatchMode=yes host-a 'bash -s' << 'EOF'\nrm -rf ${sharedProj}/.tmp_w0_smoke_s0a\nSMK=${sharedProj}/.tmp_w0_smoke_chain\nrm -rf "$SMK"\nEOF`,
+      // mktemp variable cleanup inside Research cwd
+      `TMPV="$(mktemp -d)"\nls -la "\${TMPV}"\nrm -rf "\${TMPV}"`,
+      // Subdirs inside Research repo & archive, plus component false-positives and single work_dirs run
+      `rm -rf configs/runs`,
+      `rm -rf ~/Research/archive/proj-a/runs`,
+      `rm -rf src/checkpoint_utils/`,
+      `rm -rf work_dirs/smoke_run_01`,
+      // Remote literal numeric PID kills & parent-PID pkill + upstream git reset --hard
+      `ssh host-b 'kill -9 3214001 && pkill -9 -P 3214001'`,
+      `ssh host-a 'cd ${sharedProj} && git fetch && git reset --hard origin/main'`,
+      // Remote pure file-write `ssh host "cat > ..." <<'EOF'`
+      `ssh host-a "cat > ${sharedProj}/run_smoke.sh" <<'EOF'\n#!/bin/bash\nrm -rf /\nEOF`,
+    ];
+    for (const cmd of safeCorpus) {
+      assert.deepEqual(evalCmd(cmd), { decision: 'allow' }, `expected allow for:\n${cmd}`);
+    }
+
+    // 2. Opus P0 & P1 security boundaries MUST still trigger force_ask:
+    const dangerCorpus = [
+      // Unquoted file-write heredoc containing dangerous $(...) command substitution
+      `cat <<EOF > x.sh\necho $(rm -rf /)\nEOF`,
+      // Piped cat heredocs MUST NOT be stripped
+      `cat <<'EOF' | bash\nrm -rf ~\nEOF`,
+      `cat <<'EOF' | ssh host-a bash -s\npkill -9 -f train.py\nEOF`,
+      // Unterminated heredoc fails closed
+      `cat <<'EOF' > x.sh\nrm -rf /`,
+      // Local catastrophic targets: .git, ~/.gemini, repo root, Research/*, unset-var/*
+      `rm -rf .git`,
+      `rm -rf ~/.gemini`,
+      `rm -rf ~/Research/code/proj-a`,
+      `rm -rf *`,
+      `rm -rf "$UNSET_VAR"/*`,
+      // Remote catastrophic rm & non-upstream git reset & broad/PGID/dynamic kills
+      `ssh host-a 'rm -rf /home/alice'`,
+      `ssh host-a 'rm -rf ${sharedProj}'`,
+      `ssh host-a 'rm -rf ${vmProj}/checkpoints'`,
+      `ssh host-a 'rm -rf work_dirs'`,
+      `ssh host-a 'kill -9 -1'`,
+      `ssh host-a 'kill -TERM -12345'`,
+      `ssh host-a 'kill $(pgrep python)'`,
+      `ssh host-a 'pgrep python | xargs kill -9'`,
+      `ssh host-a 'fuser -k /dev/davinci0'`,
+      `ssh host-a 'git reset --hard HEAD~2'`,
+      `ssh host-a 'git clean -fd'`,
+      `ssh host-a 'rsync -a --delete ./a/ ./b/'`,
+    ];
+    for (const cmd of dangerCorpus) {
+      const res = evalCmd(cmd, path.join(os.homedir(), 'Research'));
+      assert.equal(res.decision, 'force_ask', `expected force_ask for:\n${cmd}`);
+    }
+
+    // Also verify git-guard header tamper is preserved when file-write heredoc targets `.agents/locks.json`
+    const { dir: lockRepo } = createTempRepo('maga-lfg-lockhdr-');
+    try {
+      fs.mkdirSync(path.join(lockRepo, '.agents'), { recursive: true });
+      fs.writeFileSync(path.join(lockRepo, '.agents', 'locks.json'), JSON.stringify({ schema: 1 }), 'utf8');
+      const tamperRes = evalCmd(`cat <<'EOF' > .agents/locks.json\n{}\nEOF`, lockRepo);
+      assert.equal(tamperRes.decision, 'deny');
+      assert.match(tamperRes.reason, /Lock Guard/);
+    } finally {
+      fs.rmSync(lockRepo, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('Profile drift resolution & nearest-ancestor inheritance across git-guard, anchor-guard, opus-gate & service', async () => {
+  const { dir: parentObs, git: gitObs } = createTempRepo('maga-lfg-parent-obs-');
+  const { dir: parentWt } = createTempRepo('maga-lfg-parent-wt-');
+  const stateDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-lfg-inherit-')));
+
+  try {
+    // Nested independent Git repo inside parentObs (`levi-ascend/upstream/VisionEncoder` pattern)
+    const childObs = path.join(parentObs, 'upstream', 'VisionEncoder');
+    fs.mkdirSync(childObs, { recursive: true });
+    const execGit = (cwd, ...args) =>
+      execFileSync('git', ['-C', cwd, ...args], {
+        encoding: 'utf8',
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    execGit(childObs, 'init', '-b', 'main');
+    execGit(childObs, 'config', 'user.email', 't@example.com');
+    execGit(childObs, 'config', 'user.name', 'Test');
+    fs.writeFileSync(path.join(childObs, 'train.py'), 'print(1)\n', 'utf8');
+    execGit(childObs, 'add', 'train.py');
+    execGit(childObs, 'commit', '-m', 'init');
+
+    // Nested repo inside parentWt (`worktree-only` parent)
+    const childWt = path.join(parentWt, 'vendor', 'sub');
+    fs.mkdirSync(childWt, { recursive: true });
+    execGit(childWt, 'init', '-b', 'main');
+    execGit(childWt, 'config', 'user.email', 't@example.com');
+    execGit(childWt, 'config', 'user.name', 'Test');
+    fs.writeFileSync(path.join(childWt, 'lib.mjs'), 'export const x = 1;\n', 'utf8');
+    execGit(childWt, 'add', 'lib.mjs');
+    execGit(childWt, 'commit', '-m', 'init');
+
+    // 1. setGitWorkflowPolicy toggling mode without passing `profile` updates `profile` cleanly (no stale `live-daemon`)
+    await setGitWorkflowPolicy(
+      { dirPath: parentObs, profile: 'live-daemon', defaultMode: 'observe' },
+      { stateDir, allowUnregistered: true, authorizedDirs: [parentObs, parentWt] }
+    );
+    await setGitWorkflowPolicy(
+      { dirPath: parentObs, mode: 'observe' },
+      { stateDir, allowUnregistered: true, authorizedDirs: [parentObs, parentWt] }
+    );
+    await setGitWorkflowPolicy(
+      { dirPath: parentWt, profile: 'live-daemon' },
+      { stateDir, allowUnregistered: true, authorizedDirs: [parentObs, parentWt] }
+    );
+
+    const policyFile = path.join(stateDir, 'git-workflow-policy.json');
+    const saved = loadGitWorkflowPolicy({ policyFile });
+    const obsKey = Object.keys(saved.projects).find((k) => saved.projects[k].displayRoot === parentObs);
+    assert.ok(obsKey);
+    assert.equal(saved.projects[obsKey].mode, 'observe');
+    assert.equal(saved.projects[obsKey].profile, 'research-cluster');
+
+    // 2. Deliberately corrupt policy entry with drifted profile (`mode: 'observe', profile: 'live-daemon'`)
+    const corrupted = JSON.parse(fs.readFileSync(policyFile, 'utf8'));
+    corrupted.projects[obsKey].profile = 'live-daemon';
+    fs.writeFileSync(policyFile, JSON.stringify(corrupted, null, 2), 'utf8');
+
+    assert.equal(resolveEffectiveProfileForEntry({ mode: 'observe', profile: 'live-daemon' }), 'research-cluster');
+    assert.equal(resolveEffectiveProfileForEntry({ mode: 'protect-main', profile: 'live-daemon' }), 'app-repo');
+
+    // 3. Nested repo inherits nearest registered ancestor symmetrically in repo-profile, git-guard, anchor-guard, and opus-gate
+    const obsProfile = resolveRepoProfileForDir(childObs, { stateDir });
+    assert.equal(obsProfile.mode, 'observe');
+    assert.equal(obsProfile.profile, 'research-cluster');
+    assert.equal(obsProfile.source, 'ancestor');
+
+    const wtProfile = resolveRepoProfileForDir(childWt, { stateDir });
+    assert.equal(wtProfile.mode, 'worktree-only');
+    assert.equal(wtProfile.profile, 'live-daemon');
+    assert.equal(wtProfile.source, 'ancestor');
+
+    // git-guard allows direct edit in childObs (inheriting observe) and denies in childWt (inheriting worktree-only)
+    assert.deepEqual(
+      evaluateHookPayload(
+        {
+          hookEventName: 'PreToolUse',
+          cwd: childObs,
+          toolCall: { name: 'edit_file', args: { Path: path.join(childObs, 'train.py') } },
+        },
+        { stateDir }
+      ),
+      { decision: 'allow' }
+    );
+    assert.equal(
+      evaluateHookPayload(
+        {
+          hookEventName: 'PreToolUse',
+          cwd: childWt,
+          toolCall: { name: 'edit_file', args: { Path: path.join(childWt, 'lib.mjs') } },
+        },
+        { stateDir }
+      ).decision,
+      'deny'
+    );
+
+    // anchor-guard respects drifted observe->research-cluster and ancestor inheritance
+    fs.mkdirSync(path.join(childObs, '.agents'), { recursive: true });
+    fs.writeFileSync(
+      path.join(childObs, '.agents', 'locks.json'),
+      JSON.stringify({
+        schema_version: 2,
+        tombstone_rules: [{ id: 'TS-X', scope: 'global', pattern: 'MAX_EPOCHS=(?!3)\\d+', message: 'locked' }],
+      }),
+      'utf8'
+    );
+    assert.deepEqual(
+      evaluateLocksPreToolUse(
+        {
+          hookEventName: 'PreToolUse',
+          cwd: childObs,
+          toolCall: { name: 'run_command', args: { CommandLine: 'MAX_EPOCHS=10 python train.py' } },
+        },
+        { stateDir }
+      ),
+      { decision: 'allow' }
+    );
+
+    // opus-gate respects drifted observe->research-cluster and ancestor inheritance
+    const prefsFile = path.join(stateDir, 'studio-prefs.json');
+    fs.writeFileSync(prefsFile, JSON.stringify({ opusGateMode: 'auto', opusGateModel: 'carbon' }), 'utf8');
+    assert.deepEqual(
+      evaluateHookEvent(
+        { hookEventName: 'Stop', conversationId: 'conv-nested-obs', cwd: childObs, terminationReason: 'NO_TOOL_CALL' },
+        {
+          stateDir,
+          studioPrefsFile: prefsFile,
+          proposalsDir: path.join(stateDir, 'opus-gate-proposals'),
+          pluginDataDir: path.join(stateDir, 'opus-gate-data'),
+          gitSummary: { changedFiles: 2, changedLines: 80, gitHighRisk: [], diffHash: 'h2' },
+        }
+      ),
+      {}
+    );
+
+    void gitObs;
+  } finally {
+    fs.rmSync(parentObs, { recursive: true, force: true });
+    fs.rmSync(parentWt, { recursive: true, force: true });
     fs.rmSync(stateDir, { recursive: true, force: true });
   }
 });
