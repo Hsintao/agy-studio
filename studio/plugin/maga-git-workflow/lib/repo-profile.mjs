@@ -100,7 +100,39 @@ export function sanitizeGovernanceSnapshots(raw) {
     cleaned.push({ ts: Math.floor(ts), reason, prevEntry });
   }
   cleaned.sort((a, b) => a.ts - b.ts);
-  return cleaned.slice(-5);
+  return cleaned.slice(-10);
+}
+
+/**
+ * Validate and normalize repo-relative `localOnlyPaths` entries.
+ * Returns `null` when input is not an array (so callers can distinguish unset vs `[]`).
+ */
+export function sanitizeLocalOnlyPaths(rawList) {
+  if (!Array.isArray(rawList)) return null;
+  const cleaned = [];
+  const seen = new Set();
+  for (const item of rawList) {
+    if (typeof item !== 'string') continue;
+    const rawTrimmed = item.trim();
+    if (!rawTrimmed) continue;
+    if (path.posix.isAbsolute(rawTrimmed) || path.win32.isAbsolute(rawTrimmed) || rawTrimmed.startsWith('\\')) {
+      continue;
+    }
+    const trimmed = rawTrimmed
+      .replace(/\\/g, '/')
+      .replace(/^\.\/+/, '')
+      .replace(/\/+$/g, '')
+      .replace(/\/\*\*$/, '');
+    if (!trimmed || trimmed === '.' || trimmed === '*' || trimmed === '**') continue;
+    const segs = trimmed.split('/');
+    if (segs.some((s) => !s || s === '.' || s === '..' || s === '*' || s === '**')) continue;
+    if (trimmed === '.agents/hooks' || trimmed === '.agents/hooks.json' || trimmed.startsWith('.agents/hooks/')) continue;
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      cleaned.push(trimmed);
+    }
+  }
+  return cleaned;
 }
 
 export function inferRepoProfileFromMode(mode) {

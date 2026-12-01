@@ -61,6 +61,8 @@ export function createProjectDetailView(projectCtx, deps = {}) {
     buildTopbarHtml,
     buildProjectHeroHtml,
     buildWorkspacePulseSectionHtml,
+    buildCockpitGovernanceCardHtml,
+    bindCockpitGovernanceEvents,
     buildQuickActionsStripHtml,
     buildRecentsHeaderHtml,
     buildDetailChatsHtml,
@@ -160,6 +162,9 @@ export function createProjectDetailView(projectCtx, deps = {}) {
       hasLocalDir,
       shortPath: hasLocalDir ? formatShortHomePath(project.dirPath) : '',
     });
+    const governanceCardHtml = buildCockpitGovernanceCardHtml
+      ? buildCockpitGovernanceCardHtml({ project, wsStatus, hasLocalDir })
+      : '';
     const repoSectionHtml = buildWorkspacePulseSectionHtml({
       project,
       hasLocalDir,
@@ -260,6 +265,8 @@ export function createProjectDetailView(projectCtx, deps = {}) {
                 }
               </div>
 
+              ${governanceCardHtml}
+
               ${repoSectionHtml}
 
               <div class="ag-pd-section${hasLocalDir ? ' ag-pd-drop-sec' : ''}"${hasLocalDir ? ' data-ag-pd-ctx-drop="true"' : ''}>
@@ -328,6 +335,13 @@ export function createProjectDetailView(projectCtx, deps = {}) {
         const nextProj = (allProjects || []).find((p) => p.id === nextId);
         if (nextProj) enterProjectWorkspace(nextProj);
       },
+    });
+
+    bindCockpitGovernanceEvents?.({
+      el,
+      project,
+      onRefreshStatus: (wtPath, force) => fetchProjectWorkspaceStatus(project.dirPath, { worktreePath: wtPath, force }),
+      startNewChatInProject,
     });
 
     const pdTitleRow = el.querySelector('.ag-pd-title-row');

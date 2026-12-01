@@ -56,6 +56,7 @@ import {
   scanGitPushBoundary,
 } from '../lib/secret-scanner.mjs';
 import { evaluateT0CommandGuards, recordForceAskTelemetry } from '../lib/t0-guards.mjs';
+import { inferGuardDenyRuleCode } from '../lib/governance-evolution.mjs';
 
 export { VALID_REPO_PROFILES, extractGitInvocations, splitShellSegments, tokenizeSegment };
 
@@ -97,7 +98,7 @@ const FILE_EDIT_TOOLS = new Set([
 const PROTECTED_REFSPEC_BASE_RE = /^\+?([^:]*:)?(refs\/heads\/)?([^\s]+)$/;
 const ENGINE_MARKER_RE = /studio[\\/]plugin[\\/]maga-git-workflow[\\/]hooks[\\/]git-guard\.mjs|\.githooks[\\/]guard-main-branch\.mjs/;
 const SHELL_TAMPER_SUSPECT_RE =
-  /git-workflow-policy\.json|user-governance-profile\.json|governance-snapshots\.json|maga-git-workflow|\.agents[\\/](?:hooks|locks\.json)/;
+  /git-workflow-policy\.json|user-governance-profile\.json|governance-snapshots\.json|governance-evolution-state\.json|maga-git-workflow|\.agents[\\/](?:hooks|locks\.json)/;
 
 function gitExecEnv() {
   return { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
@@ -413,6 +414,7 @@ function isPolicyOrPluginTamperPath(absPath, opts = {}) {
     'git-workflow-policy.json',
     'user-governance-profile.json',
     'governance-snapshots.json',
+    'governance-evolution-state.json',
   ]) {
     const filePrefix = CASE_INSENSITIVE_FS
       ? path.join(realState, protectedName).toLowerCase()
@@ -635,6 +637,7 @@ export function recordGuardDenyEvent(event, { stateDir = '', lockMaxWaitMs = 300
             commonDir: String(event?.commonDir || '').slice(0, 220),
             mode: String(event?.mode || 'observe'),
             tool: String(event?.tool || ''),
+            rule: String(event?.rule || inferGuardDenyRuleCode(event?.reason || '', event?.mode || 'observe')).slice(0, 48),
             reason: String(event?.reason || '').slice(0, 260),
           },
         ].slice(-DENY_EVENTS_MAX);
@@ -796,7 +799,7 @@ function buildWtCommandHint(ctx, opts = {}) {
   return `node ${WT_CLI_DISPLAY_PATH} new feat/<slug> --repo "${repoDir}"`;
 }
 
-function makeDeny(reason, { ctx = null, eff = null, tool = '', payload = null } = {}) {
+function makeDeny(reason, { ctx = null, eff = null, tool = '', payload = null, rule = '' } = {}) {
   return {
     result: { decision: 'deny', reason },
     resolvedCtx: null,
@@ -808,6 +811,7 @@ function makeDeny(reason, { ctx = null, eff = null, tool = '', payload = null } 
       commonDir: ctx?.commonDirKey || '',
       mode: eff?.mode || 'observe',
       tool,
+      rule: String(rule || inferGuardDenyRuleCode(reason, eff?.mode || 'observe')).slice(0, 48),
       reason,
     },
   };
@@ -975,7 +979,7 @@ function evaluateShellTamperCommand(commandLine, initialCwd, payload, policy, op
     }
 
     // 1. Policy files & live plugin (`maga-git-workflow`) tamper in ALL tiers
-    const stateFileRe = /(?:git-workflow-policy|user-governance-profile|governance-snapshots)\.json/i;
+    const stateFileRe = /(?:git-workflow-policy|user-governance-profile|governance-snapshots|governance-evolution-state)\.json/i;
     if (
       resolvedCandidates.some((c) => stateFileRe.test(c.expanded) || isPolicyOrPluginTamperPath(c.absPath, opts)) ||
       (inlineScript && stateFileRe.test(expandedText)) ||

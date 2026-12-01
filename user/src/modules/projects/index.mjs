@@ -8,6 +8,7 @@ import { createProjectModals } from './modals.mjs';
 import { createProjectWorkspaceUi } from './workspace-ui.mjs';
 import { createConvProjectTopbar } from './conv-topbar.mjs';
 import { createWorktreeUiController } from './worktree-ui.mjs';
+import { createProjectGovernanceUi } from './governance-ui.mjs';
 import { createProjectSuggestionsController } from './suggestions-ui.mjs';
 import { createHandoffLaunchHelper } from './handoff-launch.mjs';
 import { createProjectDetailView } from './detail-view.mjs';
@@ -91,6 +92,17 @@ export function createProjectsModule(rt, modelApi) {
     fetchProjectWorkspaceStatus,
     buildProjectsGridViewHtml,
   } = workspaceUi;
+
+  const governanceUi = createProjectGovernanceUi({
+    FEAT,
+    L,
+    rtState,
+    pState,
+    pHooks,
+    escapeHtml,
+    showProjectsFloatingNotice: (...args) => showProjectsFloatingNotice(...args),
+    fetchProjectWorkspaceStatus,
+  });
 
   function positionProjectsOverlay() {
     const topBarPx = measureTopMenuBarHeight();
@@ -292,6 +304,8 @@ export function createProjectsModule(rt, modelApi) {
     startNewChatInProject: (...args) => startNewChatInProject(...args),
     showProjectsFloatingNotice: (...args) => showProjectsFloatingNotice(...args),
     worktreeUi,
+    governanceUi,
+    fetchProjectWorkspaceStatus,
   });
 
   function closeProjectsView(opts = {}) {
@@ -474,9 +488,50 @@ export function createProjectsModule(rt, modelApi) {
     return null;
   }
 
+  let knownNativeProjectIds = null;
+  let onboardingRetryTimer = 0;
+
+  function handleNewlyCreatedProject(proj, { navigateInOverlay = false } = {}) {
+    if (rtState.disposed || !proj) return;
+    if (proj.id && knownNativeProjectIds) {
+      knownNativeProjectIds.add(proj.id);
+    }
+    if (rtState.projectsViewOpen && navigateInOverlay) {
+      enterProjectWorkspace(proj);
+      return;
+    }
+    if (!proj.dirPath) return;
+    pState.govOnboardingByProj[proj.dirPath] = Date.now();
+    if (!rtState.projectsViewOpen) {
+      convTopbar.sync();
+    } else {
+      renderProjectsView();
+    }
+    const attemptFetch = (allowRetry) => {
+      Promise.resolve(fetchProjectWorkspaceStatus(proj.dirPath, { force: true }))
+        .then((res) => {
+          if (rtState.disposed) return;
+          if (res && res.ok) {
+            if (!rtState.projectsViewOpen) convTopbar.sync();
+            else renderProjectsView();
+            return;
+          }
+          if (allowRetry) {
+            if (onboardingRetryTimer) clearTimeout(onboardingRetryTimer);
+            onboardingRetryTimer = later(() => {
+              onboardingRetryTimer = 0;
+              if (!rtState.disposed) attemptFetch(false);
+            }, 1500);
+          }
+        })
+        .catch(() => {});
+    };
+    attemptFetch(true);
+  }
+
   function armNewProjectCompletionWatcher(store, bindings) {
     clearNewProjectWatcher();
-    if (!rtState.projectsViewOpen || !store || typeof store.subscribe !== 'function' || typeof store.getState !== 'function') {
+    if (!store || typeof store.subscribe !== 'function' || typeof store.getState !== 'function') {
       return;
     }
     const beforeIds = new Set(collectNativeProjects().map((p) => p.id));
@@ -489,17 +544,13 @@ export function createProjectsModule(rt, modelApi) {
     let closeGraceTimer = 0;
     let lastWatchSig = '';
 
-    const focusProjectInOverlay = (proj) => {
+    const onCreated = (proj) => {
       clearNewProjectWatcher();
-      if (rtState.disposed || !rtState.projectsViewOpen || !proj) return;
-      pState.activeProjectId = proj.id;
-      pState.projectSelectedFolderPath = proj.dirPath || '';
-      renderProjectsView();
-      refreshProjectsContexts([proj]);
+      handleNewlyCreatedProject(proj, { navigateInOverlay: true });
     };
 
     const unsub = store.subscribe(() => {
-      if (rtState.disposed || !rtState.projectsViewOpen) {
+      if (rtState.disposed) {
         clearNewProjectWatcher();
         return;
       }
@@ -521,13 +572,13 @@ export function createProjectsModule(rt, modelApi) {
       const curProjects = collectNativeProjects();
       const created = curProjects.find((p) => p.id && !beforeIds.has(p.id));
       if (created) {
-        focusProjectInOverlay(created);
+        onCreated(created);
         return;
       }
       if (sawDialogOpen && !isOpen && nextSearchProj && nextSearchProj !== beforeSearchProj) {
         const selectedExisting = curProjects.find((p) => p.id === nextSearchProj);
         if (selectedExisting) {
-          focusProjectInOverlay(selectedExisting);
+          onCreated(selectedExisting);
           return;
         }
       }
@@ -603,6 +654,7 @@ export function createProjectsModule(rt, modelApi) {
       return;
     }
 
+    armNewProjectCompletionWatcher(store, bindings);
     closeProjectsView();
     addBtn.click();
   }
@@ -636,21 +688,52 @@ export function createProjectsModule(rt, modelApi) {
     }));
   }
 
-  function showProjectsFloatingNotice(msg) {
+  let floatToastTimer = 0;
+
+  function showProjectsFloatingNotice(msg, actionOpts = null) {
     if (rtState.disposed || !document.body || !msg) return;
+    if (floatToastTimer) {
+      clearTimeout(floatToastTimer);
+      floatToastTimer = 0;
+    }
     const old = document.getElementById('ag-projects-float-toast');
     if (old) old.remove();
     const toast = document.createElement('div');
     toast.id = 'ag-projects-float-toast';
     toast.setAttribute('role', 'status');
+    toast.setAttribute('data-maga-own', '1');
     toast.setAttribute('data-ag-i18n-ignore', '1');
+    const hasAction = Boolean(actionOpts && typeof actionOpts.onAction === 'function' && actionOpts.actionLabel);
     toast.style.cssText =
-      'position:fixed;bottom:24px;right:24px;z-index:2147483000;max-width:360px;padding:10px 14px;border-radius:10px;background:rgba(30,30,30,0.92);color:#fff;font-size:13px;line-height:1.4;box-shadow:0 8px 24px rgba(0,0,0,0.28);pointer-events:none;';
-    toast.textContent = msg;
+      `position:fixed;bottom:24px;right:24px;z-index:2147483000;max-width:400px;padding:10px 14px;border-radius:10px;background:rgba(30,30,30,0.92);color:#fff;font-size:13px;line-height:1.4;box-shadow:0 8px 24px rgba(0,0,0,0.28);pointer-events:${hasAction ? 'auto' : 'none'};${hasAction ? 'display:inline-flex;align-items:center;gap:10px;' : ''}`;
+    if (hasAction) {
+      const txtEl = document.createElement('span');
+      txtEl.textContent = msg;
+      const actBtn = document.createElement('button');
+      actBtn.type = 'button';
+      actBtn.className = 'ag-proj-toast-act';
+      actBtn.setAttribute('data-ag-proj-toast-act', 'true');
+      actBtn.textContent = String(actionOpts.actionLabel);
+      actBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (floatToastTimer) {
+          clearTimeout(floatToastTimer);
+          floatToastTimer = 0;
+        }
+        if (toast.isConnected) toast.remove();
+        actionOpts.onAction();
+      });
+      toast.appendChild(txtEl);
+      toast.appendChild(actBtn);
+    } else {
+      toast.textContent = msg;
+    }
     document.body.appendChild(toast);
-    later(() => {
+    floatToastTimer = later(() => {
+      floatToastTimer = 0;
       if (toast.isConnected) toast.remove();
-    }, 4500);
+    }, hasAction ? 7000 : 4500);
   }
 
   function startNewChatInProject(project, initialPrompt = '', mentionEntries = [], mediaEntries = [], rollbackDraft = null, launchOpts = null) {
@@ -921,6 +1004,8 @@ export function createProjectsModule(rt, modelApi) {
     buildTopbarHtml: workspaceUi.buildTopbarHtml,
     buildProjectHeroHtml: workspaceUi.buildProjectHeroHtml,
     buildWorkspacePulseSectionHtml: workspaceUi.buildWorkspacePulseSectionHtml,
+    buildCockpitGovernanceCardHtml: governanceUi.buildCockpitGovernanceCardHtml,
+    bindCockpitGovernanceEvents: governanceUi.bindCockpitGovernanceEvents,
     buildQuickActionsStripHtml: workspaceUi.buildQuickActionsStripHtml,
     buildRecentsHeaderHtml: workspaceUi.buildRecentsHeaderHtml,
     buildDetailChatsHtml: workspaceUi.buildDetailChatsHtml,
@@ -1196,6 +1281,20 @@ export function createProjectsModule(rt, modelApi) {
     if (rtState.projectsViewOpen) {
       onProjectsNavRouteChange();
     }
+    const allNow = collectNativeProjects();
+    if (!knownNativeProjectIds) {
+      if (allNow.some((p) => p && !p.isBuiltin && p.id)) {
+        knownNativeProjectIds = new Set(allNow.map((p) => p.id).filter(Boolean));
+      }
+    } else {
+      for (const proj of allNow) {
+        if (!proj || !proj.id || proj.isBuiltin || knownNativeProjectIds.has(proj.id)) continue;
+        knownNativeProjectIds.add(proj.id);
+        if (!pState.newProjectWatchCleanup && proj.dirPath && !pState.govOnboardingByProj?.[proj.dirPath]) {
+          handleNewlyCreatedProject(proj, { navigateInOverlay: false });
+        }
+      }
+    }
     convTopbar.sync();
     const autoBtn = document.querySelector('[data-testid="automations-button"]');
     if (!autoBtn || !autoBtn.parentElement) return;
@@ -1251,6 +1350,7 @@ export function createProjectsModule(rt, modelApi) {
       convTopbar.sync();
       if (rtState.projectsViewOpen) renderProjectsView();
     },
+    syncConvProjectTopbar,
     buildCockpitWorktreeStripHtml: worktreeUi.buildCockpitWorktreeStripHtml,
     bindCockpitWorktreeEvents: worktreeUi.bindCockpitWorktreeEvents,
     getConversationBranchBadge: worktreeUi.getConversationBranchBadge,
@@ -1272,6 +1372,14 @@ export function createProjectsModule(rt, modelApi) {
     }
     const floatToast = document.getElementById('ag-projects-float-toast');
     if (floatToast) floatToast.remove();
+    if (floatToastTimer) {
+      clearTimeout(floatToastTimer);
+      floatToastTimer = 0;
+    }
+    if (onboardingRetryTimer) {
+      clearTimeout(onboardingRetryTimer);
+      onboardingRetryTimer = 0;
+    }
   }
 
   return {

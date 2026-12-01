@@ -472,9 +472,12 @@ export function createWorktreeUiController(ctx) {
     const curMode = wfPolicy?.mode || 'observe';
     const localGuard = Boolean(wfPolicy?.localGuardrailActive);
 
-    const policyControlHtml = localGuard
-      ? `<span class="ag-pd-wt-policy-lock" title="${escapeHtml(L('由仓库 .agents/hooks.json 接管强制保护', 'Enforced by repository .agents/hooks.json'))}">${escapeHtml(L('工作树 · 仓库护栏', 'Worktree · Repo Guard'))}</span>`
-      : `<div class="ag-pd-wt-policy-seg" role="radiogroup" aria-label="${escapeHtml(L('Git 工作流保护级别', 'Git Workflow tier'))}">
+    const policyBarHtml = `<div class="ag-pd-wt-policy-row" data-ag-pd-wf-policy="true">
+      <span class="ag-pd-wt-policy-lbl">${escapeHtml(L('护栏策略', 'Guard'))}</span>
+      ${
+        localGuard
+          ? `<span class="ag-pd-wt-policy-lock" title="${escapeHtml(L('由仓库 .agents/hooks.json 接管强制保护', 'Enforced by repository .agents/hooks.json'))}">${escapeHtml(L('工作树 · 仓库护栏', 'Worktree · Repo Guard'))}</span>`
+          : `<div class="ag-pd-wt-policy-seg" role="radiogroup" aria-label="${escapeHtml(L('Git 工作流保护级别', 'Git Workflow tier'))}">
           ${[
             ['observe', L('观察', 'Observe')],
             ['protect-main', L('护主干', 'Protect Main')],
@@ -485,81 +488,22 @@ export function createWorktreeUiController(ctx) {
                 `<button type="button" class="ag-pd-wt-policy-btn" role="radio" data-ag-pd-wf-mode="${m}" aria-checked="${curMode === m ? 'true' : 'false'}"${busy ? ' disabled' : ''}>${escapeHtml(lbl)}</button>`
             )
             .join('')}
-        </div>`;
-
-    const policyBarHtml = `<div class="ag-pd-wt-policy-row" data-ag-pd-wf-policy="true">
-      <span class="ag-pd-wt-policy-lbl">${escapeHtml(L('护栏策略', 'Guard'))}</span>
-      ${policyControlHtml}
+        </div>`
+      }
     </div>`;
 
-    const govRec = wfPolicy?.source === 'default' ? wfPolicy?.recommendation || null : null;
-    const showGovNudge =
-      !localGuard &&
-      Boolean(govRec) &&
-      !pState.pdGovNudgeDismissedByProj?.[project.dirPath];
-
-    let govNudgeHtml = '';
-    if (showGovNudge) {
-      const plain = Boolean(govRec.plainLanguageMode);
-      const archMap = {
-        app: L('应用工程', 'App'),
-        infra: L('运维基建', 'Infra'),
-        exploration: L('实验探索', 'Exploration'),
-        prototype: L('原型工具', 'Prototype'),
-        docs: L('文档写作', 'Docs'),
-        unclassified: L('未分类', 'Unclassified'),
-      };
-      const archLbl = archMap[govRec.archetype] || govRec.archetype || archMap.unclassified;
-      const topReason = Array.isArray(govRec.reasons) && govRec.reasons.length ? String(govRec.reasons[0] || '') : '';
-      const baseTxt = plain
-        ? L(
-            `推荐护栏方案：${archLbl}${topReason ? `（${topReason}）` : ''}`,
-            `Suggested guard: ${archLbl}${topReason ? ` (${topReason})` : ''}`
-          )
-        : L(
-            `治理未配置 · 推荐 ${archLbl} (${govRec.mode})${topReason ? `（${topReason}）` : ''}`,
-            `Unclassified · Suggest ${archLbl} (${govRec.mode})${topReason ? ` (${topReason})` : ''}`
-          );
-      const replayRes = pState.pdGovReplayByProj?.[project.dirPath] || null;
-      let replaySummaryTxt = '';
-      if (replayRes && replayRes.ok) {
-        if (replayRes.emptyHistory) {
-          replaySummaryTxt = ` · ${L('暂无历史操作记录', 'No prior command history')}`;
-        } else {
-          const total = Number(replayRes.summary?.toolCallsEvaluated || 0);
-          const newlyBlocked = Number(replayRes.summary?.newlyFlaggedCount || 0);
-          const newlyAllowed = Number(replayRes.summary?.newlyAllowedCount || 0);
-          replaySummaryTxt = plain
-            ? ` · ${L(`参考过去 ${total} 次操作：将多提醒 ${newlyBlocked} 次`, `Checked ${total} past actions: +${newlyBlocked} prompts`)}`
-            : ` · ${L(`回放 ${total} 次操作：新增拦截 ${newlyBlocked} 次，放行 ${newlyAllowed} 次`, `Replay ${total} calls: +${newlyBlocked} flagged, -${newlyAllowed} relaxed`)}`;
-        }
-      }
-      const replayBusy = Boolean(pState.pdGovReplayBusyByProj?.[project.dirPath]);
-      const replayBtnLbl = replayBusy
-        ? L('分析中…', 'Analyzing…')
-        : plain
-          ? L('看看会有什么不同', 'See difference')
-          : L('回放检验', 'Replay check');
-      govNudgeHtml = `<div class="ag-pd-wt-nudge" data-ag-pd-gov-nudge="true">
-          <span class="ag-pd-wt-nudge-txt">${escapeHtml(`${baseTxt}${replaySummaryTxt}`)}</span>
-          <div class="ag-pd-wt-nudge-acts">
-            <button type="button" class="ag-pd-wt-nudge-btn is-strong" data-ag-pd-gov-accept="true"${busy ? ' disabled' : ''}>${escapeHtml(L('采纳推荐', 'Adopt'))}</button>
-            <button type="button" class="ag-pd-wt-nudge-btn" data-ag-pd-gov-replay="true"${busy || replayBusy ? ' disabled' : ''}>${escapeHtml(replayBtnLbl)}</button>
-            <button type="button" class="ag-pd-wt-nudge-close" data-ag-pd-gov-dismiss="true" aria-label="${escapeHtml(L('忽略提示', 'Dismiss'))}">×</button>
-          </div>
-        </div>`;
-    }
-
+    const hasPendingGovCard = Boolean(
+      (wfPolicy?.source === 'default' && wfPolicy?.recommendation) ||
+      (wfPolicy?.source === 'project' && wfPolicy?.evolution)
+    );
     const showNudge =
-      !showGovNudge &&
+      !hasPendingGovCard &&
       !localGuard &&
       curMode === 'observe' &&
       worktrees.length >= 2 &&
       !pState.pdWtNudgeDismissedByProj?.[project.dirPath];
-    const nudgeHtml = showGovNudge
-      ? govNudgeHtml
-      : showNudge
-        ? `<div class="ag-pd-wt-nudge" data-ag-pd-wf-nudge="true">
+    const nudgeHtml = showNudge
+      ? `<div class="ag-pd-wt-nudge" data-ag-pd-wf-nudge="true">
           <span class="ag-pd-wt-nudge-txt">${escapeHtml(L('检测到多个并行 Worktree，建议开启护主干防误改', 'Multiple worktrees detected — protect main from accidental edits?'))}</span>
           <div class="ag-pd-wt-nudge-acts">
             <button type="button" class="ag-pd-wt-nudge-btn" data-ag-pd-wf-mode="protect-main">${escapeHtml(L('护主干', 'Protect Main'))}</button>
@@ -567,7 +511,7 @@ export function createWorktreeUiController(ctx) {
             <button type="button" class="ag-pd-wt-nudge-close" data-ag-pd-wf-nudge-dismiss="true" aria-label="${escapeHtml(L('忽略提示', 'Dismiss'))}">×</button>
           </div>
         </div>`
-        : '';
+      : '';
 
     return `<div class="ag-pd-wt-wrap" data-ag-pd-wt-wrap="true">
       <div class="ag-pd-wt-bar">
@@ -731,109 +675,6 @@ export function createWorktreeUiController(ctx) {
         e.stopPropagation();
         pState.pdWtNudgeDismissedByProj[project.dirPath] = true;
         pHooks.renderProjectsView?.();
-      });
-    });
-
-    el.querySelectorAll('[data-ag-pd-gov-dismiss]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        pState.pdGovNudgeDismissedByProj[project.dirPath] = true;
-        pHooks.renderProjectsView?.();
-      });
-    });
-
-    el.querySelectorAll('[data-ag-pd-gov-accept]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const wf = pState.pdWorkflowPolicyByProj?.[project.dirPath] || pState.projectsWorkspaceStatusMap?.[project.dirPath]?.workflowPolicy || null;
-        const rec = wf?.recommendation;
-        if (!rec || pState.pdWtBusyKey || typeof window.__agProjectCall !== 'function') return;
-        pState.pdWtBusyKey = project.dirPath;
-        pHooks.renderProjectsView?.();
-        Promise.resolve(
-          window.__agProjectCall(
-            'setGitWorkflowPolicy',
-            {
-              dirPath: project.dirPath,
-              mode: rec.mode,
-              archetype: rec.archetype,
-              traits: rec.traits,
-              gates: rec.gates,
-              ...(Array.isArray(rec.suggestedLocalOnlyPaths) && rec.suggestedLocalOnlyPaths.length > 0
-                ? { localOnlyPaths: rec.suggestedLocalOnlyPaths }
-                : {}),
-            },
-            5000
-          )
-        )
-          .then((res) => {
-            pState.pdWtBusyKey = '';
-            if (rtState.disposed) return;
-            if (!res || !res.ok) {
-              showProjectsFloatingNotice(res?.error || L('应用推荐策略失败', 'Failed to apply governance recommendation'));
-              pHooks.renderProjectsView?.();
-              return;
-            }
-            pState.pdWorkflowPolicyByProj[project.dirPath] = {
-              mode: rec.mode,
-              source: 'project',
-              localGuardrailActive: false,
-              archetype: rec.archetype,
-              traits: rec.traits,
-              gates: rec.gates,
-            };
-            delete pState.pdGovReplayByProj[project.dirPath];
-            showProjectsFloatingNotice(L(`已启用 ${rec.mode}`, `Applied ${rec.mode}`));
-            onRefreshStatus?.('', true);
-            pHooks.renderProjectsView?.();
-          })
-          .catch(() => {
-            pState.pdWtBusyKey = '';
-            pHooks.renderProjectsView?.();
-          });
-      });
-    });
-
-    el.querySelectorAll('[data-ag-pd-gov-replay]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const wf = pState.pdWorkflowPolicyByProj?.[project.dirPath] || pState.projectsWorkspaceStatusMap?.[project.dirPath]?.workflowPolicy || null;
-        const rec = wf?.recommendation;
-        if (!rec || pState.pdGovReplayBusyByProj?.[project.dirPath] || typeof window.__agProjectCall !== 'function') return;
-        pState.pdGovReplayBusyByProj[project.dirPath] = true;
-        pHooks.renderProjectsView?.();
-        Promise.resolve(
-          window.__agProjectCall(
-            'replayProjectGovernance',
-            {
-              dirPath: project.dirPath,
-              candidateMode: rec.mode,
-              candidateArchetype: rec.archetype,
-              candidateTraits: rec.traits,
-              candidateGates: rec.gates,
-              candidateLocalOnlyPaths: rec.suggestedLocalOnlyPaths,
-            },
-            12000
-          )
-        )
-          .then((res) => {
-            pState.pdGovReplayBusyByProj[project.dirPath] = false;
-            if (rtState.disposed) return;
-            if (!res || !res.ok || !res.replay) {
-              showProjectsFloatingNotice(res?.error || L('回放分析失败', 'Replay check failed'));
-              pHooks.renderProjectsView?.();
-              return;
-            }
-            pState.pdGovReplayByProj[project.dirPath] = res.replay;
-            pHooks.renderProjectsView?.();
-          })
-          .catch(() => {
-            pState.pdGovReplayBusyByProj[project.dirPath] = false;
-            pHooks.renderProjectsView?.();
-          });
       });
     });
 

@@ -110,7 +110,7 @@ export function createProjectWorkspaceUi(ctx) {
   }
 
   function fetchProjectWorkspaceStatus(dirPath, opts = {}) {
-    if (!dirPath || typeof window.__agProjectCall !== 'function') return;
+    if (!dirPath || typeof window.__agProjectCall !== 'function') return Promise.resolve(null);
     const force = Boolean(opts && opts.force);
     const worktreePath =
       opts && typeof opts.worktreePath === 'string'
@@ -119,15 +119,15 @@ export function createProjectWorkspaceUi(ctx) {
     const statusKey = worktreePath ? `${dirPath}::${worktreePath}` : dirPath;
     const existing = pState.projectsWorkspaceStatusMap[statusKey] || (!worktreePath ? pState.projectsWorkspaceStatusMap[dirPath] : null);
     const now = Date.now();
-    if (!force && existing && existing.fetchedAt && now - existing.fetchedAt < 15000) return;
-    if (pState.projectsWorkspaceBusyDirs.has(statusKey)) return;
+    if (!force && existing && existing.fetchedAt && now - existing.fetchedAt < 15000) return Promise.resolve(existing);
+    if (pState.projectsWorkspaceBusyDirs.has(statusKey)) return Promise.resolve(existing || null);
     pState.projectsWorkspaceBusyDirs.add(statusKey);
     const prevSig = JSON.stringify(existing || null);
-    window
+    return window
       .__agProjectCall('readProjectWorkspaceStatus', { dirPath, worktreePath, force }, 6000)
       .then((res) => {
         pState.projectsWorkspaceBusyDirs.delete(statusKey);
-        if (rtState.disposed || !res || !res.ok) return;
+        if (rtState.disposed || !res || !res.ok) return res || null;
         pState.projectsWorkspaceStatusMap[statusKey] = res;
         if (res.activeWorktreePath) {
           pState.projectsWorkspaceStatusMap[`${dirPath}::${res.activeWorktreePath}`] = res;
@@ -150,10 +150,14 @@ export function createProjectWorkspaceUi(ctx) {
           if (active && active.dirPath === dirPath && (force || JSON.stringify(res) !== prevSig)) {
             pHooks.renderProjectsView?.();
           }
+        } else if (!rtState.projectsViewOpen && res.workflowPolicy) {
+          pHooks.syncConvProjectTopbar?.();
         }
+        return res;
       })
       .catch(() => {
         pState.projectsWorkspaceBusyDirs.delete(statusKey);
+        return null;
       });
   }
 

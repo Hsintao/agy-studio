@@ -11,10 +11,15 @@ import {
   isValidProjectArchetype,
   resolveEffectiveProfileForEntry,
   sanitizeExcludeList,
-  sanitizeGovernanceSnapshots,
+  sanitizeLocalOnlyPaths,
   sanitizeProjectGates,
   sanitizeProjectTraits,
 } from '../lib/repo-profile.mjs';
+import {
+  appendRepoGovernanceSnapshotUnlocked,
+  getSnapshotsFilePath,
+  rollbackRepoGovernancePolicy,
+} from '../lib/governance-snapshots.mjs';
 import {
   getRealPathPreserveCase,
   normalizePolicyKey,
@@ -98,71 +103,6 @@ function resolveStateDir() {
     process.env.ANTI_CLAUDE_STATE_DIR ||
       path.join(os.homedir(), '.gemini', 'antigravity', 'anti-claude')
   );
-}
-
-function sanitizeRestoredPolicyEntry(commonDirKey, gitCtx, rawEntry) {
-  if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) return null;
-  const mode = typeof rawEntry.mode === 'string' && VALID_MODES.has(rawEntry.mode.trim()) ? rawEntry.mode.trim() : '';
-  if (!mode) return null;
-  const profile = resolveEffectiveProfileForEntry({ mode, profile: rawEntry.profile }, mode);
-  const arch =
-    typeof rawEntry.archetype === 'string' && isValidProjectArchetype(rawEntry.archetype)
-      ? rawEntry.archetype.trim()
-      : '';
-  const traits = sanitizeProjectTraits(rawEntry.traits);
-  const gates = sanitizeProjectGates(rawEntry.gates);
-  const localOnly = sanitizeLocalOnly(rawEntry.localOnlyPaths);
-  const sanitizeExclude = sanitizeExcludeList(rawEntry.sanitizeExclude);
-  const overrideReason =
-    typeof rawEntry.overrideReason === 'string' && rawEntry.overrideReason.trim()
-      ? rawEntry.overrideReason.trim().slice(0, 200)
-      : '';
-  return {
-    mode,
-    profile,
-    ...(arch ? { archetype: arch } : {}),
-    ...(traits ? { traits } : {}),
-    ...(gates ? { gates } : {}),
-    displayRoot:
-      typeof rawEntry.displayRoot === 'string' && rawEntry.displayRoot.trim()
-        ? rawEntry.displayRoot.trim()
-        : gitCtx.mainRoot,
-    commonDir:
-      typeof rawEntry.commonDir === 'string' && rawEntry.commonDir.trim()
-        ? rawEntry.commonDir.trim()
-        : gitCtx.commonDir || commonDirKey,
-    ...(Array.isArray(rawEntry.protectedBranches)
-      ? { protectedBranches: rawEntry.protectedBranches.filter((b) => typeof b === 'string' && b.trim()) }
-      : {}),
-    ...(typeof rawEntry.blockPushTags === 'boolean' ? { blockPushTags: rawEntry.blockPushTags } : {}),
-    ...(localOnly.length > 0 ? { localOnlyPaths: localOnly } : {}),
-    ...(sanitizeExclude.length > 0 ? { sanitizeExclude } : {}),
-    ...(overrideReason ? { overrideReason } : {}),
-    updatedAt: Number(rawEntry.updatedAt) > 0 ? Math.floor(Number(rawEntry.updatedAt)) : Date.now(),
-  };
-}
-
-function sanitizeLocalOnly(rawList) {
-  if (!Array.isArray(rawList)) return [];
-  const out = [];
-  const seen = new Set();
-  for (const item of rawList) {
-    if (typeof item !== 'string') continue;
-    const rawTrimmed = item.trim();
-    if (!rawTrimmed || path.posix.isAbsolute(rawTrimmed) || path.win32.isAbsolute(rawTrimmed) || rawTrimmed.startsWith('\\')) {
-      continue;
-    }
-    const cleaned = rawTrimmed.replace(/\\/g, '/').replace(/^\.\/+/, '').replace(/\/+$/g, '').replace(/\/\*\*$/, '');
-    if (!cleaned || cleaned === '.' || cleaned === '*' || cleaned === '**') continue;
-    const segs = cleaned.split('/');
-    if (segs.some((s) => !s || s === '.' || s === '..' || s === '*' || s === '**')) continue;
-    if (cleaned === '.agents/hooks' || cleaned === '.agents/hooks.json' || cleaned.startsWith('.agents/hooks/')) continue;
-    if (!seen.has(cleaned)) {
-      seen.add(cleaned);
-      out.push(cleaned);
-    }
-  }
-  return out;
 }
 
 function readJsonOrFallback(filePath, fallback) {
@@ -293,7 +233,7 @@ async function runCli() {
       candidateArchetype,
       candidateTraits,
       candidateGates,
-      candidateLocalOnlyPaths: localOnlyRaw !== null ? sanitizeLocalOnly(localOnlyRaw) : defaultRec.suggestedLocalOnlyPaths,
+      candidateLocalOnlyPaths: localOnlyRaw !== null ? sanitizeLocalOnlyPaths(localOnlyRaw) || [] : defaultRec.suggestedLocalOnlyPaths,
       maxSessions,
       cids,
     });
@@ -327,7 +267,7 @@ async function runCli() {
     const traits = sanitizeProjectTraits(parseJsonFlag(flags.get('--traits'), rec.traits)) || rec.traits;
     const gates = sanitizeProjectGates(parseJsonFlag(flags.get('--gates'), rec.gates)) || rec.gates;
     const localCsv = parseCsvFlag(flags.get('--local-only'));
-    const localOnlyPaths = localCsv !== null ? sanitizeLocalOnly(localCsv) : rec.suggestedLocalOnlyPaths;
+    const localOnlyPaths = localCsv !== null ? sanitizeLocalOnlyPaths(localCsv) || [] : rec.suggestedLocalOnlyPaths;
     const gitCtx = await resolveCommonGitDirAsync(targetDir).catch(() => null);
     const policyFile = path.join(stateDir, 'git-workflow-policy.json');
     const policy = readJsonOrFallback(policyFile, { schema: 1, defaultMode: 'observe', projects: {} });
@@ -384,7 +324,7 @@ async function runCli() {
       process.exit(1);
     }
     const policyFile = path.join(stateDir, 'git-workflow-policy.json');
-    const snapshotsFile = path.join(stateDir, 'governance-snapshots.json');
+    const snapshotsFile = getSnapshotsFilePath(stateDir);
     fs.mkdirSync(stateDir, { recursive: true });
 
     const lockRes = withFileLock(
@@ -399,23 +339,16 @@ async function runCli() {
         });
         const projects = rawPolicy.projects && typeof rawPolicy.projects === 'object' ? { ...rawPolicy.projects } : {};
         const prevEntry = projects[gitCtx.commonDirKey] ? { ...projects[gitCtx.commonDirKey] } : null;
-
-        const snapshotsDoc = readJsonOrFallback(snapshotsFile, { schema: 1, byRepo: {} });
-        const byRepo = snapshotsDoc.byRepo && typeof snapshotsDoc.byRepo === 'object' ? { ...snapshotsDoc.byRepo } : {};
         const reason = String(flags.get('--reason') || 'gov apply').trim().slice(0, 200);
-        const repoList = Array.isArray(byRepo[gitCtx.commonDirKey]) ? [...byRepo[gitCtx.commonDirKey]] : [];
-        repoList.push({ ts: Date.now(), reason, prevEntry });
-        byRepo[gitCtx.commonDirKey] = sanitizeGovernanceSnapshots(repoList);
-        writeAtomicUtf8(snapshotsFile, `${JSON.stringify({ schema: 1, byRepo }, null, 2)}\n`);
 
         const parsedTraits = sanitizeProjectTraits(parseJsonFlag(flags.get('--traits'), null)) || prevEntry?.traits || null;
         const parsedGates = sanitizeProjectGates(parseJsonFlag(flags.get('--gates'), null)) || prevEntry?.gates || null;
         const localCsv = parseCsvFlag(flags.get('--local-only'));
         const localOnlyPaths =
           localCsv !== null
-            ? sanitizeLocalOnly(localCsv)
+            ? sanitizeLocalOnlyPaths(localCsv) || []
             : Array.isArray(prevEntry?.localOnlyPaths)
-              ? sanitizeLocalOnly(prevEntry.localOnlyPaths)
+              ? sanitizeLocalOnlyPaths(prevEntry.localOnlyPaths) || []
               : [];
         const exclCsv = parseCsvFlag(flags.get('--sanitize-exclude'));
         const sanitizeExclude =
@@ -448,7 +381,11 @@ async function runCli() {
           projects,
         };
         writeAtomicUtf8(policyFile, `${JSON.stringify(finalDoc, null, 2)}\n`);
-        return { prevEntry, appliedEntry: nextEntry, snapshotCount: byRepo[gitCtx.commonDirKey].length };
+        const snapRes = appendRepoGovernanceSnapshotUnlocked(snapshotsFile, gitCtx.commonDirKey, {
+          prevEntry,
+          reason,
+        });
+        return { prevEntry, appliedEntry: nextEntry, snapshotCount: snapRes.snapshotCount || 0 };
       },
       { maxWaitMs: 400, staleMs: LOCK_STALE_MS, busyError: 'policy_locked' }
     );
@@ -469,82 +406,13 @@ async function runCli() {
       process.exit(1);
     }
     const policyFile = path.join(stateDir, 'git-workflow-policy.json');
-    const snapshotsFile = path.join(stateDir, 'governance-snapshots.json');
-
-    const lockRes = withFileLock(
-      policyFile,
-      () => {
-        const snapshotsDoc = readJsonOrFallback(snapshotsFile, { schema: 1, byRepo: {} });
-        const byRepo = snapshotsDoc.byRepo && typeof snapshotsDoc.byRepo === 'object' ? { ...snapshotsDoc.byRepo } : {};
-        const repoList = sanitizeGovernanceSnapshots(byRepo[gitCtx.commonDirKey]);
-        if (repoList.length === 0) {
-          return { noSnapshot: true };
-        }
-        const popped = repoList.pop();
-        let restoredEntry = null;
-        if (popped.prevEntry !== null) {
-          restoredEntry = sanitizeRestoredPolicyEntry(gitCtx.commonDirKey, gitCtx, popped.prevEntry);
-          if (!restoredEntry) {
-            return { corruptEntry: true };
-          }
-        }
-
-        const rawPolicy = readJsonOrFallback(policyFile, {
-          schema: 1,
-          defaultMode: 'observe',
-          blockForcePushProtected: true,
-          blockPushTags: false,
-          projects: {},
-        });
-        const projects = rawPolicy.projects && typeof rawPolicy.projects === 'object' ? { ...rawPolicy.projects } : {};
-        if (restoredEntry) {
-          projects[gitCtx.commonDirKey] = restoredEntry;
-        } else {
-          delete projects[gitCtx.commonDirKey];
-        }
-        const finalDoc = {
-          schema: 1,
-          defaultMode: VALID_MODES.has(rawPolicy.defaultMode) ? rawPolicy.defaultMode : 'observe',
-          blockForcePushProtected: rawPolicy.blockForcePushProtected !== false,
-          blockPushTags: rawPolicy.blockPushTags === true,
-          projects,
-        };
-        writeAtomicUtf8(policyFile, `${JSON.stringify(finalDoc, null, 2)}\n`);
-
-        if (repoList.length > 0) {
-          byRepo[gitCtx.commonDirKey] = repoList;
-        } else {
-          delete byRepo[gitCtx.commonDirKey];
-        }
-        writeAtomicUtf8(snapshotsFile, `${JSON.stringify({ schema: 1, byRepo }, null, 2)}\n`);
-
-        return {
-          noSnapshot: false,
-          corruptEntry: false,
-          restoredEntry,
-          rolledBackReason: popped.reason || '',
-          remainingSnapshots: repoList.length,
-        };
-      },
-      { maxWaitMs: 400, staleMs: LOCK_STALE_MS, busyError: 'policy_locked' }
-    );
-
-    if (!lockRes?.ok) {
-      printOut({ ok: false, error: lockRes?.error || 'policy_locked' }, true);
+    const snapshotsFile = getSnapshotsFilePath(stateDir);
+    const rbRes = rollbackRepoGovernancePolicy(gitCtx, { stateDir, policyFile, snapshotsFile });
+    if (!rbRes?.ok) {
+      printOut(rbRes, asJson, [`Rollback failed for ${gitCtx.mainRoot}: ${rbRes?.error || 'rollback_failed'}`]);
       process.exit(1);
     }
-    if (lockRes.value.noSnapshot) {
-      const err = { ok: false, error: 'no_snapshot_found', commonDirKey: gitCtx.commonDirKey };
-      printOut(err, asJson, [`No rollback snapshot found for ${gitCtx.mainRoot}`]);
-      process.exit(1);
-    }
-    if (lockRes.value.corruptEntry) {
-      const err = { ok: false, error: 'corrupt_snapshot_entry', commonDirKey: gitCtx.commonDirKey };
-      printOut(err, asJson, [`Corrupt rollback snapshot rejected for ${gitCtx.mainRoot}`]);
-      process.exit(1);
-    }
-    const out = { ok: true, commonDirKey: gitCtx.commonDirKey, ...lockRes.value };
-    printOut(out, asJson, [`Rolled back ${gitCtx.mainRoot} (remaining snapshots=${out.remainingSnapshots})`]);
+    printOut(rbRes, asJson, [`Rolled back ${gitCtx.mainRoot} (remaining snapshots=${rbRes.remainingSnapshots})`]);
     return;
   }
 
