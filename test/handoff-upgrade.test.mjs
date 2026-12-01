@@ -608,21 +608,36 @@ test('JSDOM lifecycle: Autonomy Pill handed_off state, composer-top lineage bar 
 
       // Old chat pill calmed to handed_off & composer-top lineage bar visible with direct jump
       assert.equal(pill.getAttribute('data-state'), 'handed_off');
+      assert.equal(pill.getAttribute('data-tone'), 'lineage');
+      assert.equal(pill.querySelector('.agy-auto-label')?.textContent, '已交接');
+      assert.equal(pill.querySelector('.agy-auto-tight')?.textContent, '交接');
+      const mainBox = dom.window.document.getElementById('antigravity.agentSidePanelInputBox');
       const bar = dom.window.document.getElementById('agy-handoff-lineage-bar');
       assert.ok(bar && !bar.hidden);
       assert.equal(bar.getAttribute('data-maga-own'), '1');
-      assert.match(bar.querySelector('.agy-hlb-text').textContent, /本会话已在「精简认证测试并上线」中继续|Continued in "精简认证测试并上线"/);
+      assert.equal(bar.getAttribute('data-agy-mount'), 'outside');
+      assert.equal(mainBox.getAttribute('data-agy-lineage'), '1');
+      assert.match(bar.querySelector('.agy-hlb-tag')?.textContent || '', /旧会话|Handed off/);
+      assert.equal(bar.querySelector('.agy-hlb-target')?.textContent, '精简认证测试并上线');
+      assert.equal(/[「」]/.test(bar.querySelector('.agy-hlb-text')?.textContent || ''), false);
+      assert.ok(bar.querySelector('.agy-hlb-jump svg.agy-hlb-chev'));
+      assert.ok(bar.querySelector('.agy-hlb-dismiss svg.agy-hlb-x'));
       bar.querySelector('.agy-hlb-jump').click();
       assert.deepEqual(opened, ['conv-new-2']);
 
       // Re-opening popover shows handed-off banner + non-blocking second handoff input
       pill.querySelector('.agy-auto-main').click();
       assert.ok(menu.querySelector('.agy-am-handed-banner'));
+      assert.ok(menu.querySelector('.agy-am-handed-banner .agy-am-btn.is-lineage'));
       assert.ok(menu.querySelector('.agy-am-handed-sub'));
 
-      // Dismiss strip persists & hides bar
+      // Dismiss strip persists, clears composer tint immediately & hides bar after 120ms fade
       bar.querySelector('.agy-hlb-dismiss').click();
+      assert.equal(bar.getAttribute('data-dismissing'), '1');
+      assert.equal(mainBox.hasAttribute('data-agy-lineage'), false);
+      await new Promise((r) => setTimeout(r, 150));
       assert.equal(bar.hidden, true);
+      assert.equal(bar.hasAttribute('data-dismissing'), false);
 
       // Deleted/archived target hides bar & clears handed_off even if strip wasn't dismissed
       convStore['conv-new-2'].archived = true;
@@ -630,6 +645,7 @@ test('JSDOM lifecycle: Autonomy Pill handed_off state, composer-top lineage bar 
       barRt.sync();
       assert.equal(pill.getAttribute('data-state'), 'handoff');
       assert.equal(bar.hidden, true);
+      assert.equal(mainBox.hasAttribute('data-agy-lineage'), false);
 
       // Live again + compactionCount rises -> re-arms back to handoff
       convStore['conv-new-2'].archived = false;
