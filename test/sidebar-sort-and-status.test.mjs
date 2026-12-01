@@ -739,9 +739,15 @@ function extractCssAtBlock(css, headerPrefix) {
 test('sidebar running status CSS defines GPU-only keyframes, motion-off guards, and preserves Recents icon colors', () => {
   const projectsCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'sidebar-projects.css'), 'utf8');
   const recentsCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'sidebar-recents-settings.css'), 'utf8');
+  const recentsSrc = fs.readFileSync(path.join(REPO, 'user', 'src', 'modules', 'sidebar-recents.mjs'), 'utf8');
 
   assert.equal(projectsCss.includes(':has('), false);
   assert.equal(recentsCss.includes(':has('), false);
+
+  assert.match(recentsSrc, /ag-pend-bell-body/);
+  assert.match(recentsSrc, /ag-pend-lock-shackle/);
+  assert.match(recentsSrc, /ag-pend-term-prompt/);
+  assert.match(recentsSrc, /ag-pend-term-cursor/);
 
   const expectedKeyframes = [
     'agRunBotFloat',
@@ -752,6 +758,10 @@ test('sidebar running status CSS defines GPU-only keyframes, motion-off guards, 
     'agRunTermPrompt',
     'agRunBgCore',
     'agRunBgRipple',
+    'agPendBellRing',
+    'agPendLockShackle',
+    'agPendTermPrompt',
+    'agPendTermCursor',
   ];
 
   for (const name of expectedKeyframes) {
@@ -770,6 +780,10 @@ test('sidebar running status CSS defines GPU-only keyframes, motion-off guards, 
     '.ag-run-ico-timer .ag-run-clock-hour',
     '.ag-run-ico-command .ag-run-term-cursor',
     '.ag-run-ico-command .ag-run-term-prompt',
+    '.ag-pend-svg-bell .ag-pend-bell-body',
+    '.ag-pend-svg-lock .ag-pend-lock-shackle',
+    '.ag-pend-svg-term .ag-pend-term-prompt',
+    '.ag-pend-svg-term .ag-pend-term-cursor',
   ];
 
   const motionOffMatch = projectsCss.match(/html\[data-agy-motion="off"\][\s\S]*?animation:\s*none\s*!important;/);

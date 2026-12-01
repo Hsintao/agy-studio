@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- **`[cross]` Animated 5-State Sidebar & Overview Running Indicators (`user/src/modules/sidebar-status.mjs`, `studio/styles/{sidebar-projects,sidebar-recents-settings}.css`, `test/sidebar-sort-and-status.test.mjs`)**: Split `RUN_BOT_SVG`, `RUN_CLOCK_SVG`, and `RUN_TERMINAL_SVG` into animatable SVG sub-parts (`ag-run-bot-{body,antenna,eyes}`, `ag-run-clock-{hour,min}`, `ag-run-term-{prompt,cursor}`) with pure GPU-composited `transform`/`opacity` keyframes for `subagent`, `timer`, `command`, and ripple-enhanced `bg-wait` while keeping `orbit` unchanged; added `html[data-agy-motion="off"]` and `@media (prefers-reduced-motion: reduce)` guards; and narrowed `#ag-claude-recent-section .ag-recent-side span` color rules so running/pending status glyphs retain semantic colors in Recents.
+- **`[cross]` Animated Sidebar & Overview Running/Pending Indicators (`user/src/modules/{sidebar-status,sidebar-recents}.mjs`, `studio/styles/{sidebar-projects,sidebar-recents-settings}.css`, `test/sidebar-sort-and-status.test.mjs`)**: Split `RUN_{BOT,CLOCK,TERMINAL}_SVG` and `PENDING_{TERM,LOCK,BELL}_SVG` into animatable SVG sub-parts with pure GPU-composited `transform`/`opacity` keyframes for running (`subagent`, `timer`, `command`, ripple-enhanced `bg-wait`, keeping `orbit` unchanged) and pending (`bell`, `lock`, `terminal`) glyphs; added `html[data-agy-motion="off"]` and `@media (prefers-reduced-motion: reduce)` guards; and narrowed `#ag-claude-recent-section .ag-recent-side span` color rules so running/pending status glyphs retain semantic colors in Recents.
 
 ## [2.1.0] - 2026-12-01
 
