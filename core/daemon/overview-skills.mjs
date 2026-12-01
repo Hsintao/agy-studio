@@ -362,7 +362,10 @@ export async function readProjectWorkspaceStatusAsync(rawDir, { force = false, w
 
     let workflowPolicy = null;
     try {
-      workflowPolicy = await getProjectWorkflowPolicyBadgeAsync(wtListRes.mainDirPath || absDir);
+      workflowPolicy = await getProjectWorkflowPolicyBadgeAsync(
+        wtListRes.mainDirPath || absDir,
+        force ? { forceProbe: true } : {}
+      );
     } catch {}
 
     const data = {
@@ -834,9 +837,35 @@ export async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
       action === 'setGitWorkflowPolicy' ||
       action === 'syncGitWorkflowPlugin' ||
       action === 'probeProjectGovernance' ||
-      action === 'replayProjectGovernance'
+      action === 'replayProjectGovernance' ||
+      action === 'rollbackProjectGovernance' ||
+      action === 'dismissGovernanceEvolution' ||
+      action === 'initProjectGit'
     ) {
-      return { reqId, result: await handleGitWorkflowRpc(action, payload) };
+      const result = await handleGitWorkflowRpc(action, payload);
+      if (
+        result?.ok &&
+        payload?.dirPath &&
+        (action === 'setGitWorkflowPolicy' ||
+          action === 'rollbackProjectGovernance' ||
+          action === 'dismissGovernanceEvolution' ||
+          action === 'initProjectGit')
+      ) {
+        const rawDir = String(payload.dirPath).trim();
+        const absDir = resolveLocalProjectDir(rawDir);
+        const normReal = absDir ? normalizeRealPath(absDir) : '';
+        for (const k of Array.from(projectWorkspaceCache.keys())) {
+          if (
+            k === rawDir ||
+            k.startsWith(`${rawDir}::`) ||
+            (absDir && (k === absDir || k.startsWith(`${absDir}::`))) ||
+            (normReal && normalizeRealPath(k.split('::')[0]) === normReal)
+          ) {
+            projectWorkspaceCache.delete(k);
+          }
+        }
+      }
+      return { reqId, result };
     }
     if (
       action === 'getEvidenceReceipt' ||

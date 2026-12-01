@@ -4,6 +4,7 @@
  * - Surfaces recent deny telemetry from `git-workflow-events.json` & detects stale deleted repo keys
  * - Idempotently syncs/removes the native `maga-git-workflow` plugin with pinned Node executable
  */
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -11,6 +12,7 @@ import {
   GIT_WORKFLOW_POLICY_FILE,
   NATIVE_PROJECTS_DIR,
   readJsonOrFallback,
+  setBounded,
   writeAtomicUtf8,
 } from '../../core/daemon/env.mjs';
 import {
@@ -36,6 +38,7 @@ import {
   isValidRepoProfile,
   resolveEffectiveProfileForEntry,
   sanitizeExcludeList,
+  sanitizeLocalOnlyPaths,
   sanitizeProjectGates,
   sanitizeProjectTraits,
 } from '../plugin/maga-git-workflow/lib/repo-profile.mjs';
@@ -46,6 +49,20 @@ import {
   readUserGovernancePersona,
 } from '../plugin/maga-git-workflow/lib/governance-probe.mjs';
 import { runCounterfactualReplay } from '../plugin/maga-git-workflow/lib/governance-replay.mjs';
+import {
+  appendRepoGovernanceSnapshotUnlocked,
+  getSnapshotsFilePath,
+  readRepoSnapshotMeta,
+  rollbackRepoGovernancePolicy,
+} from '../plugin/maga-git-workflow/lib/governance-snapshots.mjs';
+import {
+  buildInitialRecommendationFingerprint,
+  dismissEvolutionFingerprint,
+  evaluateGovernanceEvolution,
+  getDismissedFingerprintsForRepo,
+  normalizeEvolutionRepoKey,
+  readEvolutionState,
+} from '../plugin/maga-git-workflow/lib/governance-evolution.mjs';
 import {
   normalizePolicyKey,
   resolveCommonGitDirAsync,
@@ -67,6 +84,8 @@ const PLUGIN_FILES = [
   'lib/t0-guards.mjs',
   'lib/governance-probe.mjs',
   'lib/governance-replay.mjs',
+  'lib/governance-snapshots.mjs',
+  'lib/governance-evolution.mjs',
   'bin/wt.mjs',
   'bin/gov.mjs',
 ];
@@ -81,11 +100,15 @@ const REQUIRED_PLUGIN_FILES = [
   'lib/t0-guards.mjs',
   'lib/governance-probe.mjs',
   'lib/governance-replay.mjs',
+  'lib/governance-snapshots.mjs',
+  'lib/governance-evolution.mjs',
   'bin/wt.mjs',
   'bin/gov.mjs',
 ];
 const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/git-guard.mjs', 'bin/wt.mjs', 'bin/gov.mjs']);
 const LOCK_STALE_MS = 5000;
+const EVOLUTION_PROBE_TTL_MS = 10 * 60 * 1000;
+const evolutionProbeCache = new Map();
 
 export const GIT_WORKFLOW_ACTIONS = new Set([
   'getGitWorkflowPolicy',
@@ -93,6 +116,9 @@ export const GIT_WORKFLOW_ACTIONS = new Set([
   'syncGitWorkflowPlugin',
   'probeProjectGovernance',
   'replayProjectGovernance',
+  'rollbackProjectGovernance',
+  'dismissGovernanceEvolution',
+  'initProjectGit',
 ]);
 
 function withPolicyLock(policyFile, fn, { maxWaitMs = 400 } = {}) {
@@ -155,34 +181,6 @@ export function loadGitWorkflowPolicy(opts = {}) {
   return { ...raw, projects: normalizedProjects };
 }
 
-function sanitizeLocalOnlyPaths(rawList) {
-  if (!Array.isArray(rawList)) return null;
-  const cleaned = [];
-  const seen = new Set();
-  for (const item of rawList) {
-    if (typeof item !== 'string') continue;
-    const rawTrimmed = item.trim();
-    if (!rawTrimmed) continue;
-    if (path.posix.isAbsolute(rawTrimmed) || path.win32.isAbsolute(rawTrimmed) || rawTrimmed.startsWith('\\')) {
-      continue;
-    }
-    const trimmed = rawTrimmed
-      .replace(/\\/g, '/')
-      .replace(/^\.\/+/, '')
-      .replace(/\/+$/g, '')
-      .replace(/\/\*\*$/, '');
-    if (!trimmed || trimmed === '.' || trimmed === '*' || trimmed === '**') continue;
-    const segs = trimmed.split('/');
-    if (segs.some((s) => !s || s === '.' || s === '..' || s === '*' || s === '**')) continue;
-    if (trimmed === '.agents/hooks' || trimmed === '.agents/hooks.json' || trimmed.startsWith('.agents/hooks/')) continue;
-    if (!seen.has(trimmed)) {
-      seen.add(trimmed);
-      cleaned.push(trimmed);
-    }
-  }
-  return cleaned;
-}
-
 function normalizeProjectPolicyEntry(key, val) {
   if (!val || typeof val !== 'object') return null;
   const derivedMode = VALID_WORKFLOW_MODES.includes(val.mode)
@@ -243,6 +241,9 @@ export function saveGitWorkflowPolicyMutation(mutator, opts = {}) {
         projects: cleanProjects,
       };
       writeAtomicUtf8(policyFile, `${JSON.stringify(finalDoc, null, 2)}\n`);
+      if (typeof opts.onPolicyWritten === 'function') {
+        opts.onPolicyWritten(finalDoc);
+      }
       return finalDoc;
     },
     { maxWaitMs }
@@ -294,18 +295,165 @@ export function readRecentGuardEvents(opts = {}) {
 function resolveEffectiveStateDir(opts = {}) {
   if (opts.stateDir) return opts.stateDir;
   if (opts.policyFile) return path.dirname(opts.policyFile);
+  if (opts.eventsFile) return path.dirname(opts.eventsFile);
   return '';
+}
+
+function statMtimeMsSafe(p) {
+  try {
+    return Math.floor(fs.statSync(p).mtimeMs || 0);
+  } catch {
+    return 0;
+  }
+}
+
+function buildProbeFsStamp(mainRoot, commonDir = '') {
+  return [
+    statMtimeMsSafe(mainRoot),
+    statMtimeMsSafe(path.join(mainRoot, '.github')),
+    statMtimeMsSafe(path.join(mainRoot, '.github', 'workflows')),
+    commonDir ? statMtimeMsSafe(path.join(commonDir, 'config')) : 0,
+  ].join(':');
+}
+
+export function invalidateEvolutionProbeCache(keyOrDir = '') {
+  if (!keyOrDir) {
+    evolutionProbeCache.clear();
+    return;
+  }
+  const targetNorm = normalizeEvolutionRepoKey(keyOrDir);
+  if (!targetNorm) return;
+  for (const [k, entry] of Array.from(evolutionProbeCache.entries())) {
+    if (
+      k.includes(targetNorm) ||
+      entry?.commonNorm === targetNorm ||
+      entry?.rootNorm === targetNorm
+    ) {
+      evolutionProbeCache.delete(k);
+    }
+  }
+}
+
+function resolveProbeAndRecForRepo(probeDir, gitCtx, { policy, opts = {}, useCache = false } = {}) {
+  const effectiveStateDir = resolveEffectiveStateDir(opts);
+  const stateKey = effectiveStateDir || 'default';
+  const personaFileMtime = statMtimeMsSafe(path.join(effectiveStateDir || '', 'user-governance-profile.json'));
+  const fsStamp = buildProbeFsStamp(probeDir, gitCtx?.commonDir || '');
+  const commonNorm = normalizeEvolutionRepoKey(gitCtx?.commonDirKey || '', { platform: opts.platform });
+  const rootNorm = normalizeEvolutionRepoKey(probeDir, { platform: opts.platform });
+  const cacheKey = [
+    commonNorm || rootNorm,
+    stateKey,
+    opts.homeDir || '',
+    opts.launchAgentsDir || '',
+    opts.sshConfigPath || '',
+    opts.platform || '',
+  ].join('|');
+
+  if (useCache && !opts.forceProbe) {
+    const cached = evolutionProbeCache.get(cacheKey);
+    const age = Date.now() - Number(cached?.ts || 0);
+    if (
+      cached &&
+      age >= 0 &&
+      age < EVOLUTION_PROBE_TTL_MS &&
+      cached.fsStamp === fsStamp &&
+      cached.personaMtime === personaFileMtime
+    ) {
+      return { probe: cached.probe, rec: cached.rec };
+    }
+  }
+
+  const probe = probeProjectNeighborhood(probeDir, {
+    policy,
+    stateDir: effectiveStateDir,
+    homeDir: opts.homeDir,
+    launchAgentsDir: opts.launchAgentsDir,
+    sshConfigPath: opts.sshConfigPath,
+    platform: opts.platform,
+  });
+  const personaState = readUserGovernancePersona({ stateDir: effectiveStateDir });
+  const effectivePersona = personaState.profile || inferPassiveUserPrior({ policy, stateDir: effectiveStateDir });
+  const rec = composeGovernanceRecommendation({
+    archetype: probe.archetype,
+    traits: probe.traits,
+    userPersona: effectivePersona,
+    matchedSibling: probe.matchedSibling,
+    detectedSignals: probe.signals,
+    confidence: probe.confidence,
+  });
+
+  if (useCache) {
+    setBounded(
+      evolutionProbeCache,
+      cacheKey,
+      {
+        ts: Date.now(),
+        fsStamp,
+        personaMtime: personaFileMtime,
+        commonNorm,
+        rootNorm,
+        probe,
+        rec,
+      },
+      48
+    );
+  }
+  return { probe, rec };
+}
+
+function buildRecommendationSummary(rec, probe, initFp) {
+  return {
+    mode: rec.mode,
+    profile: rec.profile,
+    archetype: rec.archetype,
+    traits: rec.traits,
+    gates: rec.gates,
+    confidence: rec.confidence,
+    reasons: rec.evidence.slice(0, 2),
+    matchedSibling: rec.matchedSibling || '',
+    suggestedLocalOnlyPaths: rec.suggestedLocalOnlyPaths,
+    plainLanguageMode: rec.plainLanguageMode,
+    fingerprint: initFp,
+  };
 }
 
 export async function getProjectWorkflowPolicyBadgeAsync(dirPath, opts = {}) {
   const absDir = resolveLocalProjectDir(dirPath);
   if (!absDir) return null;
-  const gitCtx = await resolveCommonGitDirAsync(absDir);
-  if (!gitCtx) return null;
+  const effectiveStateDir = resolveEffectiveStateDir(opts);
+  const evolutionState = readEvolutionState({
+    stateDir: effectiveStateDir,
+    stateFile: opts.evolutionStateFile,
+  });
   const policy = loadGitWorkflowPolicy(opts);
+  const gitCtx = await resolveCommonGitDirAsync(absDir);
+
+  if (!gitCtx) {
+    const repoKey = normalizeEvolutionRepoKey(absDir, { platform: opts.platform });
+    const { probe, rec } = resolveProbeAndRecForRepo(absDir, null, { policy, opts, useCache: false });
+    const initFp = buildInitialRecommendationFingerprint(rec, { ...probe, hasGit: false });
+    const dismissedSet = getDismissedFingerprintsForRepo(repoKey, evolutionState, { platform: opts.platform });
+    return {
+      gitState: 'none',
+      mode: 'observe',
+      source: 'default',
+      localGuardrailActive: false,
+      dirKey: repoKey,
+      mainRoot: absDir,
+      archetype: 'unclassified',
+      traits: null,
+      gates: null,
+      recommendation: buildRecommendationSummary(rec, probe, initFp),
+      dismissed: dismissedSet.has(initFp),
+      snapshotMeta: { count: 0, latestTs: 0, latestReason: '' },
+    };
+  }
+
   const localGuardrailActive = hasValidLocalGuardrail(gitCtx.mainRoot);
   if (localGuardrailActive) {
     return {
+      gitState: 'ready',
       mode: 'worktree-only',
       source: 'local-guardrail',
       localGuardrailActive: true,
@@ -314,10 +462,21 @@ export async function getProjectWorkflowPolicyBadgeAsync(dirPath, opts = {}) {
       archetype: 'app',
       traits: { liveCheckout: true, shared: false, remoteBlast: false },
       gates: null,
+      snapshotMeta: { count: 0, latestTs: 0, latestReason: '' },
     };
   }
+
   const eff = resolveEffectiveProjectPolicy(gitCtx, policy);
+  const snapshotMeta = readRepoSnapshotMeta(gitCtx.commonDirKey, {
+    stateDir: effectiveStateDir || path.dirname(getPolicyFilePath(opts)),
+    snapshotsFile: opts.snapshotsFile,
+  });
+  const dismissedSet = getDismissedFingerprintsForRepo(gitCtx.commonDirKey, evolutionState, {
+    platform: opts.platform,
+  });
+
   const badge = {
+    gitState: 'ready',
     mode: eff.mode,
     source: eff.source,
     localGuardrailActive: false,
@@ -326,32 +485,27 @@ export async function getProjectWorkflowPolicyBadgeAsync(dirPath, opts = {}) {
     archetype: eff.entry?.archetype || 'unclassified',
     traits: eff.entry?.traits || null,
     gates: eff.entry?.gates || null,
+    snapshotMeta,
   };
+
   if (eff.source === 'default') {
-    const effectiveStateDir = resolveEffectiveStateDir(opts);
-    const probe = probeProjectNeighborhood(gitCtx.mainRoot, { policy, stateDir: effectiveStateDir });
-    const personaState = readUserGovernancePersona({ stateDir: effectiveStateDir });
-    const effectivePersona = personaState.profile || inferPassiveUserPrior({ policy, stateDir: effectiveStateDir });
-    const rec = composeGovernanceRecommendation({
-      archetype: probe.archetype,
-      traits: probe.traits,
-      userPersona: effectivePersona,
-      matchedSibling: probe.matchedSibling,
-      detectedSignals: probe.signals,
-      confidence: probe.confidence,
+    const { probe, rec } = resolveProbeAndRecForRepo(gitCtx.mainRoot, gitCtx, { policy, opts, useCache: false });
+    const initFp = buildInitialRecommendationFingerprint(rec, { ...probe, hasGit: true });
+    badge.recommendation = buildRecommendationSummary(rec, probe, initFp);
+    badge.dismissed = dismissedSet.has(initFp);
+  } else if (eff.source === 'project' && eff.entry) {
+    const { probe, rec } = resolveProbeAndRecForRepo(gitCtx.mainRoot, gitCtx, { policy, opts, useCache: true });
+    const eventsDoc = readJsonOrFallback(getEventsFilePath(opts), null);
+    const guardEvents = Array.isArray(eventsDoc?.events) ? eventsDoc.events : [];
+    badge.evolution = evaluateGovernanceEvolution({
+      currentEntry: eff.entry,
+      probe,
+      recommendation: rec,
+      guardEvents,
+      now: opts.now || Date.now(),
+      dismissedFingerprints: dismissedSet,
+      platform: opts.platform,
     });
-    badge.recommendation = {
-      mode: rec.mode,
-      profile: rec.profile,
-      archetype: rec.archetype,
-      traits: rec.traits,
-      gates: rec.gates,
-      confidence: rec.confidence,
-      reasons: rec.evidence.slice(0, 2),
-      matchedSibling: rec.matchedSibling || '',
-      suggestedLocalOnlyPaths: rec.suggestedLocalOnlyPaths,
-      plainLanguageMode: rec.plainLanguageMode,
-    };
   }
   return badge;
 }
@@ -460,6 +614,7 @@ export async function setGitWorkflowPolicy(payload = {}, opts = {}) {
       return { ok: false, error: 'invalid_project_archetype' };
     }
     projectChange = {
+      absProj,
       gitCtx,
       nextMode,
       nextProfile: rawProfile && rawProfile !== 'default' ? rawProfile : '',
@@ -475,70 +630,112 @@ export async function setGitWorkflowPolicy(payload = {}, opts = {}) {
     return { ok: false, error: 'missing_policy_update' };
   }
 
-  const lockRes = saveGitWorkflowPolicyMutation((draft) => {
-    if (typeof payload.defaultMode === 'string' && VALID_WORKFLOW_MODES.includes(payload.defaultMode)) {
-      draft.defaultMode = payload.defaultMode;
-    }
-    if (typeof payload.blockForcePushProtected === 'boolean') {
-      draft.blockForcePushProtected = payload.blockForcePushProtected;
-    }
-    if (typeof payload.blockPushTags === 'boolean') {
-      draft.blockPushTags = payload.blockPushTags;
-    }
-    if (payload.pruneStale === true) {
-      for (const stale of findStalePolicyProjects(draft)) {
-        delete draft.projects[stale.commonDirKey];
+  let snapshotPending = null;
+  const effectiveStateDir = resolveEffectiveStateDir(opts) || path.dirname(getPolicyFilePath(opts));
+  const targetSnapshotsFile = opts.snapshotsFile || getSnapshotsFilePath(effectiveStateDir);
+
+  const lockRes = saveGitWorkflowPolicyMutation(
+    (draft) => {
+      snapshotPending = null;
+      if (typeof payload.defaultMode === 'string' && VALID_WORKFLOW_MODES.includes(payload.defaultMode)) {
+        draft.defaultMode = payload.defaultMode;
       }
-    }
-    if (projectChange?.deleteKey) {
-      delete draft.projects[projectChange.deleteKey];
-    } else if (projectChange?.gitCtx) {
-      const { gitCtx, nextMode } = projectChange;
-      if (!nextMode || nextMode === 'default') {
-        delete draft.projects[gitCtx.commonDirKey];
-        const normRoot = normalizePolicyKey(gitCtx.mainRoot);
-        if (normRoot && normRoot !== gitCtx.commonDirKey) {
-          delete draft.projects[normRoot];
+      if (typeof payload.blockForcePushProtected === 'boolean') {
+        draft.blockForcePushProtected = payload.blockForcePushProtected;
+      }
+      if (typeof payload.blockPushTags === 'boolean') {
+        draft.blockPushTags = payload.blockPushTags;
+      }
+      if (payload.pruneStale === true) {
+        for (const stale of findStalePolicyProjects(draft)) {
+          delete draft.projects[stale.commonDirKey];
         }
-      } else {
-        const prevEntry = draft.projects[gitCtx.commonDirKey] || {};
-        const nextLocalOnly = Array.isArray(payload.localOnlyPaths)
-          ? sanitizeLocalOnlyPaths(payload.localOnlyPaths)
-          : sanitizeLocalOnlyPaths(prevEntry.localOnlyPaths);
-        const nextSanitizeExclude = Array.isArray(payload.sanitizeExclude)
-          ? sanitizeExcludeList(payload.sanitizeExclude)
-          : sanitizeExcludeList(prevEntry.sanitizeExclude);
-        const resolvedProfile = projectChange.nextProfile || inferRepoProfileFromMode(nextMode);
-        const resolvedArch = projectChange.nextArchetype || (isValidProjectArchetype(prevEntry.archetype) ? prevEntry.archetype : '');
-        const resolvedTraits =
-          projectChange.nextTraits !== undefined ? projectChange.nextTraits : sanitizeProjectTraits(prevEntry.traits);
-        const resolvedGates =
-          projectChange.nextGates !== undefined ? projectChange.nextGates : sanitizeProjectGates(prevEntry.gates);
-        const resolvedReason =
-          projectChange.nextOverrideReason !== undefined
-            ? projectChange.nextOverrideReason
-            : typeof prevEntry.overrideReason === 'string'
-              ? prevEntry.overrideReason.trim().slice(0, 200)
-              : '';
-        draft.projects[gitCtx.commonDirKey] = {
-          mode: nextMode,
-          profile: resolvedProfile,
-          ...(resolvedArch ? { archetype: resolvedArch } : {}),
-          ...(resolvedTraits ? { traits: resolvedTraits } : {}),
-          ...(resolvedGates ? { gates: resolvedGates } : {}),
-          displayRoot: gitCtx.mainRoot,
-          commonDir: gitCtx.commonDir,
-          ...(Array.isArray(prevEntry.protectedBranches) ? { protectedBranches: prevEntry.protectedBranches } : {}),
-          ...(typeof prevEntry.blockPushTags === 'boolean' ? { blockPushTags: prevEntry.blockPushTags } : {}),
-          ...(nextLocalOnly && nextLocalOnly.length > 0 ? { localOnlyPaths: nextLocalOnly } : {}),
-          ...(nextSanitizeExclude.length > 0 ? { sanitizeExclude: nextSanitizeExclude } : {}),
-          ...(resolvedReason ? { overrideReason: resolvedReason } : {}),
-          updatedAt: Date.now(),
-        };
       }
+      if (projectChange?.deleteKey) {
+        const hadEntry = draft.projects[projectChange.deleteKey] ? { ...draft.projects[projectChange.deleteKey] } : null;
+        if (hadEntry) {
+          snapshotPending = {
+            commonDirKey: projectChange.deleteKey,
+            prevEntry: hadEntry,
+            reason: typeof payload.snapshotReason === 'string' ? payload.snapshotReason : 'reset to default',
+          };
+        }
+        delete draft.projects[projectChange.deleteKey];
+      } else if (projectChange?.gitCtx) {
+        const { gitCtx, nextMode } = projectChange;
+        const rawPrev = draft.projects[gitCtx.commonDirKey] ? { ...draft.projects[gitCtx.commonDirKey] } : null;
+        if (!nextMode || nextMode === 'default') {
+          if (rawPrev) {
+            snapshotPending = {
+              commonDirKey: gitCtx.commonDirKey,
+              prevEntry: rawPrev,
+              reason: typeof payload.snapshotReason === 'string' ? payload.snapshotReason : 'reset to default',
+            };
+          }
+          delete draft.projects[gitCtx.commonDirKey];
+          const normRoot = normalizePolicyKey(gitCtx.mainRoot);
+          if (normRoot && normRoot !== gitCtx.commonDirKey) {
+            delete draft.projects[normRoot];
+          }
+        } else {
+          snapshotPending = {
+            commonDirKey: gitCtx.commonDirKey,
+            prevEntry: rawPrev,
+            reason:
+              (typeof payload.snapshotReason === 'string' && payload.snapshotReason.trim()) ||
+              projectChange.nextOverrideReason ||
+              'ui policy update',
+          };
+          const prevEntry = rawPrev || {};
+          const nextLocalOnly = Array.isArray(payload.localOnlyPaths)
+            ? sanitizeLocalOnlyPaths(payload.localOnlyPaths)
+            : sanitizeLocalOnlyPaths(prevEntry.localOnlyPaths);
+          const nextSanitizeExclude = Array.isArray(payload.sanitizeExclude)
+            ? sanitizeExcludeList(payload.sanitizeExclude)
+            : sanitizeExcludeList(prevEntry.sanitizeExclude);
+          const resolvedProfile = projectChange.nextProfile || inferRepoProfileFromMode(nextMode);
+          const resolvedArch = projectChange.nextArchetype || (isValidProjectArchetype(prevEntry.archetype) ? prevEntry.archetype : '');
+          const resolvedTraits =
+            projectChange.nextTraits !== undefined ? projectChange.nextTraits : sanitizeProjectTraits(prevEntry.traits);
+          const resolvedGates =
+            projectChange.nextGates !== undefined ? projectChange.nextGates : sanitizeProjectGates(prevEntry.gates);
+          const resolvedReason =
+            projectChange.nextOverrideReason !== undefined
+              ? projectChange.nextOverrideReason
+              : typeof prevEntry.overrideReason === 'string'
+                ? prevEntry.overrideReason.trim().slice(0, 200)
+                : '';
+          draft.projects[gitCtx.commonDirKey] = {
+            mode: nextMode,
+            profile: resolvedProfile,
+            ...(resolvedArch ? { archetype: resolvedArch } : {}),
+            ...(resolvedTraits ? { traits: resolvedTraits } : {}),
+            ...(resolvedGates ? { gates: resolvedGates } : {}),
+            displayRoot: gitCtx.mainRoot,
+            commonDir: gitCtx.commonDir,
+            ...(Array.isArray(prevEntry.protectedBranches) ? { protectedBranches: prevEntry.protectedBranches } : {}),
+            ...(typeof prevEntry.blockPushTags === 'boolean' ? { blockPushTags: prevEntry.blockPushTags } : {}),
+            ...(nextLocalOnly && nextLocalOnly.length > 0 ? { localOnlyPaths: nextLocalOnly } : {}),
+            ...(nextSanitizeExclude.length > 0 ? { sanitizeExclude: nextSanitizeExclude } : {}),
+            ...(resolvedReason ? { overrideReason: resolvedReason } : {}),
+            updatedAt: Date.now(),
+          };
+        }
+      }
+      return draft;
+    },
+    {
+      ...opts,
+      onPolicyWritten: () => {
+        if (snapshotPending && payload.skipSnapshot !== true) {
+          appendRepoGovernanceSnapshotUnlocked(targetSnapshotsFile, snapshotPending.commonDirKey, {
+            prevEntry: snapshotPending.prevEntry,
+            reason: snapshotPending.reason,
+          });
+        }
+      },
     }
-    return draft;
-  }, opts);
+  );
 
   if (!lockRes?.ok) {
     return {
@@ -548,7 +745,24 @@ export async function setGitWorkflowPolicy(payload = {}, opts = {}) {
     };
   }
 
-  return getGitWorkflowStatus(payload, opts);
+  if (projectChange?.gitCtx) {
+    invalidateEvolutionProbeCache(projectChange.gitCtx.commonDirKey);
+  }
+  if (projectChange?.absProj) {
+    invalidateEvolutionProbeCache(projectChange.absProj);
+  }
+  if (projectChange?.deleteKey) {
+    invalidateEvolutionProbeCache(projectChange.deleteKey);
+  }
+
+  const statusRes = await getGitWorkflowStatus(payload, opts);
+  if (projectChange?.gitCtx) {
+    statusRes.snapshotMeta = readRepoSnapshotMeta(projectChange.gitCtx.commonDirKey, {
+      stateDir: effectiveStateDir,
+      snapshotsFile: targetSnapshotsFile,
+    });
+  }
+  return statusRes;
 }
 
 function authorizeProjectGovernanceDir(dirPath, opts = {}) {
@@ -582,6 +796,7 @@ export async function probeProjectGovernance(payload = {}, opts = {}) {
     homeDir: opts.homeDir,
     launchAgentsDir: opts.launchAgentsDir,
     sshConfigPath: opts.sshConfigPath,
+    platform: opts.platform,
   });
   const recommendation = composeGovernanceRecommendation({
     archetype: probe.archetype,
@@ -623,6 +838,153 @@ export async function replayProjectGovernance(payload = {}, opts = {}) {
   return { ok: true, replay };
 }
 
+export async function rollbackProjectGovernance(payload = {}, opts = {}) {
+  const auth = authorizeProjectGovernanceDir(payload.dirPath, opts);
+  if (!auth.ok) return { ok: false, error: auth.error };
+
+  const gitCtx = await resolveCommonGitDirAsync(auth.absProj);
+  if (!gitCtx) return { ok: false, error: 'not_git_repo' };
+
+  const policyFile = getPolicyFilePath(opts);
+  const effectiveStateDir = resolveEffectiveStateDir(opts) || path.dirname(policyFile);
+  const rb = rollbackRepoGovernancePolicy(gitCtx, {
+    stateDir: effectiveStateDir,
+    policyFile,
+    snapshotsFile: opts.snapshotsFile || getSnapshotsFilePath(effectiveStateDir),
+  });
+  if (!rb?.ok) return rb;
+
+  invalidateEvolutionProbeCache(gitCtx.commonDirKey);
+  invalidateEvolutionProbeCache(auth.absProj);
+  const workflowPolicy = await getProjectWorkflowPolicyBadgeAsync(auth.absProj, { ...opts, forceProbe: true });
+  return { ...rb, workflowPolicy };
+}
+
+export async function dismissGovernanceEvolution(payload = {}, opts = {}) {
+  const auth = authorizeProjectGovernanceDir(payload.dirPath, opts);
+  if (!auth.ok) return { ok: false, error: auth.error };
+
+  const fingerprint = typeof payload.fingerprint === 'string' ? payload.fingerprint.trim() : '';
+  if (!fingerprint || fingerprint.length > 180) {
+    return { ok: false, error: 'invalid_fingerprint' };
+  }
+
+  const gitCtx = await resolveCommonGitDirAsync(auth.absProj);
+  const repoKey = gitCtx?.commonDirKey || normalizeEvolutionRepoKey(auth.absProj, { platform: opts.platform });
+  const effectiveStateDir = resolveEffectiveStateDir(opts) || path.dirname(getPolicyFilePath(opts));
+  const res = dismissEvolutionFingerprint(
+    repoKey,
+    {
+      fingerprint,
+      direction: typeof payload.direction === 'string' ? payload.direction : '',
+      reason: typeof payload.reason === 'string' ? payload.reason : '',
+    },
+    {
+      stateDir: effectiveStateDir,
+      stateFile: opts.evolutionStateFile,
+      platform: opts.platform,
+    }
+  );
+  if (res.ok) invalidateEvolutionProbeCache(repoKey);
+  return res;
+}
+
+export async function initProjectGit(payload = {}, opts = {}) {
+  const auth = authorizeProjectGovernanceDir(payload.dirPath, opts);
+  if (!auth.ok) return { ok: false, error: auth.error };
+
+  const rawMode = typeof payload.mode === 'string' ? payload.mode.trim() : '';
+  const requestedMode = rawMode || 'observe';
+  if (!VALID_WORKFLOW_MODES.includes(requestedMode)) {
+    return { ok: false, error: 'invalid_workflow_mode' };
+  }
+
+  const execGit =
+    typeof opts.execGitSync === 'function'
+      ? (args) => opts.execGitSync(auth.absProj, args)
+      : (args) =>
+          execFileSync('git', args, {
+            cwd: auth.absProj,
+            encoding: 'utf8',
+            windowsHide: true,
+            timeout: 5000,
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+
+  const existingGit = await resolveCommonGitDirAsync(auth.absProj);
+  if (!existingGit) {
+    try {
+      execGit(['init', '-b', 'main']);
+    } catch {
+      try {
+        execGit(['init']);
+        execGit(['symbolic-ref', 'HEAD', 'refs/heads/main']);
+      } catch (err) {
+        return { ok: false, error: String(err?.message || 'git_init_failed') };
+      }
+    }
+  }
+
+  const gitCtx = await resolveCommonGitDirAsync(auth.absProj);
+  if (!gitCtx) {
+    return { ok: false, error: 'git_init_failed' };
+  }
+
+  let hasCommit = false;
+  try {
+    execGit(['rev-parse', '--verify', 'HEAD']);
+    hasCommit = true;
+  } catch {
+    hasCommit = false;
+  }
+
+  let appliedMode = requestedMode;
+  let downgradedFromWorktree = false;
+  let downgradeReason = '';
+
+  if (!hasCommit && requestedMode === 'worktree-only') {
+    // Only create an empty root commit — NEVER stage untracked files or secrets
+    try {
+      execGit(['commit', '--allow-empty', '-m', 'chore: initialize repository']);
+      hasCommit = true;
+    } catch {
+      appliedMode = 'protect-main';
+      downgradedFromWorktree = true;
+      downgradeReason = 'missing_git_identity_for_initial_commit';
+    }
+  }
+
+  const setRes = await setGitWorkflowPolicy(
+    {
+      dirPath: auth.absProj,
+      mode: appliedMode,
+      archetype: payload.archetype,
+      traits: payload.traits,
+      gates: payload.gates,
+      localOnlyPaths: payload.localOnlyPaths,
+      overrideReason: typeof payload.overrideReason === 'string' && payload.overrideReason.trim()
+        ? payload.overrideReason.trim()
+        : 'initProjectGit',
+    },
+    { ...opts, allowUnregistered: true }
+  );
+  if (!setRes?.ok) {
+    return setRes || { ok: false, error: 'policy_apply_failed' };
+  }
+
+  invalidateEvolutionProbeCache(auth.absProj);
+  invalidateEvolutionProbeCache(gitCtx.commonDirKey);
+  const workflowPolicy = await getProjectWorkflowPolicyBadgeAsync(auth.absProj, { ...opts, forceProbe: true });
+  return {
+    ok: true,
+    initialized: !existingGit,
+    appliedMode,
+    downgradedFromWorktree,
+    downgradeReason,
+    workflowPolicy,
+  };
+}
+
 export async function handleGitWorkflowRpc(action, payload = {}, opts = {}) {
   switch (action) {
     case 'getGitWorkflowPolicy':
@@ -635,6 +997,12 @@ export async function handleGitWorkflowRpc(action, payload = {}, opts = {}) {
       return probeProjectGovernance(payload, opts);
     case 'replayProjectGovernance':
       return replayProjectGovernance(payload, opts);
+    case 'rollbackProjectGovernance':
+      return rollbackProjectGovernance(payload, opts);
+    case 'dismissGovernanceEvolution':
+      return dismissGovernanceEvolution(payload, opts);
+    case 'initProjectGit':
+      return initProjectGit(payload, opts);
     default:
       return { ok: false, error: 'unknown_git_workflow_action' };
   }

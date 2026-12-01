@@ -60,12 +60,15 @@ export function createConvProjectTopbar(ctx) {
     startNewChatInProject,
     showProjectsFloatingNotice,
     worktreeUi,
+    governanceUi,
+    fetchProjectWorkspaceStatus,
   } = ctx;
 
   let menuOpen = false;
   let menuDocBound = false;
   let lastSig = '';
   const warmedDirs = new Set();
+  const warmedGovDirs = new Set();
 
   function findTitlebarMountSlot() {
     const announceSlot = document.querySelector('[data-testid="titlebar-service-announcement-slot"]');
@@ -320,6 +323,40 @@ export function createConvProjectTopbar(ctx) {
       });
   }
 
+  function maybeWarmGovernanceStatus(dirPath) {
+    if (!dirPath || warmedGovDirs.has(dirPath) || pState.pdWorkflowPolicyByProj?.[dirPath]) return;
+    if (typeof fetchProjectWorkspaceStatus !== 'function' || typeof window.__agProjectCall !== 'function') return;
+    warmedGovDirs.add(dirPath);
+    Promise.resolve(fetchProjectWorkspaceStatus(dirPath))
+      .then((res) => {
+        if (rtState.disposed) return;
+        if (res && res.ok) {
+          lastSig = '';
+          sync();
+          return;
+        }
+        const onboardTs = Number(pState.govOnboardingByProj?.[dirPath] || 0);
+        if (onboardTs > 0 && Date.now() - onboardTs < 15000) {
+          later(() => {
+            if (rtState.disposed || pState.pdWorkflowPolicyByProj?.[dirPath]) return;
+            Promise.resolve(fetchProjectWorkspaceStatus(dirPath, { force: true }))
+              .then((retryRes) => {
+                if (!rtState.disposed && retryRes?.ok) {
+                  lastSig = '';
+                  sync();
+                }
+              })
+              .catch(() => {});
+          }, 1500);
+        } else {
+          warmedGovDirs.delete(dirPath);
+        }
+      })
+      .catch(() => {
+        warmedGovDirs.delete(dirPath);
+      });
+  }
+
   function clearHiddenNativeProjCrumbs() {
     document.querySelectorAll('[data-maga-hide-native-proj-crumb]').forEach((el) => {
       el.removeAttribute('data-maga-hide-native-proj-crumb');
@@ -372,7 +409,7 @@ export function createConvProjectTopbar(ctx) {
     const resolved = resolveActiveConversationProject();
     if (!resolved || !resolved.project) return;
     const { project, allProjects, curCid } = resolved;
-    if (act === 'open-project') {
+    if (act === 'open-project' || act === 'open-governance') {
       closeMenu();
       worktreeUi?.closeWorktreeMenu?.();
       openProjectsView(project.id);
@@ -464,7 +501,10 @@ export function createConvProjectTopbar(ctx) {
     }
 
     const { project, allProjects, curCid, isDraft } = resolved;
-    if (project.dirPath) maybeWarmProjectContext(project.dirPath);
+    if (project.dirPath) {
+      maybeWarmProjectContext(project.dirPath);
+      maybeWarmGovernanceStatus(project.dirPath);
+    }
 
     const ctxData = project.dirPath ? pState.projectsContextMap[project.dirPath] : null;
     const wsData = project.dirPath ? pState.projectsWorkspaceStatusMap[project.dirPath] : null;
@@ -473,6 +513,7 @@ export function createConvProjectTopbar(ctx) {
     const effectiveDirPath = (wtDisplay && wtDisplay.worktreePath) || project.dirPath || '';
     const remoteLabel = String((wsData && wsData.remoteLabel) || (ctxData && ctxData.remoteLabel) || project.remoteLabel || '').trim();
     const gitBadgeText = branch || (!project.dirPath && remoteLabel ? remoteLabel : '');
+    const govChip = governanceUi?.getTopbarGovernanceChipState?.(project) || { show: false, sig: '0' };
 
     const hasNativeConvCrumb = syncNativeBreadcrumbDedup(slot);
 
@@ -496,7 +537,7 @@ export function createConvProjectTopbar(ctx) {
     const isProtectedOnMain = Boolean(wtDisplay && wtDisplay.isProtected && wtCount > 1);
     const hasCollision = Boolean(wtDisplay && wtDisplay.collisionCids && wtDisplay.collisionCids.length > 0);
     const isLinkedWt = Boolean(wtDisplay && wtDisplay.isWorktree);
-    const sig = `${FEAT.i18n ? 'zh' : 'en'}|${project.id}|${project.name}|${project.isRemote ? 1 : 0}|${allProjects.length}|${branch ? 1 : 0}|${gitBadgeText}|${effectiveDirPath}|${wtCount}|${isProtectedOnMain ? 1 : 0}|${hasCollision ? 1 : 0}|${isLinkedWt ? 1 : 0}|${isDraft ? 1 : 0}|${hasNativeConvCrumb ? 1 : 0}`;
+    const sig = `${FEAT.i18n ? 'zh' : 'en'}|${project.id}|${project.name}|${project.isRemote ? 1 : 0}|${allProjects.length}|${branch ? 1 : 0}|${gitBadgeText}|${effectiveDirPath}|${wtCount}|${isProtectedOnMain ? 1 : 0}|${hasCollision ? 1 : 0}|${isLinkedWt ? 1 : 0}|${isDraft ? 1 : 0}|${hasNativeConvCrumb ? 1 : 0}|${govChip.sig}`;
     if (sig === lastSig) return;
     lastSig = sig;
     bar.setAttribute('aria-label', L('当前对话所属项目', 'Conversation project'));
@@ -540,6 +581,10 @@ export function createConvProjectTopbar(ctx) {
       ? ''
       : `<button type="button" class="ag-cpb-new" data-ag-cpb-act="new-chat" title="${escapeHtml(L(`在「${project.name}」中新建对话`, `New conversation in ${project.name}`))}">${SVG_CPB_PLUS}<span class="ag-cpb-new-label">${escapeHtml(L('新对话', 'New chat'))}</span></button>`;
 
+    const govChipHtml = govChip.show
+      ? `<button type="button" class="ag-cpb-gov" data-ag-cpb-act="open-governance" data-kind="${escapeHtml(govChip.kind || 'init')}" title="${escapeHtml(govChip.title || '')}"><span class="ag-cpb-gov-lbl">${escapeHtml(govChip.label || '')}</span></button>`
+      : '';
+
     const trailingSepHtml = hasNativeConvCrumb ? `<span class="ag-cpb-sep ag-cpb-trail-sep" aria-hidden="true">/</span>` : '';
 
     bar.innerHTML =
@@ -550,6 +595,7 @@ export function createConvProjectTopbar(ctx) {
       gitHtml +
       draftBadgeHtml +
       newBtnHtml +
+      govChipHtml +
       trailingSepHtml;
 
     if (menuOpen) renderSwitcherMenu(project, allProjects);
@@ -558,6 +604,7 @@ export function createConvProjectTopbar(ctx) {
   function teardown() {
     removeBar();
     warmedDirs.clear();
+    warmedGovDirs.clear();
   }
 
   return {

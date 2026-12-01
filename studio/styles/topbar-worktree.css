@@ -869,3 +869,112 @@ html body .bg-sidebar [data-testid="conversation-list-sidebar"] div[data-sidebar
   padding: 0 4px;
   font-size: 12px;
 }
+#agy-conv-project-bar .ag-cpb-gov {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 170px;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(217, 119, 6, 0.34);
+  background: rgba(217, 119, 6, 0.1);
+  color: #b45309;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+#agy-conv-project-bar .ag-cpb-gov-lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#agy-conv-project-bar .ag-cpb-gov:hover {
+  background: rgba(217, 119, 6, 0.18);
+}
+#agy-conv-project-bar .ag-cpb-gov[data-kind="down"] {
+  border-color: rgba(47, 117, 195, 0.34);
+  background: rgba(47, 117, 195, 0.1);
+  color: #2f75c3;
+}
+#agy-conv-project-bar .ag-cpb-gov[data-kind="down"]:hover {
+  background: rgba(47, 117, 195, 0.18);
+}
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #agy-conv-project-bar .ag-cpb-gov {
+  border-color: rgba(251, 191, 36, 0.32);
+  background: rgba(251, 191, 36, 0.14);
+  color: #fbbf24;
+}
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #agy-conv-project-bar .ag-cpb-gov[data-kind="down"] {
+  border-color: rgba(122, 180, 245, 0.34);
+  background: rgba(122, 180, 245, 0.14);
+  color: #7ab4f5;
+}
+@media (max-width: 640px) {
+  #agy-conv-project-bar .ag-cpb-gov {
+    display: none;
+  }
+}
+#ag-claude-projects-view .ag-pd-gov-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+#ag-claude-projects-view .ag-pd-gov-pill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(217, 119, 6, 0.14);
+  color: #b45309;
+}
+#ag-claude-projects-view .ag-pd-gov-pill[data-kind="down"] {
+  background: rgba(47, 117, 195, 0.14);
+  color: #2f75c3;
+}
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-pd-gov-pill {
+  color: #fbbf24;
+  background: rgba(251, 191, 36, 0.16);
+}
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-pd-gov-pill[data-kind="down"] {
+  color: #7ab4f5;
+  background: rgba(122, 180, 245, 0.16);
+}
+#ag-claude-projects-view .ag-pd-gov-nudge[data-kind="down"] {
+  background: rgba(47, 117, 195, 0.08);
+  border-color: rgba(47, 117, 195, 0.24);
+}
+#ag-claude-projects-view .ag-pd-gov-undo-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+#ag-claude-projects-view .ag-pd-gov-undo-meta {
+  font-size: 11px;
+  opacity: 0.72;
+}
+#ag-claude-projects-view .ag-pd-gov-undo-btn {
+  border-color: rgba(128, 128, 128, 0.34);
+  color: inherit;
+  opacity: 0.85;
+}
+#ag-claude-projects-view .ag-pd-gov-undo-btn:hover {
+  opacity: 1;
+}
+#ag-projects-float-toast .ag-proj-toast-act {
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+#ag-projects-float-toast .ag-proj-toast-act:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
