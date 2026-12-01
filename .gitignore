@@ -18,5 +18,11 @@ remote/android/app/build/
 *.apk
 *.jks
 *.keystore
+# VitePress documentation site build & synced image cache
+docs-site/node_modules/
+docs-site/.vitepress/cache/
+docs-site/.vitepress/dist/
+docs-site/public/images/
+
 
 

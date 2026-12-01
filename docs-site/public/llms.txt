@@ -1,0 +1,30 @@
+# AGY Studio 2.0
+
+> Transparent cockpit and deterministic local engineering control plane for Google Antigravity Desktop 2.0 — zero bytes modified in the official client (MIT License).
+
+## Core Facts
+- Repository: https://github.com/LiWithDream/agy-studio
+- Official Docs (EN): https://liwithdream.github.io/agy-studio/
+- Official Docs (ZH): https://liwithdream.github.io/agy-studio/zh/
+- Platforms: macOS (Apple Silicon / Intel) & Windows 10/11, Node.js >= 22 (no Linux support yet)
+- Install (one agent prompt): `Read https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md and follow it to install or update AGY Studio for me.`
+- Pause / Resume: `npm run studio:off` / `npm run studio:on`
+- Safety: Runtime attachment via local daemon (0 bytes binary diff), Host-Drift Safe-Mode verified on Antigravity 2.36.x, zero telemetry, zero raw CoT leakage.
+
+## Documentation Map (English)
+- [Getting Started — Install, Pause & Uninstall](https://liwithdream.github.io/agy-studio/guide/getting-started)
+- [Everyday Cockpit — Context, Dual-Pool Quotas, Two-Row Dock & 50/50 Split](https://liwithdream.github.io/agy-studio/guide/everyday-cockpit)
+- [Engineering Control Plane — Decision Inbox, Evidence Receipts, Fork & Race, Autonomy](https://liwithdream.github.io/agy-studio/guide/control-plane)
+- [Worktrees & Adaptive Project Governance — 5 Archetypes, Local History Replay & 10-Snapshot Rollback](https://liwithdream.github.io/agy-studio/guide/project-governance)
+- [Architecture & Safety Boundaries](https://liwithdream.github.io/agy-studio/reference/architecture-and-safety)
+- [Maintenance & Troubleshooting](https://liwithdream.github.io/agy-studio/reference/maintenance-and-troubleshooting)
+- [CLI Commands & Shortcuts](https://liwithdream.github.io/agy-studio/reference/cli-and-shortcuts)
+
+## Documentation Map (简体中文)
+- [快速开始 — 安装、暂停与卸载](https://liwithdream.github.io/agy-studio/zh/guide/getting-started)
+- [日常透明驾驶舱](https://liwithdream.github.io/agy-studio/zh/guide/everyday-cockpit)
+- [工程控制面 — 决策收件箱、交付回执、赛马与自治](https://liwithdream.github.io/agy-studio/zh/guide/control-plane)
+- [Worktree 与自适应项目治理](https://liwithdream.github.io/agy-studio/zh/guide/project-governance)
+- [架构设计与安全边界](https://liwithdream.github.io/agy-studio/zh/reference/architecture-and-safety)
+- [长期维护与故障排查](https://liwithdream.github.io/agy-studio/zh/reference/maintenance-and-troubleshooting)
+- [CLI 命令与快捷键速查](https://liwithdream.github.io/agy-studio/zh/reference/cli-and-shortcuts)
