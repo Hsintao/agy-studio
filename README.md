@@ -279,7 +279,7 @@ For prebuilt no-`npm` Release archives, optional flags (`--with-rules`, `--no-au
 
 - **`0 bytes` modified in official app binaries**: Attaches at runtime via a single local daemon without touching `/Applications/Antigravity.app` or `Antigravity.exe` / `app.asar`, keeping code signatures and official auto-updates intact.
 - **Strictly local read-only telemetry & zero CoT leakage**: Receipts, Decision Inbox, quotas, and token spend read local state strictly read-only with zero remote telemetry and zero raw Chain-of-Thought leakage into rules, handoff briefs, or Remote Control.
-- **Smooth high-speed streaming**: All UI modules share a lightweight single-scheduler loop with minimal DOM updates so fast streaming and multi-repo sessions stay crisp (**`370+`** cross-platform regression and invariant tests passing on macOS & Windows CI, verified live on **Antigravity Desktop `2.36.x`**).
+- **Smooth high-speed streaming**: All UI modules share a lightweight single-scheduler loop with minimal DOM updates so fast streaming and multi-repo sessions stay crisp (**`380+`** cross-platform regression and invariant tests passing on macOS & Windows CI, verified live on **Antigravity Desktop `2.36.x`**).
 
 <details>
 <summary><b>Architecture &amp; safety internals (for technical reviewers)</b></summary>
