@@ -900,14 +900,20 @@ export async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
       action === 'listRaces' ||
       action === 'getRaceStatus' ||
       action === 'landRaceWinner' ||
-      action === 'pruneRace'
+      action === 'pruneRace' ||
+      action === 'getQuotaAwareRaceDefaults' ||
+      action === 'runRaceCrossTest'
     ) {
       const { handleRaceRpc } = await import('../../studio/daemon/race-service.mjs');
       const convDir = callerEntry?.endpoint?.conversationsDir;
       const result = await handleRaceRpc(action, payload, convDir ? { conversationsDir: convDir } : {});
+      const raceCacheDirty = Boolean(result?.ok || result?.landed || result?.landResult?.landed);
       if (
-        (action === 'prepareForkAndRace' || action === 'landRaceWinner' || action === 'pruneRace') &&
-        result?.ok
+        (action === 'prepareForkAndRace' ||
+          action === 'landRaceWinner' ||
+          action === 'pruneRace' ||
+          action === 'runRaceCrossTest') &&
+        raceCacheDirty
       ) {
         const root = result.repoRoot || result.race?.repoRoot || '';
         if (root) {
@@ -915,6 +921,12 @@ export async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
             if (k === root || k.startsWith(`${root}::`)) {
               projectWorkspaceCache.delete(k);
             }
+          }
+          if (action === 'landRaceWinner') {
+            try {
+              const { invalidateInboxGitCache } = await import('../../studio/daemon/inbox-service.mjs');
+              invalidateInboxGitCache(root);
+            } catch {}
           }
         }
       }

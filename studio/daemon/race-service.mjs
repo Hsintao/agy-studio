@@ -40,6 +40,16 @@ import {
 } from '../plugin/maga-git-workflow/lib/worktree-core.mjs';
 import { createMilestoneHandoff } from './anchors-service.mjs';
 import { collectBackgroundTaskStates } from './bg-task-status.mjs';
+import { loadQuotaState } from './opus-gate-service.mjs';
+import {
+  applyTestUnionToWorktree,
+  buildTestUnionPlan,
+  clampTestTimeoutMs,
+  cleanupWrittenTestArtifactsSync,
+  discoverContenderTestFiles,
+  runContenderCrossTestMatrix,
+  selectQuotaAwareDefaultContenders,
+} from './race-crosstest.mjs';
 import {
   SHA40_RE,
   buildReadOnlyBaselineSnapshotAsync,
@@ -71,6 +81,8 @@ export const RACE_ACTIONS = new Set([
   'getRaceStatus',
   'landRaceWinner',
   'pruneRace',
+  'getQuotaAwareRaceDefaults',
+  'runRaceCrossTest',
 ]);
 
 const CONTENDER_ID_RE = /^[a-z0-9]{1,8}$/;
@@ -179,6 +191,8 @@ function buildContenderBriefPrompt({
     `1. Perform ALL file reads/edits, commands, and commits strictly inside \`${contender.worktreePath}\` on branch \`${contender.branch}\`.`,
     `2. Do NOT edit \`${repoRoot}\` or any sibling contender worktree.`,
     `3. Commit your final changes on \`${contender.branch}\` and run the relevant test suite inside \`${contender.worktreePath}\` so AGY Studio can capture your deterministic Evidence Receipt.`,
+    '4. Disable Orchestrator auto-routing for this contender: stay pinned to your assigned model throughout execution without downgrading.',
+    '5. Author adversarial unit/contract tests strictly against exported public interfaces and documented error codes (no private internal imports) so the K×K Cross-Test Matrix can execute them across all contenders.',
   ].filter((line) => line !== '');
 
   if (priorContextBody) {
@@ -816,6 +830,7 @@ export async function getRaceStatus(
       status: race.status,
       winnerId: race.winnerId || null,
       landedResult: race.landedResult || null,
+      crossTestResult: race.crossTestResult || null,
       losersCleaned: race.losersCleaned || [],
       losersKept: race.losersKept || [],
       createdAt: race.createdAt,
@@ -828,9 +843,181 @@ export async function getRaceStatus(
 }
 
 /**
+ * Computes quota-aware default contender presets using current `quota-state.json` (fail-closed).
+ */
+export async function getQuotaAwareRaceDefaults(
+  { availableModels = [], count = 2, claudeFloorPct = 15, claudeAbundantPct = 35, geminiHealthyPct = 20 } = {},
+  opts = {}
+) {
+  const stateDir = opts.stateDir || STATE_DIR;
+  const quotaOpts = opts.quotaOpts || { quotaStateFile: path.join(stateDir, 'quota-state.json') };
+  const quotaState = opts.quotaState !== undefined ? opts.quotaState : loadQuotaState(quotaOpts);
+  return selectQuotaAwareDefaultContenders({
+    quotaState,
+    availableModels,
+    count,
+    claudeFloorPct,
+    claudeAbundantPct,
+    geminiHealthyPct,
+  });
+}
+
+/**
+ * Executes a K×K Cross-Test Matrix across all active contenders under repo lock with CAS persistence.
+ */
+export async function runRaceCrossTest(
+  { raceId = '', contenderIds = null, testTimeoutMs = 45_000 } = {},
+  opts = {}
+) {
+  const cleanRaceId = String(raceId || '').trim();
+  if (!RACE_ID_RE.test(cleanRaceId)) return { ok: false, error: 'invalid_race_id' };
+
+  const stateDir = opts.stateDir || STATE_DIR;
+  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  const gitExec = opts.execGit || execGitStrict;
+  const authOpts = {
+    authorizedDirs: opts.authorizedDirs,
+    nativeProjectsDir: opts.nativeProjectsDir || NATIVE_PROJECTS_DIR,
+    convWtDir: opts.convWtDir || CONV_WORKTREES_DIR,
+  };
+
+  const doc = loadRacesDoc(stateDir);
+  const race = doc.races.find((r) => r.raceId === cleanRaceId) || null;
+  if (!race) return { ok: false, error: 'race_not_found' };
+
+  if (opts.allowUnregistered !== true && !isAuthorizedProjectDir(race.repoRoot, authOpts)) {
+    return { ok: false, error: 'unregistered_project_dir' };
+  }
+
+  const gitCtx = await resolveCommonGitDirAsync(race.repoRoot);
+  if (!gitCtx) return { ok: false, error: 'not_git_repo' };
+  const mainReal = getRealPathPreserveCase(gitCtx.mainRoot || gitCtx.topLevel);
+  const prot = getProtectedBranchesForRepo(gitCtx.commonDir);
+
+  for (const contender of race.contenders || []) {
+    const contain = validateRaceContenderContainment(mainReal, contender, prot);
+    if (!contain.ok) return { ok: false, error: contain.error };
+  }
+
+  if (race.status !== 'active') {
+    return { ok: false, error: 'race_not_active', status: race.status };
+  }
+  if (race.pendingLand && now - Number(race.pendingLand.startedAt || 0) < PENDING_LAND_STALE_MS) {
+    return { ok: false, error: 'race_land_in_progress', winnerId: race.pendingLand.winnerId || null };
+  }
+
+  const lockFile = getRepoLockFilePath(gitCtx.commonDir, stateDir);
+  return withAsyncFileLock(lockFile, async () => {
+    const freshDoc = loadRacesDoc(stateDir);
+    const freshRace = freshDoc.races.find((r) => r.raceId === cleanRaceId) || null;
+    if (!freshRace) return { ok: false, error: 'race_not_found' };
+    if (freshRace.status !== 'active') {
+      return { ok: false, persisted: false, error: 'race_not_active', status: freshRace.status };
+    }
+    if (freshRace.pendingLand && now - Number(freshRace.pendingLand.startedAt || 0) < PENDING_LAND_STALE_MS) {
+      return {
+        ok: false,
+        persisted: false,
+        error: 'race_land_in_progress',
+        winnerId: freshRace.pendingLand.winnerId || null,
+      };
+    }
+    for (const c of freshRace.contenders || []) {
+      const cContain = validateRaceContenderContainment(mainReal, c, prot);
+      if (!cContain.ok) return { ok: false, persisted: false, error: cContain.error };
+    }
+
+    const preHeads = new Map();
+    for (const c of freshRace.contenders || []) {
+      if (c?.worktreePath && fs.existsSync(c.worktreePath)) {
+        const hRes = await gitExec(getRealPathPreserveCase(c.worktreePath), ['rev-parse', '--verify', 'HEAD']);
+        if (hRes.ok) preHeads.set(c.id, hRes.stdout.trim());
+      }
+    }
+
+    const safeTimeout = clampTestTimeoutMs(testTimeoutMs, 45_000);
+    const isSubsetRun =
+      Array.isArray(contenderIds) &&
+      contenderIds.length > 0 &&
+      contenderIds.length < (freshRace.contenders || []).length;
+
+    const crossTest = await runContenderCrossTestMatrix({
+      race: freshRace,
+      contenderIds,
+      testTimeoutMs: safeTimeout,
+      nodeBin: opts.nodeBin || process.execPath,
+      execRunner: opts.execRunner || null,
+      execGit: gitExec,
+      now,
+    });
+    if (!crossTest?.ok) return crossTest;
+
+    for (const [cidKey, beforeSha] of preHeads.entries()) {
+      const c = (freshRace.contenders || []).find((x) => x.id === cidKey);
+      if (c?.worktreePath && fs.existsSync(c.worktreePath)) {
+        const afterRes = await gitExec(getRealPathPreserveCase(c.worktreePath), ['rev-parse', '--verify', 'HEAD']);
+        if (!afterRes.ok || afterRes.stdout.trim() !== beforeSha) {
+          return {
+            ok: false,
+            persisted: false,
+            error: 'contender_head_changed_during_crosstest',
+            raceId: cleanRaceId,
+            repoRoot: mainReal,
+            crossTest,
+          };
+        }
+      }
+    }
+
+    if (isSubsetRun) {
+      return {
+        ok: true,
+        persisted: false,
+        subsetOnly: true,
+        raceId: cleanRaceId,
+        repoRoot: mainReal,
+        crossTest,
+      };
+    }
+
+    const persistRes = mutateRacesDoc(stateDir, (d) => {
+      const target = d.races.find((item) => item.raceId === cleanRaceId);
+      if (!target) return { ok: false, error: 'race_not_found' };
+      if (target.status !== 'active') return { ok: false, error: 'race_not_active', status: target.status };
+      if (target.pendingLand && now - Number(target.pendingLand.startedAt || 0) < PENDING_LAND_STALE_MS) {
+        return { ok: false, error: 'race_land_in_progress' };
+      }
+      target.crossTestResult = crossTest;
+      target.updatedAt = now;
+      return { ok: true };
+    });
+
+    if (!persistRes.ok || !persistRes.value?.ok) {
+      return {
+        ok: false,
+        persisted: false,
+        error: persistRes.value?.error || persistRes.error || 'race_state_changed',
+        raceId: cleanRaceId,
+        repoRoot: mainReal,
+        crossTest,
+      };
+    }
+
+    return {
+      ok: true,
+      persisted: true,
+      raceId: cleanRaceId,
+      repoRoot: mainReal,
+      crossTest,
+    };
+  });
+}
+
+/**
  * Lands the winning contender into the primary branch using Wave 1's SHA-pinned CAS
  * `landWorktreeFromReceipt` guarded by an atomic CAS `pendingLand` claim.
- * ONLY after winner landing succeeds are losing worktrees & branches safely pruned.
+ * When `mergeLoserTests` is enabled, copies & validates non-empty losing tests onto the winner
+ * branch before landing and rolls back cleanly on any verification, commit, or merge failure.
  */
 export async function landRaceWinner(
   {
@@ -840,6 +1027,7 @@ export async function landRaceWinner(
     commitMessage = '',
     pruneLosers = true,
     forcePruneLosers = false,
+    mergeLoserTests = false,
     cid = '',
     expectedHeadSha = '',
     activeConversationCids = undefined,
@@ -919,6 +1107,208 @@ export async function landRaceWinner(
     });
   };
 
+  let effectiveExpectedHeadSha = String(expectedHeadSha || '').trim();
+  let unionState = null;
+
+  if (mergeLoserTests) {
+    const winnerWt = getRealPathPreserveCase(winner.worktreePath);
+    if (!fs.existsSync(winnerWt)) {
+      releaseClaim();
+      return { ok: false, error: 'worktree_not_found' };
+    }
+
+    const baseSha = SHA40_RE.test(String(race.baselineSha || '').trim())
+      ? String(race.baselineSha).trim()
+      : SHA40_RE.test(String(race.sourceHeadSha || '').trim())
+        ? String(race.sourceHeadSha).trim()
+        : '';
+
+    const lockFile = getRepoLockFilePath(gitCtx.commonDir, stateDir);
+    const safeTimeout = clampTestTimeoutMs(opts.testTimeoutMs, 45_000);
+    const unionStageRes = await withAsyncFileLock(lockFile, async () => {
+      const headRes = await gitExec(winnerWt, ['rev-parse', '--verify', 'HEAD']);
+      const preUnionHeadSha = headRes.ok ? headRes.stdout.trim() : '';
+      if (!SHA40_RE.test(preUnionHeadSha)) {
+        return { ok: false, error: 'no_head_commit', rolledBack: false };
+      }
+      if (effectiveExpectedHeadSha && effectiveExpectedHeadSha.toLowerCase() !== preUnionHeadSha.toLowerCase()) {
+        return {
+          ok: false,
+          error: 'head_sha_mismatch',
+          rolledBack: false,
+          expectedHeadSha: effectiveExpectedHeadSha,
+          actualHeadSha: preUnionHeadSha,
+        };
+      }
+
+      const dirtyRes = await gitExec(winnerWt, ['status', '--porcelain', '-z']);
+      if (!dirtyRes.ok || dirtyRes.stdout.length > 0) {
+        return { ok: false, error: 'worktree_dirty', rolledBack: false };
+      }
+
+      const winnerDisc = await discoverContenderTestFiles(winnerWt, baseSha, { execGit: gitExec });
+      const loserTestEntries = [];
+      for (const loser of race.contenders || []) {
+        if (!loser || loser.id === winner.id || !loser.worktreePath || !fs.existsSync(loser.worktreePath)) continue;
+        const lContain = validateRaceContenderContainment(mainReal, loser, prot);
+        if (!lContain.ok) continue;
+        const lWt = getRealPathPreserveCase(loser.worktreePath);
+        const lDisc = await discoverContenderTestFiles(lWt, baseSha, { execGit: gitExec });
+        for (const relPath of lDisc.files || []) {
+          loserTestEntries.push({
+            fromContenderId: loser.id,
+            worktreePath: lWt,
+            relPath,
+            sourceAbsPath: path.join(lWt, ...relPath.split('/')),
+          });
+        }
+      }
+
+      if (loserTestEntries.length === 0) {
+        return { ok: true, applied: false, addedFiles: [] };
+      }
+
+      const plan = buildTestUnionPlan({
+        winnerWorktreePath: winnerWt,
+        winnerId: winner.id,
+        loserTestEntries,
+      });
+      if (!plan.ok) {
+        return { ok: false, error: plan.error || 'test_union_failed', rolledBack: true };
+      }
+      if (plan.entries.length === 0) {
+        return { ok: true, applied: false, addedFiles: [] };
+      }
+
+      const applyRes = await applyTestUnionToWorktree({
+        winnerWorktreePath: winnerWt,
+        winnerOwnTests: winnerDisc.files || [],
+        plan,
+        nodeBin: opts.nodeBin || process.execPath,
+        testTimeoutMs: safeTimeout,
+        execRunner: opts.execRunner || null,
+      });
+      if (!applyRes.ok) {
+        return {
+          ok: false,
+          error: 'test_union_failed',
+          rolledBack: Boolean(applyRes.rolledBack),
+          failedFiles: applyRes.failedFiles || [],
+          verification: applyRes.verification || null,
+          detail: applyRes.detail || applyRes.verification?.failureExcerpt || '',
+        };
+      }
+
+      if (applyRes.addedFiles.length > 0) {
+        const addRes = await gitExec(winnerWt, ['add', '--', ...applyRes.addedFiles]);
+        const commitRes = addRes.ok
+          ? await gitExec(winnerWt, ['commit', '-m', `test(race): merge contender tests (${cleanRaceId})`])
+          : addRes;
+        if (!commitRes?.ok) {
+          await gitExec(winnerWt, ['reset', '--mixed', preUnionHeadSha]);
+          cleanupWrittenTestArtifactsSync({
+            writtenAbsPaths: applyRes.writtenAbsPaths,
+            createdDirs: applyRes.createdDirs,
+          });
+          return {
+            ok: false,
+            error: 'test_union_commit_failed',
+            rolledBack: true,
+            detail: commitRes?.stderr || commitRes?.stdout || '',
+          };
+        }
+
+        const postHeadRes = await gitExec(winnerWt, ['rev-parse', '--verify', 'HEAD']);
+        const unionSha = postHeadRes.ok ? postHeadRes.stdout.trim() : '';
+        if (!SHA40_RE.test(unionSha)) {
+          await gitExec(winnerWt, ['reset', '--mixed', preUnionHeadSha]);
+          cleanupWrittenTestArtifactsSync({
+            writtenAbsPaths: applyRes.writtenAbsPaths,
+            createdDirs: applyRes.createdDirs,
+          });
+          return { ok: false, error: 'test_union_commit_failed', rolledBack: true };
+        }
+
+        const leaseUpdate = mutateRacesDoc(stateDir, (d) => {
+          const r = d.races.find((item) => item.raceId === cleanRaceId);
+          if (!r || r.pendingLand?.token !== claimToken) {
+            return { ok: false, error: 'pending_land_lease_lost' };
+          }
+          r.pendingLand.expectedHeadSha = unionSha;
+          r.updatedAt = now;
+          return { ok: true };
+        });
+        if (!leaseUpdate.ok || !leaseUpdate.value?.ok) {
+          await gitExec(winnerWt, ['reset', '--mixed', preUnionHeadSha]);
+          cleanupWrittenTestArtifactsSync({
+            writtenAbsPaths: applyRes.writtenAbsPaths,
+            createdDirs: applyRes.createdDirs,
+          });
+          return {
+            ok: false,
+            error: leaseUpdate.value?.error || leaseUpdate.error || 'pending_land_lease_lost',
+            rolledBack: true,
+          };
+        }
+
+        return {
+          ok: true,
+          applied: true,
+          preUnionHeadSha,
+          unionSha,
+          addedFiles: applyRes.addedFiles,
+          writtenAbsPaths: applyRes.writtenAbsPaths,
+          createdDirs: applyRes.createdDirs,
+          verification: applyRes.verification,
+        };
+      }
+
+      return { ok: true, applied: false, addedFiles: [] };
+    });
+
+    if (!unionStageRes?.ok) {
+      releaseClaim();
+      return {
+        ok: false,
+        error: unionStageRes?.error || 'test_union_failed',
+        rolledBack: unionStageRes?.rolledBack !== false,
+        ...(unionStageRes?.expectedHeadSha ? { expectedHeadSha: unionStageRes.expectedHeadSha } : {}),
+        ...(unionStageRes?.actualHeadSha ? { actualHeadSha: unionStageRes.actualHeadSha } : {}),
+        ...(unionStageRes?.detail ? { detail: unionStageRes.detail } : {}),
+        ...(unionStageRes?.failedFiles ? { failedFiles: unionStageRes.failedFiles } : {}),
+        ...(unionStageRes?.verification ? { verification: unionStageRes.verification } : {}),
+        raceId: cleanRaceId,
+        winnerId: winner.id,
+        losersCleaned: [],
+        losersKept: (race.contenders || [])
+          .filter((c) => c.id !== winner.id)
+          .map((l) => ({ contenderId: l.id, branch: l.branch, worktreePath: l.worktreePath, reason: 'test_union_failed' })),
+      };
+    }
+
+    if (unionStageRes.applied) {
+      unionState = unionStageRes;
+      effectiveExpectedHeadSha = unionStageRes.unionSha;
+    }
+  }
+
+  const rollbackUnionCommitIfNeededAsync = async () => {
+    if (!unionState?.applied) return;
+    try {
+      const winnerWt = getRealPathPreserveCase(winner.worktreePath);
+      if (!fs.existsSync(winnerWt)) return;
+      const curHeadRes = await gitExec(winnerWt, ['rev-parse', '--verify', 'HEAD']);
+      const curHead = curHeadRes.ok ? curHeadRes.stdout.trim() : '';
+      if (curHead && curHead.toLowerCase() === unionState.unionSha.toLowerCase()) {
+        await gitExec(winnerWt, ['reset', '--mixed', unionState.preUnionHeadSha]);
+        cleanupWrittenTestArtifactsSync({
+          writtenAbsPaths: unionState.writtenAbsPaths,
+          createdDirs: unionState.createdDirs,
+        });
+      }
+    } catch {}
+  };
+
   // STEP 1 (Atomic Gate): Land winner via Wave 1 SHA-pinned CAS landing
   let landRes = null;
   try {
@@ -933,18 +1323,23 @@ export async function landRaceWinner(
         deleteBranch: true,
         removeWorktree: true,
         cid: cid || winner.cid || '',
-        expectedHeadSha,
+        expectedHeadSha: effectiveExpectedHeadSha,
         ...(Array.isArray(activeConversationCids) ? { activeConversationCids } : {}),
       },
       { ...opts, stateDir, now }
     );
   } catch (err) {
-    releaseClaim();
+    try {
+      await rollbackUnionCommitIfNeededAsync();
+    } finally {
+      releaseClaim();
+    }
     return {
       ok: false,
       error: 'winner_land_threw',
       detail: String(err?.message || err || ''),
       raceId: cleanRaceId,
+      repoRoot: mainReal,
       winnerId: winner.id,
       losersCleaned: [],
       losersKept: (race.contenders || [])
@@ -954,11 +1349,18 @@ export async function landRaceWinner(
   }
 
   if (!landRes || !landRes.ok) {
-    releaseClaim();
+    try {
+      if (!landRes?.landed) {
+        await rollbackUnionCommitIfNeededAsync();
+      }
+    } finally {
+      releaseClaim();
+    }
     const losers = (race.contenders || []).filter((c) => c.id !== winner.id);
     return {
       ok: false,
       error: landRes?.error || 'winner_land_failed',
+      ...(landRes?.landed ? { landed: true, repoRoot: mainReal } : {}),
       ...(landRes?.detail ? { detail: landRes.detail } : {}),
       ...(landRes?.conflictFiles ? { conflictFiles: landRes.conflictFiles } : {}),
       ...(landRes?.recommendedMode ? { recommendedMode: landRes.recommendedMode } : {}),
@@ -973,7 +1375,23 @@ export async function landRaceWinner(
     };
   }
 
-  const persistedLandResult = { ...landRes, landedAt: now };
+  const testUnionSummary = unionState?.applied
+    ? {
+        merged: true,
+        addedFiles: unionState.addedFiles,
+        preUnionHeadSha: unionState.preUnionHeadSha,
+        unionSha: unionState.unionSha,
+        verification: unionState.verification,
+      }
+    : mergeLoserTests
+      ? { merged: false, addedFiles: [] }
+      : null;
+
+  const persistedLandResult = {
+    ...landRes,
+    ...(testUnionSummary ? { testUnion: testUnionSummary } : {}),
+    landedAt: now,
+  };
   mutateRacesDoc(stateDir, (d) => {
     const r = d.races.find((item) => item.raceId === cleanRaceId);
     if (!r) return;
@@ -1183,6 +1601,10 @@ export async function handleRaceRpc(action, payload = {}, opts = {}) {
       return landRaceWinner(payload, opts);
     case 'pruneRace':
       return pruneRace(payload, opts);
+    case 'getQuotaAwareRaceDefaults':
+      return getQuotaAwareRaceDefaults(payload, opts);
+    case 'runRaceCrossTest':
+      return runRaceCrossTest(payload, opts);
     default:
       return { ok: false, error: `unknown_race_action:${action}` };
   }

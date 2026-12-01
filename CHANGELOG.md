@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`[cross]` Quota-Aware Race Defaults, Native K×K Cross-Test Matrix & Atomic Test-Union Landing (`studio/daemon/{race-crosstest,race-service}.mjs`, `core/daemon/overview-skills.mjs`, `studio/modules/{fork-race,fork-race-crosstest}.mjs`, `studio/styles/fork-race.css`, `test/race-crosstest{.blind,}.test.mjs`)**: Added fail-closed Gemini-first default contender selection (`getQuotaAwareRaceDefaults`) preserving scarce Claude weekly/5h headroom and blocking non-target models; built an isolated, path/symlink/flag-safe `K×K` Cross-Test engine (`runRaceCrossTest`) that runs peer tests at exact matching relative depths and suffixes (`.test.cjs`/`.test.mjs`/`.spec.js`) with `NODE_TEST_CONTEXT` isolation and deterministic `finally` cleanup; updated contender brief contracts to disable Orchestrator auto-routing; added optional pre-landing `mergeLoserTests` Test-Union validation & winner commit with atomic rollback on test/commit/landing failures; and surfaced the quota protection badge, `K×K` divergence matrix table, and Test-Union toggle in Desktop-only Fork & Race UI.
+
 ## [2.2.0] - 2026-12-01
 
 Introduces domain-agnostic Adaptive Project Governance with universal directory probing, Counterfactual Policy Replay, non-blocking new-project onboarding, standalone greenfield Cockpit management (`initProjectGit` + `/grill-me`), Day 1–7+ structural drift self-evolution, and 1-click snapshot rollback; hardens heredoc-aware T0 safety guards and nested repo profile inheritance; animates sidebar/overview running and pending indicators; and redesigns the old-conversation handoff strip, Row-1 capsule, and popover banner under the unified Lineage Rose visual language (resolving the duplicate-arrow capsule bug).
