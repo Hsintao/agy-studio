@@ -638,6 +638,13 @@ function applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginDataDir,
   persistConvState(convFile, conv, touchLogFile, pluginDataDir);
 }
 
+function normPolicyPathKey(p) {
+  const s = String(p || '').replace(/\\/g, '/');
+  return process.platform === 'darwin' || process.platform === 'win32'
+    ? s.toLowerCase()
+    : s.replace(/^[A-Z]:(?=\/)/, (m) => m.toLowerCase());
+}
+
 function isExplicitResearchClusterRepo(cwd, stateDir) {
   if (!cwd || !stateDir) return false;
   const policy = readJsonSafe(path.join(stateDir, 'git-workflow-policy.json'), null);
@@ -647,28 +654,54 @@ function isExplicitResearchClusterRepo(cwd, stateDir) {
   const gitRoot = findGitRootSync(cwd);
   if (!gitRoot) return false;
   const commonDir = getGitCommonDirNoSpawn(gitRoot) || path.join(gitRoot, '.git');
-  const commonKey = normFsPathKey(commonDir).replace(/\\/g, '/');
-  const rootKey = normFsPathKey(gitRoot).replace(/\\/g, '/');
+  const mainRoot = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : gitRoot;
+  const commonKey = normPolicyPathKey(realpathSafe(commonDir));
+  const rootKey = normPolicyPathKey(realpathSafe(mainRoot));
 
   let matched = projects[commonKey] || projects[rootKey] || null;
   if (!matched) {
     for (const [k, entry] of Object.entries(projects)) {
-      const normK = String(k || '').replace(/\\/g, '/');
-      const cmpK = process.platform === 'darwin' || process.platform === 'win32' ? normK.toLowerCase() : normK;
-      const disp = entry?.displayRoot ? normFsPathKey(entry.displayRoot).replace(/\\/g, '/') : '';
+      if (!entry || typeof entry !== 'object') continue;
+      const cmpK = normPolicyPathKey(k);
+      const disp = entry.displayRoot ? normPolicyPathKey(realpathSafe(entry.displayRoot)) : '';
       if (cmpK === commonKey || cmpK === rootKey || (disp && disp === rootKey)) {
         matched = entry;
         break;
       }
     }
   }
+  if (!matched) {
+    let bestLen = -1;
+    for (const [k, entry] of Object.entries(projects)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const cmpK = normPolicyPathKey(k);
+      if (commonKey && cmpK && commonKey.startsWith(`${cmpK}/modules/`)) {
+        if (cmpK.length > bestLen) {
+          matched = entry;
+          bestLen = cmpK.length;
+        }
+        continue;
+      }
+      const entryRoot = entry.displayRoot
+        ? normPolicyPathKey(realpathSafe(entry.displayRoot))
+        : cmpK.endsWith('/.git')
+          ? cmpK.slice(0, -'/.git'.length)
+          : cmpK;
+      if (rootKey && entryRoot && entryRoot.length > 1 && rootKey !== entryRoot && rootKey.startsWith(`${entryRoot}/`)) {
+        if (entryRoot.length > bestLen) {
+          matched = entry;
+          bestLen = entryRoot.length;
+        }
+      }
+    }
+  }
   if (!matched || typeof matched !== 'object') {
-    const researchKey = normFsPathKey(path.join(os.homedir(), 'Research')).replace(/\\/g, '/');
+    const researchKey = normPolicyPathKey(realpathSafe(path.join(os.homedir(), 'Research')));
     return Boolean(rootKey && (rootKey === researchKey || rootKey.startsWith(`${researchKey}/`)));
   }
-  if (matched.profile === 'research-cluster') return true;
-  if (!matched.profile && matched.mode === 'observe') return true;
-  return false;
+  if (matched.mode === 'observe') return true;
+  if (matched.mode === 'protect-main' || matched.mode === 'worktree-only') return false;
+  return matched.profile === 'research-cluster';
 }
 
 /**
