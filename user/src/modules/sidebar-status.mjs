@@ -20,13 +20,13 @@ const SUBKIND_ORDER = ['orbit', 'subagent', 'command', 'timer', 'bg-wait'];
 
 // Reuses the footer capsule bot glyph path from studio/modules/subagent/pills.mjs:39
 export const RUN_BOT_SVG =
-  '<svg class="ag-run-svg" width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="10" height="8" rx="2"/><path d="M8 2.5V5M6.2 8.8h.01M9.8 8.8h.01M6.2 11h3.6"/></svg>';
+  '<svg class="ag-run-svg" width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g class="ag-run-bot-body"><path class="ag-run-bot-antenna" d="M8 2.5V5"/><rect x="3" y="5" width="10" height="8" rx="2"/><path class="ag-run-bot-eyes" d="M6.2 8.8h.01M9.8 8.8h.01"/><path d="M6.2 11h3.6"/></g></svg>';
 
 export const RUN_CLOCK_SVG =
-  '<svg class="ag-run-svg" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2.2 1.3"/></svg>';
+  '<svg class="ag-run-svg" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path class="ag-run-clock-hour" d="M8 8l2.1 1.25"/><path class="ag-run-clock-min" d="M8 8V5"/></svg>';
 
 export const RUN_TERMINAL_SVG =
-  '<svg class="ag-run-svg" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M4.8 6.5L7 8.3l-2.2 1.8M8.3 10.2h2.8"/></svg>';
+  '<svg class="ag-run-svg" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><path class="ag-run-term-prompt" d="M4.8 6.5L7 8.3l-2.2 1.8"/><path class="ag-run-term-cursor" d="M8.3 10.2h2.8"/></svg>';
 
 export function pickDominantRunningSubkind(subkinds) {
   let best = '';

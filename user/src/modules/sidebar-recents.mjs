@@ -38,11 +38,11 @@ export function createSidebarRecentsModule(rt) {
    * ========================================================================== */
   const SIDEBAR_IGNORED_TYPES = new Set([21, 22, 23]);
   const PENDING_TERM_SVG =
-    '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 5l3 3-3 3"/><path d="M8 11h4.5"/></svg>';
+    '<svg class="ag-pend-svg ag-pend-svg-term" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="ag-pend-term-prompt" d="M3.5 5l3 3-3 3"/><path class="ag-pend-term-cursor" d="M8 11h4.5"/></svg>';
   const PENDING_LOCK_SVG =
-    '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>';
+    '<svg class="ag-pend-svg ag-pend-svg-lock" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="ag-pend-lock-shackle" d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/><rect class="ag-pend-lock-body" x="3.5" y="7" width="9" height="6" rx="1.5"/></svg>';
   const PENDING_BELL_SVG =
-    '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 6.5a3.5 3.5 0 1 0-7 0c0 3.2-1.3 4.3-1.3 4.3h9.6s-1.3-1.1-1.3-4.3"/><path d="M6.8 13a1.3 1.3 0 0 0 2.4 0"/></svg>';
+    '<svg class="ag-pend-svg ag-pend-svg-bell" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g class="ag-pend-bell-body"><path d="M11.5 6.5a3.5 3.5 0 1 0-7 0c0 3.2-1.3 4.3-1.3 4.3h9.6s-1.3-1.1-1.3-4.3"/><path d="M6.8 13a1.3 1.3 0 0 0 2.4 0"/></g></svg>';
   const RECENT_PLUS_SVG =
     '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>';
   const RECENT_PIN_SVG =

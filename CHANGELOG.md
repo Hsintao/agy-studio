@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **`[cross]` Animated Sidebar & Overview Running/Pending Indicators (`user/src/modules/{sidebar-status,sidebar-recents}.mjs`, `studio/styles/{sidebar-projects,sidebar-recents-settings}.css`, `test/sidebar-sort-and-status.test.mjs`)**: Split `RUN_{BOT,CLOCK,TERMINAL}_SVG` and `PENDING_{TERM,LOCK,BELL}_SVG` into animatable SVG sub-parts with pure GPU-composited `transform`/`opacity` keyframes for running (`subagent`, `timer`, `command`, ripple-enhanced `bg-wait`, keeping `orbit` unchanged) and pending (`bell`, `lock`, `terminal`) glyphs; added `html[data-agy-motion="off"]` and `@media (prefers-reduced-motion: reduce)` guards; and narrowed `#ag-claude-recent-section .ag-recent-side span` color rules so running/pending status glyphs retain semantic colors in Recents.
+
 ## [2.1.0] - 2026-12-01
 
 Long-term maintenance (LTS) consolidation release: introduces automatic host-drift safe-mode circuit breaking against newer unverified Antigravity Desktop builds (`2.36.0` verified baseline), one-command pause/resume (`studio:off` / `studio:on`) without uninstalling, canonical daemon protobuf wire decoding with standalone-hook drift guards, cleared oversize module/CSS ratchets (`{}`), pruned dead UI styles, and a concise maintenance runbook.

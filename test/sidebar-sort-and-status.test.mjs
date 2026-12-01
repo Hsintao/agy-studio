@@ -403,9 +403,22 @@ test('sidebar-status classifies all 5 running subkinds & client RPC only queries
 
   // 4. Glyphs & Tooltips
   assert.match(renderRunningGlyphHtml('orbit'), /ag-folder-orbit/);
-  assert.match(renderRunningGlyphHtml('subagent'), /ag-run-ico-subagent.*<svg/s);
-  assert.match(renderRunningGlyphHtml('timer'), /ag-run-ico-timer.*<svg/s);
-  assert.match(renderRunningGlyphHtml('command'), /ag-run-ico-command.*<svg/s);
+  const subHtml = renderRunningGlyphHtml('subagent');
+  assert.match(subHtml, /ag-run-ico-subagent.*<svg/s);
+  assert.match(subHtml, /ag-run-bot-body/);
+  assert.match(subHtml, /ag-run-bot-antenna/);
+  assert.match(subHtml, /ag-run-bot-eyes/);
+
+  const timerHtml = renderRunningGlyphHtml('timer');
+  assert.match(timerHtml, /ag-run-ico-timer.*<svg/s);
+  assert.match(timerHtml, /ag-run-clock-hour/);
+  assert.match(timerHtml, /ag-run-clock-min/);
+
+  const cmdHtml = renderRunningGlyphHtml('command');
+  assert.match(cmdHtml, /ag-run-ico-command.*<svg/s);
+  assert.match(cmdHtml, /ag-run-term-prompt/);
+  assert.match(cmdHtml, /ag-run-term-cursor/);
+
   assert.match(renderRunningGlyphHtml('bg-wait'), /ag-run-bg-dot/);
   assert.match(
     formatRunningStatusTooltip({ subkind: 'command', detail: 'npm test' }, (zh) => zh),
@@ -705,4 +718,92 @@ test('built user/custom.js enforces sidebar anti-jump sort controls and 5-state 
     assert.equal(doc.getElementById('ag-claude-sidebar-projects'), null);
     assert.equal(doc.getElementById('ag-sbp-sort-menu'), null);
   });
+});
+
+function extractCssAtBlock(css, headerPrefix) {
+  const start = css.indexOf(headerPrefix);
+  if (start === -1) return '';
+  const openBrace = css.indexOf('{', start);
+  if (openBrace === -1) return '';
+  let depth = 0;
+  for (let i = openBrace; i < css.length; i++) {
+    if (css[i] === '{') depth += 1;
+    else if (css[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return css.slice(start, i + 1);
+    }
+  }
+  return '';
+}
+
+test('sidebar running status CSS defines GPU-only keyframes, motion-off guards, and preserves Recents icon colors', () => {
+  const projectsCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'sidebar-projects.css'), 'utf8');
+  const recentsCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'sidebar-recents-settings.css'), 'utf8');
+  const recentsSrc = fs.readFileSync(path.join(REPO, 'user', 'src', 'modules', 'sidebar-recents.mjs'), 'utf8');
+
+  assert.equal(projectsCss.includes(':has('), false);
+  assert.equal(recentsCss.includes(':has('), false);
+
+  assert.match(recentsSrc, /ag-pend-bell-body/);
+  assert.match(recentsSrc, /ag-pend-lock-shackle/);
+  assert.match(recentsSrc, /ag-pend-term-prompt/);
+  assert.match(recentsSrc, /ag-pend-term-cursor/);
+
+  const expectedKeyframes = [
+    'agRunBotFloat',
+    'agRunBotBlink',
+    'agRunBotAntenna',
+    'agRunClockSweep',
+    'agRunTermCursor',
+    'agRunTermPrompt',
+    'agRunBgCore',
+    'agRunBgRipple',
+    'agPendBellRing',
+    'agPendLockShackle',
+    'agPendTermPrompt',
+    'agPendTermCursor',
+  ];
+
+  for (const name of expectedKeyframes) {
+    const block = extractCssAtBlock(projectsCss, `@keyframes ${name}`);
+    assert.ok(block.length > 0, `Missing @keyframes ${name}`);
+    assert.equal(/\b(box-shadow|filter|stroke-dashoffset)\b/.test(block), false, `${name} must use GPU-composited properties only`);
+  }
+
+  const animatedPartSelectors = [
+    '.ag-run-bg-dot',
+    '.ag-run-bg-dot::after',
+    '.ag-run-ico-subagent .ag-run-bot-body',
+    '.ag-run-ico-subagent .ag-run-bot-eyes',
+    '.ag-run-ico-subagent .ag-run-bot-antenna',
+    '.ag-run-ico-timer .ag-run-clock-min',
+    '.ag-run-ico-timer .ag-run-clock-hour',
+    '.ag-run-ico-command .ag-run-term-cursor',
+    '.ag-run-ico-command .ag-run-term-prompt',
+    '.ag-pend-svg-bell .ag-pend-bell-body',
+    '.ag-pend-svg-lock .ag-pend-lock-shackle',
+    '.ag-pend-svg-term .ag-pend-term-prompt',
+    '.ag-pend-svg-term .ag-pend-term-cursor',
+  ];
+
+  const motionOffMatch = projectsCss.match(/html\[data-agy-motion="off"\][\s\S]*?animation:\s*none\s*!important;/);
+  assert.ok(motionOffMatch, 'Missing html[data-agy-motion="off"] animation disable rule');
+  for (const sel of animatedPartSelectors) {
+    assert.equal(motionOffMatch[0].includes(sel), true, `html[data-agy-motion="off"] must disable ${sel}`);
+  }
+  assert.match(projectsCss, /html\[data-agy-motion="off"\]\s+\.ag-run-bg-dot::after\s*\{\s*opacity:\s*0\s*!important;\s*\}/);
+
+  const reducedMotionBlock = extractCssAtBlock(projectsCss, '@media (prefers-reduced-motion: reduce)');
+  assert.ok(reducedMotionBlock.length > 0, 'Missing @media (prefers-reduced-motion: reduce) guard');
+  for (const sel of animatedPartSelectors) {
+    assert.equal(reducedMotionBlock.includes(sel), true, `prefers-reduced-motion must disable ${sel}`);
+  }
+  assert.match(reducedMotionBlock, /animation:\s*none\s*!important;/);
+  assert.match(reducedMotionBlock, /\.ag-run-bg-dot::after\s*\{\s*opacity:\s*0\s*!important;\s*\}/);
+
+  const colorBlocks = recentsCss.match(/[^}]*#ag-claude-recent-section\s+\.ag-recent-side\s+span[^}]*color:[^}]*\}/g) || [];
+  assert.equal(colorBlocks.length, 2, 'Expected light and dark .ag-recent-side span color rules');
+  for (const block of colorBlocks) {
+    assert.match(block, /span:not\(\.ag-run-ico\):not\(\.ag-run-bg-dot\):not\(\.ag-claude-folder-badge\)/);
+  }
 });
