@@ -3,7 +3,7 @@
  *
  * Acyclic leaf imported by `studio/modules/fork-race.mjs`:
  * - Pure DOM construction via `studio/shared/modal-kit.mjs` (`dom`), zero unsafe HTML or inline styles.
- * - Zero coercion `.append(cond && el)` patterns (strict ternary `? el : null`).
+ * - Zero short-circuit DOM child coercion patterns (strict ternary `? el : null`).
  * - Bilingual EN/ZH labels via `L()`.
  */
 import { L } from '../core/env.mjs';
