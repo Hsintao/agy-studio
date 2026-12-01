@@ -1,0 +1,15 @@
+{
+  "name": "agy-studio-docs",
+  "version": "2.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "sync:images": "node scripts/sync-images.mjs",
+    "dev": "npm run sync:images && vitepress dev",
+    "build": "npm run sync:images && vitepress build",
+    "preview": "vitepress preview"
+  },
+  "devDependencies": {
+    "vitepress": "^1.6.4"
+  }
+}
