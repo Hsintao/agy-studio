@@ -30,6 +30,7 @@ import {
   resolveEffectiveProjectPolicy,
 } from '../plugin/maga-git-workflow/hooks/git-guard.mjs';
 import {
+  inferRepoProfileFromMode,
   inferWorkflowModeFromProfile,
   isValidRepoProfile,
   resolveEffectiveProfileForEntry,
@@ -126,7 +127,13 @@ export function syncGitWorkflowPlugin({ remove = false } = {}, opts = {}) {
 
 export function loadGitWorkflowPolicy(opts = {}) {
   const policyFile = getPolicyFilePath(opts);
-  return readWorkflowPolicy({ stateDir: path.dirname(policyFile) });
+  const raw = readWorkflowPolicy({ stateDir: path.dirname(policyFile) });
+  const normalizedProjects = {};
+  for (const [k, v] of Object.entries(raw.projects || {})) {
+    const norm = normalizeProjectPolicyEntry(k, v);
+    if (norm) normalizedProjects[k] = norm;
+  }
+  return { ...raw, projects: normalizedProjects };
 }
 
 function sanitizeLocalOnlyPaths(rawList) {
@@ -422,9 +429,7 @@ export async function setGitWorkflowPolicy(payload = {}, opts = {}) {
         const nextSanitizeExclude = Array.isArray(payload.sanitizeExclude)
           ? sanitizeExcludeList(payload.sanitizeExclude)
           : sanitizeExcludeList(prevEntry.sanitizeExclude);
-        const resolvedProfile =
-          projectChange.nextProfile ||
-          resolveEffectiveProfileForEntry({ profile: prevEntry.profile, mode: nextMode }, nextMode);
+        const resolvedProfile = projectChange.nextProfile || inferRepoProfileFromMode(nextMode);
         draft.projects[gitCtx.commonDirKey] = {
           mode: nextMode,
           profile: resolvedProfile,

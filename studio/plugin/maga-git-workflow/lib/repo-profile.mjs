@@ -44,13 +44,81 @@ export function inferWorkflowModeFromProfile(profile) {
 }
 
 export function resolveEffectiveProfileForEntry(entry, fallbackMode = 'observe') {
-  if (entry && isValidRepoProfile(entry.profile)) {
-    return entry.profile.trim();
+  const validMode = entry && typeof entry.mode === 'string' && MODE_TO_REPO_PROFILE[entry.mode] ? entry.mode : '';
+  const validProfile = entry && isValidRepoProfile(entry.profile) ? entry.profile.trim() : '';
+  if (validMode) {
+    if (!validProfile || inferWorkflowModeFromProfile(validProfile) !== validMode) {
+      return MODE_TO_REPO_PROFILE[validMode];
+    }
+    return validProfile;
   }
-  if (entry && typeof entry.mode === 'string' && MODE_TO_REPO_PROFILE[entry.mode]) {
-    return MODE_TO_REPO_PROFILE[entry.mode];
+  if (validProfile) {
+    return validProfile;
   }
   return inferRepoProfileFromMode(fallbackMode);
+}
+
+function resolveEntryRootKey(key, entry) {
+  if (entry && typeof entry === 'object' && typeof entry.displayRoot === 'string' && entry.displayRoot.trim()) {
+    return normalizePolicyKey(getRealPathPreserveCase(entry.displayRoot.trim()));
+  }
+  const normKey = normalizePolicyKey(key);
+  if (normKey.endsWith('/.git')) {
+    return normKey.slice(0, -'/.git'.length);
+  }
+  return normKey;
+}
+
+/**
+ * Match a project policy entry by exact key (`commonDirKey` / `mainRoot` / `displayRoot`),
+ * or inherit from the nearest (deepest path) registered ancestor repo / parent `.git/modules/`.
+ */
+export function findMatchingProjectEntry(projects, { commonDirKey = '', mainRoot = '' } = {}) {
+  if (!projects || typeof projects !== 'object') {
+    return { entry: null, source: 'default' };
+  }
+  const normMain = mainRoot ? normalizePolicyKey(mainRoot) : '';
+  if (commonDirKey && projects[commonDirKey]) {
+    return { entry: projects[commonDirKey], source: 'project' };
+  }
+  if (normMain && projects[normMain]) {
+    return { entry: projects[normMain], source: 'project' };
+  }
+  for (const [k, entry] of Object.entries(projects)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const ck = normalizePolicyKey(k);
+    if ((commonDirKey && ck === commonDirKey) || (normMain && ck === normMain)) {
+      return { entry, source: 'project' };
+    }
+    if (normMain && entry.displayRoot && normalizePolicyKey(getRealPathPreserveCase(entry.displayRoot)) === normMain) {
+      return { entry, source: 'project' };
+    }
+  }
+
+  let bestEntry = null;
+  let bestDepthLen = -1;
+  for (const [k, entry] of Object.entries(projects)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const normEntryKey = normalizePolicyKey(k);
+    if (commonDirKey && normEntryKey && commonDirKey.startsWith(`${normEntryKey}/modules/`)) {
+      if (normEntryKey.length > bestDepthLen) {
+        bestEntry = entry;
+        bestDepthLen = normEntryKey.length;
+      }
+      continue;
+    }
+    const entryRoot = resolveEntryRootKey(k, entry);
+    if (normMain && entryRoot && entryRoot.length > 1 && normMain !== entryRoot && normMain.startsWith(`${entryRoot}/`)) {
+      if (entryRoot.length > bestDepthLen) {
+        bestEntry = entry;
+        bestDepthLen = entryRoot.length;
+      }
+    }
+  }
+  if (bestEntry) {
+    return { entry: bestEntry, source: 'ancestor' };
+  }
+  return { entry: null, source: 'default' };
 }
 
 export function sanitizeExcludeList(rawList) {
@@ -166,27 +234,10 @@ export function resolveRepoProfileForDir(dirPath, { stateDir = '' } = {}) {
     };
   }
 
-  let matched = null;
-  let source = 'default';
-  const projects = policy.projects || {};
-  if (roots.commonDirKey && projects[roots.commonDirKey]) {
-    matched = projects[roots.commonDirKey];
-    source = 'project';
-  } else {
-    const normMain = normalizePolicyKey(roots.mainRoot);
-    if (projects[normMain]) {
-      matched = projects[normMain];
-      source = 'project';
-    } else {
-      for (const entry of Object.values(projects)) {
-        if (entry && typeof entry === 'object' && entry.displayRoot && normalizePolicyKey(entry.displayRoot) === normMain) {
-          matched = entry;
-          source = 'project';
-          break;
-        }
-      }
-    }
-  }
+  const { entry: matched, source } = findMatchingProjectEntry(policy.projects || {}, {
+    commonDirKey: roots.commonDirKey,
+    mainRoot: roots.mainRoot,
+  });
 
   const fallbackMode = MODE_TO_REPO_PROFILE[policy.defaultMode] ? policy.defaultMode : 'observe';
   const profile = resolveEffectiveProfileForEntry(matched, fallbackMode);
@@ -200,7 +251,7 @@ export function resolveRepoProfileForDir(dirPath, { stateDir = '' } = {}) {
   return {
     profile,
     mode,
-    sanitizeExclude: sanitizeExcludeList(matched?.sanitizeExclude),
+    sanitizeExclude: source === 'project' ? sanitizeExcludeList(matched?.sanitizeExclude) : [],
     source,
     roots,
     entry: matched,

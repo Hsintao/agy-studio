@@ -39,6 +39,7 @@ import {
 } from '../lib/shell-parser.mjs';
 import {
   VALID_REPO_PROFILES,
+  findMatchingProjectEntry,
   inferRepoProfileFromMode,
   inferWorkflowModeFromProfile,
   isGitIgnoredUntrackedSlowPath,
@@ -371,27 +372,10 @@ export function resolveEffectiveProjectPolicy(ctx, policy, opts = {}) {
   }
 
   const projects = policy?.projects || {};
-  let matchedEntry = null;
-  let source = 'default';
-
-  if (ctx?.commonDirKey && projects[ctx.commonDirKey]) {
-    matchedEntry = projects[ctx.commonDirKey];
-    source = 'project';
-  } else if (ctx?.mainRoot) {
-    const normMain = normalizePolicyKey(ctx.mainRoot);
-    if (projects[normMain]) {
-      matchedEntry = projects[normMain];
-      source = 'project';
-    } else {
-      for (const entry of Object.values(projects)) {
-        if (entry && typeof entry === 'object' && entry.displayRoot && normalizePolicyKey(entry.displayRoot) === normMain) {
-          matchedEntry = entry;
-          source = 'project';
-          break;
-        }
-      }
-    }
-  }
+  const { entry: matchedEntry, source } = findMatchingProjectEntry(projects, {
+    commonDirKey: ctx?.commonDirKey || '',
+    mainRoot: ctx?.mainRoot || '',
+  });
 
   const mode =
     matchedEntry && VALID_MODE_SET.has(matchedEntry.mode)
@@ -403,15 +387,15 @@ export function resolveEffectiveProjectPolicy(ctx, policy, opts = {}) {
           : 'observe';
 
   const profile = resolveEffectiveProfileForEntry(matchedEntry, mode);
-  const prot = getProtectedBranchesForRepo(ctx?.commonDir || '', matchedEntry?.protectedBranches || null);
+  const prot = getProtectedBranchesForRepo(ctx?.commonDir || '', source === 'project' ? matchedEntry?.protectedBranches || null : null);
   return {
     mode,
     profile,
     blockForcePushProtected: policy?.blockForcePushProtected !== false,
     blockPushTags: typeof matchedEntry?.blockPushTags === 'boolean' ? matchedEntry.blockPushTags : policy?.blockPushTags === true,
     protectedBranches: prot,
-    localOnlyPaths: Array.isArray(matchedEntry?.localOnlyPaths) ? matchedEntry.localOnlyPaths : [],
-    sanitizeExclude: sanitizeExcludeList(matchedEntry?.sanitizeExclude),
+    localOnlyPaths: source === 'project' && Array.isArray(matchedEntry?.localOnlyPaths) ? matchedEntry.localOnlyPaths : [],
+    sanitizeExclude: source === 'project' ? sanitizeExcludeList(matchedEntry?.sanitizeExclude) : [],
     source,
     entry: matchedEntry,
   };
