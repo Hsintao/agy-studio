@@ -7,7 +7,7 @@
  */
 import { markOwn, setAttr, setLeafText } from '../core/dom.mjs';
 import { getActiveRouteCid, isZhUi, L } from '../core/env.mjs';
-import { renderAutonomyIconInto } from '../shared/autonomy-icons.mjs';
+import { createAutonomyIconSvg, renderAutonomyIconInto } from '../shared/autonomy-icons.mjs';
 
 export const HANDOFF_LINEAGE_BAR_ID = 'agy-handoff-lineage-bar';
 
@@ -20,13 +20,28 @@ function getMainBox() {
   );
 }
 
-function getSafeFlexDirection(el) {
-  if (!el || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return '';
+function isRowFlexParent(el) {
+  if (!el || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return false;
   try {
-    return String(window.getComputedStyle(el).flexDirection || '').toLowerCase();
+    const cs = window.getComputedStyle(el);
+    const disp = String(cs.display || '').toLowerCase();
+    if (disp !== 'flex' && disp !== 'inline-flex') return false;
+    return String(cs.flexDirection || '').toLowerCase().startsWith('row');
   } catch {
-    return '';
+    return false;
   }
+}
+
+function isMotionReduced() {
+  if (typeof document !== 'undefined' && document.documentElement?.getAttribute?.('data-agy-motion') === 'off') {
+    return true;
+  }
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    try {
+      if (window.matchMedia('(prefers-reduced-motion: reduce)')?.matches) return true;
+    } catch {}
+  }
+  return false;
 }
 
 export function createHandoffLineageBarRuntime({ handoffController } = {}) {
@@ -34,10 +49,40 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
   let barEl = null;
   let icoEl = null;
   let textEl = null;
+  let tagEl = null;
+  let prefixEl = null;
+  let targetEl = null;
   let jumpBtn = null;
+  let jumpLblEl = null;
   let dismissBtn = null;
+  let linkedBox = null;
+  let dismissTimer = 0;
+  let dismissingCid = '';
   let currentCid = '';
   let currentTargetCid = '';
+
+  function setLinkedBox(nextBox) {
+    if (linkedBox && linkedBox !== nextBox) {
+      try {
+        linkedBox.removeAttribute?.('data-agy-lineage');
+      } catch {}
+    }
+    if (nextBox && nextBox.getAttribute?.('data-agy-lineage') !== '1') {
+      setAttr(nextBox, 'data-agy-lineage', '1');
+    }
+    linkedBox = nextBox || null;
+  }
+
+  function clearDismissAnim() {
+    if (dismissTimer) {
+      clearTimeout(dismissTimer);
+      dismissTimer = 0;
+    }
+    dismissingCid = '';
+    if (barEl && barEl.hasAttribute?.('data-dismissing')) {
+      barEl.removeAttribute('data-dismissing');
+    }
+  }
 
   function ensureBarEl() {
     if (barEl && barEl.isConnected) return barEl;
@@ -47,9 +92,13 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
       barEl = existing;
       icoEl = existing.querySelector('.agy-hlb-ico');
       textEl = existing.querySelector('.agy-hlb-text');
+      tagEl = existing.querySelector('.agy-hlb-tag');
+      prefixEl = existing.querySelector('.agy-hlb-prefix');
+      targetEl = existing.querySelector('.agy-hlb-target');
       jumpBtn = existing.querySelector('.agy-hlb-jump');
+      jumpLblEl = existing.querySelector('.agy-hlb-jump-lbl');
       dismissBtn = existing.querySelector('.agy-hlb-dismiss');
-      if (icoEl && textEl && jumpBtn && dismissBtn) return barEl;
+      if (icoEl && textEl && tagEl && prefixEl && targetEl && jumpBtn && jumpLblEl && dismissBtn) return barEl;
     }
 
     barEl = existing || document.createElement('div');
@@ -66,10 +115,17 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
     icoEl = document.createElement('span');
     icoEl.className = 'agy-hlb-ico';
     icoEl.setAttribute('aria-hidden', 'true');
-    renderAutonomyIconInto(icoEl, 'handed_off', { size: 12.5, className: 'agy-hlb-svg' });
+    renderAutonomyIconInto(icoEl, 'handed_off', { size: 12, className: 'agy-hlb-svg' });
 
     textEl = document.createElement('span');
     textEl.className = 'agy-hlb-text';
+    tagEl = document.createElement('span');
+    tagEl.className = 'agy-hlb-tag';
+    prefixEl = document.createElement('span');
+    prefixEl.className = 'agy-hlb-prefix';
+    targetEl = document.createElement('span');
+    targetEl.className = 'agy-hlb-target';
+    textEl.append(tagEl, prefixEl, targetEl);
     left.append(icoEl, textEl);
 
     const actions = document.createElement('div');
@@ -78,6 +134,14 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
     jumpBtn = document.createElement('button');
     jumpBtn.type = 'button';
     jumpBtn.className = 'agy-hlb-jump';
+    jumpLblEl = document.createElement('span');
+    jumpLblEl.className = 'agy-hlb-jump-lbl';
+    const chevSvg = createAutonomyIconSvg('chevron_right', {
+      size: 11,
+      className: 'agy-hlb-chev',
+      doc: jumpBtn.ownerDocument,
+    });
+    jumpBtn.append(jumpLblEl, ...(chevSvg ? [chevSvg] : []));
     jumpBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -90,12 +154,38 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
     dismissBtn.type = 'button';
     dismissBtn.className = 'agy-hlb-dismiss';
     dismissBtn.setAttribute('aria-label', L('隐藏交接提示', 'Dismiss handoff notice'));
-    setLeafText(dismissBtn, '×');
+    const closeSvg = createAutonomyIconSvg('close', {
+      size: 12,
+      className: 'agy-hlb-x',
+      doc: dismissBtn.ownerDocument,
+    });
+    if (closeSvg) dismissBtn.append(closeSvg);
+    else setLeafText(dismissBtn, '×');
     dismissBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      if (!disposed && currentCid && currentTargetCid) {
-        handoffController?.dismissStrip?.(currentCid, currentTargetCid);
+      if (disposed || !currentCid || !currentTargetCid) return;
+      const cidToDismiss = currentCid;
+      const targetToDismiss = currentTargetCid;
+      const shouldAnimate = Boolean(!isMotionReduced() && barEl && !barEl.hidden);
+      if (shouldAnimate) {
+        clearDismissAnim();
+        dismissingCid = cidToDismiss;
+        setAttr(barEl, 'data-dismissing', '1');
+      }
+      setLinkedBox(null);
+      handoffController?.dismissStrip?.(cidToDismiss, targetToDismiss);
+      if (shouldAnimate && barEl) {
+        dismissTimer = setTimeout(() => {
+          dismissTimer = 0;
+          dismissingCid = '';
+          if (barEl) {
+            barEl.removeAttribute('data-dismissing');
+            barEl.hidden = true;
+          }
+        }, 120);
+      } else if (barEl && !barEl.hidden) {
+        barEl.hidden = true;
       }
     });
 
@@ -109,7 +199,8 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
     const useParent =
       parent &&
       parent !== document.documentElement &&
-      !getSafeFlexDirection(parent).startsWith('row');
+      !isRowFlexParent(parent);
+    setAttr(bar, 'data-agy-mount', useParent ? 'outside' : 'inside');
     if (useParent) {
       if (bar.parentElement !== parent || bar.nextElementSibling !== mainBox) {
         parent.insertBefore(bar, mainBox);
@@ -138,6 +229,13 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
     const visible = Boolean(cid && mainBox && handoff?.enabled && target?.cid && !handoff?.stripDismissed);
 
     if (!visible) {
+      setLinkedBox(null);
+      if (dismissingCid && cid && dismissingCid === cid && barEl && !barEl.hidden) {
+        currentCid = cid || '';
+        currentTargetCid = '';
+        return false;
+      }
+      clearDismissAnim();
       const existing = barEl || document.getElementById(HANDOFF_LINEAGE_BAR_ID);
       if (existing && !existing.hidden) {
         existing.hidden = true;
@@ -147,11 +245,13 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
       return false;
     }
 
+    clearDismissAnim();
     currentCid = cid;
     currentTargetCid = target.cid;
 
     const bar = ensureBarEl();
     mountBarNearBox(bar, mainBox);
+    setLinkedBox(mainBox);
     if (bar.hidden) bar.hidden = false;
 
     const title = String(target.title || target.cid.slice(0, 8));
@@ -160,12 +260,16 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
     if (bar.getAttribute('data-sig') !== sig) {
       setAttr(bar, 'data-sig', sig);
       setAttr(bar, 'data-target-cid', target.cid);
-      const text = isZh ? `本会话已在「${title}」中继续` : `Continued in "${title}"`;
-      const jumpLbl = isZh ? '前往继续 →' : 'Open →';
+      const tagTxt = isZh ? '旧会话' : 'Handed off';
+      const prefixTxt = isZh ? '已在' : 'Continued in';
+      const fullTitle = isZh ? `旧会话 · 已在 ${title} 中继续` : `Continued in ${title}`;
+      const jumpLbl = isZh ? '前往新会话' : 'Open new';
       const dismissTitle = isZh ? '隐藏交接提示' : 'Dismiss handoff notice';
-      setLeafText(textEl, text);
-      if (textEl && textEl.title !== text) textEl.title = text;
-      setLeafText(jumpBtn, jumpLbl);
+      setLeafText(tagEl, tagTxt);
+      setLeafText(prefixEl, prefixTxt);
+      setLeafText(targetEl, title);
+      if (textEl && textEl.title !== fullTitle) textEl.title = fullTitle;
+      setLeafText(jumpLblEl, jumpLbl);
       if (dismissBtn) {
         if (dismissBtn.title !== dismissTitle) dismissBtn.title = dismissTitle;
         setAttr(dismissBtn, 'aria-label', dismissTitle);
@@ -182,13 +286,19 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    clearDismissAnim();
+    setLinkedBox(null);
     if (typeof document !== 'undefined') {
       (barEl || document.getElementById(HANDOFF_LINEAGE_BAR_ID))?.remove();
     }
     barEl = null;
     icoEl = null;
     textEl = null;
+    tagEl = null;
+    prefixEl = null;
+    targetEl = null;
     jumpBtn = null;
+    jumpLblEl = null;
     dismissBtn = null;
     currentCid = '';
     currentTargetCid = '';

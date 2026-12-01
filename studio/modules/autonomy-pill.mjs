@@ -8,7 +8,7 @@
  */
 import { markOwn, setAttr, setLeafText, setStyle } from '../core/dom.mjs';
 import { getActiveRouteCid, isComposerRunning, isZhUi, L } from '../core/env.mjs';
-import { renderAutonomyIconInto } from '../shared/autonomy-icons.mjs';
+import { createAutonomyIconSvg, renderAutonomyIconInto } from '../shared/autonomy-icons.mjs';
 import { resolveAutonomyProfileState } from '../shared/prefs-schema.mjs';
 import { REVIEWER_META, normalizeReviewerModel } from './opus-gate-pill.mjs';
 
@@ -232,14 +232,14 @@ export function resolveAutonomyPillViewModel(input = {}) {
     return {
       cid,
       state: 'handed_off',
-      tone: 'neutral',
+      tone: 'lineage',
       profile,
       isCustom,
       inboxCount,
       icon: '↪',
       iconKind: 'handed_off',
-      label: tr('↪ 已交接', '↪ Handed off'),
-      tightLabel: '↪',
+      label: tr('已交接', 'Handed off'),
+      tightLabel: tr('交接', 'Moved'),
       badgeText: inboxCount > 0 ? String(inboxCount) : '',
       tip: tr(
         `本会话已在「${tgtName}」中继续，点击打开交接面板`,
@@ -1112,9 +1112,17 @@ export function createAutonomyPillRuntime({
           tr(`已交接至「${tgtTitle}」`, `Handed off to "${tgtTitle}"`)
         );
         lbl.title = tgtTitle;
-        const jumpBtn = makeEl('button', 'agy-am-btn is-primary', tr('前往继续 →', 'Open →'));
+        const jumpBtn = makeEl('button', 'agy-am-btn is-lineage');
         jumpBtn.type = 'button';
         jumpBtn.setAttribute('data-agy-auto-action', 'handoff-open-target');
+        const jumpLbl = makeEl('span', 'agy-am-handed-jump-lbl', tr('前往新会话', 'Open new'));
+        jumpBtn.append(jumpLbl);
+        const chevSvg = createAutonomyIconSvg('chevron_right', {
+          size: 11,
+          className: 'agy-am-handed-chev',
+          doc: jumpBtn.ownerDocument,
+        });
+        if (chevSvg) jumpBtn.append(chevSvg);
         banner.append(lbl, jumpBtn);
         card.appendChild(banner);
         card.appendChild(
