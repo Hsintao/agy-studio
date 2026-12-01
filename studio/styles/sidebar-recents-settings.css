@@ -350,12 +350,12 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-recent-section 
 }
 
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-recent-section .ag-recent-side,
-html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-recent-section .ag-recent-side span {
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-recent-section .ag-recent-side span:not(.ag-run-ico):not(.ag-run-bg-dot):not(.ag-claude-folder-badge) {
   color: #8E8D88 !important;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-recent-section .ag-recent-side,
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-recent-section .ag-recent-side span {
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-recent-section .ag-recent-side span:not(.ag-run-ico):not(.ag-run-bg-dot):not(.ag-claude-folder-badge) {
   color: #8A8984 !important;
 }
 

@@ -593,12 +593,83 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-sidebar-project
 }
 
 /* 5-State Running Indicators (Subagent Bot, Timer Clock, Command Terminal, Bg-Wait Dot) */
-@keyframes agRunSubPulse {
+@keyframes agRunBotFloat {
+  0%, 100% {
+    transform: translateY(0.35px);
+  }
+  50% {
+    transform: translateY(-0.65px);
+  }
+}
+
+@keyframes agRunBotBlink {
+  0%, 42%, 56%, 100% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+  49% {
+    transform: scaleY(0.15);
+    opacity: 0.18;
+  }
+}
+
+@keyframes agRunBotAntenna {
   0%, 100% {
     opacity: 1;
   }
   50% {
-    opacity: 0.45;
+    opacity: 0.28;
+  }
+}
+
+@keyframes agRunClockSweep {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes agRunTermCursor {
+  0%, 42%, 100% {
+    opacity: 1;
+  }
+  52%, 90% {
+    opacity: 0.1;
+  }
+}
+
+@keyframes agRunTermPrompt {
+  0%, 100% {
+    transform: translateX(0);
+    opacity: 0.8;
+  }
+  50% {
+    transform: translateX(0.55px);
+    opacity: 1;
+  }
+}
+
+@keyframes agRunBgCore {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(0.86);
+    opacity: 0.62;
+  }
+}
+
+@keyframes agRunBgRipple {
+  0% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  75%, 100% {
+    transform: scale(2.05);
+    opacity: 0;
   }
 }
 
@@ -612,12 +683,30 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-sidebar-project
   line-height: 1 !important;
 }
 
+.ag-run-ico .ag-run-svg {
+  overflow: visible !important;
+}
+
 .ag-run-ico-subagent {
   color: #6D4AE6 !important;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) .ag-run-ico-subagent {
   color: #A78BFA !important;
+}
+
+.ag-run-ico-subagent .ag-run-bot-body {
+  animation: agRunBotFloat 2.2s ease-in-out infinite !important;
+}
+
+.ag-run-ico-subagent .ag-run-bot-eyes {
+  transform-box: view-box !important;
+  transform-origin: 50% 55% !important;
+  animation: agRunBotBlink 2.8s ease-in-out infinite !important;
+}
+
+.ag-run-ico-subagent .ag-run-bot-antenna {
+  animation: agRunBotAntenna 1.4s ease-in-out infinite !important;
 }
 
 .ag-run-ico-timer {
@@ -628,6 +717,18 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-sidebar-project
   color: #E5B567 !important;
 }
 
+.ag-run-ico-timer .ag-run-clock-min {
+  transform-box: view-box !important;
+  transform-origin: 50% 50% !important;
+  animation: agRunClockSweep 2.4s linear infinite !important;
+}
+
+.ag-run-ico-timer .ag-run-clock-hour {
+  transform-box: view-box !important;
+  transform-origin: 50% 50% !important;
+  animation: agRunClockSweep 14.4s linear infinite !important;
+}
+
 .ag-run-ico-command {
   color: #0F8A7B !important;
 }
@@ -636,22 +737,75 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-sidebar-project
   color: #38C6B4 !important;
 }
 
+.ag-run-ico-command .ag-run-term-cursor {
+  animation: agRunTermCursor 1.05s ease-in-out infinite !important;
+}
+
+.ag-run-ico-command .ag-run-term-prompt {
+  animation: agRunTermPrompt 1.8s ease-in-out infinite !important;
+}
+
 .ag-run-bg-dot {
+  position: relative !important;
   width: 6.5px !important;
   height: 6.5px !important;
   border-radius: 999px !important;
   display: inline-block !important;
   flex-shrink: 0 !important;
   background-color: #64748B !important;
-  animation: agRunSubPulse 1.9s ease-in-out infinite;
+  animation: agRunBgCore 2s ease-in-out infinite !important;
+}
+
+.ag-run-bg-dot::after {
+  content: "" !important;
+  position: absolute !important;
+  inset: 0 !important;
+  border-radius: 999px !important;
+  background-color: #64748B !important;
+  pointer-events: none !important;
+  animation: agRunBgRipple 2s cubic-bezier(0.22, 1, 0.36, 1) infinite !important;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) .ag-run-bg-dot {
   background-color: #94A3B8 !important;
 }
 
-html[data-agy-motion="off"] .ag-run-bg-dot {
+:is(html[data-ag-theme-mode="dark"] body, body.dark) .ag-run-bg-dot::after {
+  background-color: #94A3B8 !important;
+}
+
+html[data-agy-motion="off"] .ag-run-bg-dot,
+html[data-agy-motion="off"] .ag-run-bg-dot::after,
+html[data-agy-motion="off"] .ag-run-ico-subagent .ag-run-bot-body,
+html[data-agy-motion="off"] .ag-run-ico-subagent .ag-run-bot-eyes,
+html[data-agy-motion="off"] .ag-run-ico-subagent .ag-run-bot-antenna,
+html[data-agy-motion="off"] .ag-run-ico-timer .ag-run-clock-min,
+html[data-agy-motion="off"] .ag-run-ico-timer .ag-run-clock-hour,
+html[data-agy-motion="off"] .ag-run-ico-command .ag-run-term-cursor,
+html[data-agy-motion="off"] .ag-run-ico-command .ag-run-term-prompt {
   animation: none !important;
+}
+
+html[data-agy-motion="off"] .ag-run-bg-dot::after {
+  opacity: 0 !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ag-run-bg-dot,
+  .ag-run-bg-dot::after,
+  .ag-run-ico-subagent .ag-run-bot-body,
+  .ag-run-ico-subagent .ag-run-bot-eyes,
+  .ag-run-ico-subagent .ag-run-bot-antenna,
+  .ag-run-ico-timer .ag-run-clock-min,
+  .ag-run-ico-timer .ag-run-clock-hour,
+  .ag-run-ico-command .ag-run-term-cursor,
+  .ag-run-ico-command .ag-run-term-prompt {
+    animation: none !important;
+  }
+
+  .ag-run-bg-dot::after {
+    opacity: 0 !important;
+  }
 }
 
 .ag-claude-folder-badge[data-kind="running"][data-subkind="subagent"] {
