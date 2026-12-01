@@ -1071,7 +1071,7 @@ function evaluateGovCliMutationGate(commandLine, initialCwd, payload, platform, 
   for (const seg of segments) {
     const cleanedSegText = stripUnquotedGroupDelimiters(seg.text || '');
     const tokens = tokenizeSegment(cleanedSegText);
-    const { cmdTokens } = parseCommandWrapper(tokens);
+    const { env, cmdTokens } = parseCommandWrapper(tokens);
     if (cmdTokens.length === 0) continue;
     const inlineShell = extractInlineShellString(cmdTokens, platform);
     if (inlineShell && /\bgov\.mjs\b/i.test(inlineShell)) {
@@ -1099,7 +1099,13 @@ function evaluateGovCliMutationGate(commandLine, initialCwd, payload, platform, 
     if (!isMut) continue;
     const redirects = extractWriteRedirectTargets(cleanedSegText, platform);
     const substitutions = extractCommandSubstitutions(cleanedSegText, platform);
-    if (depth > 0 || segments.length > 1 || redirects.length > 0 || substitutions.length > 0) {
+    if (
+      depth > 0 ||
+      segments.length > 1 ||
+      redirects.length > 0 ||
+      substitutions.length > 0 ||
+      Boolean(env?.ANTI_CLAUDE_STATE_DIR)
+    ) {
       return makeDeny(
         'Blocked by AGY Studio Governance: chained/redirected gov.mjs mutation is forbidden; invoke gov.mjs apply/rollback/persona as a standalone command.',
         { tool: 'run_command', payload }

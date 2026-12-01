@@ -535,6 +535,7 @@ test('Security gates & gov.mjs CLI: probe/plan read-only, apply/rollback snapsho
     assert.equal(evalCmd(`node "${GOV_CLI}" apply --dir "${repo}" --mode observe && echo chained`).decision, 'deny');
     assert.equal(evalCmd(`node "${GOV_CLI}" apply --dir "${repo}" --mode observe > /tmp/out.json`).decision, 'deny');
     assert.equal(evalCmd(`node "${GOV_CLI}" apply --dir "${repo}" --mode observe --reason "$(whoami)"`).decision, 'deny');
+    assert.equal(evalCmd(`ANTI_CLAUDE_STATE_DIR="${os.tmpdir()}" node "${GOV_CLI}" apply --dir "${repo}" --mode observe`).decision, 'deny');
     assert.equal(evalCmd(`sh -c "node '${GOV_CLI}' apply --dir '${repo}' --mode observe"`).decision, 'deny');
 
     const directPersonaWrite = evaluateHookPayload(
@@ -550,8 +551,9 @@ test('Security gates & gov.mjs CLI: probe/plan read-only, apply/rollback snapsho
     // 2. End-to-end CLI execution
     const runGov = (...args) =>
       JSON.parse(
-        execFileSync(process.execPath, [GOV_CLI, ...args, '--state-dir', stateDir, '--json'], {
+        execFileSync(process.execPath, [GOV_CLI, ...args, '--json'], {
           encoding: 'utf8',
+          env: { ...process.env, ANTI_CLAUDE_STATE_DIR: stateDir },
           stdio: ['ignore', 'pipe', 'pipe'],
         })
       );
@@ -583,8 +585,9 @@ test('Security gates & gov.mjs CLI: probe/plan read-only, apply/rollback snapsho
       'initial setup'
     );
     assert.equal(applyRes.ok, true);
+    const repoKey = normalizePolicyKey(path.join(repo, '.git'));
     const loaded1 = loadGitWorkflowPolicy({ stateDir });
-    const entry1 = loaded1.projects[normalizePolicyKey(path.join(repo, '.git'))];
+    const entry1 = loaded1.projects[repoKey];
     assert.equal(entry1.mode, 'protect-main');
     assert.equal(entry1.archetype, 'infra');
     assert.deepEqual(entry1.gates, { review: 'auto', shellLocks: 'hook' });
@@ -594,7 +597,31 @@ test('Security gates & gov.mjs CLI: probe/plan read-only, apply/rollback snapsho
     assert.equal(rbRes.ok, true);
     assert.equal(rbRes.restoredEntry, null);
     const loadedAfterRb = loadGitWorkflowPolicy({ stateDir });
-    assert.equal(loadedAfterRb.projects[normalizePolicyKey(path.join(repo, '.git'))], undefined);
+    assert.equal(loadedAfterRb.projects[repoKey], undefined);
+
+    // Corrupt snapshot prevEntry is rejected cleanly without mutating policy
+    fs.writeFileSync(
+      path.join(stateDir, 'governance-snapshots.json'),
+      JSON.stringify({
+        schema: 1,
+        byRepo: {
+          [repoKey]: [{ ts: Date.now(), reason: 'tampered', prevEntry: { mode: 'bogus_mode' } }],
+        },
+      }),
+      'utf8'
+    );
+    let corruptCaught = false;
+    try {
+      execFileSync(process.execPath, [GOV_CLI, 'rollback', '--dir', repo, '--json'], {
+        encoding: 'utf8',
+        env: { ...process.env, ANTI_CLAUDE_STATE_DIR: stateDir },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      corruptCaught = String(err?.stdout || '').includes('corrupt_snapshot_entry');
+    }
+    assert.equal(corruptCaught, true);
+    assert.equal(loadGitWorkflowPolicy({ stateDir }).projects[repoKey], undefined);
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
     fs.rmSync(stateDir, { recursive: true, force: true });

@@ -409,7 +409,7 @@ function parseIntentSignals(intentRaw) {
     traits.remoteBlast = true;
     reasons.push('Intent describes infra/ops or deployment');
   }
-  if (/(?:\btrain(?:ing)?\b|\bbenchmark\b|\beval(?:uation)?\b|\bresearch\b|\bml\b|\bexperiment\b|\bpytorch\b|\bjupyter\b|科研|实验|训练|模型评测|算法探索|消融)/i.test(low)) {
+  if (/(?:\btrain(?:ing)?\b|\bbenchmark\b|\beval(?:uation)?\b|\bresearch\b|\bml\b|\bexperiment\b|\bpytorch\b|\bjupyter\b|科研|实验|训练|模型评测|算法探索)/i.test(low)) {
     scores.exploration += 4;
     reasons.push('Intent describes iterative experiments/research');
   }
@@ -417,7 +417,7 @@ function parseIntentSignals(intentRaw) {
     scores.prototype += 4;
     reasons.push('Intent indicates lightweight prototype/demo');
   }
-  if (/(?:\bdocs?\b|\bblog\b|\bobsidian\b|\blatex\b|\bmarkdown\b|\bwiki\b|\bbook\b|文档|博客|论文|写作|知识库|笔记|书稿)/i.test(low)) {
+  if (/(?:\bdocs?\b|\bblog\b|\bobsidian\b|\blatex\b|\bmarkdown\b|\bwiki\b|\bbook\b|文档|博客|文稿|写作|知识库|笔记|书稿)/i.test(low)) {
     scores.docs += 4;
     reasons.push('Intent focuses on docs/writing/knowledge base');
   }
@@ -429,7 +429,7 @@ function parseIntentSignals(intentRaw) {
     traits.liveCheckout = true;
     reasons.push('Intent mentions live/resident daemon in checkout');
   }
-  if (/(?:\bssh\b|\bremote\b|\bsbatch\b|\bslurm\b|\bcluster\b|\bprod(?:uction)?\b|远端|集群|生产|远程主机)/i.test(low)) {
+  if (/(?:\bssh\b|\bremote\b|\bsbatch\b|\bcluster\b|\bprod(?:uction)?\b|远端|集群|生产|远程主机)/i.test(low)) {
     traits.remoteBlast = true;
   }
 
@@ -612,12 +612,12 @@ export function probeProjectNeighborhood(targetDir, opts = {}) {
         manifest.dirs.has('work_dirs') ||
         manifest.dirs.has('experiments') ||
         manifest.dirs.has('runs'));
-    const hasSlurm = Array.from(manifest.files).some((f) => /\.(?:sbatch|slurm)$/i.test(f));
-    if (hasNotebooks || hasExpDirs || hasSlurm) {
+    const hasBatchJobFile = Array.from(manifest.files).some((f) => /\.sbatch$/i.test(f));
+    if (hasNotebooks || hasExpDirs || hasBatchJobFile) {
       scores.exploration += 4;
       signalList.push('Experiment/notebook structure detected');
     }
-    if (hasSlurm || manifest.dirs.has('checkpoints')) {
+    if (hasBatchJobFile || manifest.dirs.has('checkpoints')) {
       traits.remoteBlast = true;
     }
     if (manifest.dirs.has('scripts')) {

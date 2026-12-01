@@ -52,7 +52,6 @@ function parseArgs(argv) {
     '--max-sessions',
     '--cids',
     '--set',
-    '--state-dir',
   ]);
   for (let i = 0; i < argv.length; i += 1) {
     const tok = String(argv[i] || '');
@@ -94,12 +93,53 @@ function parseCsvFlag(raw) {
   return list;
 }
 
-function resolveStateDir(flags) {
+function resolveStateDir() {
   return path.resolve(
-    flags.get('--state-dir') ||
-      process.env.ANTI_CLAUDE_STATE_DIR ||
+    process.env.ANTI_CLAUDE_STATE_DIR ||
       path.join(os.homedir(), '.gemini', 'antigravity', 'anti-claude')
   );
+}
+
+function sanitizeRestoredPolicyEntry(commonDirKey, gitCtx, rawEntry) {
+  if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) return null;
+  const mode = typeof rawEntry.mode === 'string' && VALID_MODES.has(rawEntry.mode.trim()) ? rawEntry.mode.trim() : '';
+  if (!mode) return null;
+  const profile = resolveEffectiveProfileForEntry({ mode, profile: rawEntry.profile }, mode);
+  const arch =
+    typeof rawEntry.archetype === 'string' && isValidProjectArchetype(rawEntry.archetype)
+      ? rawEntry.archetype.trim()
+      : '';
+  const traits = sanitizeProjectTraits(rawEntry.traits);
+  const gates = sanitizeProjectGates(rawEntry.gates);
+  const localOnly = sanitizeLocalOnly(rawEntry.localOnlyPaths);
+  const sanitizeExclude = sanitizeExcludeList(rawEntry.sanitizeExclude);
+  const overrideReason =
+    typeof rawEntry.overrideReason === 'string' && rawEntry.overrideReason.trim()
+      ? rawEntry.overrideReason.trim().slice(0, 200)
+      : '';
+  return {
+    mode,
+    profile,
+    ...(arch ? { archetype: arch } : {}),
+    ...(traits ? { traits } : {}),
+    ...(gates ? { gates } : {}),
+    displayRoot:
+      typeof rawEntry.displayRoot === 'string' && rawEntry.displayRoot.trim()
+        ? rawEntry.displayRoot.trim()
+        : gitCtx.mainRoot,
+    commonDir:
+      typeof rawEntry.commonDir === 'string' && rawEntry.commonDir.trim()
+        ? rawEntry.commonDir.trim()
+        : gitCtx.commonDir || commonDirKey,
+    ...(Array.isArray(rawEntry.protectedBranches)
+      ? { protectedBranches: rawEntry.protectedBranches.filter((b) => typeof b === 'string' && b.trim()) }
+      : {}),
+    ...(typeof rawEntry.blockPushTags === 'boolean' ? { blockPushTags: rawEntry.blockPushTags } : {}),
+    ...(localOnly.length > 0 ? { localOnlyPaths: localOnly } : {}),
+    ...(sanitizeExclude.length > 0 ? { sanitizeExclude } : {}),
+    ...(overrideReason ? { overrideReason } : {}),
+    updatedAt: Number(rawEntry.updatedAt) > 0 ? Math.floor(Number(rawEntry.updatedAt)) : Date.now(),
+  };
 }
 
 function sanitizeLocalOnly(rawList) {
@@ -170,7 +210,7 @@ async function runCli() {
   const sub = String(subRaw || 'probe').toLowerCase();
   const { flags } = parseArgs(rest);
   const asJson = Boolean(flags.get('--json'));
-  const stateDir = resolveStateDir(flags);
+  const stateDir = resolveStateDir();
   const targetDir = path.resolve(flags.get('--dir') || process.cwd());
 
   if (sub === 'persona') {
@@ -436,17 +476,18 @@ async function runCli() {
       () => {
         const snapshotsDoc = readJsonOrFallback(snapshotsFile, { schema: 1, byRepo: {} });
         const byRepo = snapshotsDoc.byRepo && typeof snapshotsDoc.byRepo === 'object' ? { ...snapshotsDoc.byRepo } : {};
-        const repoList = Array.isArray(byRepo[gitCtx.commonDirKey]) ? [...byRepo[gitCtx.commonDirKey]] : [];
+        const repoList = sanitizeGovernanceSnapshots(byRepo[gitCtx.commonDirKey]);
         if (repoList.length === 0) {
           return { noSnapshot: true };
         }
         const popped = repoList.pop();
-        if (repoList.length > 0) {
-          byRepo[gitCtx.commonDirKey] = repoList;
-        } else {
-          delete byRepo[gitCtx.commonDirKey];
+        let restoredEntry = null;
+        if (popped.prevEntry !== null) {
+          restoredEntry = sanitizeRestoredPolicyEntry(gitCtx.commonDirKey, gitCtx, popped.prevEntry);
+          if (!restoredEntry) {
+            return { corruptEntry: true };
+          }
         }
-        writeAtomicUtf8(snapshotsFile, `${JSON.stringify({ schema: 1, byRepo }, null, 2)}\n`);
 
         const rawPolicy = readJsonOrFallback(policyFile, {
           schema: 1,
@@ -456,8 +497,8 @@ async function runCli() {
           projects: {},
         });
         const projects = rawPolicy.projects && typeof rawPolicy.projects === 'object' ? { ...rawPolicy.projects } : {};
-        if (popped.prevEntry && typeof popped.prevEntry === 'object') {
-          projects[gitCtx.commonDirKey] = popped.prevEntry;
+        if (restoredEntry) {
+          projects[gitCtx.commonDirKey] = restoredEntry;
         } else {
           delete projects[gitCtx.commonDirKey];
         }
@@ -469,9 +510,18 @@ async function runCli() {
           projects,
         };
         writeAtomicUtf8(policyFile, `${JSON.stringify(finalDoc, null, 2)}\n`);
+
+        if (repoList.length > 0) {
+          byRepo[gitCtx.commonDirKey] = repoList;
+        } else {
+          delete byRepo[gitCtx.commonDirKey];
+        }
+        writeAtomicUtf8(snapshotsFile, `${JSON.stringify({ schema: 1, byRepo }, null, 2)}\n`);
+
         return {
           noSnapshot: false,
-          restoredEntry: popped.prevEntry || null,
+          corruptEntry: false,
+          restoredEntry,
           rolledBackReason: popped.reason || '',
           remainingSnapshots: repoList.length,
         };
@@ -486,6 +536,11 @@ async function runCli() {
     if (lockRes.value.noSnapshot) {
       const err = { ok: false, error: 'no_snapshot_found', commonDirKey: gitCtx.commonDirKey };
       printOut(err, asJson, [`No rollback snapshot found for ${gitCtx.mainRoot}`]);
+      process.exit(1);
+    }
+    if (lockRes.value.corruptEntry) {
+      const err = { ok: false, error: 'corrupt_snapshot_entry', commonDirKey: gitCtx.commonDirKey };
+      printOut(err, asJson, [`Corrupt rollback snapshot rejected for ${gitCtx.mainRoot}`]);
       process.exit(1);
     }
     const out = { ok: true, commonDirKey: gitCtx.commonDirKey, ...lockRes.value };
