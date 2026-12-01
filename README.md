@@ -200,7 +200,7 @@ When a tough refactor or bug has multiple viable approaches, don't gamble on a s
 
 <a id="autonomy-profiles"></a>
 
-### 4. Three Autonomy Profiles (`Solo` / `Guarded` / `Fleet`) & Lineage Rose Handoff
+### 4. Three Autonomy Profiles (`Solo` / `Guarded` / `Fleet`) & Session Handoff Bar
 
 Four silent failure modes drain hours from long AI coding sessions — **mid-task crashes, cold-cache token spikes after idle waits, context amnesia after repeated compactions, and single-model blind spots**. AGY Studio handles all four through one quiet bottom-bar capsule, controlled by three one-click profiles:
 
@@ -208,7 +208,7 @@ Four silent failure modes drain hours from long AI coding sessions — **mid-tas
 
 - **One-click clean crash / timeout resume (`Resume`)**: When a run drops due to network blips, timeouts, or crashes, the dock highlights a one-click Resume button — clicking it submits silently in the background without typing "continue" or cluttering the chat, leaving only a minimal `▸ Resumed` hairline.
 - **Warm-cache compaction before long waits (`Auto-Compact`)**: When a task sets a `>= 5m` timer with elevated context, AGY Studio triggers `/compact` right as the turn finishes *while Prompt Cache is still warm* (including background chats via a quiet-boundary guard, avoiding full cold-cache re-read bills after wake-up).
-- **Budget-preserved milestone handoff & Lineage Rose continuation strip (`G >= 3`)**: Tracks compaction generations (`G`) automatically; when a long thread reaches `G >= 3`, one click opens a fresh chat pre-loaded with Turn 1's goal, the latest checkpoint, recent turns, and a redacted file/command digest (~36–40 KB budget, zero raw CoT). Once handed off, a flush **Lineage Rose continuation strip** attaches right above the old chat's composer so you can jump to the active continuation in one click.
+- **Budget-preserved milestone handoff & Session Handoff Bar (`G >= 3`)**: Tracks compaction generations (`G`) automatically; when a long thread reaches `G >= 3`, one click opens a fresh chat pre-loaded with Turn 1's goal, the latest checkpoint, recent turns, and a redacted file/command digest (~36–40 KB budget, zero raw CoT). Once handed off, a flush **Session Handoff Bar** attaches right above the old chat's composer so you can jump to the active continuation in one click.
 - **Quota-guarded cross-model review & lock guards**: Triggers read-only **`Opus High` / `Carbon High`** reviews on demand or across four checkpoints (`plan`, `risk`, `debug`, `stop`), backed by live `5h / Weekly` quota circuit breakers — alongside mandatory confirmation whenever edits touch locked configs in `.agents/locks.json`.
 
 | Profile | Best For | One-Click Safeguard Mix |

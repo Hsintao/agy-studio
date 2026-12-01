@@ -91,7 +91,7 @@ import { withBase } from 'vitepress';
 <div class="agy-tour-grid">
 <a class="agy-tour-card" :href="withBase('/zh/guide/everyday-cockpit')">
 <div class="agy-tour-media">
-<img :src="withBase('/images/zh/demo-dock-tour-v2.webp')" alt="AGY Studio 2.0 底部两行操控台巡游演示" />
+<img :src="withBase('/images/zh/demo-model-menu-v2.webp')" alt="AGY Studio 2.0 模型总路由与思考强度滑轨" />
 </div>
 <div class="agy-tour-body">
 <span class="agy-tour-tag">日常透明驾驶舱</span>
@@ -101,7 +101,7 @@ import { withBase } from 'vitepress';
 </a>
 <a class="agy-tour-card" :href="withBase('/zh/guide/control-plane#全局决策与合入收件箱')">
 <div class="agy-tour-media">
-<img :src="withBase('/images/zh/demo-cockpit-v2.webp')" alt="全局决策收件箱与安全合入全流程演示" />
+<img :src="withBase('/images/zh/demo-decision-inbox-v2.webp')" alt="全局决策收件箱 ⌘J 聚合锁确认、审批与可合入分支" />
 </div>
 <div class="agy-tour-body">
 <span class="agy-tour-tag is-terra">工程控制面</span>
@@ -115,13 +115,13 @@ import { withBase } from 'vitepress';
 </div>
 <div class="agy-tour-body">
 <span class="agy-tour-tag is-rose">并行评测与交接</span>
-<h3 class="agy-tour-title">多模型赛马竞技场 &amp; Lineage Rose 延续换窗</h3>
+<h3 class="agy-tour-title">多模型赛马竞技场 &amp; 换窗直达条</h3>
 <p class="agy-tour-desc">从不改源工作区的只读快照分叉 2–3 路独立模型竞速并原子合入胜者；长对话交接后旧窗顶置玫瑰红直达条。</p>
 </div>
 </a>
 <a class="agy-tour-card" :href="withBase('/zh/guide/project-governance')">
 <div class="agy-tour-media">
-<img :src="withBase('/images/zh/demo-git-worktree-v2.webp')" alt="项目详情页 Worktree 隔离、实时 Diff 引用与治理控制演示" />
+<img :src="withBase('/images/zh/projects-hub-v2.png')" alt="多项目看板与工作树状态、Token 总量全景" />
 </div>
 <div class="agy-tour-body">
 <span class="agy-tour-tag is-emerald">自适应项目治理</span>

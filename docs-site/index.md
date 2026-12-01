@@ -91,7 +91,7 @@ Read https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md an
 <div class="agy-tour-grid">
 <a class="agy-tour-card" :href="withBase('/guide/everyday-cockpit')">
 <div class="agy-tour-media">
-<img :src="withBase('/images/demo-dock-tour-v2.webp')" alt="AGY Studio 2.0 two-row bottom dock tour" />
+<img :src="withBase('/images/demo-model-menu-v2.webp')" alt="AGY Studio 2.0 model router with one-click Orchestrator toggle and effort slider" />
 </div>
 <div class="agy-tour-body">
 <span class="agy-tour-tag">Everyday Cockpit</span>
@@ -101,7 +101,7 @@ Read https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md an
 </a>
 <a class="agy-tour-card" :href="withBase('/guide/control-plane#global-decision-inbox')">
 <div class="agy-tour-media">
-<img :src="withBase('/images/demo-cockpit-v2.webp')" alt="Global Decision Inbox and safe headless landing walkthrough" />
+<img :src="withBase('/images/demo-decision-inbox-v2.webp')" alt="Global Decision Inbox triaging cross-repo locks, approvals, and landable worktrees" />
 </div>
 <div class="agy-tour-body">
 <span class="agy-tour-tag is-terra">Control Plane</span>
@@ -115,13 +115,13 @@ Read https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md an
 </div>
 <div class="agy-tour-body">
 <span class="agy-tour-tag is-rose">Parallel Evaluation</span>
-<h3 class="agy-tour-title">Fork &amp; Race Arena + Lineage Rose Handoffs</h3>
-<p class="agy-tour-desc">Fork 2–3 isolated model contenders from a read-only snapshot, land the verified winner atomically, and follow long threads smoothly via Lineage Rose continuation strips.</p>
+<h3 class="agy-tour-title">Fork &amp; Race Arena + Session Handoff Bar</h3>
+<p class="agy-tour-desc">Fork 2–3 isolated model contenders from a read-only snapshot, land the verified winner atomically, and jump across milestone handoffs in one click.</p>
 </div>
 </a>
 <a class="agy-tour-card" :href="withBase('/guide/project-governance')">
 <div class="agy-tour-media">
-<img :src="withBase('/images/demo-git-worktree-v2.webp')" alt="Project Detail view with isolated Git worktrees, inline diffs, and governance controls" />
+<img :src="withBase('/images/projects-hub-v2.png')" alt="Multi-project hub showing workspace status, token totals, and Git worktree governance" />
 </div>
 <div class="agy-tour-body">
 <span class="agy-tour-tag is-emerald">Project Governance</span>

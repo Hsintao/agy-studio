@@ -73,7 +73,7 @@ When a tricky refactor or bug fix has multiple plausible designs, avoid gambling
 
 ---
 
-## 3-Tier Autonomy Profiles & Lineage Rose Handoff {#autonomy-profiles}
+## 3-Tier Autonomy Profiles & Session Handoff Bar {#autonomy-profiles}
 
 Four silent failure modes drain hours from long AI coding sessions: **mid-task crashes, cold-cache token bills after idle timers, context degradation after repeated compactions, and single-model blind spots**. AGY Studio consolidates all four into one calm Row-1 capsule (`#agy-autonomy-pill`) governed by three one-click profiles:
 
@@ -89,5 +89,5 @@ Four silent failure modes drain hours from long AI coding sessions: **mid-task c
 
 - **Clean Crash / Timeout Resume (`Resume`)**: Detects network drops, timeouts, or interrupted runs and lights up a one-click Resume trigger. Clicking submits cleanly in the background without typing "continue" or adding clutter bubbles — leaving only a minimal `▸ Resumed` hairline.
 - **Warm-Cache Compaction (`Auto-Compact`)**: When a long task schedules a `>= 5m` wait with elevated context, AGY Studio runs `/compact` right as the turn finishes *while Prompt Cache is still warm* (including background chats protected by a fail-closed quiet-boundary guard that pauses if active commands, subagents, or approval prompts are live).
-- **Budget-Preserved Milestone Handoff & Lineage Rose Strip (`G >= 3`)**: Tracks compaction generations (`G`). When a long thread reaches `G >= 3`, one click opens a fresh continuation session pre-loaded within a **~36–40 KB priority budget** — preserving Turn 1's original goal, the full latest `CHECKPOINT`, the most recent turns, active brain artifacts, and a redacted file/command-exit ledger (strictly zero raw Chain-of-Thought). Once handed off, a flush **Lineage Rose continuation strip** attaches right above the old chat's composer so you can jump to the active new conversation in one click, while the autonomy capsule calms to `Handed off`.
+- **Budget-Preserved Milestone Handoff & Session Handoff Bar (`G >= 3`)**: Tracks compaction generations (`G`). When a long thread reaches `G >= 3`, one click opens a fresh continuation session pre-loaded within a **~36–40 KB priority budget** — preserving Turn 1's original goal, the full latest `CHECKPOINT`, the most recent turns, active brain artifacts, and a redacted file/command-exit ledger (strictly zero raw Chain-of-Thought). Once handed off, a flush **Session Handoff Bar** attaches right above the old chat's composer so you can jump to the active new conversation in one click, while the autonomy capsule calms to `Handed off`.
 - **Quota-Guarded Cross-Model Review**: Triggers read-only **`Opus High`** or **`Carbon High`** reviews on demand or across four engineering checkpoints (`plan`, `risk`, `debug`, `stop`), backed by live `5h / Weekly` quota circuit breakers so automated checks never drain your pool.
