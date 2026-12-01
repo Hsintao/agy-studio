@@ -460,7 +460,7 @@ process.exit(1);
       }
     }
 
-    Push-Location $TargetDir
+    Push-Location -LiteralPath $TargetDir
     $prevPrebuilt = $env:MAGA_USE_PREBUILT
     try {
       if ($Mode -eq 'prebuilt') {

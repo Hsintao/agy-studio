@@ -219,8 +219,10 @@ export async function collectStudioOverview(params = {}, opts = {}) {
       return { dirPath, wtRes };
     })
   );
+  const usagePayload = { force: false };
+  if (opts.conversationsDir) usagePayload.conversationsDir = opts.conversationsDir;
   const usagePromise = Promise.resolve()
-    .then(() => collectUsageFn({ force: false }))
+    .then(() => collectUsageFn(usagePayload))
     .catch(() => null);
   const [wtResults, usageRes] = await Promise.all([wtPromise, usagePromise]);
 

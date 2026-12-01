@@ -163,7 +163,8 @@ function decodeProtoTimestamp(buf) {
 function openReadOnlySqlite(dbPath) {
   if (!DatabaseSync) return null;
   const walSt = fs.statSync(`${dbPath}-wal`, { throwIfNoEntry: false });
-  const hasActiveWal = Boolean(walSt && walSt.size > 0);
+  const shmSt = fs.statSync(`${dbPath}-shm`, { throwIfNoEntry: false });
+  const hasActiveWal = Boolean((walSt && walSt.size > 0) || (shmSt && shmSt.size > 0));
   let location = dbPath;
   if (!hasActiveWal) {
     location = pathToFileURL(dbPath);

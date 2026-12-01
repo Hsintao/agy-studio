@@ -426,6 +426,8 @@ test('Phase 2 End-to-End (Gateway + Bridge + Tap): studio.overview, convo.resume
     await bridgeMod.initRemoteBridge({
       env: {
         ANTI_CLAUDE_STATE_DIR: stateDir,
+        ANTI_CLAUDE_BRAIN_DIR: path.join(tmpRoot, 'brain'),
+        ANTI_CLAUDE_NATIVE_PROJECTS_DIR: path.join(tmpRoot, 'projects'),
         MAGA_REMOTE_STATE_DIR: remoteDir,
         MAGA_REMOTE_SOCK_PATH: sockPath,
         MAGA_REMOTE_UDS_TOKEN: bootToken,
@@ -1178,6 +1180,8 @@ test('Phase 2 Composer Footer V2: models.list/select, convo.send image attachmen
     await bridgeMod.initRemoteBridge({
       env: {
         ANTI_CLAUDE_STATE_DIR: stateDir,
+        ANTI_CLAUDE_BRAIN_DIR: path.join(tmpRoot, 'brain'),
+        ANTI_CLAUDE_NATIVE_PROJECTS_DIR: path.join(tmpRoot, 'projects'),
         MAGA_REMOTE_STATE_DIR: remoteDir,
         MAGA_REMOTE_SOCK_PATH: sockPath,
         MAGA_REMOTE_UDS_TOKEN: bootToken,

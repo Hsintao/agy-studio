@@ -88,9 +88,51 @@ async function ensureBaseUsage({ force, activeId }) {
   return runFreshScan(activeId);
 }
 
+function resolveCustomConversationDirs(payload) {
+  const raw = [];
+  if (typeof payload?.conversationsDir === 'string' && payload.conversationsDir.trim()) {
+    raw.push(payload.conversationsDir.trim());
+  }
+  if (Array.isArray(payload?.conversationsDirs)) {
+    for (const dir of payload.conversationsDirs) {
+      if (typeof dir === 'string' && dir.trim()) raw.push(dir.trim());
+    }
+  }
+  const seen = new Set();
+  const out = [];
+  for (const dir of raw) {
+    const abs = path.resolve(dir);
+    if (seen.has(abs)) continue;
+    seen.add(abs);
+    out.push(abs);
+  }
+  return out;
+}
+
 export async function collectUsageStatsAsync(payload = {}) {
   const force = Boolean(payload?.force);
   const activeId = typeof payload?.activeId === 'string' ? payload.activeId.trim() : '';
+  const customDirs = resolveCustomConversationDirs(payload);
+  const history =
+    customDirs.length > 0
+      ? createUsageHistory({
+          directories: customDirs,
+          readRequests: readConversationUsageRecord,
+        })
+      : getHistory();
+  const loadBase =
+    customDirs.length > 0
+      ? async () => {
+          const data = await history.read({ activeId });
+          return {
+            ok: true,
+            generatedAt: Date.now(),
+            days: data.days || [],
+            undated: data.undated || EMPTY_UNDATED(),
+            unread: data.unread || 0,
+          };
+        }
+      : () => ensureBaseUsage({ force, activeId });
 
   if (payload?.projectGroups && typeof payload.projectGroups === 'object' && !Array.isArray(payload.projectGroups)) {
     const sanitized = {};
@@ -115,8 +157,8 @@ export async function collectUsageStatsAsync(payload = {}) {
         byProject: emptyByProject,
       };
     }
-    const base = await ensureBaseUsage({ force, activeId });
-    const grouped = getHistory().summarizeGroups(sanitized);
+    const base = await loadBase();
+    const grouped = history.summarizeGroups(sanitized);
     return {
       ok: true,
       generatedAt: base.generatedAt || Date.now(),
@@ -138,8 +180,8 @@ export async function collectUsageStatsAsync(payload = {}) {
         byChat: {},
       };
     }
-    const base = await ensureBaseUsage({ force, activeId });
-    const filtered = getHistory().summarizeForIds(ids);
+    const base = await loadBase();
+    const filtered = history.summarizeForIds(ids);
     return {
       ok: true,
       generatedAt: base.generatedAt || Date.now(),
@@ -149,5 +191,5 @@ export async function collectUsageStatsAsync(payload = {}) {
     };
   }
 
-  return ensureBaseUsage({ force, activeId });
+  return loadBase();
 }

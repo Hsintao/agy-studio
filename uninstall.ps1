@@ -137,7 +137,7 @@ Options:
       return
     }
 
-    Push-Location $TargetDir
+    Push-Location -LiteralPath $TargetDir
     try {
       Invoke-NativeStep 'studio/cli.mjs rollback' $NodeBin @('studio/cli.mjs', 'rollback')
       Invoke-NativeStep 'install.mjs uninstall' $NodeBin @('install.mjs', 'uninstall')

@@ -143,7 +143,9 @@ function readTrajectoryLineage(db) {
 }
 
 export function readConversationUsageRecord(dbPath, { immutable = true } = {}) {
-  const hasActiveWal = (statSync(`${dbPath}-wal`, { throwIfNoEntry: false })?.size || 0) > 0;
+  const walSt = statSync(`${dbPath}-wal`, { throwIfNoEntry: false });
+  const shmSt = statSync(`${dbPath}-shm`, { throwIfNoEntry: false });
+  const hasActiveWal = Boolean((walSt && walSt.size > 0) || (shmSt && shmSt.size > 0));
   const useImmutable = immutable && !hasActiveWal;
   let location = dbPath;
   if (useImmutable) {
