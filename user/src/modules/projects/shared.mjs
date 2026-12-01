@@ -127,6 +127,9 @@ export function createProjectSharedContext(rt, modelApi) {
     pdWtBusyKey: '',
     pdWorkflowPolicyByProj: {},
     pdWtNudgeDismissedByProj: {},
+    pdGovNudgeDismissedByProj: {},
+    pdGovReplayByProj: {},
+    pdGovReplayBusyByProj: {},
     projectSuggestionsMap: {},
     projectSuggestionsBusyDirs: new Set(),
   };

@@ -287,16 +287,16 @@ function isInsideDirPath(absTarget, baseDir) {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
-function resolveExplicitRepoProfile(startDir, stateDir) {
-  if (!startDir || !stateDir) return '';
+function resolveProjectShellLocksMode(startDir, stateDir) {
+  if (!startDir || !stateDir) return 'hook';
   const policy = readJsonSafe(path.join(stateDir, 'git-workflow-policy.json'), null);
   const projects = policy?.projects && typeof policy.projects === 'object' ? policy.projects : null;
-  if (!projects) return '';
+  if (!projects) return 'hook';
 
   let cur = path.resolve(startDir);
   while (!fs.existsSync(cur)) {
     const parent = path.dirname(cur);
-    if (parent === cur) return '';
+    if (parent === cur) return 'hook';
     cur = parent;
   }
   let mainRoot = '';
@@ -329,7 +329,7 @@ function resolveExplicitRepoProfile(startDir, stateDir) {
     if (parent === cur) break;
     cur = parent;
   }
-  if (!mainRoot && !commonDir) return '';
+  if (!mainRoot && !commonDir) return 'hook';
 
   const normKey = (p) => {
     const s = String(p || '').replace(/\\/g, '/');
@@ -376,14 +376,20 @@ function resolveExplicitRepoProfile(startDir, stateDir) {
   }
   if (!matched || typeof matched !== 'object') {
     const researchRoot = path.join(os.homedir(), 'Research');
-    if (mainRoot && isInsideDirPath(mainRoot, researchRoot)) return 'research-cluster';
-    return '';
+    if (mainRoot && isInsideDirPath(mainRoot, researchRoot)) return 'launcher';
+    return 'hook';
   }
-  if (matched.mode === 'observe') return 'research-cluster';
-  if (matched.mode === 'protect-main') return 'app-repo';
-  if (matched.mode === 'worktree-only') return 'live-daemon';
-  if (typeof matched.profile === 'string' && matched.profile.trim()) return matched.profile.trim();
-  return '';
+  const explicitShellLocks =
+    matched.gates && typeof matched.gates === 'object' && typeof matched.gates.shellLocks === 'string'
+      ? matched.gates.shellLocks.trim()
+      : '';
+  if (explicitShellLocks === 'hook' || explicitShellLocks === 'launcher') {
+    return explicitShellLocks;
+  }
+  if (matched.mode === 'observe') return 'launcher';
+  if (matched.mode === 'protect-main' || matched.mode === 'worktree-only') return 'hook';
+  if (typeof matched.profile === 'string' && matched.profile.trim() === 'research-cluster') return 'launcher';
+  return 'hook';
 }
 
 function matchesShellScope(scope, cmd) {
@@ -466,10 +472,10 @@ export function evaluateLocksPreToolUse(payload, opts = {}) {
   const locks = normalizeLocksSchema(loaded.locks);
 
   if (toolName === 'run_command') {
-    // Research-cluster repos enforce scientific protocol invariants at launcher time (`check_locks.py --env`),
+    // Launcher-enforced repos (such as remote-cluster experiments) validate invariants at launcher time,
     // never via scope-blind PreToolUse shell regexes.
-    const repoProfile = resolveExplicitRepoProfile(rawCwd, paths.stateDir);
-    if (repoProfile === 'research-cluster') {
+    const shellLocksMode = resolveProjectShellLocksMode(rawCwd, paths.stateDir);
+    if (shellLocksMode === 'launcher') {
       return { decision: 'allow' };
     }
 

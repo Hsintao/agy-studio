@@ -16,6 +16,21 @@ import { CASE_INSENSITIVE_FS, getRealPathPreserveCase, normalizePolicyKey } from
 export const VALID_REPO_PROFILES = Object.freeze(['live-daemon', 'app-repo', 'research-cluster']);
 const VALID_PROFILE_SET = new Set(VALID_REPO_PROFILES);
 
+export const VALID_PROJECT_ARCHETYPES = Object.freeze([
+  'app',
+  'infra',
+  'exploration',
+  'prototype',
+  'docs',
+]);
+const VALID_ARCHETYPE_SET = new Set(VALID_PROJECT_ARCHETYPES);
+
+export const VALID_REVIEW_GATES = Object.freeze(['off', 'semi', 'auto']);
+const VALID_REVIEW_GATE_SET = new Set(VALID_REVIEW_GATES);
+
+export const VALID_SHELL_LOCK_GATES = Object.freeze(['hook', 'launcher']);
+const VALID_SHELL_LOCK_GATE_SET = new Set(VALID_SHELL_LOCK_GATES);
+
 export const PROFILE_TO_WORKFLOW_MODE = Object.freeze({
   'live-daemon': 'worktree-only',
   'app-repo': 'protect-main',
@@ -33,6 +48,59 @@ const IGNORE_CACHE_MAX = 256;
 
 export function isValidRepoProfile(value) {
   return typeof value === 'string' && VALID_PROFILE_SET.has(value.trim());
+}
+
+export function isValidProjectArchetype(value) {
+  return typeof value === 'string' && VALID_ARCHETYPE_SET.has(value.trim());
+}
+
+export function sanitizeProjectTraits(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = {};
+  let hasAny = false;
+  for (const key of ['liveCheckout', 'shared', 'remoteBlast']) {
+    if (typeof raw[key] === 'boolean') {
+      out[key] = raw[key];
+      hasAny = true;
+    }
+  }
+  return hasAny
+    ? {
+        liveCheckout: out.liveCheckout === true,
+        shared: out.shared === true,
+        remoteBlast: out.remoteBlast === true,
+      }
+    : null;
+}
+
+export function sanitizeProjectGates(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = {};
+  if (typeof raw.review === 'string' && VALID_REVIEW_GATE_SET.has(raw.review.trim())) {
+    out.review = raw.review.trim();
+  }
+  if (typeof raw.shellLocks === 'string' && VALID_SHELL_LOCK_GATE_SET.has(raw.shellLocks.trim())) {
+    out.shellLocks = raw.shellLocks.trim();
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+export function sanitizeGovernanceSnapshots(raw) {
+  if (!Array.isArray(raw)) return [];
+  const cleaned = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const ts = Number(item.ts);
+    if (!Number.isFinite(ts) || ts <= 0) continue;
+    const reason = typeof item.reason === 'string' ? item.reason.trim().slice(0, 200) : '';
+    const prevEntry =
+      item.prevEntry && typeof item.prevEntry === 'object' && !Array.isArray(item.prevEntry)
+        ? { ...item.prevEntry }
+        : null;
+    cleaned.push({ ts: Math.floor(ts), reason, prevEntry });
+  }
+  cleaned.sort((a, b) => a.ts - b.ts);
+  return cleaned.slice(-5);
 }
 
 export function inferRepoProfileFromMode(mode) {

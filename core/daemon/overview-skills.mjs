@@ -832,7 +832,9 @@ export async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
     if (
       action === 'getGitWorkflowPolicy' ||
       action === 'setGitWorkflowPolicy' ||
-      action === 'syncGitWorkflowPlugin'
+      action === 'syncGitWorkflowPlugin' ||
+      action === 'probeProjectGovernance' ||
+      action === 'replayProjectGovernance'
     ) {
       return { reqId, result: await handleGitWorkflowRpc(action, payload) };
     }
