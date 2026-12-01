@@ -324,16 +324,51 @@ test('INV-05: repo-wide acyclic ESM graph across core/studio/user/remote, OWN_HO
     (f) => f.startsWith('studio/modules/') || f.startsWith('user/src/') || f.startsWith('remote/pwa/src/')
   );
   assert.ok(uiFiles.length >= 20);
+  const stripJsComments = (srcText) => {
+    let out = '';
+    let i = 0;
+    let q = '';
+    while (i < srcText.length) {
+      const ch = srcText[i];
+      if (q) {
+        out += ch;
+        if (ch === '\\' && i + 1 < srcText.length) {
+          out += srcText[i + 1];
+          i += 2;
+          continue;
+        }
+        if (ch === q) q = '';
+        i += 1;
+        continue;
+      }
+      if (ch === '/' && srcText[i + 1] === '*') {
+        i += 2;
+        while (i < srcText.length && !(srcText[i] === '*' && srcText[i + 1] === '/')) i += 1;
+        i += 2;
+        out += ' ';
+        continue;
+      }
+      if (ch === '/' && srcText[i + 1] === '/') {
+        while (i < srcText.length && srcText[i] !== '\n') i += 1;
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === '`') q = ch;
+      out += ch;
+      i += 1;
+    }
+    return out;
+  };
   const extractAppendCallArgs = (srcText) => {
+    const codeOnly = stripJsComments(srcText);
     const argsOut = [];
     let idx = 0;
-    while ((idx = srcText.indexOf('.append(', idx)) !== -1) {
+    while ((idx = codeOnly.indexOf('.append(', idx)) !== -1) {
       let depth = 0;
       let start = idx + '.append('.length;
       let i = start;
       let q = '';
-      for (; i < srcText.length; i += 1) {
-        const ch = srcText[i];
+      for (; i < codeOnly.length; i += 1) {
+        const ch = codeOnly[i];
         if (q) {
           if (ch === '\\') { i += 1; continue; }
           if (ch === q) q = '';
@@ -346,7 +381,7 @@ test('INV-05: repo-wide acyclic ESM graph across core/studio/user/remote, OWN_HO
           depth -= 1;
         }
       }
-      argsOut.push(srcText.slice(start, i));
+      argsOut.push(codeOnly.slice(start, i));
       idx = i + 1;
     }
     return argsOut;
