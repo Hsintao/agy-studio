@@ -27,7 +27,7 @@ Run a lean, high-signal checkpoint review inside an existing session by explicit
 
 1. **Live Quota Check (Hook & Semantic Auto Paths Only)**:
    - On `[MAGA Review Gate]` / `[MAGA Opus Gate]` hooks or `"run_swarm"` preflight results, call `swarm` with `action: "models", all: true` to confirm live `quota_remaining` for the target model (`gemini-4-carbon-high` or `claude-opus-5-5-high`; always `High` effort).
-   - If the target model's `quota_remaining` is exhausted or critically below threshold, skip spawning the reviewer, note the quota guard, and continue on your current model.
+   - If `claude-opus-5-5-high` fails `checkOpusBudget()` (e.g., weekly `<= 15.0%` or 5h `< 15.0%` or exhausted), downgrade immediately to `gemini-4-carbon-high` (`review-carbon`) without stalling; reserve Claude recovery for architectural/research-critical gates.
 
 2. **Spawn or Reuse One Model-Scoped Worker (`review-carbon` or `review-opus`)**:
    - Do **NOT** add `narrator` or `monitor` workers.
@@ -46,7 +46,8 @@ Run a lean, high-signal checkpoint review inside an existing session by explicit
      ```
    - **Evidence-First Brief & Exploration Budget**:
      - Omit `fork` for `plan`, `risk`, `stop`, and `review` gates; pass `fork: "coordinator"` **only** for `debug` escalation when warm multi-turn failure context is essential.
-     - Include the **exact active worktree absolute path** (and base branch if diffing), what is already verified (passing tests / invariants), specific review questions, and either a compact plan summary + artifact path (`plan`) or a bounded inline `git diff -U3` (<= 250 lines) of key changed files (`risk`/`stop`).
+     - Include the **exact active worktree absolute path** (and base branch if diffing), passing test/invariant ledger, claim-anchored `git diff -U3` hunks centered on `file:line` claims (avoiding alphabetical head-truncation), explicit `Escape Valve` (`<= 2` paths), Minority/Loser Steelman, and Omitted Context Manifest.
+     - When writing briefs to disk before spawning, assert `stat.size > 0` and required section headers exist before invoking `swarm add`.
      - Require the worker to batch parallel `read_file` / combined read-only shell checks within a **<= 3 tool-call turn budget** and keep its output under **500 words**.
 
 3. **Mandatory Read-Only + `post_message` Brief Contract**:

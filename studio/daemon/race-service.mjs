@@ -951,6 +951,7 @@ export async function runRaceCrossTest(
       now,
     });
     if (!crossTest?.ok) return crossTest;
+    crossTest.contenderHeadShas = Object.fromEntries(preHeads.entries());
 
     for (const [cidKey, beforeSha] of preHeads.entries()) {
       const c = (freshRace.contenders || []).find((x) => x.id === cidKey);
@@ -1506,6 +1507,14 @@ export async function pruneRace(
   const doc = loadRacesDoc(stateDir);
   const race = doc.races.find((r) => r.raceId === cleanRaceId) || null;
   if (!race) return { ok: false, error: 'race_not_found' };
+  if (race.pendingLand && now - Number(race.pendingLand.startedAt || 0) < PENDING_LAND_STALE_MS) {
+    return {
+      ok: false,
+      error: 'race_landing_in_progress',
+      raceId: cleanRaceId,
+      winnerId: race.pendingLand.winnerId || null,
+    };
+  }
 
   if (opts.allowUnregistered !== true && !isAuthorizedProjectDir(race.repoRoot, authOpts)) {
     return { ok: false, error: 'unregistered_project_dir' };
@@ -1517,6 +1526,16 @@ export async function pruneRace(
   const lockFile = getRepoLockFilePath(gitCtx.commonDir, stateDir);
 
   return withAsyncFileLock(lockFile, async () => {
+    const lockedDoc = loadRacesDoc(stateDir);
+    const lockedRace = lockedDoc.races.find((r) => r.raceId === cleanRaceId) || race;
+    if (lockedRace.pendingLand && now - Number(lockedRace.pendingLand.startedAt || 0) < PENDING_LAND_STALE_MS) {
+      return {
+        ok: false,
+        error: 'race_landing_in_progress',
+        raceId: cleanRaceId,
+        winnerId: lockedRace.pendingLand.winnerId || null,
+      };
+    }
     const removedContenders = [];
     const keptContenders = [];
 

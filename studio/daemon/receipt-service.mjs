@@ -52,6 +52,7 @@ import {
   normalizeRealPath,
   resolveCommonGitDirAsync,
 } from '../plugin/maga-git-workflow/lib/worktree-core.mjs';
+import { auditTestDiffAntiCheat } from './gold-receipt.mjs';
 import {
   MAX_RECEIPT_COMMANDS,
   analyzeShellCommand,
@@ -580,6 +581,38 @@ async function readGitEvidenceSnapshotAsync(resolved, gitExec) {
   if (ahead <= 0) landReasons.push('nothing_to_land');
   if (resolved.mainEntry.detached || !resolved.mainEntry.branch) landReasons.push('main_detached_head');
 
+  let antiCheat = {
+    available: false,
+    passed: true,
+    testFilesTouched: 0,
+    assertionsAdded: 0,
+    assertionsRemoved: 0,
+    violations: [],
+  };
+  if (allDiffFiles.length > 0 && (mergeBaseSha || dirtyCount > 0)) {
+    const diffBase = mergeBaseSha || 'HEAD';
+    const acRes = await gitExec(
+      targetReal,
+      ['-c', 'core.quotePath=false', 'diff', '--unified=1', '--no-color', '-M', diffBase],
+      { timeoutMs: 4_000, maxBuffer: 2 * 1024 * 1024 }
+    );
+    if (acRes?.ok && !acRes.timedOut && !acRes.bufferOverflow) {
+      const ac = auditTestDiffAntiCheat(acRes.stdout);
+      antiCheat = {
+        available: true,
+        passed: ac.passed,
+        testFilesTouched: Number(ac.stats?.testFilesTouched || 0),
+        assertionsAdded: Number(ac.stats?.assertionsAdded || 0),
+        assertionsRemoved: Number(ac.stats?.assertionsRemoved || 0),
+        violations: (Array.isArray(ac.violations) ? ac.violations : []).slice(0, 8).map((v) => ({
+          code: String(v.code || ''),
+          file: sanitizeInline(v.file || '', 180),
+          detail: sanitizeInline(v.detail || '', 220),
+        })),
+      };
+    }
+  }
+
   return {
     repoRoot: mainReal,
     worktreePath: targetReal,
@@ -605,6 +638,7 @@ async function readGitEvidenceSnapshotAsync(resolved, gitExec) {
       committedAdded,
       committedDeleted,
     },
+    antiCheat,
     landEligibility: {
       canLand: landReasons.length === 0,
       reasons: landReasons,
@@ -672,6 +706,14 @@ export async function buildEvidenceReceipt(
           recommendedMode: 'merge',
           hasPreCommitMainGuard: false,
         },
+        antiCheat: {
+          available: false,
+          passed: true,
+          testFilesTouched: 0,
+          assertionsAdded: 0,
+          assertionsRemoved: 0,
+          violations: [],
+        },
       };
 
   const transcript = parseTranscriptEvidence(cleanCid, {
@@ -700,6 +742,19 @@ export async function buildEvidenceReceipt(
     now,
   });
 
+  const antiCheat = gitSnap.antiCheat || {
+    available: false,
+    passed: true,
+    testFilesTouched: 0,
+    assertionsAdded: 0,
+    assertionsRemoved: 0,
+    violations: [],
+  };
+  const warnings = Array.isArray(verification.warnings) ? [...verification.warnings] : [];
+  if (antiCheat.available && !antiCheat.passed && !warnings.includes('anti_cheat_violations')) {
+    warnings.push('anti_cheat_violations');
+  }
+
   const compactionGen = Math.max(Number(costSnap.compactionCount || 0), Number(transcript.checkpointCount || 0));
   const cost = { available: costSnap.available, self: costSnap.self, withDescendants: costSnap.withDescendants };
 
@@ -717,6 +772,7 @@ export async function buildEvidenceReceipt(
     lastEditStepIndex: verification.commandStats.lastEditStepIndex,
     transcriptBytes: transcript.transcriptBytes,
     reviewStatus: reviewVerdict.status,
+    antiCheatPassed: antiCheat.available ? antiCheat.passed : null,
     compactionGen,
   });
 
@@ -733,6 +789,7 @@ export async function buildEvidenceReceipt(
     verificationState: verification.verificationState,
     editedAfterLastTest: verification.editedAfterLastTest,
     reviewStatus: reviewVerdict.status,
+    antiCheatPassed: antiCheat.available ? antiCheat.passed : null,
     compactionGen,
     totalTokens: cost.self.totalTokens,
     canLand: gitSnap.landEligibility.canLand,
@@ -764,7 +821,8 @@ export async function buildEvidenceReceipt(
     verificationState: verification.verificationState,
     editedAfterLastTest: verification.editedAfterLastTest,
     verificationReasons: verification.verificationReasons,
-    warnings: verification.warnings,
+    warnings,
+    antiCheat,
     ...(verification.diskMtimeWarningFiles.length > 0
       ? { diskMtimeWarningFiles: verification.diskMtimeWarningFiles }
       : {}),
@@ -867,6 +925,25 @@ export function sanitizeReceiptForRemote(receipt, { homeDir = HOME } = {}) {
     editedAfterLastTest: Boolean(receipt.editedAfterLastTest),
     verificationReasons: Array.isArray(receipt.verificationReasons) ? receipt.verificationReasons.map(String) : [],
     warnings: Array.isArray(receipt.warnings) ? receipt.warnings.map(String) : [],
+    antiCheat: {
+      available: Boolean(receipt.antiCheat?.available),
+      passed: receipt.antiCheat?.passed !== false,
+      testFilesTouched: Number(receipt.antiCheat?.testFilesTouched || 0),
+      assertionsAdded: Number(receipt.antiCheat?.assertionsAdded || 0),
+      assertionsRemoved: Number(receipt.antiCheat?.assertionsRemoved || 0),
+      violations: (Array.isArray(receipt.antiCheat?.violations) ? receipt.antiCheat.violations : []).slice(0, 8).map((v) => {
+        const sensitive = Boolean(v?.file && isSensitiveRepoPath(v.file));
+        const safeFile = sensitive ? `[sensitive:${path.basename(String(v.file || ''))}]` : sanitizeInline(v?.file || '', 180);
+        const safeDetail = sensitive
+          ? sanitizeInline(`${String(v?.code || 'violation')} in ${safeFile}`, 220)
+          : sanitizeInline(v?.detail || '', 220);
+        return {
+          code: String(v?.code || ''),
+          file: safeFile,
+          detail: safeDetail,
+        };
+      }),
+    },
     cost: {
       available: Boolean(receipt.cost?.available),
       self: {
@@ -970,6 +1047,20 @@ export function formatReceiptMarkdown(receipt, { lang = 'en' } = {}) {
         ? '未记录 (`none`)'
         : 'None (`none`)';
   lines.push(`- **${zh ? '审查印章' : 'Review Gate'}**: ${rvText} · **G${Number(receipt.compactionGen || 0)}**`);
+  if (receipt.executionModel) {
+    lines.push(`- **${zh ? '执行模型' : 'Execution Model'}**: \`${escapeMdCell(receipt.executionModel, 96)}\``);
+  }
+  if (receipt.antiCheat?.available) {
+    const ac = receipt.antiCheat;
+    const acText = ac.passed
+      ? zh
+        ? `✅ 通过 (+${ac.assertionsAdded}/-${ac.assertionsRemoved} 断言)`
+        : `✅ Passed (+${ac.assertionsAdded}/-${ac.assertionsRemoved} assertions)`
+      : zh
+        ? `❌ 发现 ${ac.violations?.length || 0} 项告警 (${ac.violations.map((v) => v.code).join(', ')})`
+        : `❌ ${ac.violations?.length || 0} alert(s) (${ac.violations.map((v) => v.code).join(', ')})`;
+    lines.push(`- **${zh ? '测试防作弊' : 'Test Anti-Cheat'}**: ${acText}`);
+  }
 
   if (receipt.cost?.available) {
     const selfCost = receipt.cost.self || {};

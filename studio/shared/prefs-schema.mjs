@@ -63,6 +63,7 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   // Review Gate (Carbon High / Opus High)
   opusGateMode: 'semi',
   opusGateModel: 'opus',
+  opusGateCarbonFallback: false,
   opusGateMinQuota5hPct: 20,
   opusGateMinQuotaWeeklyPct: 15,
   opusGateMaxAutoPerSession: 2,
@@ -329,6 +330,7 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     ),
     opusGateMode,
     opusGateModel: enumOr('opusGateModel', def.opusGateModel),
+    opusGateCarbonFallback: boolOr('opusGateCarbonFallback', Boolean(def.opusGateCarbonFallback)),
     opusGateMinQuota5hPct: clampInt(src.opusGateMinQuota5hPct, 5, 80, def.opusGateMinQuota5hPct),
     opusGateMinQuotaWeeklyPct: clampInt(src.opusGateMinQuotaWeeklyPct, 5, 60, def.opusGateMinQuotaWeeklyPct),
     opusGateMaxAutoPerSession: clampInt(src.opusGateMaxAutoPerSession, 1, 5, def.opusGateMaxAutoPerSession),

@@ -424,6 +424,72 @@
   color: #FCD34D !important;
 }
 
+#agy-receipt-drawer .agy-rcpt-confirm-warn.is-danger {
+  background: rgba(220, 38, 38, 0.12) !important;
+  color: #B91C1C !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #agy-receipt-drawer .agy-rcpt-confirm-warn.is-danger {
+  background: rgba(248, 113, 113, 0.18) !important;
+  color: #FCA5A5 !important;
+}
+
+#agy-receipt-drawer .agy-rcpt-anticheat-list {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 5px !important;
+  padding: 9px 10px !important;
+  border-radius: 8px !important;
+  border: 1px solid rgba(220, 38, 38, 0.25) !important;
+  background: rgba(220, 38, 38, 0.06) !important;
+  font-size: 11.5px !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #agy-receipt-drawer .agy-rcpt-anticheat-list {
+  border-color: rgba(248, 113, 113, 0.28) !important;
+  background: rgba(248, 113, 113, 0.1) !important;
+}
+
+#agy-receipt-drawer .agy-rcpt-anticheat-hdr {
+  font-weight: 600 !important;
+  color: #B91C1C !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #agy-receipt-drawer .agy-rcpt-anticheat-hdr {
+  color: #FCA5A5 !important;
+}
+
+#agy-receipt-drawer .agy-rcpt-anticheat-item {
+  display: flex !important;
+  align-items: center !important;
+  flex-wrap: wrap !important;
+  gap: 5px !important;
+  line-height: 1.4 !important;
+}
+
+#agy-receipt-drawer .agy-rcpt-provenance {
+  display: flex !important;
+  align-items: center !important;
+  flex-wrap: wrap !important;
+  gap: 6px !important;
+  padding: 7px 10px !important;
+  border-radius: 8px !important;
+  border: 1px solid rgba(31, 30, 29, 0.08) !important;
+  background: rgba(31, 30, 29, 0.02) !important;
+  font-size: 11px !important;
+  color: #575652 !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #agy-receipt-drawer .agy-rcpt-provenance {
+  border-color: rgba(255, 255, 255, 0.08) !important;
+  background: rgba(255, 255, 255, 0.03) !important;
+  color: #B4B2AC !important;
+}
+
+#agy-receipt-drawer .agy-rcpt-prov-item {
+  font-variant-numeric: tabular-nums !important;
+}
+
 #agy-receipt-drawer .agy-rcpt-mode-seg {
   display: grid !important;
   grid-template-columns: repeat(2, minmax(0, 1fr)) !important;

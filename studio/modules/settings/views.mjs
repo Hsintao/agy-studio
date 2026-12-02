@@ -702,6 +702,16 @@ export function renderL3OpusGate(p, { L }) {
           ],
           String(p.opusGateMaxAutoPerSession ?? 2)
         )}
+        ${renderSwitchRow(
+          'opusGateCarbonFallback',
+          'studio',
+          L('Claude 触底自动切 Carbon', 'Auto-Fallback to Carbon'),
+          L(
+            '选择 Opus High 且 Claude 配额触发熔断水位时，自动切换 Gemini 4 Carbon (High) 审查（0 Claude 消耗）',
+            'When Opus High hits quota floor, automatically fall back to Gemini 4 Carbon (High) with 0 Claude cost'
+          ),
+          Boolean(p.opusGateCarbonFallback)
+        )}
       </div>
 
       <div class="agy-ms-sec-hdr">${esc(L('原生插件与手动触发', 'Native Plugin & Manual Trigger'))}</div>

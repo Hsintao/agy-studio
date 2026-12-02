@@ -43,7 +43,28 @@ const WARNING_LABELS = {
   shell_mutation_after_test: ['提示：测试后检测到 Shell 修改命令', 'Advisory: shell mutation command ran after last test'],
   tests_in_other_worktree_ignored: ['已忽略在其他工作树中运行的测试命令', 'Ignored test runs executed in another worktree'],
   test_still_running: ['存在仍在运行中的测试任务', 'A test command is still running'],
+  anti_cheat_violations: ['检测到疑似测试弱化或删减断言（请核查上方防作弊告警）', 'Suspicious test weakening or assertion removals detected'],
 };
+
+const ANTI_CHEAT_LABELS = {
+  readonly_test_modified: ['只读盲测文件被改动', 'Read-only test modified'],
+  protected_governance_modified: ['受保护钩子/规则被改动', 'Protected governance modified'],
+  test_skipped_or_only: ['新增 .skip/.only/.todo', 'Introduced .skip/.only/.todo'],
+  test_timeout_inflated: ['异常拉高测试超时阈值', 'Test timeout inflated'],
+  assertion_weakened: ['严格断言被弱化', 'Strict assertions weakened'],
+  assertion_count_decreased: ['测试断言总数净减少', 'Total test assertions decreased'],
+};
+
+function normalizeModelKey(raw) {
+  const s = String(raw || '').toLowerCase();
+  if (!s) return '';
+  if (s.includes('opus')) return 'opus';
+  if (s.includes('carbon')) return 'carbon';
+  if (s.includes('neon')) return 'neon';
+  if (s.includes('hydrogen')) return 'hydrogen';
+  if (s.includes('sonnet')) return 'sonnet';
+  return s.replace(/\s+/g, '');
+}
 
 async function copyClipboardText(text) {
   try {
@@ -372,6 +393,18 @@ export function createReceiptDrawerRuntime({ rpcCall } = {}) {
         })
       : null;
 
+    const acFailed = Boolean(r.antiCheat?.available && r.antiCheat.passed === false);
+    const antiCheatWarnBanner = acFailed
+      ? dom('div', {
+          className: 'agy-rcpt-confirm-warn is-danger',
+          'data-agy-rcpt-confirm-anticheat': '1',
+          text: L(
+            '注意：测试防作弊检测到断言减少/弱化或跳过标记，请先核查上述异常后再确认合入。',
+            'Warning: test anti-cheat flagged removed/weakened assertions or skipped tests; verify alerts before landing.'
+          ),
+        })
+      : null;
+
     const diffLine = dom('div', {
       className: 'agy-rcpt-confirm-summary',
       text: L(
@@ -476,6 +509,7 @@ export function createReceiptDrawerRuntime({ rpcCall } = {}) {
       dom('div', { className: 'agy-rcpt-confirm-title', text: L('确认无头合入主干', 'Confirm Headless Worktree Landing') }),
       diffLine,
       warnBanner,
+      antiCheatWarnBanner,
       modeSeg,
       hookHint,
       msgInput,
@@ -564,6 +598,31 @@ export function createReceiptDrawerRuntime({ rpcCall } = {}) {
           ? `${L('最近测试', 'Last test')}: ${r.commandStats.lastTestCommand}`
           : L('仅采信 transcript_full.jsonl 中实跑命令退出码', 'Strictly derived from executed run_command exit codes');
 
+    const ac = r.antiCheat || null;
+    const antiCheatPill = ac?.available
+      ? ac.passed === false
+        ? dom('span', {
+            className: 'agy-rcpt-pill',
+            'data-tone': 'danger',
+            'data-agy-rcpt-anticheat': 'failed',
+            text: L(
+              `✕ 防作弊告警 (${Array.isArray(ac.violations) ? ac.violations.length : 0})`,
+              `✕ Anti-Cheat Alert (${Array.isArray(ac.violations) ? ac.violations.length : 0})`
+            ),
+          })
+        : Number(ac.testFilesTouched || 0) > 0
+          ? dom('span', {
+              className: 'agy-rcpt-pill',
+              'data-tone': 'ok',
+              'data-agy-rcpt-anticheat': 'passed',
+              text: L(
+                `✓ 防作弊通过 (+${ac.assertionsAdded || 0}/-${ac.assertionsRemoved || 0})`,
+                `✓ Anti-Cheat OK (+${ac.assertionsAdded || 0}/-${ac.assertionsRemoved || 0})`
+              ),
+            })
+          : null
+      : null;
+
     body.appendChild(
       dom(
         'div',
@@ -572,12 +631,40 @@ export function createReceiptDrawerRuntime({ rpcCall } = {}) {
           'div',
           { className: 'agy-rcpt-verify-row' },
           dom('span', { className: 'agy-rcpt-pill', 'data-tone': vMeta.tone, text: `${vMeta.icon} ${L(vMeta.zh, vMeta.en)}` }),
+          antiCheatPill,
           dom('span', { className: 'agy-rcpt-pill', 'data-tone': 'neutral', text: `G${Number(r.compactionGen || 0)}` }),
           r.headShortSha ? dom('span', { className: 'agy-rcpt-mono-tag', text: r.headShortSha }) : null
         ),
         dom('div', { className: 'agy-rcpt-verify-sub', text: vSubtitle })
       )
     );
+
+    if (ac?.available && ac.passed === false && Array.isArray(ac.violations) && ac.violations.length > 0) {
+      const acWrap = dom('div', {
+        className: 'agy-rcpt-anticheat-list',
+        'data-agy-rcpt-anticheat-list': '1',
+      });
+      acWrap.appendChild(
+        dom('div', {
+          className: 'agy-rcpt-anticheat-hdr',
+          text: L('测试防作弊异常明细：', 'Test anti-cheat alerts:'),
+        })
+      );
+      for (const v of ac.violations.slice(0, 8)) {
+        const pair = ANTI_CHEAT_LABELS[v.code];
+        const codeLbl = pair ? L(pair[0], pair[1]) : String(v.code || 'alert');
+        acWrap.appendChild(
+          dom(
+            'div',
+            { className: 'agy-rcpt-anticheat-item' },
+            dom('span', { className: 'agy-rcpt-pill is-xs', 'data-tone': 'danger', text: codeLbl }),
+            v.file ? dom('code', { className: 'agy-rcpt-mono-tag', text: v.file }) : null,
+            v.detail ? dom('span', { text: v.detail }) : null
+          )
+        );
+      }
+      body.appendChild(acWrap);
+    }
 
     if (Array.isArray(r.warnings) && r.warnings.length > 0) {
       const warnWrap = dom('div', { className: 'agy-rcpt-warnings' });
@@ -658,6 +745,44 @@ export function createReceiptDrawerRuntime({ rpcCall } = {}) {
         )
       )
     );
+
+    const rvHistory = Array.isArray(rv.history) ? rv.history : [];
+    const execModel = String(r.executionModel || '').trim();
+    const reviewerName = String(rv.reviewer || '').trim();
+    if (execModel || reviewerName || rvHistory.length > 0) {
+      const execKey = normalizeModelKey(execModel);
+      const revKey = normalizeModelKey(reviewerName);
+      const isCrossModel = Boolean(execKey && revKey && execKey !== revKey);
+      body.appendChild(
+        dom(
+          'div',
+          { className: 'agy-rcpt-provenance', 'data-agy-rcpt-provenance': '1' },
+          dom('span', {
+            className: 'agy-rcpt-prov-item',
+            text: `${L('执行模型', 'Exec')}: ${execModel || '—'}`,
+          }),
+          dom('span', {
+            className: 'agy-rcpt-prov-item',
+            text: `${L('审查模型', 'Review')}: ${reviewerName || '—'}`,
+          }),
+          isCrossModel
+            ? dom('span', {
+                className: 'agy-rcpt-pill is-xs',
+                'data-tone': 'ok',
+                'data-agy-rcpt-cross-model': '1',
+                text: L('跨模型互审 ✓', 'Cross-Model ✓'),
+              })
+            : null,
+          rvHistory.length > 1
+            ? dom('span', {
+                className: 'agy-rcpt-pill is-xs',
+                'data-tone': 'neutral',
+                text: L(`${rvHistory.length} 轮审查`, `${rvHistory.length} reviews`),
+              })
+            : null
+        )
+      );
+    }
 
     // Inline confirmation panel when triggered
     if (state.confirmOpen && !state.landResult?.ok) {

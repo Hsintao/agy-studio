@@ -169,6 +169,7 @@ export function createForkRaceRuntime({
     pruneLosers: true,
     forcePruneLosers: false,
     mergeLoserTests: false,
+    mergeLoserTestsTouched: false,
     landing: false,
     landError: '',
     landRecommendedMode: '',
@@ -562,8 +563,30 @@ export function createForkRaceRuntime({
     }
   }
 
+  function shouldAutoPrecheckMergeLoserTests(st, winner) {
+    const race = st?.race || st;
+    const ct = race?.crossTestResult;
+    if (!ct || !winner?.id) return false;
+    const unionTests = Array.isArray(ct.unionCandidateTests) ? ct.unionCandidateTests : [];
+    if (!unionTests.some((t) => t.fromContenderId !== winner.id)) return false;
+
+    const matrix = Array.isArray(ct.matrix) ? ct.matrix : [];
+    const winnerCells = matrix.filter((m) => m.implId === winner.id && m.status !== 'no_tests');
+    if (winnerCells.length === 0 || winnerCells.some((m) => m.passed !== true)) return false;
+
+    const ctHeads = ct.contenderHeadShas && typeof ct.contenderHeadShas === 'object' ? ct.contenderHeadShas : null;
+    if (!ctHeads || !ctHeads[winner.id]) return false;
+    const contenders = Array.isArray(st?.contenders) ? st.contenders : Array.isArray(race?.contenders) ? race.contenders : [];
+    for (const c of contenders) {
+      if (!c?.id) continue;
+      if (ctHeads[c.id] && c.headSha && ctHeads[c.id] !== c.headSha) return false;
+    }
+    return true;
+  }
+
   function openWinnerConfirm(contender) {
-    const race = state.activeStatus?.race;
+    const st = state.activeStatus;
+    const race = st?.race;
     if (!contender || !race || race.status !== 'active') return;
     const recMode = contender.landEligibility?.recommendedMode === 'squash' ? 'squash' : 'merge';
     state.confirmWinnerId = contender.id;
@@ -571,7 +594,8 @@ export function createForkRaceRuntime({
     state.commitMessage = defaultCommitMsg(contender, race.baseBranch, recMode);
     state.pruneLosers = true;
     state.forcePruneLosers = false;
-    state.mergeLoserTests = false;
+    state.mergeLoserTestsTouched = false;
+    state.mergeLoserTests = shouldAutoPrecheckMergeLoserTests(st, contender);
     state.landError = '';
     state.landRecommendedMode = '';
     state.landSuccess = null;
@@ -738,6 +762,8 @@ export function createForkRaceRuntime({
     state.landRecommendedMode = '';
     state.landSuccess = null;
     state.pruneWarning = null;
+    state.mergeLoserTests = false;
+    state.mergeLoserTestsTouched = false;
     state.manualModelWarnings = [];
     state.crossTestError = '';
     state.runningCrossTest = false;
@@ -1117,6 +1143,7 @@ export function createForkRaceRuntime({
           candidateCount: (race.crossTestResult?.unionCandidateTests || []).filter((t) => t.fromContenderId !== winner.id).length,
         },
         (checked) => {
+          state.mergeLoserTestsTouched = true;
           state.mergeLoserTests = checked;
         }
       ),
@@ -1355,6 +1382,8 @@ export function createForkRaceRuntime({
                 state.pruneWarning = null;
                 state.runningCrossTest = false;
                 state.crossTestError = '';
+                state.mergeLoserTests = false;
+                state.mergeLoserTestsTouched = false;
                 crossTestReqSeq += 1;
                 if (nextId) fetchRaceStatus(nextId, { force: true });
               },
