@@ -141,6 +141,49 @@ export function execGitStrict(
 }
 
 function readOpusReviewStamp(cid, transcript, { stateDir = STATE_DIR, proposalsDir, pluginDataDir, now = Date.now() } = {}) {
+  const swarmReviews = Array.isArray(transcript?.swarmReviews) ? transcript.swarmReviews : [];
+  const buildReviewHistory = (convState, fallbackEntry = null) => {
+    const items = [];
+    const seen = new Set();
+    for (const sr of swarmReviews) {
+      const reviewerName = sanitizeInline(sr?.model || sr?.workerName || '', 64);
+      const ts = Number(sr?.ts || 0) || null;
+      const key = `swarm:${reviewerName}:${sr?.stepIndex || 0}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        items.push({
+          kind: 'swarm',
+          reviewer: reviewerName,
+          workerName: sanitizeInline(sr?.workerName || '', 32),
+          stepIndex: Number(sr?.stepIndex || 0),
+          ts,
+        });
+      }
+    }
+    if (Array.isArray(convState?.reviewHistory)) {
+      for (const h of convState.reviewHistory) {
+        if (!h || typeof h !== 'object') continue;
+        const kind = sanitizeInline(h.kind || 'review', 32);
+        const reviewerName = sanitizeInline(h.reviewer || '', 64);
+        const ts = Number(h.ts || h.auditedAt || 0) || null;
+        const key = `${kind}:${reviewerName}:${ts || ''}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          items.push({
+            kind,
+            reviewer: reviewerName,
+            verdict: sanitizeInline(h.verdict || h.status || '', 24),
+            ts,
+          });
+        }
+      }
+    }
+    if (items.length === 0 && fallbackEntry) {
+      items.push(fallbackEntry);
+    }
+    return items.slice(-12);
+  };
+
   const empty = {
     status: 'none',
     reviewer: '',
@@ -149,6 +192,7 @@ function readOpusReviewStamp(cid, transcript, { stateDir = STATE_DIR, proposalsD
     staleAfterEdit: false,
     pendingProposal: null,
     detail: '',
+    history: [],
   };
   const cleanCid = typeof cid === 'string' ? cid.trim() : '';
   if (!cleanCid || !SAFE_CID_RE.test(cleanCid)) return empty;
@@ -174,7 +218,6 @@ function readOpusReviewStamp(cid, transcript, { stateDir = STATE_DIR, proposalsD
     if (st?.isFile()) convMtimeMs = Math.floor(st.mtimeMs);
   } catch {}
 
-  const swarmReviews = Array.isArray(transcript?.swarmReviews) ? transcript.swarmReviews : [];
   const lastSwarm = swarmReviews.length > 0 ? swarmReviews[swarmReviews.length - 1] : null;
   const lastEdit =
     Array.isArray(transcript?.edits) && transcript.edits.length > 0
@@ -218,6 +261,7 @@ function readOpusReviewStamp(cid, transcript, { stateDir = STATE_DIR, proposalsD
       staleAfterEdit: true,
       pendingProposal,
       detail: pendingProposal.reason || `Pending ${pendingProposal.kind} review`,
+      history: buildReviewHistory(convState),
     };
   }
 
@@ -249,10 +293,11 @@ function readOpusReviewStamp(cid, transcript, { stateDir = STATE_DIR, proposalsD
       staleAfterEdit,
       pendingProposal: null,
       detail: hasAuditedBaseline ? `Audited (${kind})` : `Reviewed by ${reviewer}`,
+      history: buildReviewHistory(convState, { kind, reviewer, verdict: status, ts: auditedAt }),
     };
   }
 
-  return empty;
+  return { ...empty, history: buildReviewHistory(convState) };
 }
 
 function readCostSnapshot(cid, { conversationsDir, parseMetricsFn = parseConversationMetrics } = {}) {
@@ -724,6 +769,7 @@ export async function buildEvidenceReceipt(
       ? { diskMtimeWarningFiles: verification.diskMtimeWarningFiles }
       : {}),
     cost,
+    executionModel: sanitizeInline(transcript?.executionModel || '', 96),
     reviewVerdict,
     compactionGen,
     landEligibility: gitSnap.landEligibility,
@@ -839,6 +885,7 @@ export function sanitizeReceiptForRemote(receipt, { homeDir = HOME } = {}) {
         combinedTotalTokens: Number(receipt.cost?.withDescendants?.combinedTotalTokens || 0),
       },
     },
+    executionModel: sanitizeInline(receipt.executionModel || '', 96),
     reviewVerdict: {
       status: String(receipt.reviewVerdict?.status || 'none'),
       reviewer: sanitizeInline(receipt.reviewVerdict?.reviewer || '', 64),
@@ -853,6 +900,16 @@ export function sanitizeReceiptForRemote(receipt, { homeDir = HOME } = {}) {
           }
         : null,
       detail: sanitizeInline(receipt.reviewVerdict?.detail || '', 160),
+      history: Array.isArray(receipt.reviewVerdict?.history)
+        ? receipt.reviewVerdict.history.slice(-12).map((h) => ({
+            kind: sanitizeInline(h?.kind || '', 32),
+            reviewer: sanitizeInline(h?.reviewer || '', 64),
+            ...(h?.workerName ? { workerName: sanitizeInline(h.workerName, 32) } : {}),
+            ...(h?.verdict ? { verdict: sanitizeInline(h.verdict, 24) } : {}),
+            ...(Number.isFinite(Number(h?.stepIndex)) ? { stepIndex: Number(h.stepIndex) } : {}),
+            ts: h?.ts ?? null,
+          }))
+        : [],
     },
     compactionGen: Number(receipt.compactionGen || 0),
     landEligibility: {

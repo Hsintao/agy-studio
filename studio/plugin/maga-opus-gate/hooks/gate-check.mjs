@@ -39,6 +39,13 @@ const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
 const MAX_DIR_FILES = 32;
 const MAX_DIR_AGE_MS = 24 * 60 * 60 * 1000;
 const VALID_KINDS = new Set(['plan', 'risk', 'debug', 'stop', 'review']);
+const FILE_EDIT_TOOLS = new Set([
+  'edit_file',
+  'write_file',
+  'write_to_file',
+  'replace_file_content',
+  'multi_replace_file_content',
+]);
 
 export const GATE_DEFAULT_PREFS = Object.freeze({
   opusGateMode: 'semi',
@@ -753,7 +760,7 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
     const toolName = String(payload.toolCall?.name || '').trim();
     const args = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
 
-    if (toolName === 'edit_file' || toolName === 'write_file') {
+    if (FILE_EDIT_TOOLS.has(toolName)) {
       const rawFile = args.Path || args.path || args.TargetFile || args.AbsolutePath || '';
       const absPath = resolveAbsPath(rawFile, payload.cwd || '');
       const isPlanTarget = Boolean(args.ArtifactMetadata?.RequestFeedback) || (absPath ? PLAN_PATH_RE.test(absPath) : false);
@@ -950,14 +957,22 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
       return {};
     }
 
-    if (toolName === 'edit_file' || toolName === 'write_file') {
+    if (FILE_EDIT_TOOLS.has(toolName)) {
       const args = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
       const rawFile = args.Path || args.path || args.TargetFile || args.AbsolutePath || '';
       const absPath = resolveAbsPath(rawFile, payload.cwd || '');
       const isPlan = Boolean(args.ArtifactMetadata?.RequestFeedback) || (absPath ? PLAN_PATH_RE.test(absPath) : false);
       if (!absPath && !isPlan) return {};
 
-      const planBody = isPlan ? String(args.Content ?? args.Replacement ?? '').slice(0, 4000) : '';
+      const planBody = isPlan
+        ? String(
+            args.Content ??
+              args.CodeContent ??
+              args.Replacement ??
+              args.ReplacementContent ??
+              (Array.isArray(args.ReplacementChunks) ? JSON.stringify(args.ReplacementChunks) : '')
+          ).slice(0, 4000)
+        : '';
       const planHash = isPlan ? sha1Short(`${absPath || 'plan'}:${planBody}`) : '';
       const planReason = isPlan
         ? absPath

@@ -449,6 +449,7 @@ export function parseTranscriptEvidence(
     exists: false,
     transcriptBytes: 0,
     checkpointCount: 0,
+    executionModel: '',
     commands: [],
     edits: [],
     shellMutations: [],
@@ -479,7 +480,8 @@ export function parseTranscriptEvidence(
     if (type === 'CHECKPOINT') {
       projected.push({ type, source, status, stepIndex, createdAtMs });
     } else if (type === 'PLANNER_RESPONSE') {
-      // Explicitly project ONLY tool_calls; never inspect thinking/rawThinking/content prose (I12).
+      // Explicitly project ONLY model id & tool_calls; never inspect thinking/rawThinking/content prose (I12).
+      const model = typeof raw.model === 'string' ? sanitizeInline(raw.model, 96) : '';
       const toolCalls = Array.isArray(raw.tool_calls)
         ? raw.tool_calls
             .filter((tc) => tc && typeof tc === 'object' && typeof tc.name === 'string')
@@ -489,7 +491,7 @@ export function parseTranscriptEvidence(
               args: tc.args && typeof tc.args === 'object' ? tc.args : {},
             }))
         : [];
-      projected.push({ type, source, status, stepIndex, createdAtMs, toolCalls });
+      projected.push({ type, source, status, stepIndex, createdAtMs, model, toolCalls });
     } else if (type === 'GENERIC' && source === 'MODEL') {
       const header = parseGenericResultHeader(raw.content);
       const callId =
@@ -511,6 +513,7 @@ export function parseTranscriptEvidence(
   }
 
   let checkpointCount = 0;
+  let executionModel = '';
   const commands = [];
   const edits = [];
   const shellMutations = [];
@@ -521,6 +524,9 @@ export function parseTranscriptEvidence(
     if (step.type === 'CHECKPOINT') {
       checkpointCount += 1;
       continue;
+    }
+    if (step.type === 'PLANNER_RESPONSE' && step.model) {
+      executionModel = step.model;
     }
     if (step.type !== 'PLANNER_RESPONSE' || !step.toolCalls?.length) continue;
 
@@ -654,7 +660,7 @@ export function parseTranscriptEvidence(
     }
   }
 
-  return { exists, transcriptBytes: sizeBytes, checkpointCount, commands, edits, shellMutations, swarmReviews };
+  return { exists, transcriptBytes: sizeBytes, checkpointCount, executionModel, commands, edits, shellMutations, swarmReviews };
 }
 
 function isAfterCommand(event, cmd) {

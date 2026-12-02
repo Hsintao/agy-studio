@@ -105,7 +105,9 @@ function inferDefaultLimit(modelName) {
 }
 
 function readDbSnapshot(dbPath) {
-  const hasActiveWal = (statSync(`${dbPath}-wal`, { throwIfNoEntry: false })?.size || 0) > 0;
+  const walSt = statSync(`${dbPath}-wal`, { throwIfNoEntry: false });
+  const shmSt = statSync(`${dbPath}-shm`, { throwIfNoEntry: false });
+  const hasActiveWal = Boolean((walSt && walSt.size > 0) || (shmSt && shmSt.size > 0));
   let location = dbPath;
   if (!hasActiveWal) {
     location = pathToFileURL(dbPath);
@@ -113,7 +115,7 @@ function readDbSnapshot(dbPath) {
   }
   const db = new DatabaseSync(location, { readOnly: true, timeout: 150 });
   try {
-    if (!hasActiveWal) db.exec('PRAGMA busy_timeout = 150');
+    if (hasActiveWal) db.exec('PRAGMA busy_timeout = 150');
     const hasGen = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gen_metadata'").get());
     const hasSteps = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='steps'").get());
 
