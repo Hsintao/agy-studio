@@ -663,6 +663,66 @@ function truncateTextToBudget(text, maxLen) {
   return { text: `${s.slice(0, keep)}${suffix}`, truncated: true };
 }
 
+const CLAIM_FILE_LINE_RE =
+  /(?:[A-Za-z0-9_.\-/\\]+\.[A-Za-z][A-Za-z0-9]{0,7}|[A-Za-z0-9_.-]+[\\/][A-Za-z0-9_.\-/\\]+):\d+/g;
+
+function extractClaimFilePaths(rawClaimsList) {
+  const seen = new Set();
+  const ordered = [];
+  for (const claim of Array.isArray(rawClaimsList) ? rawClaimsList : []) {
+    const str = String(claim || '');
+    for (const m of str.matchAll(CLAIM_FILE_LINE_RE)) {
+      const colonIdx = m[0].lastIndexOf(':');
+      const rel = normalizePosixRel(colonIdx > 0 ? m[0].slice(0, colonIdx) : m[0]);
+      if (rel && !seen.has(rel)) {
+        seen.add(rel);
+        ordered.push(rel);
+      }
+    }
+  }
+  return ordered;
+}
+
+function prioritizeDiffByClaims(rawDiff, rawClaimsList) {
+  const diffStr = String(rawDiff || '');
+  if (!diffStr || !Array.isArray(rawClaimsList) || rawClaimsList.length === 0) return diffStr;
+  const citedPaths = extractClaimFilePaths(rawClaimsList);
+  if (citedPaths.length === 0) return diffStr;
+
+  const chunks = diffStr.split(/(?=^diff --git )/m);
+  if (chunks.length <= 1) return diffStr;
+
+  const prefix = chunks[0].startsWith('diff --git ') ? '' : chunks.shift();
+  const extractChunkPath = (chunk) => {
+    const firstLine = chunk.split(/\r?\n/, 1)[0] || '';
+    const m = /^diff --git (?:"?a\/.+?"?|a\/\S+) (?:"?b\/(.+?)"?|b\/(\S+))$/.exec(firstLine);
+    return normalizePosixRel((m && (m[1] || m[2])) || '');
+  };
+
+  const citedOrder = new Map(citedPaths.map((p, i) => [p, i]));
+  const cited = [];
+  const uncited = [];
+  for (let i = 0; i < chunks.length; i += 1) {
+    const ch = chunks[i];
+    const chPath = extractChunkPath(ch);
+    let rank = citedOrder.has(chPath) ? citedOrder.get(chPath) : -1;
+    if (rank === -1 && chPath) {
+      for (const [cp, idx] of citedOrder.entries()) {
+        if (chPath.endsWith(`/${cp}`) || cp.endsWith(`/${chPath}`)) {
+          rank = idx;
+          break;
+        }
+      }
+    }
+    if (rank >= 0) cited.push({ rank, idx: i, ch });
+    else uncited.push(ch);
+  }
+  if (cited.length === 0) return diffStr;
+  cited.sort((a, b) => a.rank - b.rank || a.idx - b.idx);
+  const reordered = [...cited.map((item) => item.ch), ...uncited].join('');
+  return prefix ? `${prefix}${reordered}` : reordered;
+}
+
 /**
  * Builds an anti-distortion 7-section brief for surgical Opus 5.5 review.
  * Upstream conclusion is omitted by default to prevent framing bias.
@@ -678,9 +738,21 @@ export function buildOpusScalpelBrief(input, opts = {}) {
   const effectiveCharCap = Math.min(maxChars, maxTokens * 4);
   const includeConclusion = opts.includeConclusion === true;
 
-  let rawDiff = String(
-    input.highRiskRawDiffHunks ?? input.highRiskDiffHunks ?? input.rawDiffHunks ?? input.diffHunks ?? input.diffText ?? ''
-  ).trim();
+  const rawClaimsInput =
+    input.unverifiedUpstreamClaims ?? input.upstreamClaims ?? input.unverifiedClaims ?? input.claims ?? [];
+  const rawClaimsList = Array.isArray(rawClaimsInput)
+    ? rawClaimsInput.map((c) => String(c || '').trim()).filter(Boolean)
+    : String(rawClaimsInput || '')
+        .split(/\r?\n/)
+        .map((c) => c.trim())
+        .filter(Boolean);
+
+  let rawDiff = prioritizeDiffByClaims(
+    String(
+      input.highRiskRawDiffHunks ?? input.highRiskDiffHunks ?? input.rawDiffHunks ?? input.diffHunks ?? input.diffText ?? ''
+    ).trim(),
+    rawClaimsList
+  );
   let rawProbe = String(
     input.rawTestProbeOutput ??
       input.rawTestOutput ??
@@ -690,14 +762,6 @@ export function buildOpusScalpelBrief(input, opts = {}) {
       input.probeOutput ??
       ''
   ).trim();
-  const rawClaimsInput =
-    input.unverifiedUpstreamClaims ?? input.upstreamClaims ?? input.unverifiedClaims ?? input.claims ?? [];
-  const rawClaimsList = Array.isArray(rawClaimsInput)
-    ? rawClaimsInput.map((c) => String(c || '').trim()).filter(Boolean)
-    : String(rawClaimsInput || '')
-        .split(/\r?\n/)
-        .map((c) => c.trim())
-        .filter(Boolean);
 
   let uncitedClaimCount = 0;
   const formattedClaims = rawClaimsList.map((claim) => {

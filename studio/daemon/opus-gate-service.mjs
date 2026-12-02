@@ -16,6 +16,7 @@ import {
   readJsonOrFallback,
   writeAtomicUtf8,
 } from '../../core/daemon/env.mjs';
+import { auditTestDiffAntiCheat, checkOpusBudget } from './gold-receipt.mjs';
 import { parseProtoFieldsLast as parseProtoFields } from './lib/proto-wire.mjs';
 
 let DatabaseSync = null;
@@ -278,9 +279,22 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
     Boolean(typeof payload?.parentConversationId === 'string' && payload.parentConversationId.trim()) ||
     Boolean(cid && SAFE_CID_RE.test(cid) && isSubagentConversationFromDb(cid, opts));
   const rawProp = !isSubagent && cid && SAFE_CID_RE.test(cid) ? readActiveProposal(cid, opts, now) : null;
+  const claudeBudget = checkOpusBudget(quotaState, {
+    minWeeklyFloorPct: prefs?.opusGateMinQuotaWeeklyPct ?? 15,
+  });
+  const carbonLive = evaluateLivePoolQuota(prefs, quotaState, 'carbon');
   let proposal = rawProp;
   if (rawProp) {
-    const live = evaluateLivePoolQuota(prefs, quotaState, prefs?.opusGateModel);
+    const primaryLive = evaluateLivePoolQuota(prefs, quotaState, prefs?.opusGateModel);
+    const carbonSelfBlocked =
+      Boolean(rawProp.carbonSelfBlocked) || isCarbonOrOpusSession(payload?.modelName || payload?.currentModel);
+    const useFallback =
+      !carbonSelfBlocked &&
+      Boolean(prefs?.opusGateCarbonFallback) &&
+      primaryLive.reviewerModel === 'opus' &&
+      primaryLive.quotaBlocked &&
+      !carbonLive.quotaBlocked;
+    const live = useFallback ? carbonLive : primaryLive;
     const hasLivePool = live.fiveHourPct !== null || live.weeklyPct !== null;
     const pool5hPct =
       live.fiveHourPct ??
@@ -297,6 +311,8 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
       : rawProp.quotaPool === live.quotaPool
         ? Boolean(rawProp.quotaBlocked)
         : false;
+    const fallbackAvailable =
+      !carbonSelfBlocked && live.reviewerModel === 'opus' && quotaBlocked && !carbonLive.quotaBlocked;
     proposal = {
       ...rawProp,
       reviewerModel: live.reviewerModel,
@@ -311,9 +327,26 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
       gemini5hPct: quotaState?.gemini?.fiveHourRemainingPct ?? rawProp.gemini5hPct ?? null,
       geminiWeeklyPct: quotaState?.gemini?.weeklyRemainingPct ?? rawProp.geminiWeeklyPct ?? null,
       quotaBlocked,
+      carbonSelfBlocked,
+      fallbackAvailable: fallbackAvailable || useFallback,
+      fallbackModel: fallbackAvailable || useFallback ? 'carbon' : '',
+      fallbackModelId: fallbackAvailable || useFallback ? carbonLive.recommendedModelId : '',
+      fallbackWorkerName: fallbackAvailable || useFallback ? carbonLive.workerName : '',
+      fallbackFrom: useFallback ? 'opus' : rawProp.fallbackFrom || '',
     };
   }
-  return { ok: true, pluginInstalled, pluginDir, quotaState, proposal };
+  return {
+    ok: true,
+    pluginInstalled,
+    pluginDir,
+    quotaState,
+    budgetAdvice: {
+      claudeBudget,
+      carbonAvailable: !carbonLive.quotaBlocked,
+      recommendedModelId: !claudeBudget.allowed && !carbonLive.quotaBlocked ? 'gemini-4-carbon-high' : claudeBudget.recommendedModel,
+    },
+    proposal,
+  };
 }
 
 export function dismissOpusGateProposal(payload = {}, opts = {}) {
@@ -407,6 +440,10 @@ export function resolveReviewerSpec(rawModel) {
   return REVIEWER_MODELS[normalizeReviewerModel(rawModel, 'opus')];
 }
 
+function isCarbonOrOpusSession(modelName) {
+  return /carbon|opus/i.test(String(modelName || '').trim());
+}
+
 function evaluateLivePoolQuota(prefs, quotaState, reviewerKey) {
   const spec = resolveReviewerSpec(reviewerKey);
   const poolObj = quotaState?.[spec.pool] || null;
@@ -456,7 +493,28 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
 
   const kind = rawKind || prop?.kind || 'review';
   const defaultModel = normalizeReviewerModel(prefs?.opusGateModel, 'opus');
-  const selectedModel = normalizeReviewerModel(payload?.model, defaultModel);
+  const rawOverride = typeof payload?.model === 'string' ? payload.model.trim().toLowerCase() : '';
+  const hasExplicitOverride = rawOverride === 'carbon' || rawOverride === 'opus';
+  const claudeBudget = checkOpusBudget(quotaState, {
+    minWeeklyFloorPct: prefs?.opusGateMinQuotaWeeklyPct ?? 15,
+  });
+  const liveOpus = evaluateLivePoolQuota(prefs, quotaState, 'opus');
+  const liveCarbon = evaluateLivePoolQuota(prefs, quotaState, 'carbon');
+  let selectedModel = normalizeReviewerModel(payload?.model, defaultModel);
+  let fallbackFrom = '';
+  const carbonSelfBlocked =
+    Boolean(prop?.carbonSelfBlocked) || isCarbonOrOpusSession(payload?.modelName || payload?.currentModel);
+  if (
+    !hasExplicitOverride &&
+    !carbonSelfBlocked &&
+    selectedModel === 'opus' &&
+    Boolean(prefs?.opusGateCarbonFallback) &&
+    (liveOpus.quotaBlocked || !claudeBudget.allowed) &&
+    !liveCarbon.quotaBlocked
+  ) {
+    selectedModel = 'carbon';
+    fallbackFrom = 'opus';
+  }
   const spec = resolveReviewerSpec(selectedModel);
   const recommendedTier = 'high';
   const recommendedModelId = spec.modelId;
@@ -476,56 +534,96 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   let statusText = '';
   let diffStat = '';
   let diffSnippet = '';
+  let baseRef = '';
   if (absDir) {
     const safeRelPaths = safeHighRisk.filter((p) => !path.isAbsolute(p) && !p.startsWith('..'));
     const diffArgs = safeRelPaths.length
       ? ['diff', 'HEAD', '-U3', '--', ...safeRelPaths]
       : ['diff', 'HEAD', '-U3'];
-    [statusText, diffStat, diffSnippet] = await Promise.all([
+    const [curBranch, headSha, st, ds, dSnip] = await Promise.all([
+      execGitBriefAsync(absDir, ['rev-parse', '--abbrev-ref', 'HEAD']),
+      execGitBriefAsync(absDir, ['rev-parse', '--verify', '--quiet', 'HEAD']),
       execGitBriefAsync(absDir, ['status', '--short']),
       execGitBriefAsync(absDir, ['diff', 'HEAD', '--stat']),
       execGitBriefAsync(absDir, diffArgs),
     ]);
-    if (!diffSnippet) {
-      const [curBranch, headSha] = await Promise.all([
-        execGitBriefAsync(absDir, ['rev-parse', '--abbrev-ref', 'HEAD']),
-        execGitBriefAsync(absDir, ['rev-parse', '--verify', '--quiet', 'HEAD']),
+    statusText = st;
+    diffStat = ds;
+    diffSnippet = dSnip;
+    const candidates =
+      curBranch && curBranch !== 'main' && curBranch !== 'master'
+        ? ['main', 'master', '@{upstream}']
+        : ['@{upstream}'];
+    for (const cand of candidates) {
+      const sha = await execGitBriefAsync(absDir, ['rev-parse', '--verify', '--quiet', cand]);
+      if (sha && (!headSha || sha !== headSha)) {
+        baseRef = cand;
+        break;
+      }
+    }
+    if (!diffSnippet && baseRef) {
+      const branchRange = `${baseRef}...HEAD`;
+      const branchDiffArgs = safeRelPaths.length
+        ? ['diff', '-U3', branchRange, '--', ...safeRelPaths]
+        : ['diff', '-U3', branchRange, '--'];
+      const [branchStat, branchSnippet] = await Promise.all([
+        execGitBriefAsync(absDir, ['diff', '--stat', branchRange, '--']),
+        execGitBriefAsync(absDir, branchDiffArgs),
       ]);
-      const candidates =
-        curBranch && curBranch !== 'main' && curBranch !== 'master'
-          ? ['main', 'master', '@{upstream}']
-          : ['@{upstream}'];
-      let baseRef = '';
-      for (const cand of candidates) {
-        const sha = await execGitBriefAsync(absDir, ['rev-parse', '--verify', '--quiet', cand]);
-        if (sha && (!headSha || sha !== headSha)) {
-          baseRef = cand;
-          break;
-        }
-      }
-      if (baseRef) {
-        const branchDiffArgs = safeRelPaths.length
-          ? ['diff', '-U3', `${baseRef}...HEAD`, '--', ...safeRelPaths]
-          : ['diff', '-U3', `${baseRef}...HEAD`, '--'];
-        const [branchStat, branchSnippet] = await Promise.all([
-          execGitBriefAsync(absDir, ['diff', '--stat', `${baseRef}...HEAD`, '--']),
-          execGitBriefAsync(absDir, branchDiffArgs),
-        ]);
-        if (!diffStat && branchStat) diffStat = branchStat;
-        if (branchSnippet) diffSnippet = branchSnippet;
-      }
+      if (!diffStat && branchStat) diffStat = branchStat;
+      if (branchSnippet) diffSnippet = branchSnippet;
     }
   }
 
+  let antiCheatDiff = '';
+  if (absDir) {
+    let antiCheatBase = 'HEAD';
+    if (baseRef) {
+      const mb = await execGitBriefAsync(absDir, ['merge-base', baseRef, 'HEAD']);
+      if (mb) antiCheatBase = mb;
+    }
+    antiCheatDiff = await execGitBriefAsync(absDir, [
+      '-c',
+      'core.quotePath=false',
+      'diff',
+      antiCheatBase,
+      '-U1',
+      '--no-color',
+      '-M',
+      '--',
+      ':(glob)**/*.test.*',
+      ':(glob)**/*.spec.*',
+      '.githooks',
+      '.agents',
+      'studio/plugin/maga-git-workflow',
+      'AGENTS.md',
+      'GEMINI.md',
+    ]);
+  }
+  if (!antiCheatDiff) antiCheatDiff = diffSnippet;
+
+  const antiCheat = antiCheatDiff
+    ? auditTestDiffAntiCheat(antiCheatDiff)
+    : { ok: true, passed: true, stats: { assertionsAdded: 0, assertionsRemoved: 0, testFilesTouched: 0 }, violations: [] };
+
   const scopeLines = [];
   if (absDir) scopeLines.push(`- Active Worktree: \`${sanitizePathSafe(absDir)}\``);
-  scopeLines.push(`- Gate Kind: \`${sanitizeInlineText(kind, 32)}\` (target model: \`${spec.modelId}\`)`);
+  scopeLines.push(
+    `- Gate Kind: \`${sanitizeInlineText(kind, 32)}\` (target model: \`${spec.modelId}\`${fallbackFrom ? `, fallback from \`${fallbackFrom}\`` : ''})`
+  );
   if (prop?.reason) scopeLines.push(`- Trigger Reason: ${sanitizeInlineText(prop.reason, 220)}`);
   if (safeHighRisk.length > 0) {
     scopeLines.push(`- High-Risk Files: ${safeHighRisk.map((f) => `\`${f}\``).join(', ')}`);
   }
   if (safePlanFiles.length > 0) {
     scopeLines.push(`- Plan / Design Artifacts: ${safePlanFiles.map((f) => `\`${f}\``).join(', ')}`);
+  }
+  if (antiCheat && !antiCheat.passed) {
+    const summaryAlerts = antiCheat.violations
+      .slice(0, 6)
+      .map((v) => `[${v.code}] ${sanitizeInlineText(v.detail, 120)}`)
+      .join(' | ');
+    scopeLines.push(`- Test Anti-Cheat Alerts (${antiCheat.violations.length}): ${summaryAlerts}`);
   }
   if (Number(prop?.consecutiveErrors) > 0) {
     const safeSig = prop?.lastErrorSig ? ` (${sanitizeInlineText(prop.lastErrorSig, 160)})` : '';
@@ -547,7 +645,7 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   const swarmPrompt = [
     `[MAGA Review Gate · ${sanitizeInlineText(kind, 32)}] Please load the \`opus-gate\` skill and delegate a compact, read-only ${spec.label} checkpoint review via \`swarm\` using worker \`${spec.workerName}\` with \`model: "${spec.modelId}"\`.`,
     `- Only use \`fork: "coordinator"\` if \`${sanitizeInlineText(kind, 32)}\` is \`debug\` escalation; otherwise omit \`fork\` to keep context compact.`,
-    `- Instruct \`${spec.workerName}\` to inspect read-only using batched parallel reads/checks within **<= 3 turns**, keep output under **500 words**, and post \`@coordinator [done]\` with Verdict (\`APPROVE\` / \`REVISE\` / \`HOLD\`) and P0/P1/P2 findings (\`file:line\`).`,
+    `- Instruct \`${spec.workerName}\` to inspect read-only using batched parallel reads/checks within **<= 3 turns**, keep output under **500 words**, verify directly against raw diff & test output (Escape Valve: read at most <= 2 extra files ONLY if claims contradict raw diff), and post \`@coordinator [done]\` with Verdict (\`APPROVE\` / \`REVISE\` / \`HOLD\`) and P0/P1/P2 findings (\`file:line\`).`,
     '',
     '### Gate Context',
     scopeBlock,
@@ -561,6 +659,9 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
     quotaPool: spec.pool,
     recommendedTier,
     recommendedModelId,
+    fallbackFrom,
+    antiCheat: { available: Boolean(antiCheatDiff), ...antiCheat },
+    budgetDecision: claudeBudget,
     quotaState,
     swarmPrompt,
   };

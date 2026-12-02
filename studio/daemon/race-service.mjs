@@ -951,6 +951,7 @@ export async function runRaceCrossTest(
       now,
     });
     if (!crossTest?.ok) return crossTest;
+    crossTest.contenderHeadShas = Object.fromEntries(preHeads.entries());
 
     for (const [cidKey, beforeSha] of preHeads.entries()) {
       const c = (freshRace.contenders || []).find((x) => x.id === cidKey);
@@ -1506,6 +1507,14 @@ export async function pruneRace(
   const doc = loadRacesDoc(stateDir);
   const race = doc.races.find((r) => r.raceId === cleanRaceId) || null;
   if (!race) return { ok: false, error: 'race_not_found' };
+  if (race.pendingLand && now - Number(race.pendingLand.startedAt || 0) < PENDING_LAND_STALE_MS) {
+    return {
+      ok: false,
+      error: 'race_landing_in_progress',
+      raceId: cleanRaceId,
+      winnerId: race.pendingLand.winnerId || null,
+    };
+  }
 
   if (opts.allowUnregistered !== true && !isAuthorizedProjectDir(race.repoRoot, authOpts)) {
     return { ok: false, error: 'unregistered_project_dir' };
@@ -1517,24 +1526,34 @@ export async function pruneRace(
   const lockFile = getRepoLockFilePath(gitCtx.commonDir, stateDir);
 
   return withAsyncFileLock(lockFile, async () => {
+    const lockedDoc = loadRacesDoc(stateDir);
+    const lockedRace = lockedDoc.races.find((r) => r.raceId === cleanRaceId) || race;
+    if (lockedRace.pendingLand && now - Number(lockedRace.pendingLand.startedAt || 0) < PENDING_LAND_STALE_MS) {
+      return {
+        ok: false,
+        error: 'race_landing_in_progress',
+        raceId: cleanRaceId,
+        winnerId: lockedRace.pendingLand.winnerId || null,
+      };
+    }
     const removedContenders = [];
     const keptContenders = [];
 
-    for (const contender of race.contenders || []) {
-      if (race.status === 'landed' && race.winnerId === contender.id && !fs.existsSync(contender.worktreePath)) {
+    for (const contender of lockedRace.contenders || []) {
+      if (lockedRace.status === 'landed' && lockedRace.winnerId === contender.id && !fs.existsSync(contender.worktreePath)) {
         continue;
       }
       const res = await safeRemoveContenderWorktreeAsync(
         mainReal,
         gitCtx.commonDir,
-        race,
+        lockedRace,
         contender,
         {
           allowUnmerged: Boolean(force),
           allowDirty: Boolean(force),
           allowActiveStreaming: Boolean(force),
           callerCid: cid || '',
-          baseBranch: race.baseBranch || 'main',
+          baseBranch: lockedRace.baseBranch || 'main',
         },
         { ...opts, stateDir, now }
       );
@@ -1543,6 +1562,7 @@ export async function pruneRace(
     }
 
     const allCleaned = keptContenders.length === 0;
+    let finalRaceStatus = lockedRace.status;
     mutateRacesDoc(stateDir, (d) => {
       const r = d.races.find((item) => item.raceId === cleanRaceId);
       if (!r) return;
@@ -1556,6 +1576,7 @@ export async function pruneRace(
       } else if (r.status === 'landed') {
         r.losersKept = keptContenders;
       }
+      finalRaceStatus = r.status;
       r.updatedAt = now;
     });
 
@@ -1580,7 +1601,7 @@ export async function pruneRace(
       ok: true,
       raceId: cleanRaceId,
       repoRoot: mainReal,
-      status: race.status === 'landed' ? 'landed' : 'pruned',
+      status: finalRaceStatus === 'landed' ? 'landed' : 'pruned',
       removedContenders,
       keptContenders: [],
     };

@@ -50,6 +50,7 @@ const FILE_EDIT_TOOLS = new Set([
 export const GATE_DEFAULT_PREFS = Object.freeze({
   opusGateMode: 'semi',
   opusGateModel: 'opus',
+  opusGateCarbonFallback: false,
   opusGateMinQuota5hPct: 20,
   opusGateMinQuotaWeeklyPct: 15,
   opusGateMaxAutoPerSession: 2,
@@ -205,6 +206,10 @@ function loadPrefs(prefsPath) {
     opusGateModel: ['carbon', 'opus'].includes(raw.opusGateModel)
       ? raw.opusGateModel
       : DEFAULT_PREFS.opusGateModel,
+    opusGateCarbonFallback:
+      typeof raw.opusGateCarbonFallback === 'boolean'
+        ? raw.opusGateCarbonFallback
+        : Boolean(DEFAULT_PREFS.opusGateCarbonFallback),
     opusGateMinQuota5hPct: clampInt(raw.opusGateMinQuota5hPct, 5, 80, DEFAULT_PREFS.opusGateMinQuota5hPct),
     opusGateMinQuotaWeeklyPct: clampInt(raw.opusGateMinQuotaWeeklyPct, 5, 60, DEFAULT_PREFS.opusGateMinQuotaWeeklyPct),
     opusGateMaxAutoPerSession: clampInt(raw.opusGateMaxAutoPerSession, 1, 5, DEFAULT_PREFS.opusGateMaxAutoPerSession),
@@ -234,15 +239,48 @@ function resolveQuotaSnapshot(quotaPath) {
   };
 }
 
-function evaluateQuotaPolicy(prefs, quota) {
+function evaluateQuotaPolicy(prefs, quota, evalOpts = {}) {
   const spec = resolveReviewerSpec(prefs.opusGateModel);
+  const isPoolHealthy = (poolKey) => {
+    const p5h = poolKey === 'gemini' ? quota.gemini5hPct : quota.claude5hPct;
+    const pWk = poolKey === 'gemini' ? quota.geminiWeeklyPct : quota.claudeWeeklyPct;
+    return (
+      (p5h === null || p5h >= prefs.opusGateMinQuota5hPct) &&
+      (pWk === null || pWk >= prefs.opusGateMinQuotaWeeklyPct)
+    );
+  };
   const pool5hPct = spec.pool === 'gemini' ? quota.gemini5hPct : quota.claude5hPct;
   const poolWeeklyPct = spec.pool === 'gemini' ? quota.geminiWeeklyPct : quota.claudeWeeklyPct;
-  const healthy =
-    (pool5hPct === null || pool5hPct >= prefs.opusGateMinQuota5hPct) &&
-    (poolWeeklyPct === null || poolWeeklyPct >= prefs.opusGateMinQuotaWeeklyPct);
+  const primaryHealthy = isPoolHealthy(spec.pool);
+  const geminiHealthy = isPoolHealthy('gemini');
+  const currentModelName = typeof evalOpts === 'object' && evalOpts ? String(evalOpts.currentModelName || '') : '';
+  const carbonSelfBlocked = isSelfOrHigherModel('carbon', currentModelName);
+  const fallbackAvailable = spec.key === 'opus' && !primaryHealthy && geminiHealthy && !carbonSelfBlocked;
+  const shouldAutoFallback = Boolean(prefs.opusGateCarbonFallback) && fallbackAvailable;
+
+  if (shouldAutoFallback) {
+    const cSpec = REVIEWER_MODELS.carbon;
+    return {
+      healthy: true,
+      recommendedTier: 'high',
+      reviewerModel: cSpec.key,
+      recommendedModelId: cSpec.modelId,
+      workerName: cSpec.workerName,
+      label: cSpec.label,
+      quotaPool: cSpec.pool,
+      pool5hPct: quota.gemini5hPct,
+      poolWeeklyPct: quota.geminiWeeklyPct,
+      carbonSelfBlocked,
+      fallbackAvailable: true,
+      fallbackFrom: 'opus',
+      fallbackReason: 'claude_quota_floor',
+      fallbackModel: cSpec.key,
+      fallbackModelId: cSpec.modelId,
+      fallbackWorkerName: cSpec.workerName,
+    };
+  }
   return {
-    healthy,
+    healthy: primaryHealthy,
     recommendedTier: 'high',
     reviewerModel: spec.key,
     recommendedModelId: spec.modelId,
@@ -251,6 +289,13 @@ function evaluateQuotaPolicy(prefs, quota) {
     quotaPool: spec.pool,
     pool5hPct,
     poolWeeklyPct,
+    carbonSelfBlocked,
+    fallbackAvailable,
+    fallbackFrom: '',
+    fallbackReason: '',
+    fallbackModel: fallbackAvailable ? REVIEWER_MODELS.carbon.key : '',
+    fallbackModelId: fallbackAvailable ? REVIEWER_MODELS.carbon.modelId : '',
+    fallbackWorkerName: fallbackAvailable ? REVIEWER_MODELS.carbon.workerName : '',
   };
 }
 
@@ -608,6 +653,13 @@ function buildProposalRecord({
     poolWeeklyPct: quotaPolicy.poolWeeklyPct,
     recommendedTier: 'high',
     quotaBlocked: !quotaPolicy.healthy,
+    carbonSelfBlocked: Boolean(quotaPolicy.carbonSelfBlocked),
+    fallbackAvailable: Boolean(quotaPolicy.fallbackAvailable),
+    fallbackModel: quotaPolicy.fallbackModel || '',
+    fallbackModelId: quotaPolicy.fallbackModelId || '',
+    fallbackWorkerName: quotaPolicy.fallbackWorkerName || '',
+    fallbackFrom: quotaPolicy.fallbackFrom || '',
+    fallbackReason: quotaPolicy.fallbackReason || '',
     claude5hPct: quota.claude5hPct,
     claudeWeeklyPct: quota.claudeWeeklyPct,
     gemini5hPct: quota.gemini5hPct,
@@ -788,7 +840,7 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
           .map((p) => sanitizePathDisplay(normalizeRelPath(p, effectiveGitRoot) || p))
           .filter(Boolean)
           .slice(-5);
-        const quotaPolicy = evaluateQuotaPolicy(prefs, quota, 'plan');
+        const quotaPolicy = evaluateQuotaPolicy(prefs, quota, { currentModelName: payload.modelName });
         const planNames = planDisplayList.length ? planDisplayList.join(', ') : 'plan artifact';
         writeProposalFile(
           proposalsDir,
@@ -846,7 +898,7 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
           !(curProp?.dismissed === true && curProp?.dismissedDiffHash === landingHash)
         ) {
           const reason = `Optional pre-${landing.action} high-risk review (${attr.highRiskRel.slice(0, 3).join(', ')})`;
-          const quotaPolicy = evaluateQuotaPolicy(prefs, quota, 'risk');
+          const quotaPolicy = evaluateQuotaPolicy(prefs, quota, { currentModelName: payload.modelName });
           writeProposalFile(
             proposalsDir,
             cid,
@@ -887,7 +939,7 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
         conv.consecutiveErrors += 1;
         conv.lastErrorSig = sanitizePromptText(errText.split(/\r?\n/)[0], 160);
         if (prefs.opusGateCheckpoints.debug && conv.consecutiveErrors >= 2) {
-          const qp = evaluateQuotaPolicy(prefs, quota, 'debug');
+          const qp = evaluateQuotaPolicy(prefs, quota, { currentModelName: payload.modelName });
           const gitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
           writeProposalFile(
             proposalsDir,
@@ -984,7 +1036,7 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
       if (isPlan && prefs.opusGateCheckpoints.plan && prefs.opusGateMode === 'semi') {
         const curProp = readJsonSafe(getProposalPath(proposalsDir, cid), null);
         if (curProp?.diffHash !== planHash && conv.lastSuggestedPlanHash !== planHash) {
-          const qp = evaluateQuotaPolicy(prefs, quota, 'plan');
+          const qp = evaluateQuotaPolicy(prefs, quota, { currentModelName: payload.modelName });
           const gitRoot = findGitRootSync(absPath || payload.cwd || '');
           const dispPlan = absPath ? normalizeRelPath(absPath, gitRoot) || absPath : '';
           const planList = Array.from(
@@ -1119,7 +1171,7 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
       return {};
     }
 
-    const quotaPolicy = evaluateQuotaPolicy(prefs, quota, kind);
+    const quotaPolicy = evaluateQuotaPolicy(prefs, quota, { currentModelName: payload.modelName });
     const canAutoContinue =
       prefs.opusGateMode === 'auto' &&
       quotaPolicy.healthy &&
@@ -1149,12 +1201,15 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
       const planNote = kind === 'plan' && planDisplayList.length ? ` Plan artifacts: ${planDisplayList.join(', ')}.` : '';
       const riskNote =
         kind !== 'plan' && attr.highRiskRel.length ? ` High-risk files: ${attr.highRiskRel.slice(0, 5).join(', ')}.` : '';
+      const fallbackNote = quotaPolicy.fallbackFrom
+        ? ' [Quota Fallback: Opus -> Carbon High]'
+        : '';
       const forkNote =
         kind === 'debug' ? ' You may use fork: "coordinator" if warm error context is needed.' : ' Omit fork to keep context compact.';
       return {
         decision: 'continue',
         reason:
-          `[MAGA Review Gate · ${kind}] ${safeReason}.${wtNote}${planNote}${riskNote} ` +
+          `[MAGA Review Gate · ${kind}] ${safeReason}.${fallbackNote}${wtNote}${planNote}${riskNote} ` +
           `Load the \`opus-gate\` skill and invoke \`swarm\` with one read-only ${quotaPolicy.label} worker \`${quotaPolicy.workerName}\` (\`model: "${quotaPolicy.recommendedModelId}"\`).${forkNote} ` +
           `Instruct it to post \`@coordinator [done]\` with Verdict (APPROVE/REVISE/HOLD) and P0/P1/P2 findings.`,
       };
@@ -1227,7 +1282,7 @@ export function evaluatePreflight(params = {}, opts = {}) {
   const { convFile, touchLogFile, conv, hadLog } = loadConvState(pluginDataDir, cid);
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const quota = resolveQuotaSnapshot(quotaFile);
-  const quotaPolicy = evaluateQuotaPolicy(prefs, quota);
+  const quotaPolicy = evaluateQuotaPolicy(prefs, quota, { currentModelName: params?.model });
 
   const reasonText = sanitizePromptText(params?.reason || '', 220) || `Semantic ${kind} checkpoint`;
   const fileList = (Array.isArray(params?.files) ? params.files : String(params?.files || '').split(','))
@@ -1261,6 +1316,24 @@ export function evaluatePreflight(params = {}, opts = {}) {
     );
   };
 
+  const preflightBase = () => ({
+    kind,
+    reviewerModel: quotaPolicy.reviewerModel,
+    workerName: quotaPolicy.workerName,
+    quotaPool: quotaPolicy.quotaPool,
+    recommendedTier: 'high',
+    recommendedModelId,
+    fallbackAvailable: Boolean(quotaPolicy.fallbackAvailable),
+    fallbackModel: quotaPolicy.fallbackModel || '',
+    fallbackModelId: quotaPolicy.fallbackModelId || '',
+    pool5hPct: quotaPolicy.pool5hPct,
+    poolWeeklyPct: quotaPolicy.poolWeeklyPct,
+    claude5hPct: quota.claude5hPct,
+    claudeWeeklyPct: quota.claudeWeeklyPct,
+    gemini5hPct: quota.gemini5hPct,
+    geminiWeeklyPct: quota.geminiWeeklyPct,
+  });
+
   if (prefs.opusGateMode === 'auto') {
     if (cid && conv.lastAutoSemanticHash === semanticHash) {
       if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
@@ -1274,20 +1347,11 @@ export function evaluatePreflight(params = {}, opts = {}) {
       return {
         action: 'run_swarm',
         mode: 'auto',
-        kind,
-        reviewerModel: quotaPolicy.reviewerModel,
-        workerName: quotaPolicy.workerName,
-        quotaPool: quotaPolicy.quotaPool,
-        recommendedTier: 'high',
-        recommendedModelId,
+        ...preflightBase(),
+        fallbackFrom: quotaPolicy.fallbackFrom || '',
+        fallbackReason: quotaPolicy.fallbackReason || '',
         autoCallsUsed: conv.autoCalls,
         autoCallsMax: prefs.opusGateMaxAutoPerSession,
-        pool5hPct: quotaPolicy.pool5hPct,
-        poolWeeklyPct: quotaPolicy.poolWeeklyPct,
-        claude5hPct: quota.claude5hPct,
-        claudeWeeklyPct: quota.claudeWeeklyPct,
-        gemini5hPct: quota.gemini5hPct,
-        geminiWeeklyPct: quota.geminiWeeklyPct,
       };
     }
 
@@ -1299,20 +1363,9 @@ export function evaluatePreflight(params = {}, opts = {}) {
       action: 'propose',
       mode: 'auto',
       downgradedReason,
-      kind,
-      reviewerModel: quotaPolicy.reviewerModel,
-      workerName: quotaPolicy.workerName,
-      quotaPool: quotaPolicy.quotaPool,
-      recommendedTier: 'high',
-      recommendedModelId,
+      ...preflightBase(),
       quotaBlocked: !quotaPolicy.healthy,
       proposalPublished,
-      pool5hPct: quotaPolicy.pool5hPct,
-      poolWeeklyPct: quotaPolicy.poolWeeklyPct,
-      claude5hPct: quota.claude5hPct,
-      claudeWeeklyPct: quota.claudeWeeklyPct,
-      gemini5hPct: quota.gemini5hPct,
-      geminiWeeklyPct: quota.geminiWeeklyPct,
     };
   }
 
@@ -1326,20 +1379,9 @@ export function evaluatePreflight(params = {}, opts = {}) {
   return {
     action: 'propose',
     mode: 'semi',
-    kind,
-    reviewerModel: quotaPolicy.reviewerModel,
-    workerName: quotaPolicy.workerName,
-    quotaPool: quotaPolicy.quotaPool,
-    recommendedTier: 'high',
-    recommendedModelId,
+    ...preflightBase(),
     quotaBlocked: !quotaPolicy.healthy,
     proposalPublished,
-    pool5hPct: quotaPolicy.pool5hPct,
-    poolWeeklyPct: quotaPolicy.poolWeeklyPct,
-    claude5hPct: quota.claude5hPct,
-    claudeWeeklyPct: quota.claudeWeeklyPct,
-    gemini5hPct: quota.gemini5hPct,
-    geminiWeeklyPct: quota.geminiWeeklyPct,
   };
 }
 
