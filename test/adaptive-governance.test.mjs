@@ -25,7 +25,10 @@ import {
   readUserGovernancePersona,
   writeUserGovernancePersona,
 } from '../studio/plugin/maga-git-workflow/lib/governance-probe.mjs';
-import { runCounterfactualReplay } from '../studio/plugin/maga-git-workflow/lib/governance-replay.mjs';
+import {
+  normalizeReplayScanText,
+  runCounterfactualReplay,
+} from '../studio/plugin/maga-git-workflow/lib/governance-replay.mjs';
 import { normalizePolicyKey } from '../studio/plugin/maga-git-workflow/lib/worktree-core.mjs';
 import {
   getProjectWorkflowPolicyBadgeAsync,
@@ -510,6 +513,14 @@ test('Counterfactual Replay evaluates tool_calls deltas cleanly, preserves I12 p
     assert.equal(fs.existsSync(path.join(stateDir, 'git-workflow-events.json')), false);
     assert.equal(fs.existsSync(path.join(stateDir, 'guard-fatigue-events.json')), false);
     assert.equal(fs.existsSync(path.join(stateDir, 'git-workflow-policy.json')), false);
+
+    // JSON-escaped Windows backslashes (`\\`) in raw transcript tails must match single-slash needles
+    const winNeedle = normalizeReplayScanText('D:\\a\\_temp\\maga-agov-replay-win', true);
+    const winHaystack = normalizeReplayScanText(
+      JSON.stringify({ Path: 'D:\\a\\_temp\\maga-agov-replay-win\\index.js' }),
+      true
+    );
+    assert.equal(winHaystack.includes(winNeedle), true);
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
     fs.rmSync(stateDir, { recursive: true, force: true });

@@ -57,4 +57,4 @@ Fast streaming output and multi-repo sessions degrade quickly if injected UI scr
 
 - **macOS (`darwin`)**: Supervised via user-level `LaunchAgent` with automatic shell proxy environment forwarding.
 - **Windows 10/11 (`win32`)**: Supervised via headless Scheduled Task (`conhost.exe --headless`, with Startup `.vbs` fallback on restricted GPOs), native 8.3 short-path canonicalization (`realpathSync.native`), Named Pipe IPC, pure-Node `.tar.gz` / .NET Unicode-safe zip extraction, and continuous CI testing on Chinese + space + parenthesis paths.
-- **Regression Baseline**: **`380+`** hermetic cross-platform unit and invariant tests passing on both `macos-latest` and `windows-latest` CI.
+- **Regression Baseline**: **`430+`** hermetic cross-platform unit and invariant tests passing on both `macos-latest` and `windows-latest` CI.
