@@ -234,23 +234,26 @@ export function sleepSync(ms) {
   }
 }
 
-/** Prefer a version-independent node path so `brew upgrade node` does not break LaunchAgents. */
-export function stableNodePath(execPath = process.execPath) {
-  if (process.platform === 'win32') {
+/** Prefer a version-independent node path so `brew upgrade node` does not break LaunchAgents or plugin hooks. */
+export function stableNodePath(
+  execPath = process.execPath,
+  { platform = process.platform, fsImpl = fs } = {}
+) {
+  if (platform === 'win32') {
     return stableWinNodePath(execPath);
   }
   const candidates = ['/opt/homebrew/bin/node', '/usr/local/bin/node'];
   let realExec = execPath;
   try {
-    realExec = fs.realpathSync(execPath);
+    realExec = fsImpl.realpathSync(execPath);
   } catch {}
   for (const c of candidates) {
     try {
-      if (fs.realpathSync(c) === realExec) return c;
+      if (fsImpl.realpathSync(c) === realExec) return c;
     } catch {}
   }
   if (/\/Cellar\/node(@[\d.]+)?\//.test(execPath)) {
-    for (const c of candidates) if (fs.existsSync(c)) return c;
+    for (const c of candidates) if (fsImpl.existsSync(c)) return c;
   }
   return execPath;
 }
