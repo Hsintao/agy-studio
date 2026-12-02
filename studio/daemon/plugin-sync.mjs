@@ -11,6 +11,7 @@ import {
   readJsonOrFallback,
   writeAtomicUtf8,
 } from '../../core/daemon/env.mjs';
+import { stableNodePath } from '../../core/install/paths.mjs';
 
 export function getPluginTargetDir(pluginName, opts = {}) {
   return path.join(opts.pluginsDir || GLOBAL_PLUGINS_DIR, pluginName);
@@ -179,7 +180,8 @@ export function syncManagedPlugin(
   if (!fs.existsSync(srcDir)) {
     return { ok: false, error: 'missing_plugin_source', srcDir };
   }
-  const nodeBin = opts.nodeExecPath || process.execPath;
+  const resolveNodePath = opts.nodePathResolver || stableNodePath;
+  const nodeBin = resolveNodePath(opts.nodeExecPath || process.execPath);
   const copied = [];
   let pinned = false;
   let pinError = '';

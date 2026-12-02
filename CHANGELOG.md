@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **`[mac]` Version-Independent Node Paths for Managed Plugin Hooks (`core/install/paths.mjs`, `studio/daemon/plugin-sync.mjs`, `test/plugin-sync.test.mjs`)**: Routed managed-plugin hook pinning through `stableNodePath()` so reinstalls and plugin syncs write `/opt/homebrew/bin/node` instead of stale versioned Homebrew Cellar binaries; added hermetic regressions for both active and removed Cellar versions.
+
 ## [2.2.0] - 2026-12-01
 
 Introduces domain-agnostic Adaptive Project Governance with universal directory probing, Counterfactual Policy Replay, non-blocking new-project onboarding, standalone greenfield Cockpit management (`initProjectGit` + `/grill-me`), Day 1–7+ structural drift self-evolution, and 1-click snapshot rollback; hardens heredoc-aware T0 safety guards and nested repo profile inheritance; animates sidebar/overview running and pending indicators; and redesigns the old-conversation handoff strip, Row-1 capsule, and popover banner under the unified Lineage Rose visual language (resolving the duplicate-arrow capsule bug).
