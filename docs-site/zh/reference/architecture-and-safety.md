@@ -57,4 +57,4 @@ node studio/cli.mjs plan
 
 - **macOS（`darwin`）**：使用用户级 `LaunchAgent` 守护并自动透传终端代理环境变量。
 - **Windows 10/11（`win32`）**：采用无黑框计划任务守护（`conhost.exe --headless`，受限组策略环境回退 Startup `.vbs`）、原生 8.3 短路径规范化（`realpathSync.native`）、Named Pipe IPC 与 Unicode 安全解压，并在 CI 中持续运行中文 + 空格 + 括号路径回归矩阵。
-- **回归测试基线**：**`380+`** 项隔离跨平台单元测试与架构守卫在 `macos-latest` 与 `windows-latest` 双端 CI 全部通过。
+- **回归测试基线**：**`430+`** 项隔离跨平台单元测试与架构守卫在 `macos-latest` 与 `windows-latest` 双端 CI 全部通过。

@@ -129,6 +129,12 @@ function pickTranscriptFile(convBrainDir) {
   return null;
 }
 
+export function normalizeReplayScanText(text, caseInsensitive = CASE_INSENSITIVE_FS) {
+  // Raw JSONL escapes Windows backslashes as `\\`; collapse `\\` before `\` so needles match.
+  const slashed = String(text || '').replace(/\\\\/g, '/').replace(/\\/g, '/');
+  return caseInsensitive ? slashed.toLowerCase() : slashed;
+}
+
 export function discoverProjectTranscripts(
   targetDir,
   { brainDir = '', stateDir = '', convWtDir = '', maxSessions = 12, maxScanDirs = 40, cids = [] } = {}
@@ -196,16 +202,14 @@ export function discoverProjectTranscripts(
       candDirs.sort((a, b) => b.mtimeMs - a.mtimeMs);
       const needles = Array.from(
         new Set([resolvedTarget, path.resolve(targetDir || process.cwd()), targetNorm, rawTargetNorm].filter(Boolean))
-      ).map((n) => (CASE_INSENSITIVE_FS ? n.replace(/\\/g, '/').toLowerCase() : n.replace(/\\/g, '/')));
+      ).map((n) => normalizeReplayScanText(n, CASE_INSENSITIVE_FS));
 
       for (const cand of candDirs.slice(0, maxScanDirs)) {
         const hit = pickTranscriptFile(path.join(effectiveBrainDir, cand.cid));
         if (!hit) continue;
         const tail = readTailUtf8Safe(hit.path, MAX_SCAN_TAIL_BYTES);
         if (!tail.text) continue;
-        const haystack = CASE_INSENSITIVE_FS
-          ? tail.text.replace(/\\/g, '/').toLowerCase()
-          : tail.text.replace(/\\/g, '/');
+        const haystack = normalizeReplayScanText(tail.text, CASE_INSENSITIVE_FS);
         if (needles.some((n) => haystack.includes(n))) {
           foundByCid.set(cand.cid, { cid: cand.cid, path: hit.path, mtimeMs: hit.mtimeMs, source: 'brain-scan' });
         }

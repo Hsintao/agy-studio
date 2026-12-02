@@ -179,7 +179,7 @@ An agent's prose summary is not proof of verification. AGY Studio builds an obje
 
 <img src="./docs/images/demo-evidence-receipt-v2.webp" alt="Deterministic Evidence Receipt drawer contrasting Unverified After Edit amber warning against Verified rc=0 test proof, diff stats, review verdict, PR Markdown copy, and safe background landing confirmation" width="100%" />
 
-- **Real exit codes catch unverified edits**: Clearly separates `✓ Verified`, `✕ Tests Failed`, `⚠ Unverified After Edit` (catching edits made *after* the last green test run), and `○ No Test Runs` — including detecting masked failures hidden behind pipes, `||`, or `;` and scoping strictly to the active worktree.
+- **Real exit codes, anti-cheat diff checks & provenance**: Clearly separates `✓ Verified`, `✕ Tests Failed`, `⚠ Unverified After Edit` (catching edits made *after* the last green test run), and `○ No Test Runs` — including detecting masked failures hidden behind pipes, `||`, or `;`, flagging test-diff tampering or disabled checks in the Receipt Drawer, and stamping `Cross-Model ✓` execution-vs-reviewer provenance.
 - **One-click PR receipts & safe background landing**: Copy a structured Markdown verification report straight into your PR in one click; when ready, run a non-mutating conflict pre-check and land clean worktrees into `main` via hook-respecting `Merge (--no-ff)` or `Squash` with automatic rollback and optional worktree cleanup (never runs `git push`).
 
 ---
@@ -192,9 +192,9 @@ When a tough refactor or bug has multiple viable approaches, don't gamble on a s
 
 <img src="./docs/images/demo-fork-race-v2.webp" alt="Worktree Fork and Race Arena comparing Claude Opus 5.5 Verified contender against Gemini 4 Neon Unverified After Edit contender, followed by one-click Land Winner and Prune Losers" width="100%" />
 
-- **Isolated branches, chats, and verified models**: Generates a clean handoff brief and launches each contender in its own worktree and conversation with verified model switching so parallel attempts never step on each other's files or models.
-- **Objective receipt scoreboard**: Compare test verification status, diff size, review verdict, elapsed time, token spend, and cache hit rate side-by-side in one arena modal.
-- **Atomic `Land Winner & Prune Losers`**: Losing worktrees and branches are cleaned up **only after** your chosen winner passes conflict checks and lands cleanly into `main`.
+- **Isolated branches, chats, and quota-aware models**: Generates a clean handoff brief and launches each contender in its own worktree and conversation with verified model switching and Gemini-first quota-aware defaults so parallel attempts never step on each other's files or drain scarce Claude pools.
+- **Objective receipt scoreboard & `K×K` Cross-Test matrix**: Compare test verification status, diff size, review verdict, elapsed time, token spend, and cache hit rate side-by-side, and run contenders' test suites across peer branches in isolated sandboxes (`K×K` Cross-Test).
+- **Atomic `Land Winner & Prune Losers` (with Test-Union)**: Optionally merge and re-verify losing contenders' passing tests onto the winner before landing; losing worktrees and branches are cleaned up **only after** your chosen winner passes conflict checks and lands cleanly into `main`.
 
 ---
 
@@ -282,7 +282,7 @@ For prebuilt no-`npm` Release archives, optional flags (`--with-rules`, `--no-au
 - **`0 bytes` modified in official app binaries**: Attaches at runtime via a single local daemon without touching `/Applications/Antigravity.app` or `Antigravity.exe` / `app.asar`, keeping code signatures and official auto-updates intact.
 - **Host-Drift Safe-Mode & one-command pause**: Verified live on **Antigravity Desktop `2.36.x`**; if a newer host update breaks a critical DOM, React Fiber, or SQLite contract across two consecutive probes, AGY Studio automatically switches to read-only safe mode so your client never stalls — and `npm run studio:off` / `studio:on` pauses or resumes injection on demand.
 - **Strictly local read-only telemetry & zero CoT leakage**: Receipts, Decision Inbox, history replay previews, quotas, and token spend read local state strictly read-only with zero remote telemetry and zero raw Chain-of-Thought leakage into rules, handoff briefs, or optional extensions.
-- **Smooth high-speed streaming**: All UI modules share a lightweight single-scheduler loop with minimal DOM updates so fast streaming and multi-repo sessions stay crisp (**`380+`** cross-platform regression and invariant tests passing on macOS & Windows CI).
+- **Smooth high-speed streaming**: All UI modules share a lightweight single-scheduler loop with minimal DOM updates so fast streaming and multi-repo sessions stay crisp (**`430+`** cross-platform regression and invariant tests passing on macOS & Windows CI).
 
 <details>
 <summary><b>Architecture &amp; safety internals (for technical reviewers)</b></summary>

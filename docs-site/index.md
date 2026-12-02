@@ -76,7 +76,7 @@ Read https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md an
 <span class="agy-trust-desc">Run <code>npm run studio:off</code> / <code>studio:on</code> anytime, or uninstall cleanly with one script.</span>
 </div>
 <div class="agy-trust-item">
-<span class="agy-trust-label">380+ CI Regression Tests</span>
+<span class="agy-trust-label">430+ CI Regression Tests</span>
 <span class="agy-trust-desc">Zero telemetry, zero raw CoT leakage, tested on macOS &amp; Windows non-ASCII paths.</span>
 </div>
 </div>

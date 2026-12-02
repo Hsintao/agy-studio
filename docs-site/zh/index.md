@@ -76,7 +76,7 @@ import { withBase } from 'vitepress';
 <span class="agy-trust-desc">随时 <code>npm run studio:off</code> / <code>studio:on</code> 暂停恢复，或运行卸载脚本完整还原。</span>
 </div>
 <div class="agy-trust-item">
-<span class="agy-trust-label">380+ 项双端 CI 回归</span>
+<span class="agy-trust-label">430+ 项双端 CI 回归</span>
 <span class="agy-trust-desc">纯本地只读统计、零遥测、零思维链外泄，完整覆盖 macOS 与 Windows 中文路径。</span>
 </div>
 </div>

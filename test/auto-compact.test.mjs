@@ -208,6 +208,15 @@ function tick(ms = 25) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+async function waitUntil(pred, timeoutMs = 1500, stepMs = 10) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (pred()) return true;
+    await tick(stepMs);
+  }
+  return Boolean(pred());
+}
+
 test('prefs defaults and sanitization handle Auto-Compact fields and bounds', () => {
   assert.equal(DEFAULT_STUDIO_PREFS.autoCompactMode, 'semi');
   assert.equal(DEFAULT_STUDIO_PREFS.autoCompactThresholdPct, 50);
@@ -1021,7 +1030,7 @@ test('Opus P2 regressions: O_EXCL stale lock, commit interleave, resync/retry, p
         const footer = box.querySelector('.agy-composer-footer');
         runtime.write(null, { enabled: true, mode: 'auto', cid: 'conv-p2-ui', box, footer, leftGroup: footer.children[0], running: true, editorEmpty: true, langTag: 'zh' });
         runtime.write(null, { enabled: true, mode: 'auto', cid: 'conv-p2-ui', box, footer, leftGroup: footer.children[0], running: false, editorEmpty: true, langTag: 'zh' });
-        await tick(120);
+        await waitUntil(() => statusGets >= 2 && triggerCount === 1 && commitCalls === 2);
 
         assert.ok(statusGets >= 2, `expected resync fetchStatus after claim mismatch, got ${statusGets}`);
         assert.equal(triggerCount, 1);
@@ -1520,7 +1529,7 @@ test('createAutoCompactRuntime refreshes on visibilitychange and retries across 
       // 1. Multi-step settle retries catch request appearing on 3rd probe
       runtime.write(null, { enabled: true, mode: 'auto', cid: 'conv-vis-1', box, footer, leftGroup: footer.children[0], running: true, editorEmpty: true, langTag: 'zh' });
       runtime.write(null, { enabled: true, mode: 'auto', cid: 'conv-vis-1', box, footer, leftGroup: footer.children[0], running: false, editorEmpty: true, langTag: 'zh' });
-      await tick(120);
+      await waitUntil(() => statusCalls >= 3 && triggerCalls === 1);
       assert.ok(statusCalls >= 3, `expected >= 3 status polls across multi-step retry, got ${statusCalls}`);
       assert.equal(triggerCalls, 1);
 
@@ -1529,7 +1538,7 @@ test('createAutoCompactRuntime refreshes on visibilitychange and retries across 
       const callsBefore = statusCalls;
       Object.defineProperty(document, 'hidden', { value: false, configurable: true });
       document.dispatchEvent(new window.Event('visibilitychange'));
-      await tick(60);
+      await waitUntil(() => statusCalls > callsBefore && triggerCalls === 2);
       assert.ok(statusCalls > callsBefore, 'visibilitychange to visible must re-fetch status on idle chat');
       assert.equal(triggerCalls, 2);
     } finally {
