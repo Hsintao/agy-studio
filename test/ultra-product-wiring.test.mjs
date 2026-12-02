@@ -242,7 +242,7 @@ test('opusGateCarbonFallback pref parity, Settings toggle, opt-in Carbon fallbac
     assert.equal(preCarbon.recommendedModelId, 'gemini-4-carbon-high');
     assert.equal(preCarbon.fallbackFrom, 'opus');
 
-    // Never double-review when active session is already Carbon
+    // Never auto-review when active session is already Carbon (neither hook, preflight, nor daemon status/brief)
     const preSelfCarbon = evaluatePreflight(
       { kind: 'risk', model: 'Gemini 4 Carbon (High)', reason: 'Check lock ordering', cid: 'conv_pw_pre_2' },
       hookOpts
@@ -250,6 +250,32 @@ test('opusGateCarbonFallback pref parity, Settings toggle, opt-in Carbon fallbac
     assert.equal(preSelfCarbon.action, 'propose');
     assert.equal(preSelfCarbon.reviewerModel, 'opus');
     assert.equal(preSelfCarbon.quotaBlocked, true);
+    assert.equal(preSelfCarbon.fallbackAvailable, false);
+    const statusSelfCarbon = getOpusGateStatus(
+      { cascadeId: 'conv_pw_pre_2', modelName: 'Gemini 4 Carbon (High)' },
+      {
+        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus', opusGateCarbonFallback: true },
+        pluginsDir: dirs.pluginsDir,
+        quotaStateFile: dirs.quotaStateFile,
+        proposalsDir: dirs.proposalsDir,
+        now: 125_000,
+      }
+    );
+    assert.equal(statusSelfCarbon.proposal?.reviewerModel, 'opus');
+    assert.equal(statusSelfCarbon.proposal?.carbonSelfBlocked, true);
+    assert.equal(statusSelfCarbon.proposal?.fallbackAvailable, false);
+    const briefSelfCarbon = await buildOpusHandoffBrief(
+      { cascadeId: 'conv_pw_pre_2', dirPath: repoDir, kind: 'risk' },
+      {
+        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus', opusGateCarbonFallback: true },
+        quotaStateFile: dirs.quotaStateFile,
+        proposalsDir: dirs.proposalsDir,
+        allowAnyDir: true,
+        now: 125_000,
+      }
+    );
+    assert.equal(briefSelfCarbon.reviewerModel, 'opus');
+    assert.equal(briefSelfCarbon.fallbackFrom, '');
 
     evaluateHookEvent(
       {
@@ -587,6 +613,15 @@ test('v3.1 pruneRace refuses active pendingLand and Fork & Race auto-prechecks m
         selB.click();
         chk = host.querySelector('[data-agy-race-merge-loser-tests="1"]');
         assert.equal(Boolean(chk?.checked), false, 'expected failing winner b NOT to auto-precheck mergeLoserTests');
+
+        // Re-select green A, then simulate live refresh where contender A became dirty -> mergeLoserTests auto-clears!
+        selA.click();
+        assert.equal(Boolean(host.querySelector('[data-agy-race-merge-loser-tests="1"]')?.checked), true);
+        mockStatus.contenders[0].dirtyCount = 1;
+        const refBtn = Array.from(host.querySelectorAll('button')).find((b) => (b.textContent || '').includes('Refresh') || (b.textContent || '').includes('刷新'));
+        refBtn?.click();
+        await new Promise((r) => setTimeout(r, 25));
+        assert.equal(Boolean(host.querySelector('[data-agy-race-merge-loser-tests="1"]')?.checked), false, 'expected dirty contender to clear auto-precheck on status refresh');
       } finally {
         modal.dispose();
       }
@@ -596,14 +631,15 @@ test('v3.1 pruneRace refuses active pendingLand and Fork & Race auto-prechecks m
   }
 });
 
-test('research-eval-audit and updated opus-gate skills exist with valid frontmatter and contracts', () => {
+test('research-eval-audit (when installed locally) and tracked opus-gate skills have valid frontmatter and contracts', () => {
   const researchSkillPath = path.join(os.homedir(), '.gemini', 'config', 'skills', 'research-eval-audit', 'SKILL.md');
-  assert.equal(fs.existsSync(researchSkillPath), true, 'research-eval-audit SKILL.md must be installed');
-  const rText = fs.readFileSync(researchSkillPath, 'utf8');
-  assert.match(rText, /^---\s*\nname:\s*research-eval-audit/m);
-  assert.match(rText, /Forbid reading `eval\*\.py` first/);
-  assert.match(rText, /image_sha256/);
-  assert.match(rText, /run_id/);
+  if (fs.existsSync(researchSkillPath)) {
+    const rText = fs.readFileSync(researchSkillPath, 'utf8');
+    assert.match(rText, /^---\s*\nname:\s*research-eval-audit/m);
+    assert.match(rText, /Forbid reading `eval\*\.py` first/);
+    assert.match(rText, /image_sha256/);
+    assert.match(rText, /run_id/);
+  }
 
   const gateSkillPath = path.join(REPO_ROOT, 'studio', 'plugin', 'maga-opus-gate', 'skills', 'opus-gate', 'SKILL.md');
   const gText = fs.readFileSync(gateSkillPath, 'utf8');

@@ -1044,7 +1044,9 @@ export function createAutonomyPillRuntime({
     if (review?.proposal) {
       const prop = review.proposal;
       const carbonPool =
-        selectedModel === 'opus' && livePool.quotaBlocked ? review.computePoolState?.('carbon') || null : null;
+        selectedModel === 'opus' && livePool.quotaBlocked && !prop.carbonSelfBlocked
+          ? review.computePoolState?.('carbon') || null
+          : null;
       const offerCarbonFallback = Boolean(carbonPool && !carbonPool.quotaBlocked);
       const card = makeEl('div', `agy-am-card is-review${livePool.quotaBlocked ? ' is-danger' : ''}`);
       const cardHdr = makeEl('div', 'agy-am-card-hdr');

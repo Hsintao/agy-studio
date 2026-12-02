@@ -439,6 +439,10 @@ export function createForkRaceRuntime({
         state.activeStatus = res;
         state.activeRaceId = raceId;
         state.statusError = '';
+        if (state.confirmWinnerId && !state.mergeLoserTestsTouched && !state.landing) {
+          const selWinner = (res.contenders || []).find((c) => c.id === state.confirmWinnerId) || null;
+          state.mergeLoserTests = selWinner ? shouldAutoPrecheckMergeLoserTests(res, selWinner) : false;
+        }
         syncPolling();
       }
     } catch (err) {
@@ -577,9 +581,11 @@ export function createForkRaceRuntime({
     const ctHeads = ct.contenderHeadShas && typeof ct.contenderHeadShas === 'object' ? ct.contenderHeadShas : null;
     if (!ctHeads || !ctHeads[winner.id]) return false;
     const contenders = Array.isArray(st?.contenders) ? st.contenders : Array.isArray(race?.contenders) ? race.contenders : [];
+    if (contenders.length === 0) return false;
     for (const c of contenders) {
-      if (!c?.id) continue;
-      if (ctHeads[c.id] && c.headSha && ctHeads[c.id] !== c.headSha) return false;
+      if (!c?.id || !c.headSha || !ctHeads[c.id] || ctHeads[c.id] !== c.headSha || Number(c.dirtyCount || 0) > 0) {
+        return false;
+      }
     }
     return true;
   }

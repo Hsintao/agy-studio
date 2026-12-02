@@ -1539,21 +1539,21 @@ export async function pruneRace(
     const removedContenders = [];
     const keptContenders = [];
 
-    for (const contender of race.contenders || []) {
-      if (race.status === 'landed' && race.winnerId === contender.id && !fs.existsSync(contender.worktreePath)) {
+    for (const contender of lockedRace.contenders || []) {
+      if (lockedRace.status === 'landed' && lockedRace.winnerId === contender.id && !fs.existsSync(contender.worktreePath)) {
         continue;
       }
       const res = await safeRemoveContenderWorktreeAsync(
         mainReal,
         gitCtx.commonDir,
-        race,
+        lockedRace,
         contender,
         {
           allowUnmerged: Boolean(force),
           allowDirty: Boolean(force),
           allowActiveStreaming: Boolean(force),
           callerCid: cid || '',
-          baseBranch: race.baseBranch || 'main',
+          baseBranch: lockedRace.baseBranch || 'main',
         },
         { ...opts, stateDir, now }
       );
@@ -1562,6 +1562,7 @@ export async function pruneRace(
     }
 
     const allCleaned = keptContenders.length === 0;
+    let finalRaceStatus = lockedRace.status;
     mutateRacesDoc(stateDir, (d) => {
       const r = d.races.find((item) => item.raceId === cleanRaceId);
       if (!r) return;
@@ -1575,6 +1576,7 @@ export async function pruneRace(
       } else if (r.status === 'landed') {
         r.losersKept = keptContenders;
       }
+      finalRaceStatus = r.status;
       r.updatedAt = now;
     });
 
@@ -1599,7 +1601,7 @@ export async function pruneRace(
       ok: true,
       raceId: cleanRaceId,
       repoRoot: mainReal,
-      status: race.status === 'landed' ? 'landed' : 'pruned',
+      status: finalRaceStatus === 'landed' ? 'landed' : 'pruned',
       removedContenders,
       keptContenders: [],
     };

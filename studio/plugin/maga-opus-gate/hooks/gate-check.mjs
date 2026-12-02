@@ -253,35 +253,32 @@ function evaluateQuotaPolicy(prefs, quota, evalOpts = {}) {
   const poolWeeklyPct = spec.pool === 'gemini' ? quota.geminiWeeklyPct : quota.claudeWeeklyPct;
   const primaryHealthy = isPoolHealthy(spec.pool);
   const geminiHealthy = isPoolHealthy('gemini');
-  const fallbackAvailable = spec.key === 'opus' && !primaryHealthy && geminiHealthy;
-  const currentModelName =
-    typeof evalOpts === 'object' && evalOpts ? String(evalOpts.currentModelName || '') : '';
-  const shouldAutoFallback =
-    Boolean(prefs.opusGateCarbonFallback) &&
-    fallbackAvailable &&
-    !isSelfOrHigherModel('carbon', currentModelName);
+  const currentModelName = typeof evalOpts === 'object' && evalOpts ? String(evalOpts.currentModelName || '') : '';
+  const carbonSelfBlocked = isSelfOrHigherModel('carbon', currentModelName);
+  const fallbackAvailable = spec.key === 'opus' && !primaryHealthy && geminiHealthy && !carbonSelfBlocked;
+  const shouldAutoFallback = Boolean(prefs.opusGateCarbonFallback) && fallbackAvailable;
 
   if (shouldAutoFallback) {
-    const carbonSpec = REVIEWER_MODELS.carbon;
+    const cSpec = REVIEWER_MODELS.carbon;
     return {
       healthy: true,
       recommendedTier: 'high',
-      reviewerModel: carbonSpec.key,
-      recommendedModelId: carbonSpec.modelId,
-      workerName: carbonSpec.workerName,
-      label: carbonSpec.label,
-      quotaPool: carbonSpec.pool,
+      reviewerModel: cSpec.key,
+      recommendedModelId: cSpec.modelId,
+      workerName: cSpec.workerName,
+      label: cSpec.label,
+      quotaPool: cSpec.pool,
       pool5hPct: quota.gemini5hPct,
       poolWeeklyPct: quota.geminiWeeklyPct,
+      carbonSelfBlocked,
       fallbackAvailable: true,
       fallbackFrom: 'opus',
       fallbackReason: 'claude_quota_floor',
-      fallbackModel: carbonSpec.key,
-      fallbackModelId: carbonSpec.modelId,
-      fallbackWorkerName: carbonSpec.workerName,
+      fallbackModel: cSpec.key,
+      fallbackModelId: cSpec.modelId,
+      fallbackWorkerName: cSpec.workerName,
     };
   }
-
   return {
     healthy: primaryHealthy,
     recommendedTier: 'high',
@@ -292,6 +289,7 @@ function evaluateQuotaPolicy(prefs, quota, evalOpts = {}) {
     quotaPool: spec.pool,
     pool5hPct,
     poolWeeklyPct,
+    carbonSelfBlocked,
     fallbackAvailable,
     fallbackFrom: '',
     fallbackReason: '',
@@ -655,6 +653,7 @@ function buildProposalRecord({
     poolWeeklyPct: quotaPolicy.poolWeeklyPct,
     recommendedTier: 'high',
     quotaBlocked: !quotaPolicy.healthy,
+    carbonSelfBlocked: Boolean(quotaPolicy.carbonSelfBlocked),
     fallbackAvailable: Boolean(quotaPolicy.fallbackAvailable),
     fallbackModel: quotaPolicy.fallbackModel || '',
     fallbackModelId: quotaPolicy.fallbackModelId || '',

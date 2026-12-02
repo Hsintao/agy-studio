@@ -286,7 +286,10 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
   let proposal = rawProp;
   if (rawProp) {
     const primaryLive = evaluateLivePoolQuota(prefs, quotaState, prefs?.opusGateModel);
+    const carbonSelfBlocked =
+      Boolean(rawProp.carbonSelfBlocked) || isCarbonOrOpusSession(payload?.modelName || payload?.currentModel);
     const useFallback =
+      !carbonSelfBlocked &&
       Boolean(prefs?.opusGateCarbonFallback) &&
       primaryLive.reviewerModel === 'opus' &&
       primaryLive.quotaBlocked &&
@@ -309,7 +312,7 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
         ? Boolean(rawProp.quotaBlocked)
         : false;
     const fallbackAvailable =
-      live.reviewerModel === 'opus' && quotaBlocked && !carbonLive.quotaBlocked;
+      !carbonSelfBlocked && live.reviewerModel === 'opus' && quotaBlocked && !carbonLive.quotaBlocked;
     proposal = {
       ...rawProp,
       reviewerModel: live.reviewerModel,
@@ -324,6 +327,7 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
       gemini5hPct: quotaState?.gemini?.fiveHourRemainingPct ?? rawProp.gemini5hPct ?? null,
       geminiWeeklyPct: quotaState?.gemini?.weeklyRemainingPct ?? rawProp.geminiWeeklyPct ?? null,
       quotaBlocked,
+      carbonSelfBlocked,
       fallbackAvailable: fallbackAvailable || useFallback,
       fallbackModel: fallbackAvailable || useFallback ? 'carbon' : '',
       fallbackModelId: fallbackAvailable || useFallback ? carbonLive.recommendedModelId : '',
@@ -436,6 +440,10 @@ export function resolveReviewerSpec(rawModel) {
   return REVIEWER_MODELS[normalizeReviewerModel(rawModel, 'opus')];
 }
 
+function isCarbonOrOpusSession(modelName) {
+  return /carbon|opus/i.test(String(modelName || '').trim());
+}
+
 function evaluateLivePoolQuota(prefs, quotaState, reviewerKey) {
   const spec = resolveReviewerSpec(reviewerKey);
   const poolObj = quotaState?.[spec.pool] || null;
@@ -494,8 +502,11 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   const liveCarbon = evaluateLivePoolQuota(prefs, quotaState, 'carbon');
   let selectedModel = normalizeReviewerModel(payload?.model, defaultModel);
   let fallbackFrom = '';
+  const carbonSelfBlocked =
+    Boolean(prop?.carbonSelfBlocked) || isCarbonOrOpusSession(payload?.modelName || payload?.currentModel);
   if (
     !hasExplicitOverride &&
+    !carbonSelfBlocked &&
     selectedModel === 'opus' &&
     Boolean(prefs?.opusGateCarbonFallback) &&
     (liveOpus.quotaBlocked || !claudeBudget.allowed) &&
@@ -523,66 +534,73 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   let statusText = '';
   let diffStat = '';
   let diffSnippet = '';
-  let diffRangeArgs = ['HEAD'];
+  let baseRef = '';
   if (absDir) {
     const safeRelPaths = safeHighRisk.filter((p) => !path.isAbsolute(p) && !p.startsWith('..'));
     const diffArgs = safeRelPaths.length
       ? ['diff', 'HEAD', '-U3', '--', ...safeRelPaths]
       : ['diff', 'HEAD', '-U3'];
-    [statusText, diffStat, diffSnippet] = await Promise.all([
+    const [curBranch, headSha, st, ds, dSnip] = await Promise.all([
+      execGitBriefAsync(absDir, ['rev-parse', '--abbrev-ref', 'HEAD']),
+      execGitBriefAsync(absDir, ['rev-parse', '--verify', '--quiet', 'HEAD']),
       execGitBriefAsync(absDir, ['status', '--short']),
       execGitBriefAsync(absDir, ['diff', 'HEAD', '--stat']),
       execGitBriefAsync(absDir, diffArgs),
     ]);
-    if (!diffSnippet) {
-      const [curBranch, headSha] = await Promise.all([
-        execGitBriefAsync(absDir, ['rev-parse', '--abbrev-ref', 'HEAD']),
-        execGitBriefAsync(absDir, ['rev-parse', '--verify', '--quiet', 'HEAD']),
+    statusText = st;
+    diffStat = ds;
+    diffSnippet = dSnip;
+    const candidates =
+      curBranch && curBranch !== 'main' && curBranch !== 'master'
+        ? ['main', 'master', '@{upstream}']
+        : ['@{upstream}'];
+    for (const cand of candidates) {
+      const sha = await execGitBriefAsync(absDir, ['rev-parse', '--verify', '--quiet', cand]);
+      if (sha && (!headSha || sha !== headSha)) {
+        baseRef = cand;
+        break;
+      }
+    }
+    if (!diffSnippet && baseRef) {
+      const branchRange = `${baseRef}...HEAD`;
+      const branchDiffArgs = safeRelPaths.length
+        ? ['diff', '-U3', branchRange, '--', ...safeRelPaths]
+        : ['diff', '-U3', branchRange, '--'];
+      const [branchStat, branchSnippet] = await Promise.all([
+        execGitBriefAsync(absDir, ['diff', '--stat', branchRange, '--']),
+        execGitBriefAsync(absDir, branchDiffArgs),
       ]);
-      const candidates =
-        curBranch && curBranch !== 'main' && curBranch !== 'master'
-          ? ['main', 'master', '@{upstream}']
-          : ['@{upstream}'];
-      let baseRef = '';
-      for (const cand of candidates) {
-        const sha = await execGitBriefAsync(absDir, ['rev-parse', '--verify', '--quiet', cand]);
-        if (sha && (!headSha || sha !== headSha)) {
-          baseRef = cand;
-          break;
-        }
-      }
-      if (baseRef) {
-        const branchRange = `${baseRef}...HEAD`;
-        const branchDiffArgs = safeRelPaths.length
-          ? ['diff', '-U3', branchRange, '--', ...safeRelPaths]
-          : ['diff', '-U3', branchRange, '--'];
-        const [branchStat, branchSnippet] = await Promise.all([
-          execGitBriefAsync(absDir, ['diff', '--stat', branchRange, '--']),
-          execGitBriefAsync(absDir, branchDiffArgs),
-        ]);
-        if (!diffStat && branchStat) diffStat = branchStat;
-        if (branchSnippet) {
-          diffSnippet = branchSnippet;
-          diffRangeArgs = [branchRange];
-        }
-      }
+      if (!diffStat && branchStat) diffStat = branchStat;
+      if (branchSnippet) diffSnippet = branchSnippet;
     }
   }
 
-  let antiCheatDiff = diffSnippet;
-  if (absDir && safeHighRisk.length > 0) {
-    const extraTestDiff = await execGitBriefAsync(absDir, [
+  let antiCheatDiff = '';
+  if (absDir) {
+    let antiCheatBase = 'HEAD';
+    if (baseRef) {
+      const mb = await execGitBriefAsync(absDir, ['merge-base', baseRef, 'HEAD']);
+      if (mb) antiCheatBase = mb;
+    }
+    antiCheatDiff = await execGitBriefAsync(absDir, [
+      '-c',
+      'core.quotePath=false',
       'diff',
-      ...diffRangeArgs,
+      antiCheatBase,
       '-U1',
+      '--no-color',
+      '-M',
       '--',
       ':(glob)**/*.test.*',
       ':(glob)**/*.spec.*',
+      '.githooks',
+      '.agents',
+      'studio/plugin/maga-git-workflow',
+      'AGENTS.md',
+      'GEMINI.md',
     ]);
-    if (extraTestDiff) {
-      antiCheatDiff = antiCheatDiff ? `${antiCheatDiff}\n${extraTestDiff}` : extraTestDiff;
-    }
   }
+  if (!antiCheatDiff) antiCheatDiff = diffSnippet;
 
   const antiCheat = antiCheatDiff
     ? auditTestDiffAntiCheat(antiCheatDiff)
