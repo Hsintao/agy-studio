@@ -13,6 +13,11 @@ import { markOwn, setAttr } from '../core/dom.mjs';
 import { isZhUi, L } from '../core/env.mjs';
 import { collectLiveActiveConversationCids } from '../shared/live-conversations.mjs';
 import { bindBackdropDismiss, defaultCommitMessage, dom } from '../shared/modal-kit.mjs';
+import {
+  renderCrossTestMatrixPanel,
+  renderMergeLoserTestsCheckbox,
+  renderQuotaAdviceBanner,
+} from './fork-race-crosstest.mjs';
 import { fmtTokens } from './usage-card-core.mjs';
 
 export const FORK_RACE_MODAL_ID = 'agy-fork-race-modal';
@@ -117,6 +122,9 @@ export function createForkRaceRuntime({
   let backdropGuard = null;
   let pollTimer = 0;
   let reqSeq = 0;
+  let listReqSeq = 0;
+  let quotaReqSeq = 0;
+  let crossTestReqSeq = 0;
   let lastLangZh = isZhUi();
 
   function clearBackdrop() {
@@ -137,6 +145,8 @@ export function createForkRaceRuntime({
     formCount: 2,
     formIncludeDirty: true,
     formContenders: makeDefaultFormContenders(2),
+    userEditedModels: false,
+    quotaAdvice: null,
     availableModels: [],
     launching: false,
     launchProgress: '',
@@ -150,12 +160,15 @@ export function createForkRaceRuntime({
     activeStatus: null,
     statusError: '',
     copiedContenderId: '',
+    runningCrossTest: false,
+    crossTestError: '',
     // Winner landing inline confirm state
     confirmWinnerId: '',
     landMode: 'merge',
     commitMessage: '',
     pruneLosers: true,
     forcePruneLosers: false,
+    mergeLoserTests: false,
     landing: false,
     landError: '',
     landRecommendedMode: '',
@@ -249,9 +262,32 @@ export function createForkRaceRuntime({
         stopPolling();
         return;
       }
-      if (state.launching || state.landing || state.pruning || state.loadingStatus) return;
+      if (state.launching || state.landing || state.pruning || state.loadingStatus || state.runningCrossTest) return;
       if (state.activeRaceId) fetchRaceStatus(state.activeRaceId, { silent: true });
     }, POLL_INTERVAL_MS);
+  }
+
+  async function refreshQuotaAwareDefaults({ force = false } = {}) {
+    if (disposed || !state.open || state.launching) return;
+    if (!force && state.userEditedModels) return;
+    const count = state.formCount;
+    const qSeq = ++quotaReqSeq;
+    const models = buildModelSelectOptions()
+      .map((o) => o.value)
+      .filter(Boolean);
+    try {
+      const res = await callRpc('getQuotaAwareRaceDefaults', { availableModels: models, count }, 6000);
+      if (disposed || !state.open || state.launching || state.formCount !== count || qSeq !== quotaReqSeq) return;
+      if (!force && state.userEditedModels) return;
+      if (!res?.ok || !Array.isArray(res.contenders)) return;
+      state.quotaAdvice = res;
+      for (let i = 0; i < Math.min(state.formContenders.length, res.contenders.length); i += 1) {
+        if (!state.userEditedModels && typeof res.contenders[i]?.modelHint === 'string') {
+          state.formContenders[i].modelHint = res.contenders[i].modelHint;
+        }
+      }
+      render();
+    } catch {}
   }
 
   function refreshAvailableModels() {
@@ -336,30 +372,45 @@ export function createForkRaceRuntime({
     if (code === 'race_launch_in_progress') {
       return L('另一组赛马串行拉起正在进行中，请等待完成。', 'Another serial race launch is already in progress.');
     }
+    if (code === 'test_union_failed') {
+      return L(
+        `合并其余选手测试未通过，已完整原子回滚胜者与主仓：${res?.detail || ''}`.trim(),
+        `Test-Union validation failed; winner and primary repo rolled back atomically: ${res?.detail || ''}`.trim()
+      );
+    }
+    if (code === 'test_union_commit_failed') {
+      return L('胜者工作树提交合并测试失败，已原子回滚胜者提交。', 'Failed to commit merged union tests on winner branch; rolled back atomically.');
+    }
+    if (code === 'race_land_in_progress') {
+      return L('当前已有合入操作正在执行，请等待完成后再交叉测试。', 'Landing is in progress; retry cross-test after it finishes.');
+    }
+    if (code === 'unsafe_race_worktree_path') {
+      return L('检测到赛马工作树路径越界，已拒绝执行以保护仓库安全。', 'Unsafe race worktree path blocked.');
+    }
     return res?.detail ? `${code}: ${res.detail}` : code;
   }
 
   async function fetchRaceList({ selectFirst = false } = {}) {
     if (disposed || !state.params) return;
-    const seq = ++reqSeq;
+    const seq = ++listReqSeq;
     state.loadingList = true;
     render();
     try {
       const res = await callRpc('listRaces', { repoRoot: state.params.repoRoot || '' }, 12_000);
-      if (disposed || seq !== reqSeq || !state.open) return;
+      if (disposed || seq !== listReqSeq || !state.open) return;
       state.races = res?.ok && Array.isArray(res.races) ? res.races : [];
       if (selectFirst && !state.activeRaceId && state.races.length > 0) {
         state.activeRaceId = state.races[0].raceId;
       }
-      if (state.view === 'arena' && state.activeRaceId) {
+      if (state.view === 'arena' && state.activeRaceId && (selectFirst || !state.activeStatus)) {
         state.loadingList = false;
         await fetchRaceStatus(state.activeRaceId, { force: true });
         return;
       }
     } catch {
-      if (disposed || seq !== reqSeq) return;
+      if (disposed || seq !== listReqSeq) return;
     } finally {
-      if (!disposed && seq === reqSeq) {
+      if (!disposed && seq === listReqSeq) {
         state.loadingList = false;
         render();
       }
@@ -520,11 +571,45 @@ export function createForkRaceRuntime({
     state.commitMessage = defaultCommitMsg(contender, race.baseBranch, recMode);
     state.pruneLosers = true;
     state.forcePruneLosers = false;
+    state.mergeLoserTests = false;
     state.landError = '';
     state.landRecommendedMode = '';
     state.landSuccess = null;
     state.pruneWarning = null;
     render();
+  }
+
+  async function handleRunCrossTest() {
+    const raceId = state.activeStatus?.race?.raceId || state.activeRaceId;
+    if (!raceId || state.runningCrossTest || state.landing || state.pruning) return;
+    const ctSeq = ++crossTestReqSeq;
+    state.runningCrossTest = true;
+    state.crossTestError = '';
+    render();
+
+    try {
+      const res = await callRpc('runRaceCrossTest', { raceId }, 120_000);
+      if (disposed || !state.open || ctSeq !== crossTestReqSeq) return;
+      if ((state.activeStatus?.race?.raceId || state.activeRaceId) !== raceId) return;
+      if (!res || !res.ok || !res.crossTest) {
+        state.crossTestError = formatErrorText(res);
+      } else {
+        if (state.activeStatus?.race) {
+          state.activeStatus.race.crossTestResult = res.crossTest;
+        }
+        await fetchRaceStatus(raceId, { force: true, silent: true });
+      }
+    } catch (err) {
+      if (disposed || !state.open || ctSeq !== crossTestReqSeq) return;
+      if ((state.activeStatus?.race?.raceId || state.activeRaceId) === raceId) {
+        state.crossTestError = String(err?.message || err || 'crosstest_error');
+      }
+    } finally {
+      if (!disposed && ctSeq === crossTestReqSeq) {
+        state.runningCrossTest = false;
+        render();
+      }
+    }
   }
 
   async function handleConfirmLandWinner(overrideMode = '') {
@@ -555,6 +640,7 @@ export function createForkRaceRuntime({
           commitMessage: state.commitMessage.trim(),
           pruneLosers: state.pruneLosers,
           forcePruneLosers: state.forcePruneLosers,
+          mergeLoserTests: state.mergeLoserTests,
           cid: winner.cid || '',
           expectedHeadSha: winner.headSha || '',
           ...(Array.isArray(activeConversationCids) ? { activeConversationCids } : {}),
@@ -653,14 +739,20 @@ export function createForkRaceRuntime({
     state.landSuccess = null;
     state.pruneWarning = null;
     state.manualModelWarnings = [];
+    state.crossTestError = '';
+    state.runningCrossTest = false;
+    crossTestReqSeq += 1;
+    state.userEditedModels = false;
+    state.quotaAdvice = null;
     if (params.raceId) state.activeRaceId = String(params.raceId).trim();
 
     refreshAvailableModels();
     ensureHost();
 
-    if (params.view === 'new' || initPrompt) {
+    if (params.view === 'new' || params.mode === 'new' || initPrompt) {
       state.view = 'new';
       fetchRaceList({ selectFirst: false });
+      refreshQuotaAwareDefaults({ force: true });
     } else if (params.raceId) {
       state.view = 'arena';
       fetchRaceList({ selectFirst: false });
@@ -670,6 +762,7 @@ export function createForkRaceRuntime({
       fetchRaceList({ selectFirst: true }).then(() => {
         if (!disposed && state.open && !state.activeRaceId && state.races.length === 0) {
           state.view = 'new';
+          refreshQuotaAwareDefaults();
           render();
         }
       });
@@ -723,6 +816,9 @@ export function createForkRaceRuntime({
         })
       )
     );
+
+    const quotaBanner = renderQuotaAdviceBanner(state.quotaAdvice);
+    if (quotaBanner) wrap.appendChild(quotaBanner);
 
     wrap.appendChild(
       dom(
@@ -787,6 +883,7 @@ export function createForkRaceRuntime({
                   const id = ['a', 'b', 'c'][state.formContenders.length] || `c${state.formContenders.length + 1}`;
                   state.formContenders.push({ id, label: L(`方案 ${id.toUpperCase()}`, `Contender ${id.toUpperCase()}`), modelHint: '' });
                 }
+                if (!state.userEditedModels) refreshQuotaAwareDefaults();
                 render();
               },
             })
@@ -807,6 +904,7 @@ export function createForkRaceRuntime({
           disabled: state.launching,
           onChange: (ev) => {
             c.modelHint = ev.target.value;
+            state.userEditedModels = true;
           },
         },
         ...modelOpts.map((o) =>
@@ -1012,6 +1110,16 @@ export function createForkRaceRuntime({
             })
           )
         : null,
+      renderMergeLoserTestsCheckbox(
+        {
+          checked: state.mergeLoserTests,
+          disabled: state.landing,
+          candidateCount: (race.crossTestResult?.unionCandidateTests || []).filter((t) => t.fromContenderId !== winner.id).length,
+        },
+        (checked) => {
+          state.mergeLoserTests = checked;
+        }
+      ),
       state.landError
         ? dom(
             'div',
@@ -1245,6 +1353,9 @@ export function createForkRaceRuntime({
                 state.confirmWinnerId = '';
                 state.landSuccess = null;
                 state.pruneWarning = null;
+                state.runningCrossTest = false;
+                state.crossTestError = '';
+                crossTestReqSeq += 1;
                 if (nextId) fetchRaceStatus(nextId, { force: true });
               },
             },
@@ -1267,6 +1378,19 @@ export function createForkRaceRuntime({
       dom('button', {
         type: 'button',
         className: 'agy-race-btn is-sm',
+        'data-agy-race-crosstest-btn': '1',
+        disabled:
+          state.runningCrossTest ||
+          state.landing ||
+          state.pruning ||
+          !state.activeRaceId ||
+          state.activeStatus?.race?.status !== 'active',
+        text: state.runningCrossTest ? L('交叉测试中…', 'Cross-Testing…') : L('交叉测试 (K×K)', 'Cross-Test (K×K)'),
+        onClick: () => handleRunCrossTest(),
+      }),
+      dom('button', {
+        type: 'button',
+        className: 'agy-race-btn is-sm',
         disabled: state.pruning || state.landing || !state.activeRaceId,
         'data-agy-race-prune': '1',
         text: state.pruning ? L('清理中…', 'Pruning…') : L('清理赛马', 'Prune'),
@@ -1279,6 +1403,7 @@ export function createForkRaceRuntime({
         onClick: () => {
           state.view = 'new';
           stopPolling();
+          if (!state.userEditedModels) refreshQuotaAwareDefaults();
           render();
         },
       })
@@ -1428,6 +1553,14 @@ export function createForkRaceRuntime({
       if (confirmPanel) wrap.appendChild(confirmPanel);
     }
 
+    const crossTestPanel = renderCrossTestMatrixPanel({
+      crossTest: race.crossTestResult || null,
+      contenders: st.contenders || [],
+      error: state.crossTestError,
+      running: state.runningCrossTest,
+    });
+    if (crossTestPanel) wrap.appendChild(crossTestPanel);
+
     const contenders = Array.isArray(st.contenders) ? st.contenders : [];
     const grid = dom(
       'div',
@@ -1487,6 +1620,7 @@ export function createForkRaceRuntime({
               onClick: () => {
                 state.view = 'new';
                 stopPolling();
+                if (!state.userEditedModels) refreshQuotaAwareDefaults();
                 render();
               },
             }),

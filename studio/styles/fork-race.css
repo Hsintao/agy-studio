@@ -745,3 +745,83 @@
   border-color: rgba(244, 165, 138, 0.58) !important;
   background: rgba(217, 119, 87, 0.24) !important;
 }
+
+#agy-fork-race-modal .agy-race-crosstest {
+  padding: 10px 12px !important;
+  border-radius: 10px !important;
+  border: 1px solid rgba(31, 30, 29, 0.12) !important;
+  background: rgba(31, 30, 29, 0.025) !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 8px !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #agy-fork-race-modal .agy-race-crosstest {
+  border-color: rgba(255, 255, 255, 0.12) !important;
+  background: rgba(255, 255, 255, 0.03) !important;
+}
+
+#agy-fork-race-modal .agy-race-crosstest-hdr {
+  display: flex !important;
+  align-items: center !important;
+  flex-wrap: wrap !important;
+  gap: 8px !important;
+  font-size: 12px !important;
+}
+
+#agy-fork-race-modal .agy-race-matrix-table {
+  width: 100% !important;
+  border-collapse: collapse !important;
+  font-size: 11.5px !important;
+}
+
+#agy-fork-race-modal .agy-race-matrix-table th,
+#agy-fork-race-modal .agy-race-matrix-table td {
+  border: 1px solid rgba(31, 30, 29, 0.1) !important;
+  padding: 5px 8px !important;
+  text-align: center !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #agy-fork-race-modal .agy-race-matrix-table th,
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #agy-fork-race-modal .agy-race-matrix-table td {
+  border-color: rgba(255, 255, 255, 0.1) !important;
+}
+
+#agy-fork-race-modal .agy-race-matrix-cell[data-tone="ok"] {
+  color: #15803D !important;
+  background: rgba(34, 197, 94, 0.08) !important;
+}
+
+#agy-fork-race-modal .agy-race-matrix-cell[data-tone="danger"] {
+  color: #B91C1C !important;
+  background: rgba(220, 38, 38, 0.09) !important;
+}
+
+#agy-fork-race-modal .agy-race-matrix-cell[data-divergent="true"] {
+  font-weight: 600 !important;
+  box-shadow: inset 0 0 0 1px rgba(217, 119, 6, 0.55) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #agy-fork-race-modal .agy-race-matrix-cell[data-tone="ok"] {
+  color: #86EFAC !important;
+  background: rgba(34, 197, 94, 0.14) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #agy-fork-race-modal .agy-race-matrix-cell[data-tone="danger"] {
+  color: #FCA5A5 !important;
+  background: rgba(220, 38, 38, 0.16) !important;
+}
+
+#agy-fork-race-modal .agy-race-div-tag {
+  margin-left: 5px !important;
+  padding: 1px 4px !important;
+  border-radius: 4px !important;
+  font-size: 10px !important;
+  background: rgba(217, 119, 6, 0.18) !important;
+  color: #B45309 !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #agy-fork-race-modal .agy-race-div-tag {
+  background: rgba(251, 191, 36, 0.2) !important;
+  color: #FCD34D !important;
+}
