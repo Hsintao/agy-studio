@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { waitFor } from './helpers/wait.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -261,7 +262,6 @@ test('packRelease builds zero-npm-install macOS tarball with valid SHA-256, zero
   } finally {
     rmSync(distOut, { recursive: true, force: true });
     rmSync(unpackDir, { recursive: true, force: true });
-    rmSync(path.join(REPO, 'studio', 'prebuilt'), { recursive: true, force: true });
   }
 });
 
@@ -308,7 +308,6 @@ test('packRelease builds zero-npm-install Windows zip with remote PWA, shared fs
   } finally {
     rmSync(distOut, { recursive: true, force: true });
     rmSync(unpackDir, { recursive: true, force: true });
-    rmSync(path.join(REPO, 'studio', 'prebuilt'), { recursive: true, force: true });
   }
 });
 
@@ -573,7 +572,7 @@ test('studio-prefs applies one-time pendingHostSeed via host setPrefValue and cl
     rt = createStudioPrefsRuntime({
       pendingHostSeed: { verboseConversationSteps: false, createdAt: 1700000001 },
     });
-    await new Promise((r) => setTimeout(r, 550));
+    await waitFor(() => rpcCalls.includes('clearPendingHostSeed'), { label: 'clearPendingHostSeed RPC' });
     assert.equal(hostState.verboseConversationSteps, false, 'pendingHostSeed applied via host prefStore');
     assert.equal(lsStore.get('agy_host_seed_applied_v1'), '1700000001', 'localStorage marks seed token applied');
     assert.ok(rpcCalls.includes('clearPendingHostSeed'), 'daemon clearPendingHostSeed RPC invoked once applied');

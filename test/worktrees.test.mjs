@@ -560,8 +560,8 @@ test('worktree UI (Topbar, #agy-wt-menu, Cockpit strip, chat badges) & compiled 
     pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'projects', 'index.mjs')).href
   );
 
-  // Build bundle once to ensure Overview & Sidebar Recents test uses fresh user/custom.js + CSS invariants hold
-  const built = await buildUserCustomJs();
+  // Build bundle in memory so Overview & Sidebar Recents test uses fresh code without mutating repo user/custom.js
+  const built = await buildUserCustomJs({ writeToRepo: false });
   assert.ok(built && built.bytes > 0);
   const customCss = readDesktopCssSources();
   assert.doesNotMatch(customCss, /:has\(/, 'zero global CSS :has() selectors');
@@ -941,7 +941,7 @@ test('worktree UI (Topbar, #agy-wt-menu, Cockpit strip, chat badges) & compiled 
       return { ok: true };
     };
     bw.__ag_render_metrics = () => {};
-    bw.eval(fs.readFileSync(path.join(REPO, 'user', 'custom.js'), 'utf8'));
+    bw.eval(built.code);
     bw.__ag_render_metrics({ cascadeId: cidOvA, hasData: false, inlineHtml: '', tooltipHtml: '' });
     await settle(60);
 

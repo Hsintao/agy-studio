@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { waitFor } from './helpers/wait.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -206,7 +207,7 @@ test('inline undo & edit: expands in-bubble editor, previews modified files, tog
   ta.value = '修改后的新提问';
   ta.dispatchEvent(new h.window.Event('input', { bubbles: true }));
   editor.querySelector('[data-ag-inline-send]').click();
-  await new Promise((r) => setTimeout(r, 430));
+  await waitFor(() => submitted === true, { label: 'inline undo submit' });
 
   assert.equal(lexRoot.textContent, '修改后的新提问', 'edited prompt written to host composer');
   assert.equal(submitted, true, 'host submit() invoked after revert');

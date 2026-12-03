@@ -656,53 +656,6 @@ test('plugin-sync & opus-gate handle Windows paths with spaces, parens, and back
   assert.match(pinnedHooks['maga-opus-gate'].Stop[0].command, /node\.exe.*gate-check\.mjs/);
 });
 
-test('packRelease builds Windows zip archive with PowerShell installers and prebuilt bundles', async () => {
-  const distOut = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-win-dist-'));
-  try {
-    const res = await packRelease({ outDir: distOut, platform: 'windows' });
-    assert.equal(res.ok, true);
-    assert.equal(res.platform, 'windows');
-    assert.ok(res.archive.endsWith('-windows.zip'));
-    assert.equal(fs.existsSync(res.archive), true);
-    assert.equal(fs.existsSync(res.sha256File), true);
-    assert.ok(res.bytes > 10000);
-
-    // Inspect zip entries via Unicode-safe .NET ZipFile on Windows (bsdtar mangles non-ASCII paths on CP1252) or unzip on POSIX
-    let listOut = '';
-    if (process.platform === 'win32') {
-      const zipExpr = res.archive.replace(/'/g, "''");
-      listOut = execFileSync(
-        'powershell',
-        [
-          '-NoProfile',
-          '-Command',
-          `$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $z = [System.IO.Compression.ZipFile]::OpenRead('${zipExpr}'); try { $z.Entries | ForEach-Object { $_.FullName -replace '\\\\', '/' } } finally { $z.Dispose() }`,
-        ],
-        { encoding: 'utf8', windowsHide: true }
-      );
-    } else {
-      listOut = execFileSync('unzip', ['-Z1', res.archive], { encoding: 'utf8' });
-    }
-    const entries = listOut.split(/\r?\n/).filter(Boolean);
-    const rootPrefix = `agy-studio-v${res.version}-windows/`;
-    assert.ok(entries.includes(`${rootPrefix}install.ps1`), `zip contains ${rootPrefix}install.ps1`);
-    assert.ok(entries.includes(`${rootPrefix}uninstall.ps1`), `zip contains ${rootPrefix}uninstall.ps1`);
-    assert.ok(entries.includes(`${rootPrefix}user/custom.js`), `zip contains ${rootPrefix}user/custom.js`);
-    assert.ok(
-      entries.includes(`${rootPrefix}studio/prebuilt/studio-entry.js`),
-      `zip contains ${rootPrefix}studio/prebuilt/studio-entry.js`
-    );
-    assert.equal(
-      entries.some((e) => /(^|\/)(node_modules|\.git|test|studio-prefs\.json)(\/|$)/.test(e)),
-      false,
-      'zip excludes dev/test/personal files'
-    );
-  } finally {
-    fs.rmSync(distOut, { recursive: true, force: true });
-    fs.rmSync(path.join(REPO, 'studio', 'prebuilt'), { recursive: true, force: true });
-  }
-});
-
 test('install.ps1 and uninstall.ps1 isolate scope via & { } and guard exit for irm | iex execution', () => {
   const installPs1 = fs.readFileSync(path.join(REPO, 'install.ps1'), 'utf8');
   const uninstallPs1 = fs.readFileSync(path.join(REPO, 'uninstall.ps1'), 'utf8');
