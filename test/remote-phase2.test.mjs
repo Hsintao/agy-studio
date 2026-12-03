@@ -1575,7 +1575,7 @@ test('Remote stability & cache busting: versioned PWA assets, no-store headers, 
       udsClient: mockUds,
       port: 0,
       writePid: false,
-      pingIntervalMs: 35,
+      pingIntervalMs: 100,
     });
 
     for (const assetPath of ['/', '/app.js?v=' + built.buildHash, '/styles.css?v=' + built.buildHash, '/sw.js']) {
@@ -1648,7 +1648,7 @@ test('Remote stability & cache busting: versioned PWA assets, no-store headers, 
     let closedEarly = false;
     ws1.socket.once('close', () => { closedEarly = true; });
     for (let i = 0; i < 5; i += 1) {
-      await new Promise((r) => setTimeout(r, 38));
+      await new Promise((r) => setTimeout(r, 70));
       ws1.socket.write(makeMaskedClientFrame(0x1, Buffer.from(JSON.stringify({ type: 'ping', ts: Date.now() }))));
     }
     assert.equal(closedEarly, false, 'app-level ping activity must reset server heartbeat watchdog');

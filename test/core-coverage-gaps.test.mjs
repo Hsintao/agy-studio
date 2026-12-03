@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { JSDOM } from 'jsdom';
 import { REPO } from './helpers/repo.mjs';
 import { makeTempDir } from './helpers/tmp.mjs';
+import { buildRemotePwa, stripBlock, syncLiveConfigForStudio } from '../studio/build.mjs';
 
 const {
   execGitAsync,
@@ -217,4 +218,69 @@ test('core/install/state recovers from corrupt install-state.json via base/backu
   assert.match(out, /RECOVERED_OK/);
   const corruptCopies = fs.readdirSync(stateDir).filter((f) => f.startsWith('install-state.corrupt-'));
   assert.equal(corruptCopies.length, 1, 'corrupt state file preserved before recovery');
+});
+
+test('studio/build helpers: stripBlock edge cases, idempotent syncLiveConfigForStudio, and prebuilt PWA fast-path', async (t) => {
+  // 1. stripBlock branches: missing markers, inverted markers, middle block, EOF block
+  assert.equal(stripBlock('plain content\n', '/*B*/', '/*E*/'), 'plain content\n');
+  assert.equal(stripBlock('/*E*/ middle /*B*/', '/*B*/', '/*E*/'), '/*E*/ middle /*B*/');
+  assert.equal(
+    stripBlock('before\n\n/*B*/\nold\n/*E*/\n\nafter', '/*B*/', '/*E*/'),
+    'before\n\nafter\n'
+  );
+  assert.equal(stripBlock('before\n\n/*B*/\nold\n/*E*/\n', '/*B*/', '/*E*/'), 'before\n');
+
+  // 2. syncLiveConfigForStudio migrates invalid cjkFontScale & stepUnfold flag idempotently
+  const tmpRoot = makeTempDir('agy-build-unit-', t);
+  const configPath = path.join(tmpRoot, 'config.json');
+  const uiPrefsPath = path.join(tmpRoot, 'ui-prefs.json');
+  fs.writeFileSync(
+    configPath,
+    JSON.stringify({ cjkFontScale: '88', modules: { claudeUxStepUnfold: false } }, null, 2),
+    'utf8'
+  );
+  fs.writeFileSync(uiPrefsPath, '{not-valid-json', 'utf8');
+
+  syncLiveConfigForStudio({ configPath, uiPrefsPath });
+  const cfgAfter1 = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  const prefsAfter1 = JSON.parse(fs.readFileSync(uiPrefsPath, 'utf8'));
+  assert.equal(cfgAfter1.cjkFontScale, '95');
+  assert.equal(cfgAfter1.modules.claudeUxStepUnfold, true);
+  assert.equal(prefsAfter1.stepUnfoldDefaultMigrated, true);
+  assert.equal(prefsAfter1.modules.claudeUxStepUnfold, true);
+
+  const rawCfg1 = fs.readFileSync(configPath, 'utf8');
+  const rawPrefs1 = fs.readFileSync(uiPrefsPath, 'utf8');
+  syncLiveConfigForStudio({ configPath, uiPrefsPath });
+  assert.equal(fs.readFileSync(configPath, 'utf8'), rawCfg1);
+  assert.equal(fs.readFileSync(uiPrefsPath, 'utf8'), rawPrefs1);
+
+  // 3. buildRemotePwa prebuilt fast-path in isolated dist dir
+  const prebuiltDir = path.join(tmpRoot, 'prebuilt-dist');
+  fs.mkdirSync(prebuiltDir, { recursive: true });
+  const fixtureFiles = {
+    'index.html': '<!doctype html><html><body>ok</body></html>\n',
+    'app.js': 'globalThis.__prebuiltPwa = true;\n',
+    'styles.css': 'body { margin: 0; }\n',
+    'manifest.webmanifest': '{"name":"AGY"}\n',
+    'sw.js': "const CACHE_NAME = 'maga-remote-shell-test';\n",
+  };
+  for (const [name, content] of Object.entries(fixtureFiles)) {
+    fs.writeFileSync(path.join(prebuiltDir, name), content, 'utf8');
+  }
+
+  const prevPrebuiltEnv = process.env.MAGA_USE_PREBUILT;
+  process.env.MAGA_USE_PREBUILT = '1';
+  try {
+    const res = await buildRemotePwa({ outDir: prebuiltDir, allowPrebuilt: true });
+    assert.equal(res.ok, true);
+    assert.equal(res.prebuilt, true);
+    assert.equal(res.outDir, prebuiltDir);
+    for (const [name, content] of Object.entries(fixtureFiles)) {
+      assert.equal(res.files[name], Buffer.byteLength(content, 'utf8'));
+    }
+  } finally {
+    if (prevPrebuiltEnv === undefined) delete process.env.MAGA_USE_PREBUILT;
+    else process.env.MAGA_USE_PREBUILT = prevPrebuiltEnv;
+  }
 });
