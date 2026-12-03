@@ -10,8 +10,15 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
   let sidebarHideScrollEl = null;
   let sidebarListLayoutMo = null;
   let sidebarListLayoutTarget = null;
+  let layoutMoScheduled = false;
+  let tooltipMoScheduled = false;
   let pinnedMeasureRetryTimer = 0;
   let pinnedMeasureRetries = 0;
+
+  const enqueueMoMicrotask = (fn) => {
+    if (typeof queueMicrotask === 'function') queueMicrotask(fn);
+    else Promise.resolve().then(fn);
+  };
 
   function isNativeProjectsHidden() {
     return Boolean(FEAT.hideSidebarProjects || hooks.isSidebarProjectsCapActive?.());
@@ -164,6 +171,7 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
 
   function syncSidebarHideNativeProjects() {
     const scrollBox = document.querySelector('[data-testid="conversation-list-sidebar"]');
+    const needsScrollTopReset = Boolean(scrollBox && scrollBox.scrollTop > 0);
     if (scrollBox && !rtState.disposed) {
       syncPinnedSidebarRowTooltips(scrollBox);
     }
@@ -313,15 +321,31 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
       sidebarListLayoutTarget = list;
       sidebarListLayoutMo = new MutationObserver((muts) => {
         if (rtState.disposed || (!FEAT.hideSidebarProjects && !hooks.isSidebarProjectsCapActive?.())) return;
+        let needTooltip = false;
+        let needLayout = false;
         for (const m of muts) {
           if (m.attributeName === 'data-subtext') {
-            syncPinnedSidebarRowTooltips(scrollBox);
-            return;
+            needTooltip = true;
+          } else if ((m.attributeName === 'style' || m.attributeName === 'data-index') && m.target && m.target.parentElement === list) {
+            needLayout = true;
           }
-          if ((m.attributeName === 'style' || m.attributeName === 'data-index') && m.target && m.target.parentElement === list) {
-            syncSidebarHideNativeProjects();
-            return;
-          }
+          if (needTooltip && needLayout) break;
+        }
+        if (needTooltip && !tooltipMoScheduled) {
+          tooltipMoScheduled = true;
+          enqueueMoMicrotask(() => {
+            tooltipMoScheduled = false;
+            if (rtState.disposed || (!FEAT.hideSidebarProjects && !hooks.isSidebarProjectsCapActive?.())) return;
+            const curSb = document.querySelector('[data-testid="conversation-list-sidebar"]');
+            if (curSb) syncPinnedSidebarRowTooltips(curSb);
+          });
+        }
+        if (needLayout && !layoutMoScheduled) {
+          layoutMoScheduled = true;
+          enqueueMoMicrotask(() => {
+            layoutMoScheduled = false;
+            if (!rtState.disposed && isNativeProjectsHidden()) syncSidebarHideNativeProjects();
+          });
         }
       });
       sidebarListLayoutMo.observe(list, {
@@ -330,7 +354,7 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
         attributeFilter: ['style', 'data-subtext', 'data-index']
       });
     }
-    if (scrollBox.scrollTop > 0) {
+    if (needsScrollTopReset) {
       try {
         scrollBox.scrollTop = 0;
       } catch {}
@@ -408,6 +432,8 @@ export function createSidebarHideNativeProjects(rt, deps = {}) {
     clearPinnedSidebarRowTooltips,
     clearPinnedMeasureRetry,
     dispose() {
+      layoutMoScheduled = false;
+      tooltipMoScheduled = false;
       clearPinnedMeasureRetry();
       clearSidebarHideNativeProjects();
       clearPinnedSidebarRowTooltips();

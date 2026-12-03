@@ -849,6 +849,11 @@
   pointer-events: none !important;
 }
 
+[data-testid="conversation-list-sidebar"] [data-ag-sb-hide-proj="1"],
+[data-testid="conversation-list-sidebar"] [data-ag-sb-hide-proj="1"] * {
+  animation: none !important;
+}
+
 [data-testid="conversation-list-sidebar"] [data-ag-sb-shift-up="1"]:not([style*="position: sticky"]) {
   margin-top: var(--ag-sb-proj-shift, 0px) !important;
 }

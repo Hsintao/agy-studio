@@ -66,6 +66,7 @@ export function createProjectsModule(rt, modelApi) {
     formatProjectTimeAgo,
     resolveProjectsStoreAndBindings,
     collectNativeProjects,
+    collectNativeProjectStubs,
     closeProjectActionMenu,
     renderProjectActionMenu,
     openProjectActionMenu,
@@ -104,8 +105,39 @@ export function createProjectsModule(rt, modelApi) {
     fetchProjectWorkspaceStatus,
   });
 
+  let cachedTopBarHeight = -1;
+  let cachedTopBarWinW = 0;
+  let cachedTopBarDpr = 0;
+  let topBarListenersBound = false;
+
+  const invalidateTopBarHeightCache = () => {
+    cachedTopBarHeight = -1;
+  };
+
+  function getCachedTopMenuBarHeight() {
+    const curW = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 0;
+    const curDpr = typeof window !== 'undefined' && window.devicePixelRatio ? window.devicePixelRatio : 1;
+    if (cachedTopBarHeight > 0 && curW === cachedTopBarWinW && curDpr === cachedTopBarDpr && !rtState.projectsViewOpen) {
+      return cachedTopBarHeight;
+    }
+    const h = measureTopMenuBarHeight();
+    cachedTopBarHeight = h;
+    cachedTopBarWinW = curW;
+    cachedTopBarDpr = curDpr;
+    return h;
+  }
+
+  function ensureTopBarCacheListeners() {
+    if (topBarListenersBound || typeof window === 'undefined') return;
+    topBarListenersBound = true;
+    window.addEventListener('resize', invalidateTopBarHeightCache);
+    window.addEventListener('popstate', invalidateTopBarHeightCache);
+    window.visualViewport?.addEventListener?.('resize', invalidateTopBarHeightCache);
+    document?.addEventListener?.('fullscreenchange', invalidateTopBarHeightCache);
+  }
+
   function positionProjectsOverlay() {
-    const topBarPx = measureTopMenuBarHeight();
+    const topBarPx = getCachedTopMenuBarHeight();
     syncWinTopBarCssVar(topBarPx);
     if (!pState.projectsViewEl || !rtState.projectsViewOpen) return;
     const sidebar = findLeftSidebarEl();
@@ -123,10 +155,14 @@ export function createProjectsModule(rt, modelApi) {
       winW,
     });
     if (topPx > 0) syncWinTopBarCssVar(topPx);
-    pState.projectsViewEl.style.left = `${leftPx}px`;
-    pState.projectsViewEl.style.setProperty('--ag-proj-top', `${topPx}px`);
-    pState.projectsViewEl.setAttribute('data-sidebar-collapsed', collapsed ? 'true' : 'false');
-    pState.projectsViewEl.style.setProperty('--ag-proj-topbar-pl', `${safeLeftPad}px`);
+    const leftStr = `${leftPx}px`;
+    const topStr = `${topPx}px`;
+    const collapsedStr = collapsed ? 'true' : 'false';
+    const padStr = `${safeLeftPad}px`;
+    if (pState.projectsViewEl.style.left !== leftStr) pState.projectsViewEl.style.left = leftStr;
+    if (pState.projectsViewEl.style.getPropertyValue('--ag-proj-top') !== topStr) pState.projectsViewEl.style.setProperty('--ag-proj-top', topStr);
+    if (pState.projectsViewEl.getAttribute('data-sidebar-collapsed') !== collapsedStr) pState.projectsViewEl.setAttribute('data-sidebar-collapsed', collapsedStr);
+    if (pState.projectsViewEl.style.getPropertyValue('--ag-proj-topbar-pl') !== padStr) pState.projectsViewEl.style.setProperty('--ag-proj-topbar-pl', padStr);
   }
 
   function ensureProjectsSidebarObserver() {
@@ -1243,7 +1279,17 @@ export function createProjectsModule(rt, modelApi) {
       pState.projectsSidebarRoTarget = null;
       pState.projectsSidebarRoTrack = null;
     }
-    document.documentElement?.style?.removeProperty?.('--ag-win-top-bar');
+    if (document.documentElement?.style?.getPropertyValue?.('--ag-win-top-bar') !== '') {
+      document.documentElement?.style?.removeProperty?.('--ag-win-top-bar');
+    }
+    invalidateTopBarHeightCache();
+    if (topBarListenersBound && typeof window !== 'undefined') {
+      window.removeEventListener('resize', invalidateTopBarHeightCache);
+      window.removeEventListener('popstate', invalidateTopBarHeightCache);
+      window.visualViewport?.removeEventListener?.('resize', invalidateTopBarHeightCache);
+      document?.removeEventListener?.('fullscreenchange', invalidateTopBarHeightCache);
+      topBarListenersBound = false;
+    }
     if (pState.projectsDocListenerBound) {
       document.removeEventListener('click', onProjectsGlobalClick, true);
       document.removeEventListener('keydown', onProjectsGlobalKeyDown, true);
@@ -1277,11 +1323,12 @@ export function createProjectsModule(rt, modelApi) {
       }
       return;
     }
-    syncWinTopBarCssVar();
+    ensureTopBarCacheListeners();
+    syncWinTopBarCssVar(getCachedTopMenuBarHeight());
     if (rtState.projectsViewOpen) {
       onProjectsNavRouteChange();
     }
-    const allNow = collectNativeProjects();
+    const allNow = collectNativeProjectStubs();
     if (!knownNativeProjectIds) {
       if (allNow.some((p) => p && !p.isBuiltin && p.id)) {
         knownNativeProjectIds = new Set(allNow.map((p) => p.id).filter(Boolean));

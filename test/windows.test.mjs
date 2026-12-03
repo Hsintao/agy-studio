@@ -1657,3 +1657,156 @@ test('studio/tar-gz.mjs pure-Node ustar+PAX round-trips under non-ASCII paths an
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+test('Windows perf lite mode disables inner-SVG animations, hidden sidebar animations, and remaining win32 backdrop blurs', async () => {
+  const { JSDOM } = await import('jsdom');
+  const entrySrc = fs.readFileSync(path.join(REPO, 'studio', 'entry.mjs'), 'utf8');
+  const sidebarProjCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'sidebar-projects.css'), 'utf8');
+  const pickersTasksCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'projects-pickers-tasks.css'), 'utf8');
+  const overviewCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'overview-panel.css'), 'utf8');
+  const customCss = fs.readFileSync(path.join(REPO, 'user', 'custom.css'), 'utf8');
+  const gridModalCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'projects-grid-modal.css'), 'utf8');
+  const footerCapsulesCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'footer-capsules.css'), 'utf8');
+
+  assert.match(entrySrc, /detectedPlatform === 'win32'[\s\S]*?setAttribute\('data-agy-perf', 'lite'\)/);
+  assert.match(entrySrc, /removeAttribute\('data-agy-perf'\)/);
+
+  assert.match(sidebarProjCss, /html\[data-agy-perf="lite"\]\s+svg\[data-testid="status-task-running"\]\s+path[\s\S]*?animation:\s*none\s*!important;/);
+  assert.match(sidebarProjCss, /html\[data-agy-perf="lite"\]:not\(\[data-agy-motion="off"\]\)\s+\.ag-run-ico[\s\S]*?animation:\s*agLiteStatusPulse/);
+  assert.match(sidebarProjCss, /html\[data-agy-motion="off"\]\s+\.ag-run-ico/);
+  assert.match(pickersTasksCss, /\[data-testid="conversation-list-sidebar"\]\s+\[data-ag-sb-hide-proj="1"\],\s*\[data-testid="conversation-list-sidebar"\]\s+\[data-ag-sb-hide-proj="1"\]\s+\*\s*\{\s*animation:\s*none\s*!important;\s*\}/);
+  assert.match(overviewCss, /\[data-testid="overview-panel"\]:is\(\[hidden\], \[aria-hidden="true"\]\),\s*\[data-testid="overview-panel"\]:is\(\[hidden\], \[aria-hidden="true"\]\)\s+\*\s*\{\s*animation:\s*none\s*!important;\s*\}/);
+  assert.match(
+    footerCapsulesCss,
+    /html\[data-agy-perf="lite"\][\s\S]*?#ag-claude-ctx-ring#ag-claude-ctx-ring\[data-agy-ctx-tier="crit"\]::after[\s\S]*?\.agy-speed-dot::after[\s\S]*?animation:\s*none\s*!important;/
+  );
+
+  assert.match(customCss, /html\[data-agy-platform="win32"\]\s+\.ag-pinned-drag-ghost[\s\S]*?backdrop-filter:\s*none\s*!important;/);
+  assert.match(gridModalCss, /html\[data-agy-platform="win32"\][\s\S]*?#ag-claude-project-modal[\s\S]*?backdrop-filter:\s*none\s*!important;/);
+
+  const dom = new JSDOM(
+    `<!doctype html><html data-agy-platform="win32" data-agy-perf="lite">
+      <head><style>${sidebarProjCss}\n${pickersTasksCss}\n${customCss}\n${gridModalCss}</style></head>
+      <body>
+        <div data-testid="conversation-list-sidebar">
+          <div data-ag-sb-hide-proj="1"><span class="rounded-full bg-current"></span><svg data-testid="status-task-running"><path></path></svg></div>
+        </div>
+        <span class="ag-run-ico ag-run-ico-subagent"><svg class="ag-run-svg"><g class="ag-run-bot-body"><path class="ag-run-bot-antenna"></path></g></svg></span>
+        <svg class="ag-pend-svg"></svg>
+        <svg id="visible-status-svg" data-testid="status-task-running"><path></path></svg>
+        <div class="ag-pinned-drag-ghost"></div>
+        <div id="ag-claude-project-modal"></div>
+      </body>
+    </html>`,
+    { url: 'http://127.0.0.1/' }
+  );
+  const { document, getComputedStyle } = dom.window;
+  assert.equal(getComputedStyle(document.querySelector('.ag-run-bot-body')).animationName, 'none');
+  assert.equal(getComputedStyle(document.querySelector('.ag-run-bot-antenna')).animationName, 'none');
+  assert.equal(getComputedStyle(document.querySelector('#visible-status-svg')).animationName, 'none');
+  assert.equal(getComputedStyle(document.querySelector('#visible-status-svg path')).animationName, 'none');
+  assert.equal(getComputedStyle(document.querySelector('.ag-pend-svg')).animationName, 'none');
+  assert.equal(getComputedStyle(document.querySelector('.ag-run-ico')).animationName, 'agLiteStatusPulse');
+  assert.equal(getComputedStyle(document.querySelector('[data-ag-sb-hide-proj="1"] span')).animationName, 'none');
+  assert.equal(getComputedStyle(document.querySelector('[data-ag-sb-hide-proj="1"] svg[data-testid="status-task-running"]')).animationName, 'none');
+  assert.equal(getComputedStyle(document.querySelector('.ag-pinned-drag-ghost')).backdropFilter, 'none');
+  assert.equal(getComputedStyle(document.querySelector('#ag-claude-project-modal')).backdropFilter, 'none');
+});
+
+test('syncWinTopBarCssVar avoids redundant style mutations when value is unchanged', async () => {
+  const { syncWinTopBarCssVar } = await import(
+    pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'projects', 'chrome-geometry.mjs')).href
+  );
+  let setCalls = 0;
+  let removeCalls = 0;
+  const props = new Map();
+  const fakeDoc = {
+    documentElement: {
+      style: {
+        getPropertyValue: (k) => props.get(k) || '',
+        setProperty: (k, v) => {
+          setCalls += 1;
+          props.set(k, v);
+        },
+        removeProperty: (k) => {
+          removeCalls += 1;
+          props.delete(k);
+        },
+      },
+    },
+  };
+
+  syncWinTopBarCssVar(36, fakeDoc, null);
+  syncWinTopBarCssVar(36, fakeDoc, null);
+  syncWinTopBarCssVar(36, fakeDoc, null);
+  assert.equal(setCalls, 1, 'identical --ag-win-top-bar value must write only once');
+  assert.equal(props.get('--ag-win-top-bar'), '36px');
+
+  syncWinTopBarCssVar(0, fakeDoc, null);
+  syncWinTopBarCssVar(0, fakeDoc, null);
+  assert.equal(removeCalls, 1, 'removing already-absent --ag-win-top-bar must execute only once');
+});
+
+test('native-store decodeFileUriToPath memoizes and collectNativeProjects matches single-pass index across Windows & POSIX paths', async () => {
+  const { createProjectNativeStore } = await import(
+    pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'projects', 'native-store.mjs')).href
+  );
+  const storeState = {
+    sidebarProjects: {
+      projects: [
+        { id: 'proj-win', name: 'WinRepo', folderUris: ['file:///C:/Users/Alice%20Test/repo'] },
+        { id: 'proj-nix', name: 'NixRepo', folderUris: ['file:///tmp/my%20app'] },
+      ],
+    },
+    trajectorySummaries: {
+      summaries: {
+        c1: { projectId: 'proj-win', summary: 'Chat 1', lastModifiedTime: { seconds: 100 } },
+        c2: { summary: 'Chat 2', lastModifiedTime: { seconds: 200 }, workspaces: [{ workspaceFolderAbsoluteUri: 'file:///C:/Users/Alice%20Test/repo/' }] },
+        c3: { summary: 'Chat 3', lastModifiedTime: { seconds: 300 }, trajectoryMetadata: { workspaces: ['file:///tmp/my%20app'] } },
+      },
+      indexes: { byProject: {} },
+    },
+  };
+  const fakeStore = { getState: () => storeState };
+  const nativeStore = createProjectNativeStore({
+    FEAT: { i18n: false },
+    L: (_zh, en) => en,
+    FILE_MANAGER_ZH: '资源管理器',
+    FILE_MANAGER_EN: 'Explorer',
+    rtState: { disposed: false, sidebarStoreRef: fakeStore, optimisticallyArchivedProjectIds: new Map(), optimisticallyDeletedProjectIds: new Set(), optimisticProjectNames: new Map() },
+    escapeHtml: (s) => String(s ?? ''),
+    setLeafText: () => {},
+    pState: { optimisticallyArchivedProjectIds: new Map(), optimisticallyDeletedProjectIds: new Set(), optimisticProjectNames: new Map(), projectsContextQueueByDir: new Map(), projectMgmtSvcRef: { deleteProject: () => {} } },
+    ICONS: {},
+    pHooks: {},
+    activeReactFiber: () => null,
+    invalidateOverviewSnapshotCache: () => {},
+    isSidebarVisibleSummary: () => true,
+    isSummaryPinned: () => false,
+    classifySidebarConversation: () => ({ kind: 'idle' }),
+    pickDominantRunningSubkind: () => 'orbit',
+    protoSeconds: (t) => Number(t?.seconds || 0),
+    findSidebarBindings: () => ({
+      store: fakeStore,
+      router: { state: { location: { pathname: '/' } }, navigate: () => {} },
+    }),
+    scheduleSidebarSync: () => {},
+    closeRecentRowMenu: () => {},
+    getActiveCascadeId: () => '',
+  });
+
+  assert.equal(nativeStore.decodeFileUriToPath('file:///C:/Users/Alice%20Test/repo'), 'C:/Users/Alice Test/repo');
+  assert.equal(nativeStore.decodeFileUriToPath('file:///C:/Users/Alice%20Test/repo'), 'C:/Users/Alice Test/repo');
+  assert.equal(nativeStore.decodeFileUriToPath('file:///tmp/my%20app?foo=1'), '/tmp/my app');
+
+  const full = nativeStore.collectNativeProjects();
+  assert.equal(full.length, 2);
+  assert.deepEqual(full[0].chats.map((c) => c.id), ['c2', 'c1']);
+  assert.deepEqual(full[1].chats.map((c) => c.id), ['c3']);
+
+  const stubs = nativeStore.collectNativeProjectStubs();
+  assert.deepEqual(stubs.map((p) => ({ id: p.id, dirPath: p.dirPath })), [
+    { id: 'proj-win', dirPath: 'C:/Users/Alice Test/repo' },
+    { id: 'proj-nix', dirPath: '/tmp/my app' },
+  ]);
+});

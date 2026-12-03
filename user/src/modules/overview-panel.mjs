@@ -76,6 +76,8 @@ export function createOverviewPanelModule(rt, metricsQuota) {
   let ovMinuteTickerId = null;
   let ovWorkspaceMemo = { ts: 0, key: '', value: null };
   let ovCompactMemo = { ts: 0, key: '', status: 'idle' };
+  let lastOverviewSectionsHtml = '';
+  let lastOverviewSectionsEl = null;
 
   function invalidateOverviewSnapshotCache() {
     ovSnapshotCache.clear();
@@ -887,9 +889,14 @@ export function createOverviewPanelModule(rt, metricsQuota) {
         }
       </section>`;
 
-    sectionsEl.innerHTML = `${envCardHtml}${ctxCardHtml}${quotaCardHtml}${sidechatsCardHtml}${connectorsCardHtml}`;
-    if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-      try { window.dispatchEvent(new CustomEvent('agy:overview-rendered')); } catch {}
+    const nextHtml = `${envCardHtml}${ctxCardHtml}${quotaCardHtml}${sidechatsCardHtml}${connectorsCardHtml}`;
+    if (sectionsEl !== lastOverviewSectionsEl || nextHtml !== lastOverviewSectionsHtml || !sectionsEl.firstElementChild) {
+      lastOverviewSectionsEl = sectionsEl;
+      lastOverviewSectionsHtml = nextHtml;
+      sectionsEl.innerHTML = nextHtml;
+      if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        try { window.dispatchEvent(new CustomEvent('agy:overview-rendered')); } catch {}
+      }
     }
   }
 
@@ -1024,6 +1031,8 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     ovSnapshotCache.clear();
     ovWorkspaceMemo = { ts: 0, key: '', value: null };
     ovCompactMemo = { ts: 0, key: '', status: 'idle' };
+    lastOverviewSectionsHtml = '';
+    lastOverviewSectionsEl = null;
     const sectionsEl = document.getElementById('ag-claude-ov-sections');
     if (sectionsEl) sectionsEl.remove();
     document.querySelectorAll('[data-ag-ov-enhanced]').forEach((el) => el.removeAttribute('data-ag-ov-enhanced'));

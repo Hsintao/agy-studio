@@ -130,6 +130,12 @@ export function syncWinTopBarCssVar(
   const resolvedTop = typeof topPx === 'number' ? topPx : measureTopMenuBarHeight(doc, win);
   const root = doc ? doc.documentElement : null;
   if (!root || !root.style) return;
-  if (resolvedTop > 0) root.style.setProperty('--ag-win-top-bar', `${resolvedTop}px`);
-  else root.style.removeProperty('--ag-win-top-bar');
+  if (resolvedTop > 0) {
+    const nextVal = `${resolvedTop}px`;
+    if (root.style.getPropertyValue('--ag-win-top-bar') !== nextVal) {
+      root.style.setProperty('--ag-win-top-bar', nextVal);
+    }
+  } else if (root.style.getPropertyValue('--ag-win-top-bar') !== '') {
+    root.style.removeProperty('--ag-win-top-bar');
+  }
 }

@@ -29,6 +29,7 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
 
   let disposed = false;
   let cardEl = null;
+  let lastCardHtml = '';
   let usageData = null;
   let fetchInFlight = false;
   let lastFetchTs = 0;
@@ -36,6 +37,16 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
   const lastTurnSigByCid = new Map();
   const colorForModel = createModelColorResolver(motionThemes);
   const tooltip = createSharedUsageTooltip();
+
+  function removeCardElement() {
+    tooltip.hide();
+    if (cardEl) {
+      try { cardEl.remove(); } catch {}
+      cardEl = null;
+    }
+    lastCardHtml = '';
+    lastRenderCtx = null;
+  }
 
   const defaultPeriodPref = () => {
     const p = studioPrefs?.get?.()?.overviewUsageDefaultPeriod;
@@ -68,11 +79,7 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
   const offStudioPrefs = studioPrefs?.subscribe?.((nextPrefs) => {
     if (disposed) return;
     if (nextPrefs.overviewUsageEnabled === false) {
-      tooltip.hide();
-      if (cardEl) {
-        try { cardEl.remove(); } catch {}
-        cardEl = null;
-      }
+      removeCardElement();
       return;
     }
     const nextDef = SPANS[nextPrefs.overviewUsageDefaultPeriod] ? nextPrefs.overviewUsageDefaultPeriod : 'day';
@@ -115,7 +122,7 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
     }
     const todayBadge = usageData && todayTotals ? `${L('今日', 'Today')} ${fmtTokens(todayTotals.today)}` : L('读取中…', 'Loading…');
 
-    cardEl.innerHTML = `<div class="ag-ov-card-hdr">
+    const nextHtml = `<div class="ag-ov-card-hdr">
       <button type="button" class="ag-ov-hdr-toggle" data-agy-usage-action="toggle">
         ${buildChevronSvg(uiState.open)}
         <span>${esc(L('用量统计', 'Token Usage'))}</span>
@@ -127,6 +134,10 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
         </button>
       </div>
     </div>${bodyHtml}`;
+    if (nextHtml !== lastCardHtml) {
+      lastCardHtml = nextHtml;
+      cardEl.innerHTML = nextHtml;
+    }
   }
 
   function applyInteraction(act) {
@@ -196,6 +207,11 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
     return cardEl;
   }
 
+  function setRefreshSpin(spinning) {
+    const svg = cardEl?.querySelector?.('[data-agy-usage-action="refresh"] svg');
+    if (svg) svg.classList.toggle('ag-ov-spinning', Boolean(spinning));
+  }
+
   function fetchUsage(force = false) {
     if (disposed || fetchInFlight) return;
     if (typeof window.__agProjectCall !== 'function') return;
@@ -203,7 +219,9 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
     if (!force && usageData && now - lastFetchTs < CACHE_TTL_MS) return;
 
     fetchInFlight = true;
-    renderCard();
+    const shouldSpin = force || !usageData;
+    if (shouldSpin) setRefreshSpin(true);
+    let dataUpdated = false;
     const activeId = window.__ag_last_metrics?.cascadeId || '';
     Promise.resolve(window.__agProjectCall('getUsageStats', { force, activeId }, 12000))
       .then((res) => {
@@ -211,12 +229,16 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
         if (res && res.ok) {
           usageData = res;
           lastFetchTs = Date.now();
+          dataUpdated = true;
         }
       })
       .catch(() => {})
       .finally(() => {
         fetchInFlight = false;
-        if (!disposed) renderCard();
+        if (!disposed) {
+          if (dataUpdated || !usageData) renderCard();
+          else if (shouldSpin) setRefreshSpin(false);
+        }
       });
   }
 
@@ -264,11 +286,7 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
     const plan = planArg !== undefined ? planArg : read(snapshot);
     if (!plan) return;
     if (!plan.enabled) {
-      tooltip.hide();
-      if (cardEl) {
-        try { cardEl.remove(); } catch {}
-        cardEl = null;
-      }
+      removeCardElement();
       return;
     }
     if (!plan.overviewOpen) {
@@ -314,10 +332,7 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
     offStudioPrefs?.();
     window.removeEventListener('agy:overview-rendered', onOverviewRendered);
     tooltip.dispose();
-    if (cardEl) {
-      try { cardEl.remove(); } catch {}
-      cardEl = null;
-    }
+    removeCardElement();
   }
 
   return {

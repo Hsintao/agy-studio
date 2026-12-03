@@ -53,8 +53,13 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   const detectedPlatform =
     (typeof ctx !== 'undefined' && ctx && ctx.boot && ctx.boot.platform) ||
     (/Win/i.test(navPlatform) ? 'win32' : /Linux/i.test(navPlatform) ? 'linux' : 'darwin');
+  let didSetPerfAttr = false;
   if (typeof document !== 'undefined' && document.documentElement) {
     document.documentElement.setAttribute('data-agy-platform', detectedPlatform);
+    if (detectedPlatform === 'win32' && !document.documentElement.hasAttribute('data-agy-perf')) {
+      document.documentElement.setAttribute('data-agy-perf', 'lite');
+      didSetPerfAttr = true;
+    }
   }
 
   const studioPrefs = createStudioPrefsRuntime({
@@ -202,6 +207,10 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
     studioPrefs.dispose();
     if (typeof document !== 'undefined' && document.documentElement) {
       document.documentElement.removeAttribute('data-agy-platform');
+      if (didSetPerfAttr) {
+        document.documentElement.removeAttribute('data-agy-perf');
+        didSetPerfAttr = false;
+      }
     }
     if (typeof window !== 'undefined' && window.__agyStudioDispose === dispose) {
       window.__agyStudioDispose = null;

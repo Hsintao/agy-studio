@@ -910,6 +910,10 @@ export function mountOrchestratorSwitch(onToggle, onContextMenu) {
     resize(W);
 
     let rafId = 0;
+    let delayTimer = 0;
+    const clearDelay = () => {
+      if (delayTimer) { clearTimeout(delayTimer); delayTimer = 0; }
+    };
     let target = active ? 1 : 0;
     let animP = target;
     let fromP = target;
@@ -973,17 +977,26 @@ export function mountOrchestratorSwitch(onToggle, onContextMenu) {
       return Math.abs(smoothEnergy - targetE) > 0.004;
     };
 
+    const scheduleIdleTick = waitMs => {
+      clearDelay();
+      rafId = 0;
+      delayTimer = setTimeout(() => {
+        delayTimer = 0;
+        if (!rafId && open && !slot.hidden && !document.hidden && !motionOff()) {
+          rafId = requestAnimationFrame(tick);
+        }
+      }, Math.max(4, Math.ceil(waitMs)));
+    };
+
     const tick = now => {
-      if (!open || slot.hidden || document.hidden) { rafId = 0; return; }
+      if (!open || slot.hidden || document.hidden) { clearDelay(); rafId = 0; return; }
       const targetE = Math.max(0.18, liveEnergy);
       const isOff = motionOff();
       const isTransitioning = Math.abs(animP - target) > 0.002 || Math.abs(smoothEnergy - targetE) > 0.01;
-      if (lastDrawTs > 0 && !isOff && !isTransitioning) {
-        const minInterval = reducedAttr() ? 48 : motion === 'full' ? 30 : 38;
-        if (now - lastDrawTs < minInterval) {
-          rafId = requestAnimationFrame(tick);
-          return;
-        }
+      const minInterval = reducedAttr() ? 48 : motion === 'full' ? 30 : 38;
+      if (lastDrawTs > 0 && !isOff && !isTransitioning && now - lastDrawTs < minInterval) {
+        scheduleIdleTick(minInterval - (now - lastDrawTs));
+        return;
       }
       lastDrawTs = now;
 
@@ -1012,7 +1025,11 @@ export function mountOrchestratorSwitch(onToggle, onContextMenu) {
 
       const energyMoving = paint(now);
       if (!isOff && (target === 1 || animP > 0.002 || energyMoving)) {
-        rafId = requestAnimationFrame(tick);
+        if (!isTransitioning && !energyMoving) {
+          scheduleIdleTick(minInterval);
+        } else {
+          rafId = requestAnimationFrame(tick);
+        }
       } else {
         if (lastTransform !== '') { lastTransform = ''; button.style.transform = ''; }
         rafId = 0;
@@ -1020,6 +1037,7 @@ export function mountOrchestratorSwitch(onToggle, onContextMenu) {
     };
 
     const ensure = () => {
+      clearDelay();
       if (!rafId && open && !slot.hidden && !document.hidden && !motionOff()) {
         lastDrawTs = 0;
         lastTime = performance.now();
@@ -1029,6 +1047,7 @@ export function mountOrchestratorSwitch(onToggle, onContextMenu) {
 
     const onVisibility = () => {
       if (document.hidden) {
+        clearDelay();
         if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
       } else if (open && !slot.hidden && (target === 1 || animP > 0.002)) {
         ensure();
@@ -1045,6 +1064,7 @@ export function mountOrchestratorSwitch(onToggle, onContextMenu) {
       },
       setMotion() {
         if (instantTransition()) {
+          clearDelay();
           if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
           animP = target; fromP = target;
           if (lastTransform !== '') { lastTransform = ''; button.style.transform = ''; }
@@ -1078,13 +1098,17 @@ export function mountOrchestratorSwitch(onToggle, onContextMenu) {
           lastDrawTs = 0;
           paint(performance.now());
           if (target === 1 || animP > 0.002) ensure();
-        } else if (rafId) {
-          cancelAnimationFrame(rafId);
-          rafId = 0;
+        } else {
+          clearDelay();
+          if (rafId) {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
           if (lastTransform !== '') { lastTransform = ''; button.style.transform = ''; }
         }
       },
       destroy() {
+        clearDelay();
         if (rafId) cancelAnimationFrame(rafId);
         rafId = 0;
         document.removeEventListener?.('visibilitychange', onVisibility);
@@ -1114,6 +1138,10 @@ export function mountOrchestratorSwitch(onToggle, onContextMenu) {
     resize(W);
 
     let rafId = 0;
+    let delayTimer = 0;
+    const clearDelay = () => {
+      if (delayTimer) { clearTimeout(delayTimer); delayTimer = 0; }
+    };
     let target = active ? 1 : 0;
     let progress = target;
     let burst = 0;
@@ -1229,16 +1257,25 @@ export function mountOrchestratorSwitch(onToggle, onContextMenu) {
       drawNode(W - 11, H * 0.5, nodePower, endImpact);
     };
 
+    const scheduleIdleTick = waitMs => {
+      clearDelay();
+      rafId = 0;
+      delayTimer = setTimeout(() => {
+        delayTimer = 0;
+        if (!rafId && open && !slot.hidden && !document.hidden && !motionOff()) {
+          rafId = requestAnimationFrame(tick);
+        }
+      }, Math.max(4, Math.ceil(waitMs)));
+    };
+
     const tick = now => {
-      if (!open || slot.hidden || document.hidden) { rafId = 0; return; }
+      if (!open || slot.hidden || document.hidden) { clearDelay(); rafId = 0; return; }
       const isOff = motionOff();
       const isTransitioning = Math.abs(target - progress) > 0.005 || burst > 0.02 || endImpact > 0.02 || sparks.length > 0;
-      if (lastDrawTs > 0 && !isOff && !isTransitioning) {
-        const minInterval = reducedAttr() ? 48 : motion === 'full' ? 30 : 38;
-        if (now - lastDrawTs < minInterval) {
-          rafId = requestAnimationFrame(tick);
-          return;
-        }
+      const minInterval = reducedAttr() ? 48 : motion === 'full' ? 30 : 38;
+      if (lastDrawTs > 0 && !isOff && !isTransitioning && now - lastDrawTs < minInterval) {
+        scheduleIdleTick(minInterval - (now - lastDrawTs));
+        return;
       }
       lastDrawTs = now;
 
@@ -1264,13 +1301,18 @@ export function mountOrchestratorSwitch(onToggle, onContextMenu) {
       }
       paint();
       if (!isOff && (target === 1 || progress > 0.002 || burst > 0.002 || sparks.length > 0)) {
-        rafId = requestAnimationFrame(tick);
+        if (!isTransitioning) {
+          scheduleIdleTick(minInterval);
+        } else {
+          rafId = requestAnimationFrame(tick);
+        }
       } else {
         rafId = 0;
       }
     };
 
     const ensure = () => {
+      clearDelay();
       if (!rafId && open && !slot.hidden && !document.hidden && !motionOff()) {
         lastDrawTs = 0;
         lastTime = performance.now();
@@ -1280,6 +1322,7 @@ export function mountOrchestratorSwitch(onToggle, onContextMenu) {
 
     const onVisibility = () => {
       if (document.hidden) {
+        clearDelay();
         if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
       } else if (open && !slot.hidden && (target === 1 || progress > 0.002)) {
         ensure();
@@ -1296,6 +1339,7 @@ export function mountOrchestratorSwitch(onToggle, onContextMenu) {
       },
       setMotion() {
         if (instantTransition()) {
+          clearDelay();
           if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
           progress = target; burst = 0; endImpact = 0; sparks = [];
           paint();
@@ -1322,12 +1366,16 @@ export function mountOrchestratorSwitch(onToggle, onContextMenu) {
           lastDrawTs = 0;
           paint();
           if (target === 1 || progress > 0.002) ensure();
-        } else if (rafId) {
-          cancelAnimationFrame(rafId);
-          rafId = 0;
+        } else {
+          clearDelay();
+          if (rafId) {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
         }
       },
       destroy() {
+        clearDelay();
         if (rafId) cancelAnimationFrame(rafId);
         rafId = 0;
         document.removeEventListener?.('visibilitychange', onVisibility);
