@@ -613,6 +613,17 @@ export async function setGitWorkflowPolicy(payload = {}, opts = {}) {
     if (rawArch && !isValidProjectArchetype(rawArch)) {
       return { ok: false, error: 'invalid_project_archetype' };
     }
+    const rawOverrideReason =
+      typeof payload.overrideReason === 'string' ? payload.overrideReason.trim().slice(0, 200) : undefined;
+    let nextGates = payload.gates !== undefined ? sanitizeProjectGates(payload.gates) : undefined;
+    if (nextGates) {
+      const isEvo = /^evolution:/i.test(rawOverrideReason || '');
+      if (['off', 'semi', 'auto'].includes(nextGates.review) && !nextGates.reviewSource) {
+        nextGates = { ...nextGates, reviewSource: isEvo ? 'auto' : 'user' };
+      } else if (nextGates.review === 'inherit' && !nextGates.reviewSource) {
+        nextGates = { ...nextGates, reviewSource: isEvo ? 'auto' : 'user' };
+      }
+    }
     projectChange = {
       absProj,
       gitCtx,
@@ -620,9 +631,8 @@ export async function setGitWorkflowPolicy(payload = {}, opts = {}) {
       nextProfile: rawProfile && rawProfile !== 'default' ? rawProfile : '',
       nextArchetype: rawArch,
       nextTraits: payload.traits !== undefined ? sanitizeProjectTraits(payload.traits) : undefined,
-      nextGates: payload.gates !== undefined ? sanitizeProjectGates(payload.gates) : undefined,
-      nextOverrideReason:
-        typeof payload.overrideReason === 'string' ? payload.overrideReason.trim().slice(0, 200) : undefined,
+      nextGates,
+      nextOverrideReason: rawOverrideReason,
     };
   } else if (typeof payload.commonDirKey === 'string' && payload.commonDirKey.trim() && (payload.mode === 'default' || !payload.mode)) {
     projectChange = { deleteKey: payload.commonDirKey.trim() };

@@ -29,6 +29,8 @@ import {
   normalizeReplayScanText,
   runCounterfactualReplay,
 } from '../studio/plugin/maga-git-workflow/lib/governance-replay.mjs';
+import { sanitizeProjectGates } from '../studio/plugin/maga-git-workflow/lib/repo-profile.mjs';
+import { evaluateGovernanceEvolution } from '../studio/plugin/maga-git-workflow/lib/governance-evolution.mjs';
 import { normalizePolicyKey } from '../studio/plugin/maga-git-workflow/lib/worktree-core.mjs';
 import {
   getProjectWorkflowPolicyBadgeAsync,
@@ -710,5 +712,148 @@ test('Daemon service, plugin sync & badge recommendation integrate cleanly witho
     fs.rmSync(stateDir, { recursive: true, force: true });
     fs.rmSync(pluginsDir, { recursive: true, force: true });
     fs.rmSync(nativeProjectsDir, { recursive: true, force: true });
+  }
+});
+
+test('sanitizeProjectGates, evaluateGovernanceEvolution, and setGitWorkflowPolicy preserve inherit and reviewSource attribution', async () => {
+  // 1. sanitizeProjectGates supports 'inherit' and 'user' | 'auto' reviewSource while dropping invalid values
+  assert.deepEqual(sanitizeProjectGates({ review: 'inherit', reviewSource: 'auto', shellLocks: 'hook' }), {
+    review: 'inherit',
+    reviewSource: 'auto',
+    shellLocks: 'hook',
+  });
+  assert.deepEqual(sanitizeProjectGates({ review: 'auto', reviewSource: 'user' }), {
+    review: 'auto',
+    reviewSource: 'user',
+  });
+  assert.deepEqual(sanitizeProjectGates({ review: 'semi', reviewSource: 'bogus', shellLocks: 'launcher' }), {
+    review: 'semi',
+    shellLocks: 'launcher',
+  });
+
+  // 2. evaluateGovernanceEvolution emits 'inherit' + reviewSource:'auto' for non-off repos, preserves 'off' & user pins
+  const now = 1_750_000_000_000;
+  const baseEntry = {
+    mode: 'observe',
+    archetype: 'prototype',
+    traits: { liveCheckout: false, shared: false, remoteBlast: false },
+    gates: { review: 'off', shellLocks: 'hook' },
+    displayRoot: '/tmp/evo-inherit-repo',
+    commonDir: '/tmp/evo-inherit-repo/.git',
+    updatedAt: now - 3 * 24 * 60 * 60 * 1000,
+  };
+  const sharedProbe = {
+    archetype: 'app',
+    confidence: 'high',
+    traits: { liveCheckout: false, shared: true, remoteBlast: false },
+    signals: ['CI or team collaboration markers (.github/workflows / CODEOWNERS)'],
+  };
+  const upInherit = evaluateGovernanceEvolution({
+    currentEntry: baseEntry,
+    probe: sharedProbe,
+    recommendation: {
+      archetype: 'app',
+      mode: 'protect-main',
+      traits: { liveCheckout: false, shared: true, remoteBlast: false },
+      gates: { review: 'semi', shellLocks: 'hook' },
+      evidence: ['Shared repo/CI signals'],
+    },
+    now,
+  });
+  assert.deepEqual(upInherit?.suggestedGates, { review: 'inherit', reviewSource: 'auto', shellLocks: 'hook' });
+
+  const upUserPin = evaluateGovernanceEvolution({
+    currentEntry: { ...baseEntry, gates: { review: 'off', reviewSource: 'user', shellLocks: 'hook' } },
+    probe: sharedProbe,
+    recommendation: {
+      archetype: 'app',
+      mode: 'protect-main',
+      traits: { liveCheckout: false, shared: true, remoteBlast: false },
+      gates: { review: 'semi', shellLocks: 'hook' },
+      evidence: ['Shared repo/CI signals'],
+    },
+    now,
+  });
+  assert.deepEqual(upUserPin?.suggestedGates, { review: 'off', reviewSource: 'user', shellLocks: 'hook' });
+
+  const upKeepOff = evaluateGovernanceEvolution({
+    currentEntry: baseEntry,
+    probe: { ...sharedProbe, archetype: 'docs' },
+    recommendation: {
+      archetype: 'docs',
+      mode: 'protect-main',
+      traits: { liveCheckout: false, shared: true, remoteBlast: false },
+      gates: { review: 'off', shellLocks: 'hook' },
+      evidence: ['Shared repo/CI signals'],
+    },
+    now,
+  });
+  assert.deepEqual(upKeepOff?.suggestedGates, { review: 'off', reviewSource: 'auto', shellLocks: 'hook' });
+
+  const downInherit = evaluateGovernanceEvolution({
+    currentEntry: {
+      mode: 'worktree-only',
+      archetype: 'app',
+      traits: { liveCheckout: false, shared: false, remoteBlast: false },
+      gates: { review: 'semi', shellLocks: 'hook' },
+      displayRoot: '/tmp/wt-down',
+      commonDir: '/tmp/wt-down/.git',
+      updatedAt: now - 5 * 24 * 60 * 60 * 1000,
+    },
+    guardEvents: Array.from({ length: 6 }, (_, i) => ({
+      ts: now - 60_000 + i * 1000,
+      cid: `cid-${(i % 4) + 1}`,
+      repo: '/tmp/wt-down',
+      commonDir: '/tmp/wt-down/.git',
+      mode: 'worktree-only',
+      tool: 'edit_file',
+      reason: "[AGY Studio Worktree Policy] Primary checkout stays on protected branch 'main'.",
+    })),
+    now,
+  });
+  assert.deepEqual(downInherit?.suggestedGates, { review: 'inherit', reviewSource: 'auto', shellLocks: 'hook' });
+
+  // 3. setGitWorkflowPolicy tags reviewSource:'auto' on evolution updates and 'user' on manual updates
+  const { dir: repo } = createTempRepo('maga-agov-src-');
+  const stateDir = makeTempDir('maga-agov-src-state-');
+  const policyFile = path.join(stateDir, 'git-workflow-policy.json');
+  try {
+    const repoKey = normalizePolicyKey(path.join(repo, '.git'));
+    await setGitWorkflowPolicy(
+      {
+        dirPath: repo,
+        mode: 'worktree-only',
+        archetype: 'app',
+        gates: { review: 'inherit', shellLocks: 'hook' },
+        overrideReason: 'evolution:up:worktree-only',
+      },
+      { stateDir, policyFile, allowUnregistered: true }
+    );
+    let saved = loadGitWorkflowPolicy({ stateDir, policyFile });
+    assert.deepEqual(saved.projects[repoKey]?.gates, {
+      review: 'inherit',
+      reviewSource: 'auto',
+      shellLocks: 'hook',
+    });
+
+    await setGitWorkflowPolicy(
+      {
+        dirPath: repo,
+        mode: 'worktree-only',
+        archetype: 'app',
+        gates: { review: 'semi', shellLocks: 'hook' },
+        overrideReason: 'manual user pin',
+      },
+      { stateDir, policyFile, allowUnregistered: true }
+    );
+    saved = loadGitWorkflowPolicy({ stateDir, policyFile });
+    assert.deepEqual(saved.projects[repoKey]?.gates, {
+      review: 'semi',
+      reviewSource: 'user',
+      shellLocks: 'hook',
+    });
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(stateDir, { recursive: true, force: true });
   }
 });

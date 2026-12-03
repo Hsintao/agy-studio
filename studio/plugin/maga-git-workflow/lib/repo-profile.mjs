@@ -25,8 +25,11 @@ export const VALID_PROJECT_ARCHETYPES = Object.freeze([
 ]);
 const VALID_ARCHETYPE_SET = new Set(VALID_PROJECT_ARCHETYPES);
 
-export const VALID_REVIEW_GATES = Object.freeze(['off', 'semi', 'auto']);
+export const VALID_REVIEW_GATES = Object.freeze(['inherit', 'off', 'semi', 'auto']);
 const VALID_REVIEW_GATE_SET = new Set(VALID_REVIEW_GATES);
+
+export const VALID_REVIEW_SOURCES = Object.freeze(['user', 'auto']);
+const VALID_REVIEW_SOURCE_SET = new Set(VALID_REVIEW_SOURCES);
 
 export const VALID_SHELL_LOCK_GATES = Object.freeze(['hook', 'launcher']);
 const VALID_SHELL_LOCK_GATE_SET = new Set(VALID_SHELL_LOCK_GATES);
@@ -78,6 +81,9 @@ export function sanitizeProjectGates(raw) {
   const out = {};
   if (typeof raw.review === 'string' && VALID_REVIEW_GATE_SET.has(raw.review.trim())) {
     out.review = raw.review.trim();
+  }
+  if (typeof raw.reviewSource === 'string' && VALID_REVIEW_SOURCE_SET.has(raw.reviewSource.trim())) {
+    out.reviewSource = raw.reviewSource.trim();
   }
   if (typeof raw.shellLocks === 'string' && VALID_SHELL_LOCK_GATE_SET.has(raw.shellLocks.trim())) {
     out.shellLocks = raw.shellLocks.trim();

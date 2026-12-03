@@ -14,7 +14,7 @@ Run a lean, high-signal checkpoint review inside an existing session by explicit
 - Launch `claude-opus-5-5-high` (worker `review-opus`) if the user asked for Opus, `gemini-4-carbon-high` (worker `review-carbon`) if the user asked for Carbon, or the configured `opusGateModel` from Step 2. Only fall back or notify if the runtime returns an actual quota exhaustion or model error.
 
 0. **Step 0: Preflight Gate (Required for Model-Initiated Semantic Checkpoints)**:
-   - Run this preflight check **before** calling `swarm` whenever you initiate a Review Gate via semantic self-judgment. (Skip Step 0 on explicit user requests OR `[MAGA Review Gate]` / `[MAGA Opus Gate]` `Stop` auto-continue hooks.)
+   - Run this preflight check **before** calling `swarm` whenever you initiate a Review Gate via semantic self-judgment. (Skip Step 0 on explicit user requests OR `[MAGA Review Gate]` / `[MAGA Opus Gate]` `PreToolUse` plan-gate / `Stop` auto-continue hooks.)
    - Always pass `--model` with your active session model name/id so anti-downgrade self-skip works accurately:
      ```bash
      node ~/.gemini/config/plugins/maga-opus-gate/hooks/gate-check.mjs --preflight --kind <plan|risk|debug|stop> --model "<your current model name or id>" --reason "<concise 1-line summary>" --cid "<Conversation ID>" [--files "<comma-separated paths>"]

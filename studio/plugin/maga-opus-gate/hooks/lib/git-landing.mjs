@@ -711,3 +711,188 @@ export function inspectGitSummary(
     ),
   };
 }
+
+export function readJsonSafe(filePath, fallback = null) {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return fallback;
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    return fallback;
+  }
+}
+
+export function clampInt(val, min, max, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+export function normalizeRelPath(absPath, rootDir) {
+  if (!absPath || !rootDir) return '';
+  const rootReal = realpathSafe(rootDir);
+  const absReal = realpathSafe(absPath);
+  const rel = path.relative(rootReal, absReal);
+  if (!rel || rel === '.' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return '';
+  return rel.split(path.sep).join('/');
+}
+
+export function sanitizePromptText(str, maxLen = 200) {
+  return String(str || '')
+    .replace(/`/g, "'")
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .trim()
+    .slice(0, maxLen);
+}
+
+export function sanitizePathDisplay(str) {
+  return String(str || '')
+    .replace(/\\/g, '/')
+    .replace(/[`'"\r\n\t\u0000-\u001F\u007F]/g, '')
+    .replace(/[^\w./@:+-]/g, '_')
+    .slice(0, 220);
+}
+
+export function pruneDirFiles(dir, { maxFiles = 32, maxAgeMs = 24 * 60 * 60 * 1000, pruneNow = Date.now() } = {}) {
+  try {
+    if (!dir || !fs.existsSync(dir)) return;
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    const alive = [];
+    for (const ent of entries) {
+      if (!ent.isFile()) continue;
+      if (!/\.(?:json|log|md)$/i.test(ent.name)) continue;
+      const full = path.join(dir, ent.name);
+      try {
+        const st = fs.statSync(full);
+        if (pruneNow - st.mtimeMs > maxAgeMs) {
+          fs.rmSync(full, { force: true });
+        } else {
+          alive.push({ full, mtimeMs: st.mtimeMs });
+        }
+      } catch {}
+    }
+    if (alive.length > maxFiles) {
+      alive.sort((a, b) => a.mtimeMs - b.mtimeMs);
+      for (const item of alive.slice(0, alive.length - maxFiles)) {
+        try {
+          fs.rmSync(item.full, { force: true });
+        } catch {}
+      }
+    }
+  } catch {}
+}
+
+/**
+ * Structural complexity filter for `exit_plan_mode` payloads.
+ * Passes trivial follow-ups while catching architectural / multi-file plans.
+ */
+export function isComplexPlanText(rawPlan, exitPlanCalls = 0) {
+  const text = typeof rawPlan === 'string' ? rawPlan.trim() : '';
+  if (!text) return false;
+  if (Number(exitPlanCalls) > 0 && text.length < 600) return false;
+  if (text.length > 1200) return true;
+  const pathMatches = text.match(/(?:[A-Za-z]:[\\/]|[./~])?(?:[\w.-]+[\\/])+[\w.-]+\.[A-Za-z0-9]{1,8}\b/g) || [];
+  const distinctPaths = new Set(pathMatches.map((p) => p.replace(/\\/g, '/').toLowerCase()));
+  if (distinctPaths.size >= 3) return true;
+  if (/^#{1,4}\s+\S/m.test(text) && (text.match(/^\s*(?:\d+[.)]|[-*])\s+\S/gm) || []).length >= 4) {
+    return true;
+  }
+  return false;
+}
+
+function normPolicyPathKey(p) {
+  const s = String(p || '').replace(/\\/g, '/');
+  return process.platform === 'darwin' || process.platform === 'win32'
+    ? s.toLowerCase()
+    : s.replace(/^[A-Z]:(?=\/)/, (m) => m.toLowerCase());
+}
+
+/**
+ * Resolve effective review gate mode (`off` | `semi` | `auto`) across global prefs and project policy.
+ * Precedence: global off -> project off -> user-pinned project semi/auto -> global opusGateMode.
+ */
+export function resolveEffectiveGateMode(basePrefs, cwd, stateDir) {
+  const globalMode = ['off', 'semi', 'auto'].includes(basePrefs?.opusGateMode) ? basePrefs.opusGateMode : 'semi';
+  if (globalMode === 'off') return { mode: 'off', source: 'global', projectMode: '' };
+  if (!cwd || !stateDir) return { mode: globalMode, source: 'global', projectMode: '' };
+
+  const policy = readJsonSafe(path.join(stateDir, 'git-workflow-policy.json'), null);
+  const projects = policy?.projects && typeof policy.projects === 'object' ? policy.projects : null;
+  if (!projects) return { mode: globalMode, source: 'global', projectMode: '' };
+
+  const gitRoot = findGitRootSync(cwd);
+  if (!gitRoot) return { mode: globalMode, source: 'global', projectMode: '' };
+  const commonDir = getGitCommonDirNoSpawn(gitRoot) || path.join(gitRoot, '.git');
+  const mainRoot = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : gitRoot;
+  const commonKey = normPolicyPathKey(realpathSafe(commonDir));
+  const rootKey = normPolicyPathKey(realpathSafe(mainRoot));
+
+  let matched = projects[commonKey] || projects[rootKey] || null;
+  if (!matched) {
+    for (const [k, entry] of Object.entries(projects)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const cmpK = normPolicyPathKey(k);
+      const disp = entry.displayRoot ? normPolicyPathKey(realpathSafe(entry.displayRoot)) : '';
+      if (cmpK === commonKey || cmpK === rootKey || (disp && disp === rootKey)) {
+        matched = entry;
+        break;
+      }
+    }
+  }
+  if (!matched) {
+    let bestLen = -1;
+    for (const [k, entry] of Object.entries(projects)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const cmpK = normPolicyPathKey(k);
+      if (commonKey && cmpK && commonKey.startsWith(`${cmpK}/modules/`)) {
+        if (cmpK.length > bestLen) {
+          matched = entry;
+          bestLen = cmpK.length;
+        }
+        continue;
+      }
+      const entryRoot = entry.displayRoot
+        ? normPolicyPathKey(realpathSafe(entry.displayRoot))
+        : cmpK.endsWith('/.git')
+          ? cmpK.slice(0, -'/.git'.length)
+          : cmpK;
+      if (rootKey && entryRoot && entryRoot.length > 1 && rootKey !== entryRoot && rootKey.startsWith(`${entryRoot}/`)) {
+        if (entryRoot.length > bestLen) {
+          matched = entry;
+          bestLen = entryRoot.length;
+        }
+      }
+    }
+  }
+
+  if (!matched || typeof matched !== 'object') {
+    const researchKey = normPolicyPathKey(realpathSafe(path.join(os.homedir(), 'Research')));
+    if (rootKey && (rootKey === researchKey || rootKey.startsWith(`${researchKey}/`))) {
+      return { mode: 'off', source: 'project', projectMode: 'off' };
+    }
+    return { mode: globalMode, source: 'global', projectMode: '' };
+  }
+
+  const rawReview =
+    matched.gates && typeof matched.gates === 'object' && typeof matched.gates.review === 'string'
+      ? matched.gates.review.trim()
+      : '';
+  const reviewSource =
+    matched.gates && typeof matched.gates === 'object' && typeof matched.gates.reviewSource === 'string'
+      ? matched.gates.reviewSource.trim()
+      : '';
+  const overrideReason = typeof matched.overrideReason === 'string' ? matched.overrideReason.trim() : '';
+
+  if (rawReview === 'off') return { mode: 'off', source: 'project', projectMode: 'off' };
+  if (rawReview === 'inherit') return { mode: globalMode, source: 'global', projectMode: '' };
+  if (rawReview === 'semi' || rawReview === 'auto') {
+    if (reviewSource === 'auto' || (!reviewSource && rawReview === 'semi' && /^evolution:/i.test(overrideReason))) {
+      return { mode: globalMode, source: 'global', projectMode: '' };
+    }
+    return { mode: rawReview, source: 'project', projectMode: rawReview };
+  }
+  if (matched.mode === 'observe' || matched.profile === 'research-cluster') {
+    return { mode: 'off', source: 'project', projectMode: 'off' };
+  }
+  return { mode: globalMode, source: 'global', projectMode: '' };
+}
