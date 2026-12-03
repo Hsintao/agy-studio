@@ -35,6 +35,7 @@ Run a lean, high-signal checkpoint review inside an existing session by explicit
      - `gemini-4-carbon-high` → `name: "review-carbon"`
      - `claude-opus-5-5-high` → `name: "review-opus"`
    - If this conversation already has a `waiting` worker whose name matches the **target** `workerName` (`review-carbon` or `review-opus`), check via `swarm{action: "status"}` (only if a swarm is already active) and wake it incrementally with `post_message` to preserve prompt cache. **Never** reuse a `review-carbon` worker for Opus, or a `review-opus` / legacy `opus-gate` worker for Carbon!
+   - If a worker with that base name was already `killed` earlier in the same conversation, suffix `-2` / `-3` (e.g., `review-opus-2`), as `swarm add` rejects previously killed names.
    - Otherwise spawn one worker:
      ```
      swarm{
@@ -61,8 +62,8 @@ Run a lean, high-signal checkpoint review inside an existing session by explicit
 4. **Warm Reuse, Summary, Retire & Clear**:
    - Remember board tools (`post_message`, `read_board`, `swarm_wait`) arrive one turn *after* the first `swarm add` — end your turn with the exact `open_board` line returned by `swarm add` so its `@coordinator` post wakes you.
    - When `@coordinator [done]` arrives, present a concise summary of the reviewer's Verdict and which P0/P1 findings are adopted or deferred.
-   - **Warm reuse**: If P0/P1 fix-ups require re-verification with the same model, keep that `waiting` worker alive and send only the fix diff delta via `post_message` instead of spawning a new worker.
-   - When the checkpoint series is finished: call `swarm{action: "kill", name: "<review-carbon | review-opus>"}` AND run:
+   - **Warm reuse (`waiting` costs 0 tokens)**: Keep the `waiting` reviewer alive across P0/P1 re-verifications and multi-stage checkpoints within the same conversation, and send only the fix diff delta via `post_message` so prompt cache stays warm.
+   - Only when all review checkpoints for the task are completely finished: call `swarm{action: "kill", name: "<active-worker-name>"}` AND run:
      ```bash
      node ~/.gemini/config/plugins/maga-opus-gate/hooks/gate-check.mjs --clear --cid "<Conversation ID>" --dir "<active worktree path>"
      ```

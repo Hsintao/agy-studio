@@ -25,6 +25,7 @@ node "$WT" new feat/my-task --repo "$(pwd)"
 
 # After merging cleanly via `git merge --no-ff <branch>`, remove clean worktree + merged branch
 node "$WT" clean feat/my-task --repo "$(pwd)" --delete-branch
+# If clean is refused only because THIS session was just active there, re-run with --force-active
 ```
 
 ## Notes & Boundaries
