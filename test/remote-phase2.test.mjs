@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { waitFor } from './helpers/wait.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const GW_DIR = path.join(REPO, 'remote', 'gateway');
@@ -1779,7 +1780,10 @@ test('Remote stability & cache busting: versioned PWA assets, no-store headers, 
       listeners.get('online')?.();
       listeners.get('pageshow')?.();
       docListeners.get('visibilitychange')?.();
-      await new Promise((r) => setTimeout(r, 80));
+      await waitFor(() => sentRequests.some((r) => r.method === 'convo.list'), {
+        timeout: 3000,
+        label: 'deltas.onHealth convo.list RPC',
+      });
       assert.equal(challengeFetchCount, 1, 'concurrent wake events must share single in-flight connect()');
       assert.equal(sentHellos.length, 1);
       assert.equal(sentHellos[0].lastSeq, 0, 'fresh page load must always send lastSeq=0 to get full welcome');

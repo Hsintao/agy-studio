@@ -7,8 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.2] - 2026-12-03
+
+Fixes two Windows non-ASCII and CI timing issues surfaced on `windows-latest` CI after `v2.3.1`, and includes managed plugin skill documentation refinements.
+
 ### Changed
 - **`[cross]` Managed Plugin Skill Refinements (`studio/plugin/maga-{opus-gate/skills/opus-gate,git-workflow/skills/git-workflow}/SKILL.md`)**: Clarified zero-token `waiting` reviewer warm reuse across multi-stage checkpoints and `-2`/`-3` suffixing after `kill` in `opus-gate`, and documented conditional `--force-active` same-session worktree cleanup in `git-workflow`.
+
+### Fixed
+- **`[win]` Preserve Non-ASCII, Spaces & Parentheses in Plan Snapshot Path Display (`studio/plugin/maga-opus-gate/hooks/lib/git-landing.mjs`, `test/opus-gate.test.mjs`)**: Updated `sanitizePathDisplay()` to retain Unicode letters/numbers, spaces, and parentheses while continuing to strip control characters, quotes, backticks, and shell/prompt metacharacters so Windows paths like `测试 用户 (x64)` render intact in `[MAGA Review Gate · plan]` reasons.
+- **`[cross]` Condition-Based Wait for Remote `deltas.onHealth` List Refresh (`test/remote-phase2.test.mjs`)**: Replaced the fixed `80ms` timer in `Remote stability & cache busting` with `waitFor()` polling on the dispatched `convo.list` RPC to eliminate scheduling flakes on loaded Windows CI runners.
 
 ## [2.3.1] - 2026-12-03
 
