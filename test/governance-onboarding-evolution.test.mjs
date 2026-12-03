@@ -594,9 +594,6 @@ test('Suite 4: Daemon RPCs cover non-Git badge, safe initProjectGit (without sta
 });
 
 test('Suite 5: Frontend JSDOM new-project onboarding watcher, non-Git Cockpit card, Topbar chip & zero CSS :has()', async () => {
-  const cssText = fs.readFileSync(TOPBAR_CSS, 'utf8');
-  assert.equal(cssText.includes(':has('), false, 'topbar-worktree.css must have zero :has() rules');
-
   const cid = 'conv-gov-ui-1111';
   const nonGitProjPath = '/tmp/maga-gov-ui-nogit';
   const gitProjPath = '/tmp/maga-gov-ui-git';

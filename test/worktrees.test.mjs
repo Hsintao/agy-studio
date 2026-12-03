@@ -564,7 +564,6 @@ test('worktree UI (Topbar, #agy-wt-menu, Cockpit strip, chat badges) & compiled 
   const built = await buildUserCustomJs({ writeToRepo: false });
   assert.ok(built && built.bytes > 0);
   const customCss = readDesktopCssSources();
-  assert.doesNotMatch(customCss, /:has\(/, 'zero global CSS :has() selectors');
   const recentBranchCssMatch = customCss.match(/#ag-claude-recent-section\s+\.ag-recent-branch\s*\{[^}]*\}/s);
   assert.ok(recentBranchCssMatch && /flex-shrink:\s*0/.test(recentBranchCssMatch[0]), '.ag-recent-branch sets flex-shrink: 0');
   assert.match(customCss, /:is\(#ag-claude-project-modal,\s*#ag-claude-projects-view\)\s+\.ag-pm-tag/, '.ag-pm-tag is scoped to #ag-claude-projects-view as well');

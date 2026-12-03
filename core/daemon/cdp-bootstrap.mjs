@@ -16,7 +16,9 @@ import {
   writeAtomicUtf8
 } from './env.mjs';
 import { getActiveConfig, rebuildBundleIfNeeded } from './prefs-bundle.mjs';
-import { startWinCdpBootstrap } from './cdp-bootstrap-win.mjs';
+import { decideBootstrapAutoRelaunchAction, startWinCdpBootstrap } from './cdp-bootstrap-win.mjs';
+
+export { decideBootstrapAutoRelaunchAction };
 
 export const PRESERVED_RELAUNCH_ENV_KEYS = Object.freeze([
   'HTTP_PROXY',
@@ -428,16 +430,14 @@ export function startMacCdpBootstrap() {
     if (busy || runtimeState.shuttingDown) return;
     rebuildBundleIfNeeded();
     const activeConfig = getActiveConfig();
-    if (!activeConfig.enabled) {
-      scheduleNext(15000);
-      return;
-    }
-    if (attachedTargets.size > 0) {
-      scheduleNext(15000);
-      return;
-    }
-    if (activeConfig.autoRelaunch === false && readPort(portFile) <= 0) {
-      scheduleNext(6000);
+    const preDecision = decideBootstrapAutoRelaunchAction({
+      enabled: activeConfig.enabled,
+      autoRelaunch: activeConfig.autoRelaunch,
+      port: readPort(portFile),
+      attachedCount: attachedTargets.size,
+    });
+    if (preDecision.action === 'skip_poll') {
+      scheduleNext(preDecision.delayMs);
       return;
     }
     const now = Date.now();
@@ -459,14 +459,22 @@ export function startMacCdpBootstrap() {
     queryMainProcs().then(async (procs) => {
       let nextDelay = computeNextDelay(procs);
       try {
-        if (procs.some((p) => p.hasCdp)) {
-          if (readPort(portFile) > 0 && attachedTargets.size === 0) {
-            runtimeState.syncFn?.().catch(() => {});
-          }
+        const postDecision = decideBootstrapAutoRelaunchAction({
+          enabled: activeConfig.enabled,
+          autoRelaunch: activeConfig.autoRelaunch,
+          port: readPort(portFile),
+          attachedCount: attachedTargets.size,
+          procs,
+        });
+        if (postDecision.action === 'attach') {
+          runtimeState.syncFn?.().catch(() => {});
           return;
         }
-        if (activeConfig.autoRelaunch === false) {
-          nextDelay = 6000;
+        if (postDecision.action === 'noop') {
+          return;
+        }
+        if (postDecision.action === 'skip_relaunch') {
+          nextDelay = postDecision.delayMs;
           return;
         }
 

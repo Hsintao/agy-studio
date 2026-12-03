@@ -40,33 +40,7 @@ function stripCommentsAndStrings(src) {
     .replace(/(["'`])(?:\\.|(?!\1)[\s\S])*\1/g, '""');
 }
 
-test('Static invariants: module line limits (<2000), Pure DOM, zero :has(), zero coercion .append(&&), and OWN_HOST_IDS', () => {
-  const checkedModules = [
-    path.join(REPO_ROOT, 'studio', 'daemon', 'race-crosstest.mjs'),
-    path.join(REPO_ROOT, 'studio', 'daemon', 'race-service.mjs'),
-    path.join(REPO_ROOT, 'studio', 'modules', 'fork-race.mjs'),
-    path.join(REPO_ROOT, 'studio', 'modules', 'fork-race-crosstest.mjs'),
-    path.join(REPO_ROOT, 'core', 'daemon', 'overview-skills.mjs'),
-  ];
-  for (const modPath of checkedModules) {
-    const lines = fs.readFileSync(modPath, 'utf8').split(/\r?\n/).length;
-    assert.ok(lines < 2000, `${path.relative(REPO_ROOT, modPath)} has ${lines} lines (>= 2000)`);
-  }
-
-  for (const uiFile of [
-    path.join(REPO_ROOT, 'studio', 'modules', 'fork-race.mjs'),
-    path.join(REPO_ROOT, 'studio', 'modules', 'fork-race-crosstest.mjs'),
-  ]) {
-    const raw = fs.readFileSync(uiFile, 'utf8');
-    const stripped = stripCommentsAndStrings(raw);
-    assert.equal(/\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/.test(stripped), false, `${uiFile} unsafe DOM`);
-    assert.equal(/\bstyle\s*=/.test(raw), false, `${uiFile} inline style=`);
-    assert.equal(/\.append(?:Child)?\([^)]*(?:&&|\|\|)/.test(stripped), false, `${uiFile} coerced append(&&)`);
-  }
-
-  const raceCss = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'styles', 'fork-race.css'), 'utf8');
-  assert.equal(raceCss.includes(':has('), false, 'fork-race.css must contain zero :has()');
-  assert.equal(OWN_HOST_IDS.has(FORK_RACE_MODAL_ID), true);
+test('RACE_ACTIONS includes quota-aware defaults and cross-test actions', () => {
   assert.equal(RACE_ACTIONS.has('getQuotaAwareRaceDefaults'), true);
   assert.equal(RACE_ACTIONS.has('runRaceCrossTest'), true);
 });

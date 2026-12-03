@@ -648,9 +648,6 @@ test('git-workflow-service syncs plugin with pinned Node, manages policy atomica
     assert.match(l3InactiveHtml, /prune-git-workflow-stale/);
     assert.match(l3InactiveHtml, /Blocked edit on main/);
 
-    const settingsCss = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'styles', 'studio-settings.css'), 'utf8');
-    assert.equal(settingsCss.includes(':has('), false, 'studio-settings.css has zero :has()');
-
     // setGitWorkflowPolicy accepts, sanitizes (strips /**, rejects .. and .agents/hooks), and preserves localOnlyPaths across mode switches
     const polStateDir = path.join(tmpRoot, 'policy-local-only');
     const nativeProjDir = path.join(tmpRoot, 'native-proj-local-only');

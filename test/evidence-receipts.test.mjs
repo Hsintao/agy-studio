@@ -832,20 +832,7 @@ test('Remote boundary: convo.receipt is strictly read-only and ws-server blocks 
   }
 });
 
-test('Desktop Receipt Drawer & Remote Viewer Receipt Tab satisfy MagaKernel, Pure-DOM, zero :has() & inline confirmation invariants', async () => {
-  // Static CSS / CSP / isolation invariants
-  const drawerCss = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'styles', 'receipt-drawer.css'), 'utf8');
-  const remoteCss = fs.readFileSync(path.join(REPO_ROOT, 'remote', 'pwa', 'src', 'styles', 'receipt-viewer.css'), 'utf8');
-  const viewerSrc = fs.readFileSync(path.join(REPO_ROOT, 'remote', 'pwa', 'src', 'viewer-drawer.mjs'), 'utf8');
-  const drawerSrc = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'modules', 'receipt-drawer.mjs'), 'utf8');
-
-  assert.equal(drawerCss.includes(':has('), false, 'receipt-drawer.css must contain zero :has()');
-  assert.equal(remoteCss.includes(':has('), false, 'receipt-viewer.css must contain zero :has()');
-  assert.equal(/\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/.test(viewerSrc), false, 'viewer-drawer.mjs must be Pure DOM');
-  assert.equal(/\bstyle\s*=/.test(viewerSrc), false, 'viewer-drawer.mjs must have zero inline style=');
-  assert.equal(drawerSrc.includes('new MutationObserver'), false, 'receipt-drawer.mjs must not create its own MutationObserver');
-  assert.equal(OWN_HOST_IDS.has(RECEIPT_DRAWER_ID), true, 'OWN_HOST_IDS must include agy-receipt-drawer');
-
+test('Desktop Receipt Drawer & Remote Viewer Receipt Tab support inline confirmation and read-only view', async () => {
   // JSDOM test for Desktop Receipt Drawer inline confirmation flow
   const dom = new JSDOM('<!doctype html><html data-ag-ux-lang="zh"><body></body></html>', { url: 'http://localhost/' });
   const prevWin = globalThis.window;

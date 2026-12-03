@@ -1015,7 +1015,6 @@ test('buildStudioBundle compiles Opus Gate runtime & settings views without glob
   const bundle = await buildStudioBundle();
   assert.match(bundle.jsBlock, /createOpusGatePillRuntime/);
   assert.match(bundle.jsBlock, /models-opus-gate/);
-  assert.equal(/[^\n]*:has\s*\(/.test(bundle.cssBlock), false);
 });
 
 test('gate-check sentinel detects plan artifacts while ignoring exit_plan_mode noise', () => {

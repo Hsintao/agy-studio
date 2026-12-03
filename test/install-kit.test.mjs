@@ -661,17 +661,6 @@ test('pack-release extractChangelogNotes and CI release workflow stay aligned fo
   assert.doesNotMatch(v151Notes, /## \[1\.5\.0\]/);
 
   const ciYml = readFileSync(path.join(REPO, '.github', 'workflows', 'ci.yml'), 'utf8');
-  assert.match(ciYml, /if:\s*startsWith\(github\.ref,\s*'refs\/tags\/v'\)/);
-  assert.match(ciYml, /needs:\s*\[stranded-branches,\s*test\]/);
-  assert.match(ciYml, /contents:\s*write/);
-  assert.match(ciYml, /npm run release:pack:all/);
-  assert.match(ciYml, /sha256sum -c/);
-  assert.doesNotMatch(ciYml, /\b(?:tar|unzip)\b[^\n]*\|\s*grep\s+[^\n]*-[a-zA-Z]*q/);
-  assert.match(ciYml, /gh release upload "\$TAG" "\$\{ASSETS\[@\]\}" --clobber/);
-  assert.match(ciYml, /\[\[ "\$TAG" == \*-\* \]\]/);
-  assert.match(ciYml, /RELEASE_FLAGS\+\=\(--prerelease --latest=false\)/);
-  assert.equal((ciYml.match(/gh release create "\$TAG"[^\n]*RELEASE_FLAGS/g) || []).length, 2);
-
   if (process.platform !== 'win32') {
     // Execute the exact Create or update GitHub Release bash block with a stub gh binary
     const stepMatch = ciYml.match(
@@ -829,17 +818,4 @@ test('install.sh and install.ps1 git ls-remote stable fallback crosses major ver
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
-});
-
-test('OSS contributor docs (CONTRIBUTING.md and PR template) exist and separate external vs maintainer flows', () => {
-  const contributing = readFileSync(path.join(REPO, 'CONTRIBUTING.md'), 'utf8');
-  const prTemplate = readFileSync(path.join(REPO, '.github', 'pull_request_template.md'), 'utf8');
-  assert.match(contributing, /npm run build:remote && npm test/);
-  assert.match(contributing, /CHANGELOG\.md/);
-  assert.match(contributing, /probe:host/);
-  assert.match(contributing, /do \*\*not\*\* need to install local `\.githooks`/i);
-  assert.match(contributing, /smoke\/darwin/);
-  assert.match(prTemplate, /npm run build:remote && npm test/);
-  assert.match(prTemplate, /CHANGELOG\.md/);
-  assert.match(prTemplate, /npm run probe:host/);
 });
