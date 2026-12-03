@@ -873,13 +873,7 @@ test('Autonomy Popover defers dynamic card rebuild during active mousedown so cl
 });
 
 test('Autonomy profiles render distinct Pure-DOM SVG icons across pill, popover & settings with high-contrast dark/light accents', { skip: skipDom }, async () => {
-  const pillSrc = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'modules', 'autonomy-pill.mjs'), 'utf8');
-  const iconSrc = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'shared', 'autonomy-icons.mjs'), 'utf8');
-  assert.equal(/\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/.test(pillSrc), false, 'autonomy-pill.mjs must remain Pure DOM');
-  assert.equal(/\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/.test(iconSrc), false, 'autonomy-icons.mjs must remain Pure DOM');
-
   const css = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'styles', 'autonomy-pill.css'), 'utf8');
-  assert.doesNotMatch(css, /:has\s*\(/, 'autonomy-pill.css must contain zero :has()');
   assert.match(css, /\[data-state="idle"\]\[data-profile="guarded"\][\s\S]*?--agy-auto-accent:\s*#2563EB/i);
   assert.match(css, /:is\(html\[data-ag-theme-mode="dark"\][^)]*\)\s*#agy-autonomy-pill#agy-autonomy-pill\[data-state="idle"\]\[data-profile="guarded"\][\s\S]*?--agy-auto-accent:\s*#60A5FA/i);
   assert.match(css, /:is\(html\[data-ag-theme-mode="dark"\][^)]*\)\s*#agy-autonomy-pill#agy-autonomy-pill\[data-state="idle"\]\[data-profile="fleet"\][\s\S]*?--agy-auto-accent:\s*#A78BFA/i);

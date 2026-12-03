@@ -522,24 +522,6 @@ test('step-stream keeps prose open while compressing pure-tool worked-for blocks
   });
 });
 
-test('typography.css enforces borderless leading-triangle action rows & zero parent-selector pseudo-class', () => {
-  const css = readFileSync(path.join(REPO, 'studio', 'styles', 'typography.css'), 'utf8');
-  assert.doesNotMatch(css, /:has\s*\(/);
-  assert.match(css, /button\[data-maga-action-card="1"\]/);
-  assert.match(css, /\[role="button"\]\[data-maga-action-card="1"\]/);
-  assert.match(css, /\[data-maga-action-card-wrap="1"\]\s*\{[^}]*border:\s*0 !important/);
-  assert.match(css, /button\[data-testid="worked-for-collapsible"\]\[data-ag-has-summary="1"\]\[aria-expanded="false"\] > span:not\(\.ag-worked-inline-summary\)/);
-  assert.match(css, /content:\s*'▸'/);
-  assert.match(css, /\[data-maga-running="1"\]::before/);
-  assert.match(css, /\[data-step-rows="true"\] > \[data-step-index\] > div > div > div\[role="button"\]\[aria-expanded\]/);
-  assert.match(css, /\[data-maga-step-trigger="1"\]/);
-  assert.match(css, /\[data-maga-step-static="1"\]/);
-  assert.match(css, /align-self:\s*flex-start !important/);
-  assert.match(css, /\[data-maga-step-trigger="1"\] > div:last-of-type > svg:last-of-type/);
-  assert.match(css, /button\[data-testid="progress-updates-collapsible"\]/);
-  assert.match(css, /\[data-step-rows="true"\] > div\.relative > button\[aria-expanded\]:not\(\[data-testid="thinking-collapsible-trigger"\]\)/);
-});
-
 test('step-stream unifies standalone l4 div[role="button"] command steps, summaries, running orbit, and guardrails', async () => {
   const { createStepStreamModule } = await import(
     pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'step-stream.mjs')).href

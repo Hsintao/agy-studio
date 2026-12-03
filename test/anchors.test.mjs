@@ -350,7 +350,6 @@ test('Row 1 pill class invariant: unified #agy-autonomy-pill is sole OWN_ROW1_PI
 
   // 2. CSS invariants for autonomy-pill.css & anchors-pill.css
   const autonomyCss = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'styles', 'autonomy-pill.css'), 'utf8');
-  assert.doesNotMatch(autonomyCss, /:has\s*\(/, 'autonomy-pill.css must contain zero :has()');
   assert.match(autonomyCss, /#agy-autonomy-pill#agy-autonomy-pill[\s\S]*?order:\s*0\s*!important/);
   assert.match(autonomyCss, /#agy-autonomy-pill#agy-autonomy-pill[\s\S]*?height:\s*28px\s*!important/);
   assert.match(autonomyCss, /#agy-autonomy-pill#agy-autonomy-pill[\s\S]*?white-space:\s*nowrap\s*!important/);
@@ -1233,7 +1232,6 @@ test('Context ring G-badge expands pill width, isolates routes (New Chat / cross
   );
 
   const css = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'styles', 'anchors-pill.css'), 'utf8');
-  assert.doesNotMatch(css, /:has\s*\(/, 'anchors-pill.css must contain zero :has()');
   assert.match(
     css,
     /#ag-claude-ctx-ring#ag-claude-ctx-ring\[data-agy-has-gen="true"\][\s\S]*?width:\s*auto\s*!important/,

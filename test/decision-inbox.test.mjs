@@ -207,37 +207,7 @@ async function withMockDom(dom, fn) {
   }
 }
 
-test('Static & Security Invariants: syntax, line budgets, zero :has()/100dvh/innerHTML, OWN_HOST_IDS & Remote ACL', () => {
-  const jsFiles = [
-    'studio/daemon/inbox-git-scan.mjs',
-    'studio/daemon/inbox-service.mjs',
-    'studio/modules/decision-inbox.mjs',
-    'remote/pwa/src/inbox-view.mjs',
-  ];
-  for (const rel of jsFiles) {
-    const abs = path.join(REPO, rel);
-    execFileSync(process.execPath, ['--check', abs], { stdio: 'pipe' });
-    const src = fs.readFileSync(abs, 'utf8');
-    assert.ok(src.split('\n').length < 2000, `${rel} must remain < 2000 lines`);
-  }
-
-  for (const rel of ['studio/modules/decision-inbox.mjs', 'remote/pwa/src/inbox-view.mjs']) {
-    const src = fs.readFileSync(path.join(REPO, rel), 'utf8');
-    assert.equal(/\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/.test(src), false, `${rel} must have zero XSS sinks`);
-  }
-
-  for (const rel of [
-    'studio/styles/decision-inbox.css',
-    'studio/styles/autonomy-pill.css',
-    'remote/pwa/src/styles/inbox-view.css',
-  ]) {
-    const css = fs.readFileSync(path.join(REPO, rel), 'utf8');
-    assert.equal(css.includes(':has('), false, `${rel} must contain zero :has()`);
-    assert.equal(/height:\s*100dvh/.test(css), false, `${rel} must avoid height: 100dvh`);
-  }
-
-  assert.equal(OWN_HOST_IDS.has(DECISION_INBOX_ID), true, 'OWN_HOST_IDS must include agy-decision-inbox');
-
+test('Remote ACL: studio.inbox stays read-only and never forwards force or write/land RPCs', () => {
   // Verify gateway strictly exposes only read-only studio.inbox and NEVER landWorktreeFromReceipt / dismissInboxItem
   const wsSrc = fs.readFileSync(path.join(REPO, 'remote', 'gateway', 'ws-server.mjs'), 'utf8');
   assert.match(wsSrc, /'studio\.inbox'/);

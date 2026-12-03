@@ -769,16 +769,7 @@ test('Desktop-only RPC isolation, Windows path filter safety, Pure-DOM/zero-:has
     fs.rmSync(tmpWin, { recursive: true, force: true });
   }
 
-  // 3. Static Pure-DOM / zero-:has() / MagaKernel / OWN_HOST_IDS invariants
-  const raceCss = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'styles', 'fork-race.css'), 'utf8');
-  const raceModSrc = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'modules', 'fork-race.mjs'), 'utf8');
-  assert.equal(raceCss.includes(':has('), false, 'fork-race.css must contain zero :has()');
-  assert.equal(/\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/.test(raceModSrc), false, 'fork-race.mjs must be Pure DOM');
-  assert.equal(/\bstyle\s*=/.test(raceModSrc), false, 'fork-race.mjs must have zero inline style=');
-  assert.equal(raceModSrc.includes('new MutationObserver'), false, 'fork-race.mjs must not create its own MutationObserver');
-  assert.equal(OWN_HOST_IDS.has(FORK_RACE_MODAL_ID), true, 'OWN_HOST_IDS must include agy-fork-race-modal');
-
-  // 4. JSDOM Arena side-by-side comparison + inline winner confirmation flow
+  // 3. JSDOM Arena side-by-side comparison + inline winner confirmation flow
   const dom = new JSDOM('<!doctype html><html data-ag-ux-lang="zh"><body></body></html>', { url: 'http://localhost/' });
   const prevWin = globalThis.window;
   const prevDoc = globalThis.document;

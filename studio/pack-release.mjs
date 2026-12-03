@@ -23,6 +23,7 @@ import { copyPathRecursiveSync, isDirectEntryExecution } from '../core/daemon/en
 import { createTarGzArchive } from './tar-gz.mjs';
 import {
   PREBUILT_STUDIO_ENTRY,
+  REMOTE_PWA_DIST,
   REPO_ROOT,
   buildRemotePwa,
   buildUserCustomJs,
@@ -110,6 +111,12 @@ function createZipArchive(stageParent, rootName, archivePath) {
 
 function stagePackageTree(stageRoot) {
   mkdirSync(stageRoot, { recursive: true });
+  const normCmp = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+  const skipBuiltPaths = new Set([
+    normCmp(path.dirname(PREBUILT_STUDIO_ENTRY)),
+    normCmp(REMOTE_PWA_DIST),
+    normCmp(path.join(REPO_ROOT, 'user', 'custom.js')),
+  ]);
 
   for (const rel of INCLUDE_FILES) {
     const src = path.join(REPO_ROOT, rel);
@@ -123,6 +130,9 @@ function stagePackageTree(stageRoot) {
     if (existsSync(src)) {
       copyPathRecursiveSync(src, path.join(stageRoot, dir), {
         filter: (srcPath) => {
+          if (skipBuiltPaths.has(normCmp(srcPath))) {
+            return false;
+          }
           const base = path.basename(srcPath);
           if (base === '.DS_Store' || base.endsWith('.log') || base.endsWith('.tmp') || base.endsWith('.lock') || base.startsWith('.env')) {
             return false;
@@ -183,7 +193,12 @@ export function extractChangelogNotes(markdown, version) {
   return '';
 }
 
-export async function packRelease({ outDir = DIST_DIR, versionOverride = '', platform = 'macos' } = {}) {
+export async function packRelease({
+  outDir = DIST_DIR,
+  stageDir = tmpdir(),
+  versionOverride = '',
+  platform = 'macos',
+} = {}) {
   const pkg = JSON.parse(readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   const version = versionOverride || String(pkg.version || '0.0.0').trim();
   const requested = String(platform || 'macos').toLowerCase();
@@ -194,47 +209,60 @@ export async function packRelease({ outDir = DIST_DIR, versionOverride = '', pla
     }
   }
 
-  // 1. Pre-compile runtime & remote PWA bundles so end users do NOT need `npm install` or `esbuild`.
-  await buildUserCustomJs({ writeToRepo: true });
-  await buildRemotePwa();
+  // 1. Pre-compile runtime & remote PWA bundles in memory / temp staging so end users do NOT need `npm install` or `esbuild`,
+  //    and concurrent tests / pack runs never mutate tracked or gitignored repo outputs.
+  const userBundle = await buildUserCustomJs({ writeToRepo: false, allowPrebuilt: false });
   const studioIife = await compileStudioCoreIife();
-  mkdirSync(path.dirname(PREBUILT_STUDIO_ENTRY), { recursive: true });
-  writeFileSync(PREBUILT_STUDIO_ENTRY, `${studioIife}\n`, 'utf8');
-
-  mkdirSync(outDir, { recursive: true });
+  mkdirSync(stageDir, { recursive: true });
+  const remoteStageDir = mkdtempSync(path.join(stageDir, 'maga-remote-stage-'));
+  const remoteDistTemp = path.join(remoteStageDir, 'dist');
   const artifacts = [];
 
-  for (const target of targets) {
-    const rootName = `agy-studio-v${version}-${target}`;
-    const archiveName = target === 'windows' ? `${rootName}.zip` : `${rootName}.tar.gz`;
-    const archivePath = path.join(outDir, archiveName);
-    const shaPath = `${archivePath}.sha256`;
+  try {
+    await buildRemotePwa({ outDir: remoteDistTemp, allowPrebuilt: false });
+    mkdirSync(outDir, { recursive: true });
 
-    const stageParent = mkdtempSync(path.join(tmpdir(), 'maga-release-'));
-    const stageRoot = path.join(stageParent, rootName);
+    for (const target of targets) {
+      const rootName = `agy-studio-v${version}-${target}`;
+      const archiveName = target === 'windows' ? `${rootName}.zip` : `${rootName}.tar.gz`;
+      const archivePath = path.join(outDir, archiveName);
+      const shaPath = `${archivePath}.sha256`;
 
-    try {
-      stagePackageTree(stageRoot);
-      if (target === 'windows') {
-        createZipArchive(stageParent, rootName, archivePath);
-      } else {
-        createTarGzArchive(stageParent, rootName, archivePath);
+      const stageParent = mkdtempSync(path.join(stageDir, 'maga-release-'));
+      const stageRoot = path.join(stageParent, rootName);
+
+      try {
+        stagePackageTree(stageRoot);
+        mkdirSync(path.join(stageRoot, 'user'), { recursive: true });
+        writeFileSync(path.join(stageRoot, 'user', 'custom.js'), userBundle.code, 'utf8');
+        copyPathRecursiveSync(remoteDistTemp, path.join(stageRoot, 'remote', 'pwa', 'dist'));
+        const prebuiltEntry = path.join(stageRoot, 'studio', 'prebuilt', 'studio-entry.js');
+        mkdirSync(path.dirname(prebuiltEntry), { recursive: true });
+        writeFileSync(prebuiltEntry, `${studioIife}\n`, 'utf8');
+
+        if (target === 'windows') {
+          createZipArchive(stageParent, rootName, archivePath);
+        } else {
+          createTarGzArchive(stageParent, rootName, archivePath);
+        }
+
+        const buf = readFileSync(archivePath);
+        const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+        writeFileSync(shaPath, `${sha256}  ${archiveName}\n`, 'utf8');
+
+        artifacts.push({
+          platform: target,
+          archive: archivePath,
+          sha256File: shaPath,
+          sha256,
+          bytes: statSync(archivePath).size,
+        });
+      } finally {
+        rmSync(stageParent, { recursive: true, force: true });
       }
-
-      const buf = readFileSync(archivePath);
-      const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
-      writeFileSync(shaPath, `${sha256}  ${archiveName}\n`, 'utf8');
-
-      artifacts.push({
-        platform: target,
-        archive: archivePath,
-        sha256File: shaPath,
-        sha256,
-        bytes: statSync(archivePath).size,
-      });
-    } finally {
-      rmSync(stageParent, { recursive: true, force: true });
     }
+  } finally {
+    rmSync(remoteStageDir, { recursive: true, force: true });
   }
 
   const primary = artifacts[0];

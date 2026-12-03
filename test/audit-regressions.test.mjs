@@ -9,6 +9,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { waitFor } from './helpers/wait.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -1502,7 +1503,7 @@ test('[Project @ Mentions] typing @ in Project Detail opens Browse & Plugins men
 
     /* 4. Submit -> verifies structured TextOrScopeItem[] chunks passed to native handleSubmit */
     doc.querySelector('[data-ag-pd-send]').click();
-    await new Promise((r) => setTimeout(r, 320));
+    await waitFor(() => submittedCalls.length >= 1, { label: 'Project @ mentions handleSubmit' });
 
     assert.equal(submittedCalls.length, 1, 'native handleSubmit invoked');
     const chunks = submittedCalls[0].chunks;
@@ -1739,7 +1740,7 @@ test('[Pinned History & Image Paste] Pinned conversations (excluded from indexes
     comp.dispatchEvent(new window.Event('input', { bubbles: true }));
 
     sendBtn.click();
-    await new Promise((r) => setTimeout(r, 360));
+    await waitFor(() => submittedCalls.length >= 1, { label: 'image paste handleSubmit' });
 
     assert.equal(attachedFileCalls.length, 1, 'delegates pasted File to native inputBoxRef.attachFiles');
     assert.equal(submittedCalls.length, 1, 'invokes native handleSubmit');
@@ -3962,7 +3963,7 @@ test('[Live Auto Quota Refresh] bypasses stale forceRefresh:false server cache a
     window.__ag_render_metrics({ cascadeId: cid, hasData: true, inlineHtml: '<span>95 tok/s</span>', tooltipHtml: '<div></div>', stats: mkStats(11) });
 
     /* Wait past the 4.5s anti-burst floor? Wait: in unit test let's verify timer fires within ~4.6s OR let's check minGapMs! */
-    await new Promise((r) => setTimeout(r, 4700));
+    await waitFor(() => callsLog.length > beforeCalls, { timeout: 6500, label: 'auto quota refresh' });
     assert.ok(callsLog.length > beforeCalls, 'incrementing stats.calls automatically triggers background forceRefresh:true');
     assert.equal(callsLog[callsLog.length - 1], true);
     assert.match(sec.textContent || '', /28\.4% used/, 'Overview quota automatically updates to 28.4% without clicking refresh');

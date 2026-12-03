@@ -338,114 +338,13 @@ function udsRpcCall(sockPath, method, params = {}, udsToken = undefined) {
   });
 }
 
-test('Static security & MAGA architecture invariants for remote control modules', () => {
-  const pwaSrcFiles = collectFiles(PWA_DIR, {
-    exts: ['.html', '.js', '.mjs', '.css'],
-    skipDirs: ['dist'],
-  });
-  assert.ok(pwaSrcFiles.length >= 6, 'expected PWA source files');
-  for (const filePath of pwaSrcFiles) {
-    const src = fs.readFileSync(filePath, 'utf8');
-    assert.equal(
-      /\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/.test(src),
-      false,
-      `Forbidden unsafe DOM HTML API found in ${path.relative(REPO, filePath)}`
-    );
-  }
-
-  const pwaCssFiles = collectFiles(PWA_DIR, {
-    exts: ['.css'],
-    skipDirs: ['dist'],
-  });
-  assert.ok(pwaCssFiles.length >= 2, 'expected root styles.css and styles/ partials');
-  for (const cssPath of pwaCssFiles) {
-    const cssSrc = fs.readFileSync(cssPath, 'utf8');
-    const rel = path.relative(REPO, cssPath);
-    assert.equal(cssSrc.includes(':has('), false, `${rel} must have zero :has() selectors`);
-    assert.equal(cssSrc.includes('height: 100dvh'), false, `${rel} must avoid height: 100dvh`);
-  }
-
+test('Gateway STRICT_CSP enforces self-only policy and blocks ws:/wss: schemes', () => {
   assert.equal(
     transportMod.STRICT_CSP,
     "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
   );
   assert.equal(transportMod.STRICT_CSP.includes('ws:'), false);
   assert.equal(transportMod.STRICT_CSP.includes('wss:'), false);
-
-  const gwFiles = collectFiles(GW_DIR, { exts: ['.mjs'] });
-  assert.equal(gwFiles.length, 7, 'expected 7 gateway modules');
-  const importRe = /^\s*import\s+(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/gm;
-  for (const filePath of gwFiles) {
-    execFileSync(process.execPath, ['--check', filePath], { stdio: 'pipe' });
-    const src = fs.readFileSync(filePath, 'utf8');
-    assert.ok(src.split('\n').length < 2000, `${path.relative(REPO, filePath)} must stay < 2000 lines`);
-    importRe.lastIndex = 0;
-    let m;
-    while ((m = importRe.exec(src)) !== null) {
-      const spec = m[1];
-      assert.ok(
-        spec.startsWith('node:') || spec.startsWith('./') || spec === '../shared/fs-paths.mjs',
-        `Third-party or unapproved import "${spec}" forbidden in ${path.relative(REPO, filePath)}`
-      );
-    }
-  }
-
-  const sharedFiles = collectFiles(path.join(REPO, 'remote', 'shared'), { exts: ['.mjs'] });
-  assert.ok(sharedFiles.length >= 1, 'expected remote/shared/*.mjs modules');
-  for (const filePath of sharedFiles) {
-    execFileSync(process.execPath, ['--check', filePath], { stdio: 'pipe' });
-    const src = fs.readFileSync(filePath, 'utf8');
-    assert.ok(src.split('\n').length < 2000, `${path.relative(REPO, filePath)} must stay < 2000 lines`);
-    importRe.lastIndex = 0;
-    let m;
-    while ((m = importRe.exec(src)) !== null) {
-      const spec = m[1];
-      assert.ok(
-        spec.startsWith('node:') || spec.startsWith('./'),
-        `Third-party or parent import "${spec}" forbidden in ${path.relative(REPO, filePath)}`
-      );
-    }
-  }
-
-  const pwaMjsFiles = collectFiles(path.join(PWA_DIR, 'src'), { exts: ['.mjs'] });
-  assert.ok(pwaMjsFiles.length >= 3, 'expected PWA .mjs source modules');
-  for (const filePath of pwaMjsFiles) {
-    execFileSync(process.execPath, ['--check', filePath], { stdio: 'pipe' });
-    const src = fs.readFileSync(filePath, 'utf8');
-    assert.ok(src.split('\n').length < 2000, `${path.relative(REPO, filePath)} must stay < 2000 lines`);
-  }
-
-  const bridgeSubmodules = collectFiles(path.join(REPO, 'core', 'daemon', 'remote'), { exts: ['.mjs'] });
-  assert.ok(bridgeSubmodules.length >= 2, 'expected core/daemon/remote/* submodules');
-
-  for (const abs of [
-    path.join(REPO, 'core', 'daemon', 'remote-bridge.mjs'),
-    path.join(REPO, 'studio', 'remote-cli.mjs'),
-    ...bridgeSubmodules,
-  ]) {
-    const rel = path.relative(REPO, abs);
-    execFileSync(process.execPath, ['--check', abs], { stdio: 'pipe' });
-    const src = fs.readFileSync(abs, 'utf8');
-    assert.ok(src.split('\n').length < 2000, `${rel} must stay < 2000 lines`);
-  }
-
-  const userModDir = path.join(REPO, 'user', 'src', 'modules');
-  const tapFiles = fs
-    .readdirSync(userModDir)
-    .filter((f) => f.startsWith('remote-tap') && f.endsWith('.mjs'))
-    .sort();
-  assert.ok(tapFiles.includes('remote-tap.mjs'), 'remote-tap.mjs must exist');
-  for (const tf of tapFiles) {
-    const absTap = path.join(userModDir, tf);
-    execFileSync(process.execPath, ['--check', absTap], { stdio: 'pipe' });
-    const tapSrc = fs.readFileSync(absTap, 'utf8');
-    const tapCodeOnly = tapSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-    assert.equal(/\bMutationObserver\b/.test(tapCodeOnly), false, `${tf} must never spawn MutationObserver`);
-    assert.ok(tapSrc.split('\n').length < 2000, `${tf} must stay < 2000 lines`);
-  }
-
-  const daemonSrc = fs.readFileSync(path.join(REPO, 'core', 'daemon.mjs'), 'utf8');
-  assert.ok(daemonSrc.split('\n').length < 350, 'core/daemon.mjs must stay < 350 lines');
 });
 
 test('Gateway enforces 127.0.0.1 bind, >95B UDS path fallback, Host/Origin checks, CSP, traversal defense & query-stripped audit', async () => {

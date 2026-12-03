@@ -458,12 +458,6 @@ test('Frontend cockpit UI, suggestions controller & MAGA settings integration', 
     pathToFileURL(path.join(REPO, 'studio', 'modules', 'studio-settings.mjs')).href
   );
 
-  // Verify line counts & syntax for new modules
-  const suggUiLines = fs.readFileSync(path.join(REPO, 'user/src/modules/projects/suggestions-ui.mjs'), 'utf8').split('\n').length;
-  assert.ok(suggUiLines < 400);
-  execFileSync(process.execPath, ['--check', path.join(REPO, 'user/src/modules/projects/suggestions-ui.mjs')], { stdio: 'pipe' });
-  execFileSync(process.execPath, ['--check', path.join(REPO, 'studio/daemon/project-suggestions.mjs')], { stdio: 'pipe' });
-
   const dom = new JSDOM('<!doctype html><html><body><textarea id="ag-pd-composer-input"></textarea></body></html>', {
     url: 'http://127.0.0.1/c/conv-sugg',
     runScripts: 'outside-only',

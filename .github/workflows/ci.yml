@@ -12,7 +12,100 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+      docs: ${{ steps.filter.outputs.docs }}
+    steps:
+      - name: Checkout repository for diff detection
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed files (code vs docs)
+        id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.ref }}" == refs/tags/v* ]] || [[ "${{ github.event_name }}" != "pull_request" && "${{ github.event_name }}" != "push" ]]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "docs=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CHANGED=""
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            BASE_REF="${{ github.base_ref }}"
+            git fetch --no-tags --depth=1 origin "$BASE_REF" || true
+            if git rev-parse --verify "origin/${BASE_REF}" >/dev/null 2>&1; then
+              CHANGED="$(git diff --name-only "origin/${BASE_REF}...HEAD" || true)"
+            fi
+          else
+            BEFORE="${{ github.event.before }}"
+            if [[ -n "$BEFORE" && "$BEFORE" != "0000000000000000000000000000000000000000" ]] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+              CHANGED="$(git diff --name-only "${BEFORE}..${{ github.sha }}" || true)"
+            fi
+          fi
+
+          if [[ -z "$CHANGED" ]]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "docs=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          DOCS=false
+          CODE=false
+          while IFS= read -r path; do
+            [[ -z "$path" ]] && continue
+            if [[ "$path" =~ ^(docs-site/|docs/images/|\.github/workflows/pages\.yml$) ]]; then
+              DOCS=true
+            elif [[ "$path" =~ ^(docs/|.*\.md$) ]] && [[ ! "$path" =~ ^(README(\.zh-CN)?|INSTALL|CHANGELOG)\.md$ ]]; then
+              DOCS=true
+            else
+              CODE=true
+            fi
+          done <<< "$CHANGED"
+
+          echo "code=${CODE}" >> "$GITHUB_OUTPUT"
+          echo "docs=${DOCS}" >> "$GITHUB_OUTPUT"
+
+  preflight:
+    needs: [changes]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build user & remote bundles
+        run: npm run build
+
+      - name: Run L0 static & behavioral invariants
+        run: npm run test:invariants
+
+      - name: Check JS/ESM syntax across tracked sources
+        run: node scripts/ci/check-syntax.mjs
+
+      - name: Build VitePress docs site (when docs changed)
+        if: needs.changes.outputs.docs == 'true'
+        run: npm --prefix docs-site ci && npm --prefix docs-site run build
+
   stranded-branches:
     runs-on: ubuntu-latest
     steps:
@@ -46,6 +139,8 @@ jobs:
           fi
 
   test:
+    needs: [changes, preflight]
+    if: always() && needs.preflight.result == 'success' && needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -56,7 +151,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Setup Node.js ${{ matrix.node-version }}
         uses: actions/setup-node@v4
@@ -67,14 +162,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build Remote PWA and run test suite
-        run: npm run build:remote && npm test
-
-      - name: Smoke check macOS installer
+      - name: Run full test suite (macOS)
         if: runner.os == 'macOS'
-        run: bash -n install.sh uninstall.sh && bash install.sh --dry-run
+        run: npm test
 
-      - name: Run Windows non-ASCII + space path regression matrix
+      - name: Run full test suite under Windows non-ASCII + space paths
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -104,9 +196,9 @@ jobs:
             $env:APPDATA = $roamApp
             $env:ANTI_CLAUDE_STATE_DIR = $stateDir
 
-            node --test test/audit-regressions.test.mjs test/install.test.mjs test/install-kit.test.mjs test/studio-update.test.mjs test/windows.test.mjs
+            npm test
             if ($LASTEXITCODE -ne 0) {
-              throw "Non-ASCII + space Windows test matrix failed with exit code $LASTEXITCODE"
+              throw "Full test suite under non-ASCII + space Windows paths failed with exit code $LASTEXITCODE"
             }
           } finally {
             foreach ($k in $saved.Keys) {
@@ -119,154 +211,22 @@ jobs:
             Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
           }
 
-      - name: Smoke check Windows installer, prebuilt archive & CLI entrypoints
-        if: runner.os == 'Windows'
-        shell: pwsh
+      - name: Smoke check prebuilt release archive & CLI entrypoints
+        run: npm run test:smoke
+
+      - name: Verify tests leave git working tree clean
+        shell: bash
         run: |
-          [void][scriptblock]::Create((Get-Content -Raw install.ps1))
-          [void][scriptblock]::Create((Get-Content -Raw uninstall.ps1))
-
-          $pickerScriptsJson = node --input-type=module -e "import { buildWinFilePickerPsScript, buildWinFolderPickerPsScript } from './core/daemon/projects.mjs'; console.log(JSON.stringify({ file: buildWinFilePickerPsScript(), folder: buildWinFolderPickerPsScript() }));"
-          if ($LASTEXITCODE -ne 0) { throw "Failed to emit WinForms picker scripts" }
-          $pickerScripts = $pickerScriptsJson | ConvertFrom-Json
-          [void][scriptblock]::Create($pickerScripts.file)
-          [void][scriptblock]::Create($pickerScripts.folder)
-
-          $unpackRoot = Join-Path $env:RUNNER_TEMP '测试 解压 (win)'
-          $unpackHome = Join-Path $env:RUNNER_TEMP '测试 沙盒 (home)'
-          $saved = @{
-            HOME = $env:HOME
-            USERPROFILE = $env:USERPROFILE
-            LOCALAPPDATA = $env:LOCALAPPDATA
-            APPDATA = $env:APPDATA
-            ANTI_CLAUDE_STATE_DIR = $env:ANTI_CLAUDE_STATE_DIR
-            ANTI_CLAUDE_NO_NETWORK = $env:ANTI_CLAUDE_NO_NETWORK
-            ANTI_CLAUDE_NO_LAUNCHD = $env:ANTI_CLAUDE_NO_LAUNCHD
-            ANTI_CLAUDE_NO_CDP = $env:ANTI_CLAUDE_NO_CDP
-            ANTI_CLAUDE_NO_FONTS = $env:ANTI_CLAUDE_NO_FONTS
-            ANTI_CLAUDE_NO_CLI = $env:ANTI_CLAUDE_NO_CLI
-            FAKE_VERIFY_OK = $env:FAKE_VERIFY_OK
-            MAGA_USE_PREBUILT = $env:MAGA_USE_PREBUILT
-          }
-          try {
-            npm run release:pack:win
-            if ($LASTEXITCODE -ne 0) { throw "release:pack:win failed with exit code $LASTEXITCODE" }
-
-            $zipFile = Get-ChildItem -Path 'dist' -Filter 'agy-studio-v*-windows.zip' | Select-Object -First 1
-            if (-not $zipFile) { throw "Missing dist/agy-studio-v*-windows.zip artifact" }
-
-            Remove-Item -LiteralPath $unpackRoot, $unpackHome -Recurse -Force -ErrorAction SilentlyContinue
-            New-Item -ItemType Directory -Force -Path $unpackRoot, (Join-Path $unpackHome 'AppData\Local'), (Join-Path $unpackHome 'AppData\Roaming'), (Join-Path $unpackHome '.gemini\antigravity\anti-claude') | Out-Null
-            Add-Type -AssemblyName System.IO.Compression.FileSystem
-            [System.IO.Compression.ZipFile]::ExtractToDirectory($zipFile.FullName, $unpackRoot)
-
-            $cliFound = Get-ChildItem -Path $unpackRoot -Filter 'cli.mjs' -Recurse | Where-Object { $_.FullName -match '[\\/]studio[\\/]cli\.mjs$' } | Select-Object -First 1
-            if (-not $cliFound) { throw "Extracted prebuilt root missing studio/cli.mjs" }
-            $prebuiltRoot = Split-Path -Parent (Split-Path -Parent $cliFound.FullName)
-            $cliPath = $cliFound.FullName
-
-            $env:HOME = $unpackHome
-            $env:USERPROFILE = $unpackHome
-            $env:LOCALAPPDATA = Join-Path $unpackHome 'AppData\Local'
-            $env:APPDATA = Join-Path $unpackHome 'AppData\Roaming'
-            $env:ANTI_CLAUDE_STATE_DIR = Join-Path $unpackHome '.gemini\antigravity\anti-claude'
-            $env:ANTI_CLAUDE_NO_NETWORK = '1'
-            $env:ANTI_CLAUDE_NO_LAUNCHD = '1'
-            $env:ANTI_CLAUDE_NO_CDP = '1'
-            $env:ANTI_CLAUDE_NO_FONTS = '1'
-            $env:ANTI_CLAUDE_NO_CLI = '1'
-            $env:FAKE_VERIFY_OK = '1'
-            $env:MAGA_USE_PREBUILT = '1'
-
-            Push-Location -LiteralPath $prebuiltRoot
-            try {
-              $planOut = (& pwsh -NoProfile -File .\install.ps1 -Plan | Out-String)
-              if ($LASTEXITCODE -ne 0) { throw "install.ps1 -Plan failed ($LASTEXITCODE)" }
-              if ($planOut -notmatch 'AGY Studio Install Plan \(win32' -or $planOut -notmatch 'mode=prebuilt') {
-                throw "Unexpected install.ps1 -Plan output: $planOut"
-              }
-
-              $dryOut = (& pwsh -NoProfile -File .\install.ps1 -DryRun | Out-String)
-              if ($LASTEXITCODE -ne 0) { throw "install.ps1 -DryRun failed ($LASTEXITCODE)" }
-              if ($dryOut -notmatch '\[dry-run\] os=Windows' -or $dryOut -notmatch '\[dry-run\] mode=prebuilt') {
-                throw "Unexpected install.ps1 -DryRun output: $dryOut"
-              }
-
-              $lowerCli = $cliPath.Substring(0, 1).ToLowerInvariant() + $cliPath.Substring(1)
-              $cliInstallOut = (& node $lowerCli install --no-shortcut | Out-String)
-              if ($LASTEXITCODE -ne 0) { throw "studio/cli.mjs prebuilt install failed ($LASTEXITCODE): $cliInstallOut" }
-
-              $doctorJson = (& node $lowerCli doctor | Out-String)
-              $doctorRc = $LASTEXITCODE
-              $global:LASTEXITCODE = 0
-              if ($doctorRc -ne 0 -and $doctorRc -ne 1) { throw "studio/cli.mjs doctor crashed with exit code $doctorRc" }
-              $doctorObj = $doctorJson | ConvertFrom-Json
-              if ($null -eq $doctorObj.baseDoctor -or $null -eq $doctorObj.studioBundle -or $null -eq $doctorObj.cdpStatus) {
-                throw "studio/cli.mjs doctor JSON missing expected fields: $doctorJson"
-              }
-              if (-not $doctorObj.studioBundle.jsInjected -or -not $doctorObj.studioBundle.cssInjected) {
-                throw "Prebuilt install did not inject studio bundle markers"
-              }
-              if (-not ($doctorObj.opusGatePluginInstalled -and $doctorObj.autoCompactPluginInstalled -and $doctorObj.gitWorkflowPluginInstalled -and $doctorObj.anchorsPluginInstalled)) {
-                throw "Prebuilt install did not sync all 4 managed plugins"
-              }
-
-              $planJson = (& node $lowerCli plan --json | Out-String)
-              if ($LASTEXITCODE -ne 0) { throw "lowercase drive plan --json failed ($LASTEXITCODE)" }
-              $planObj = $planJson | ConvertFrom-Json
-              if ($planObj.platform -ne 'win32') { throw "Unexpected plan platform: $($planObj.platform)" }
-
-              $shortCli = (& cmd.exe /d /c "for %I in (`"$cliPath`") do @echo %~sI" | Select-Object -First 1)
-              $global:LASTEXITCODE = 0
-              if ($shortCli -and (Test-Path -LiteralPath $shortCli.Trim() -PathType Leaf)) {
-                $shortPlanJson = (& node $shortCli.Trim() plan --json | Out-String)
-                if ($LASTEXITCODE -ne 0) { throw "8.3 short path plan --json failed ($LASTEXITCODE)" }
-                $shortPlanObj = $shortPlanJson | ConvertFrom-Json
-                if ($shortPlanObj.platform -ne 'win32') { throw "Unexpected 8.3 short path plan platform" }
-              }
-
-              $fakeNodeDir = Join-Path $unpackRoot 'fake node (x64)'
-              New-Item -ItemType Directory -Force -Path $fakeNodeDir | Out-Null
-              Set-Content -LiteralPath (Join-Path $fakeNodeDir 'npm.cmd') -Value "@echo off`r`necho NPM_CMD_SPACE_OK" -Encoding ASCII
-              $workerUrl = [System.Uri]::new((Join-Path $prebuiltRoot 'studio\daemon\update-worker.mjs')).AbsoluteUri
-              $npmSmokeOut = node --input-type=module -e "import { execFileSync } from 'node:child_process'; import { formatNpmExecSpec } from '$workerUrl'; const spec = formatNpmExecSpec(process.argv[1], ['--version'], { platform: 'win32' }); console.log(execFileSync(spec.bin, spec.args, { shell: spec.shell, windowsVerbatimArguments: spec.windowsVerbatimArguments, encoding: 'utf8', windowsHide: true }));" (Join-Path $fakeNodeDir 'node.exe')
-              if ($LASTEXITCODE -ne 0 -or $npmSmokeOut -notmatch 'NPM_CMD_SPACE_OK') {
-                throw "formatNpmExecSpec spaced+parens npm.cmd smoke failed: $npmSmokeOut"
-              }
-
-              $workerPath = Join-Path $prebuiltRoot 'studio\daemon\update-worker.mjs'
-              $lowerWorker = $workerPath.Substring(0, 1).ToLowerInvariant() + $workerPath.Substring(1)
-              & node $lowerWorker (Join-Path $unpackRoot 'missing-job.json') 2>$null
-              $workerRc = $LASTEXITCODE
-              $global:LASTEXITCODE = 0
-              if ($workerRc -ne 1) {
-                throw "Expected lowercase-drive update-worker missing-job exit code 1, got $workerRc"
-              }
-
-              $rollbackOut = (& node $lowerCli rollback | Out-String)
-              if ($LASTEXITCODE -ne 0) { throw "studio/cli.mjs rollback failed ($LASTEXITCODE): $rollbackOut" }
-
-              $uninstJson = (& node .\install.mjs uninstall | Out-String)
-              if ($LASTEXITCODE -ne 0) { throw "install.mjs uninstall failed ($LASTEXITCODE)" }
-              $uninstObj = $uninstJson | ConvertFrom-Json
-              if (-not $uninstObj.ok) { throw "install.mjs uninstall did not return ok=true" }
-            } finally {
-              Pop-Location
-            }
-          } finally {
-            foreach ($k in $saved.Keys) {
-              if ($null -eq $saved[$k]) {
-                Remove-Item "Env:$k" -ErrorAction SilentlyContinue
-              } else {
-                Set-Item "Env:$k" $saved[$k]
-              }
-            }
-            Remove-Item -LiteralPath $unpackRoot, $unpackHome, 'dist', 'studio/prebuilt' -Recurse -Force -ErrorAction SilentlyContinue
-          }
+          dirty="$(git status --porcelain)"
+          if [[ -n "$dirty" ]]; then
+            echo "::error::Tests or smoke script dirtied tracked/untracked files:"
+            echo "$dirty"
+            exit 1
+          fi
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [stranded-branches, test]
+    needs: [stranded-branches, preflight, test]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -274,7 +234,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -285,66 +245,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Verify tag matches package.json version
-        shell: bash
-        run: |
-          TAG_VER="${GITHUB_REF_NAME#v}"
-          PKG_VER="$(node -p "JSON.parse(require('node:fs').readFileSync('package.json','utf8')).version")"
-          if [[ "$TAG_VER" != "$PKG_VER" ]]; then
-            echo "::error::Tag ${GITHUB_REF_NAME} does not match package.json version ${PKG_VER}."
-            exit 1
-          fi
-
-      - name: Pack macOS and Windows release archives
-        run: npm run release:pack:all -- --version "${GITHUB_REF_NAME#v}"
-
-      - name: Verify release archive contents and checksums
-        shell: bash
-        run: |
-          VER="${GITHUB_REF_NAME#v}"
-          ls -lh dist/
-          (cd dist && sha256sum -c "agy-studio-v${VER}-macos.tar.gz.sha256" && sha256sum -c "agy-studio-v${VER}-windows.zip.sha256")
-          tar -tzf "dist/agy-studio-v${VER}-macos.tar.gz" > /tmp/macos-tar.list
-          grep -Fq "remote/pwa/dist/app.js" /tmp/macos-tar.list
-          unzip -l "dist/agy-studio-v${VER}-windows.zip" > /tmp/windows-zip.list
-          grep -Fq "remote/pwa/dist/app.js" /tmp/windows-zip.list
-
-      - name: Extract release notes from CHANGELOG.md
-        shell: bash
-        env:
-          TAG_VER: ${{ github.ref_name }}
-        run: |
-          node --input-type=module -e "
-            import { readFileSync, writeFileSync } from 'node:fs';
-            import { extractChangelogNotes } from './studio/pack-release.mjs';
-            const notes = extractChangelogNotes(readFileSync('CHANGELOG.md', 'utf8'), process.env.TAG_VER);
-            if (notes) writeFileSync('/tmp/release-notes.md', notes + '\n', 'utf8');
-          "
-
-      - name: Create or update GitHub Release
-        shell: bash
+      - name: Verify, pack, and publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          VER="${GITHUB_REF_NAME#v}"
-          TAG="${GITHUB_REF_NAME}"
-          ASSETS=(
-            "dist/agy-studio-v${VER}-macos.tar.gz"
-            "dist/agy-studio-v${VER}-macos.tar.gz.sha256"
-            "dist/agy-studio-v${VER}-windows.zip"
-            "dist/agy-studio-v${VER}-windows.zip.sha256"
-          )
-          RELEASE_FLAGS=()
-          if [[ "$TAG" == *-* ]]; then
-            RELEASE_FLAGS+=(--prerelease --latest=false)
-          fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            if [[ "$TAG" == *-* ]]; then
-              gh release edit "$TAG" --prerelease --latest=false
-            fi
-            gh release upload "$TAG" "${ASSETS[@]}" --clobber
-          elif [[ -s /tmp/release-notes.md ]]; then
-            gh release create "$TAG" "${ASSETS[@]}" --title "AGY Studio ${TAG}" --notes-file /tmp/release-notes.md ${RELEASE_FLAGS[@]+"${RELEASE_FLAGS[@]}"}
-          else
-            gh release create "$TAG" "${ASSETS[@]}" --title "AGY Studio ${TAG}" --generate-notes ${RELEASE_FLAGS[@]+"${RELEASE_FLAGS[@]}"}
-          fi
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: node scripts/ci/release.mjs

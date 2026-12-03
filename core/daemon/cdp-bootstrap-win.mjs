@@ -279,6 +279,36 @@ export async function waitForWinRelaunchReady({
   }
 }
 
+export function decideBootstrapAutoRelaunchAction({
+  enabled = true,
+  autoRelaunch = true,
+  port = 0,
+  attachedCount = 0,
+  procs = null,
+} = {}) {
+  if (!enabled) return { action: 'skip_poll', delayMs: 15000, reason: 'disabled' };
+  if (attachedCount > 0) return { action: 'skip_poll', delayMs: 15000, reason: 'already_attached' };
+
+  if (!Array.isArray(procs)) {
+    if (autoRelaunch === false && port <= 0) {
+      return { action: 'skip_poll', delayMs: 6000, reason: 'auto_relaunch_disabled_no_port' };
+    }
+    return { action: 'probe', delayMs: null, reason: 'ready' };
+  }
+
+  if (procs.some((p) => p?.hasCdp)) {
+    return port > 0 && attachedCount === 0
+      ? { action: 'attach', delayMs: null, reason: 'cdp_ready' }
+      : { action: 'noop', delayMs: null, reason: 'cdp_present' };
+  }
+
+  if (autoRelaunch === false) {
+    return { action: 'skip_relaunch', delayMs: 6000, reason: 'auto_relaunch_disabled' };
+  }
+
+  return { action: 'check_relaunch', delayMs: null, reason: 'relaunch_eligible' };
+}
+
 export function startWinCdpBootstrap() {
   if (process.platform !== 'win32' || RUN_ONCE || NO_CDP_BOOTSTRAP) return;
   const appDataDir = process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming');
@@ -472,12 +502,14 @@ export function startWinCdpBootstrap() {
     if (busy || runtimeState.shuttingDown) return;
     rebuildBundleIfNeeded();
     const activeConfig = getActiveConfig();
-    if (!activeConfig.enabled || attachedTargets.size > 0) {
-      scheduleNext(15000);
-      return;
-    }
-    if (activeConfig.autoRelaunch === false && readPort(portFile) <= 0) {
-      scheduleNext(6000);
+    const preDecision = decideBootstrapAutoRelaunchAction({
+      enabled: activeConfig.enabled,
+      autoRelaunch: activeConfig.autoRelaunch,
+      port: readPort(portFile),
+      attachedCount: attachedTargets.size,
+    });
+    if (preDecision.action === 'skip_poll') {
+      scheduleNext(preDecision.delayMs);
       return;
     }
     const now = Date.now();
@@ -499,14 +531,22 @@ export function startWinCdpBootstrap() {
     queryMainProcs().then(async (procs) => {
       let nextDelay = computeNextDelay(procs);
       try {
-        if (procs.some((p) => p.hasCdp)) {
-          if (readPort(portFile) > 0 && attachedTargets.size === 0) {
-            runtimeState.syncFn?.().catch(() => {});
-          }
+        const postDecision = decideBootstrapAutoRelaunchAction({
+          enabled: activeConfig.enabled,
+          autoRelaunch: activeConfig.autoRelaunch,
+          port: readPort(portFile),
+          attachedCount: attachedTargets.size,
+          procs,
+        });
+        if (postDecision.action === 'attach') {
+          runtimeState.syncFn?.().catch(() => {});
           return;
         }
-        if (activeConfig.autoRelaunch === false) {
-          nextDelay = 6000;
+        if (postDecision.action === 'noop') {
+          return;
+        }
+        if (postDecision.action === 'skip_relaunch') {
+          nextDelay = postDecision.delayMs;
           return;
         }
         if (procs.some((p) => !p.hasCdp && p.age > 35)) {

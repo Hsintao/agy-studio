@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { waitFor } from './helpers/wait.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -261,7 +262,6 @@ test('packRelease builds zero-npm-install macOS tarball with valid SHA-256, zero
   } finally {
     rmSync(distOut, { recursive: true, force: true });
     rmSync(unpackDir, { recursive: true, force: true });
-    rmSync(path.join(REPO, 'studio', 'prebuilt'), { recursive: true, force: true });
   }
 });
 
@@ -308,7 +308,6 @@ test('packRelease builds zero-npm-install Windows zip with remote PWA, shared fs
   } finally {
     rmSync(distOut, { recursive: true, force: true });
     rmSync(unpackDir, { recursive: true, force: true });
-    rmSync(path.join(REPO, 'studio', 'prebuilt'), { recursive: true, force: true });
   }
 });
 
@@ -573,7 +572,7 @@ test('studio-prefs applies one-time pendingHostSeed via host setPrefValue and cl
     rt = createStudioPrefsRuntime({
       pendingHostSeed: { verboseConversationSteps: false, createdAt: 1700000001 },
     });
-    await new Promise((r) => setTimeout(r, 550));
+    await waitFor(() => rpcCalls.includes('clearPendingHostSeed'), { label: 'clearPendingHostSeed RPC' });
     assert.equal(hostState.verboseConversationSteps, false, 'pendingHostSeed applied via host prefStore');
     assert.equal(lsStore.get('agy_host_seed_applied_v1'), '1700000001', 'localStorage marks seed token applied');
     assert.ok(rpcCalls.includes('clearPendingHostSeed'), 'daemon clearPendingHostSeed RPC invoked once applied');
@@ -631,8 +630,9 @@ test('android WebView keeps Cloudflare and IdP OAuth flows inside WebView and gu
   assert.match(mainActivity, /if\s*\(isAccessCallbackPath\(rawUrl\)\)/);
 });
 
-test('pack-release extractChangelogNotes and CI release workflow stay aligned for v* tags', async () => {
+test('pack-release extractChangelogNotes and scripts/ci/release.mjs publishGitHubRelease stay aligned for v* tags', async () => {
   const { extractChangelogNotes } = await import(pathToFileURL(path.join(REPO, 'studio', 'pack-release.mjs')).href);
+  const { publishGitHubRelease } = await import(pathToFileURL(path.join(REPO, 'scripts', 'ci', 'release.mjs')).href);
 
   const sample = [
     '# Changelog',
@@ -661,105 +661,85 @@ test('pack-release extractChangelogNotes and CI release workflow stay aligned fo
   assert.match(v151Notes, /chrome-geometry\.mjs/);
   assert.doesNotMatch(v151Notes, /## \[1\.5\.0\]/);
 
-  const ciYml = readFileSync(path.join(REPO, '.github', 'workflows', 'ci.yml'), 'utf8');
-  assert.match(ciYml, /if:\s*startsWith\(github\.ref,\s*'refs\/tags\/v'\)/);
-  assert.match(ciYml, /needs:\s*\[stranded-branches,\s*test\]/);
-  assert.match(ciYml, /contents:\s*write/);
-  assert.match(ciYml, /npm run release:pack:all/);
-  assert.match(ciYml, /sha256sum -c/);
-  assert.doesNotMatch(ciYml, /\b(?:tar|unzip)\b[^\n]*\|\s*grep\s+[^\n]*-[a-zA-Z]*q/);
-  assert.match(ciYml, /gh release upload "\$TAG" "\$\{ASSETS\[@\]\}" --clobber/);
-  assert.match(ciYml, /\[\[ "\$TAG" == \*-\* \]\]/);
-  assert.match(ciYml, /RELEASE_FLAGS\+\=\(--prerelease --latest=false\)/);
-  assert.equal((ciYml.match(/gh release create "\$TAG"[^\n]*RELEASE_FLAGS/g) || []).length, 2);
+  const ciTmp = mkdtempSync(path.join(tmpdir(), 'agy-ci-release-'));
+  try {
+    const distDir = path.join(ciTmp, 'dist');
+    const changelogPath = path.join(ciTmp, 'CHANGELOG.md');
+    mkdirSync(distDir, { recursive: true });
 
-  if (process.platform !== 'win32') {
-    // Execute the exact Create or update GitHub Release bash block with a stub gh binary
-    const stepMatch = ciYml.match(
-      /- name: Create or update GitHub Release[\s\S]*?run: \|\n([\s\S]*?)(?:\n\s*- name:|\n*$)/
-    );
-    assert.ok(stepMatch, 'expected Create or update GitHub Release run block in ci.yml');
-    const stepScript = stepMatch[1].replace(/^ {10}/gm, '');
-    const ciTmp = mkdtempSync(path.join(tmpdir(), 'agy-ci-release-'));
-    try {
-      const binDir = path.join(ciTmp, 'bin');
-      const workDir = path.join(ciTmp, 'work');
-      const notesPath = path.join(ciTmp, 'release-notes.md');
-      const ghLogPath = path.join(ciTmp, 'gh-calls.log');
-      mkdirSync(binDir, { recursive: true });
-      mkdirSync(path.join(workDir, 'dist'), { recursive: true });
-
-      const ghStub = path.join(binDir, 'gh');
+    const runCase = (tag, withNotes, { exists = false } = {}) => {
+      const ver = tag.replace(/^v/, '');
+      for (const asset of [
+        `agy-studio-v${ver}-macos.tar.gz`,
+        `agy-studio-v${ver}-macos.tar.gz.sha256`,
+        `agy-studio-v${ver}-windows.zip`,
+        `agy-studio-v${ver}-windows.zip.sha256`,
+      ]) {
+        writeFileSync(path.join(distDir, asset), 'stub\n');
+      }
       writeFileSync(
-        ghStub,
-        `#!/usr/bin/env bash
-set -eu
-if [[ "\${1:-}" == "release" && "\${2:-}" == "view" ]]; then
-  if [[ "\${STUB_RELEASE_EXISTS:-0}" == "1" ]]; then
-    exit 0
-  fi
-  exit 1
-fi
-printf '%s\\n' "$*" >> "${ghLogPath}"
-`,
-        { mode: 0o755 }
+        changelogPath,
+        withNotes ? `# Changelog\n\n## [${ver}] - 2026-12-01\n### Notes\n- test\n` : '# Changelog\n',
+        'utf8'
       );
 
-      const quotedNotesPath = `'${notesPath.replace(/'/g, "'\\''")}'`;
-      const isolatedScript = stepScript.replaceAll('/tmp/release-notes.md', quotedNotesPath);
-      const runCase = (tag, withNotes, { exists = false } = {}) => {
-        const ver = tag.replace(/^v/, '');
-        for (const asset of [
-          `agy-studio-v${ver}-macos.tar.gz`,
-          `agy-studio-v${ver}-macos.tar.gz.sha256`,
-          `agy-studio-v${ver}-windows.zip`,
-          `agy-studio-v${ver}-windows.zip.sha256`,
-        ]) {
-          writeFileSync(path.join(workDir, 'dist', asset), 'stub\n');
-        }
-        rmSync(ghLogPath, { force: true });
-        if (withNotes) writeFileSync(notesPath, '### Notes\n- test\n', 'utf8');
-        else rmSync(notesPath, { force: true });
+      const calls = [];
+      let capturedNotesText = '';
+      publishGitHubRelease({
+        tag,
+        distDir,
+        changelogPath,
+        runGh: (args) => {
+          calls.push(args);
+          if (args[0] === 'release' && args[1] === 'view') {
+            return { status: exists ? 0 : 1, stdout: '', stderr: '' };
+          }
+          const nfIdx = args.indexOf('--notes-file');
+          if (nfIdx !== -1 && args[nfIdx + 1]) {
+            capturedNotesText = readFileSync(args[nfIdx + 1], 'utf8');
+          }
+          return { status: 0, stdout: '', stderr: '' };
+        },
+      });
+      return { calls, capturedNotesText };
+    };
 
-        execFileSync('bash', ['-euo', 'pipefail', '-c', isolatedScript], {
-          cwd: workDir,
-          env: {
-            ...process.env,
-            PATH: `${binDir}:${process.env.PATH}`,
-            GITHUB_REF_NAME: tag,
-            GH_TOKEN: 'stub-token',
-            STUB_RELEASE_EXISTS: exists ? '1' : '0',
-          },
-          encoding: 'utf8',
-        });
-        return readFileSync(ghLogPath, 'utf8').trim();
-      };
+    const rcWithNotes = runCase('v2.0.0-rc.1', true);
+    assert.deepEqual(rcWithNotes.calls.map((c) => c.slice(0, 3)), [
+      ['release', 'view', 'v2.0.0-rc.1'],
+      ['release', 'create', 'v2.0.0-rc.1'],
+    ]);
+    assert.ok(rcWithNotes.calls[1].includes('--notes-file'));
+    assert.ok(rcWithNotes.calls[1].includes('--prerelease'));
+    assert.ok(rcWithNotes.calls[1].includes('--latest=false'));
+    assert.match(rcWithNotes.capturedNotesText, /### Notes/);
 
-      const rcWithNotes = runCase('v2.0.0-rc.1', true);
-      assert.match(rcWithNotes, /^release create v2\.0\.0-rc\.1\b/);
-      assert.match(rcWithNotes, /--notes-file/);
-      assert.match(rcWithNotes, /--prerelease --latest=false$/);
+    const rcExisting = runCase('v2.0.0-rc.1', true, { exists: true });
+    assert.deepEqual(rcExisting.calls.map((c) => c.slice(0, 3)), [
+      ['release', 'view', 'v2.0.0-rc.1'],
+      ['release', 'edit', 'v2.0.0-rc.1'],
+      ['release', 'upload', 'v2.0.0-rc.1'],
+    ]);
+    assert.ok(rcExisting.calls[1].includes('--prerelease'));
+    assert.ok(rcExisting.calls[2].includes('--clobber'));
 
-      const rcExisting = runCase('v2.0.0-rc.1', true, { exists: true });
-      assert.match(rcExisting, /^release edit v2\.0\.0-rc\.1 --prerelease --latest=false\nrelease upload v2\.0\.0-rc\.1\b/);
+    const betaGenNotes = runCase('v2.0.0-beta.1', false);
+    assert.ok(betaGenNotes.calls[1].includes('--generate-notes'));
+    assert.ok(betaGenNotes.calls[1].includes('--prerelease'));
+    assert.ok(betaGenNotes.calls[1].includes('--latest=false'));
 
-      const betaGenNotes = runCase('v2.0.0-beta.1', false);
-      assert.match(betaGenNotes, /^release create v2\.0\.0-beta\.1\b/);
-      assert.match(betaGenNotes, /--generate-notes/);
-      assert.match(betaGenNotes, /--prerelease --latest=false$/);
+    const stableWithNotes = runCase('v2.0.0', true);
+    assert.ok(stableWithNotes.calls[1].includes('--notes-file'));
+    assert.equal(stableWithNotes.calls[1].includes('--prerelease'), false);
+    assert.equal(stableWithNotes.calls[1].includes('--latest=false'), false);
 
-      const stableWithNotes = runCase('v2.0.0', true);
-      assert.match(stableWithNotes, /^release create v2\.0\.0\b/);
-      assert.match(stableWithNotes, /--notes-file/);
-      assert.doesNotMatch(stableWithNotes, /--prerelease/);
-      assert.doesNotMatch(stableWithNotes, /--latest=false/);
-
-      const stableExisting = runCase('v2.0.0', true, { exists: true });
-      assert.match(stableExisting, /^release upload v2\.0\.0\b/);
-      assert.doesNotMatch(stableExisting, /release edit/);
-    } finally {
-      rmSync(ciTmp, { recursive: true, force: true });
-    }
+    const stableExisting = runCase('v2.0.0', true, { exists: true });
+    assert.deepEqual(stableExisting.calls.map((c) => c.slice(0, 2)), [
+      ['release', 'view'],
+      ['release', 'upload'],
+    ]);
+  } finally {
+    rmSync(ciTmp, { recursive: true, force: true });
   }
 });
 
@@ -830,17 +810,4 @@ test('install.sh and install.ps1 git ls-remote stable fallback crosses major ver
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
-});
-
-test('OSS contributor docs (CONTRIBUTING.md and PR template) exist and separate external vs maintainer flows', () => {
-  const contributing = readFileSync(path.join(REPO, 'CONTRIBUTING.md'), 'utf8');
-  const prTemplate = readFileSync(path.join(REPO, '.github', 'pull_request_template.md'), 'utf8');
-  assert.match(contributing, /npm run build:remote && npm test/);
-  assert.match(contributing, /CHANGELOG\.md/);
-  assert.match(contributing, /probe:host/);
-  assert.match(contributing, /do \*\*not\*\* need to install local `\.githooks`/i);
-  assert.match(contributing, /smoke\/darwin/);
-  assert.match(prTemplate, /npm run build:remote && npm test/);
-  assert.match(prTemplate, /CHANGELOG\.md/);
-  assert.match(prTemplate, /npm run probe:host/);
 });

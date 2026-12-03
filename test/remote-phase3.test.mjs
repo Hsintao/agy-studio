@@ -389,33 +389,3 @@ test('Phase 3 desktop Settings UI: L1 card, L2 Remote Control view, QR SVG, XSS 
     dom.window.close();
   }
 });
-
-test('Phase 3 static invariants: studio-settings < 550 lines, zero :has(), zero new observers & valid syntax', () => {
-  const settingsOrchestrator = fs.readFileSync(path.join(REPO, 'studio', 'modules', 'studio-settings.mjs'), 'utf8');
-  assert.ok(
-    settingsOrchestrator.split('\n').length < 550,
-    `studio-settings.mjs must stay < 550 lines (got ${settingsOrchestrator.split('\n').length})`
-  );
-
-  const settingsCss = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'studio-settings.css'), 'utf8');
-  assert.equal(settingsCss.includes(':has('), false, 'studio-settings.css must have zero :has() selectors');
-
-  const remoteViewSrc = fs.readFileSync(path.join(REPO, 'studio', 'modules', 'settings', 'remote-view.mjs'), 'utf8');
-  assert.equal(/from\s+['"]\.\/views\.mjs['"]/.test(remoteViewSrc), false, 'remote-view.mjs must not import ./views.mjs (acyclic)');
-
-  const phase3Files = [
-    path.join(REPO, 'core', 'daemon', 'remote', 'settings-rpc.mjs'),
-    path.join(REPO, 'studio', 'modules', 'settings', 'qr-svg.mjs'),
-    path.join(REPO, 'studio', 'modules', 'settings', 'remote-view.mjs'),
-    path.join(REPO, 'studio', 'modules', 'settings', 'remote-events.mjs'),
-    path.join(REPO, 'studio', 'modules', 'settings', 'views.mjs'),
-    path.join(REPO, 'studio', 'modules', 'settings', 'events.mjs'),
-    path.join(REPO, 'studio', 'modules', 'studio-settings.mjs'),
-  ];
-  for (const abs of phase3Files) {
-    execFileSync(process.execPath, ['--check', abs], { stdio: 'pipe' });
-    const src = fs.readFileSync(abs, 'utf8');
-    assert.ok(src.split('\n').length < 2000, `${path.relative(REPO, abs)} must stay < 2000 lines`);
-    assert.equal(/\bMutationObserver\b/.test(src), false, `${path.relative(REPO, abs)} must not spawn MutationObserver`);
-  }
-});

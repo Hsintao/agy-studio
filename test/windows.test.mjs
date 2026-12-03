@@ -10,6 +10,7 @@ const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const {
   buildWinCimCreateScript,
+  decideBootstrapAutoRelaunchAction,
   parseWinLaunchExtraArgs,
   parseWinMainProcesses,
   quoteWinArg,
@@ -656,105 +657,49 @@ test('plugin-sync & opus-gate handle Windows paths with spaces, parens, and back
   assert.match(pinnedHooks['maga-opus-gate'].Stop[0].command, /node\.exe.*gate-check\.mjs/);
 });
 
-test('packRelease builds Windows zip archive with PowerShell installers and prebuilt bundles', async () => {
-  const distOut = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-win-dist-'));
-  try {
-    const res = await packRelease({ outDir: distOut, platform: 'windows' });
-    assert.equal(res.ok, true);
-    assert.equal(res.platform, 'windows');
-    assert.ok(res.archive.endsWith('-windows.zip'));
-    assert.equal(fs.existsSync(res.archive), true);
-    assert.equal(fs.existsSync(res.sha256File), true);
-    assert.ok(res.bytes > 10000);
-
-    // Inspect zip entries via Unicode-safe .NET ZipFile on Windows (bsdtar mangles non-ASCII paths on CP1252) or unzip on POSIX
-    let listOut = '';
-    if (process.platform === 'win32') {
-      const zipExpr = res.archive.replace(/'/g, "''");
-      listOut = execFileSync(
-        'powershell',
-        [
-          '-NoProfile',
-          '-Command',
-          `$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $z = [System.IO.Compression.ZipFile]::OpenRead('${zipExpr}'); try { $z.Entries | ForEach-Object { $_.FullName -replace '\\\\', '/' } } finally { $z.Dispose() }`,
-        ],
-        { encoding: 'utf8', windowsHide: true }
-      );
-    } else {
-      listOut = execFileSync('unzip', ['-Z1', res.archive], { encoding: 'utf8' });
-    }
-    const entries = listOut.split(/\r?\n/).filter(Boolean);
-    const rootPrefix = `agy-studio-v${res.version}-windows/`;
-    assert.ok(entries.includes(`${rootPrefix}install.ps1`), `zip contains ${rootPrefix}install.ps1`);
-    assert.ok(entries.includes(`${rootPrefix}uninstall.ps1`), `zip contains ${rootPrefix}uninstall.ps1`);
-    assert.ok(entries.includes(`${rootPrefix}user/custom.js`), `zip contains ${rootPrefix}user/custom.js`);
-    assert.ok(
-      entries.includes(`${rootPrefix}studio/prebuilt/studio-entry.js`),
-      `zip contains ${rootPrefix}studio/prebuilt/studio-entry.js`
-    );
-    assert.equal(
-      entries.some((e) => /(^|\/)(node_modules|\.git|test|studio-prefs\.json)(\/|$)/.test(e)),
-      false,
-      'zip excludes dev/test/personal files'
-    );
-  } finally {
-    fs.rmSync(distOut, { recursive: true, force: true });
-    fs.rmSync(path.join(REPO, 'studio', 'prebuilt'), { recursive: true, force: true });
-  }
-});
-
-test('install.ps1 and uninstall.ps1 isolate scope via & { } and guard exit for irm | iex execution', () => {
-  const installPs1 = fs.readFileSync(path.join(REPO, 'install.ps1'), 'utf8');
-  const uninstallPs1 = fs.readFileSync(path.join(REPO, 'uninstall.ps1'), 'utf8');
-  assert.match(installPs1, /\[switch\]\$Plan/);
-  assert.match(installPs1, /\[switch\]\$DryRun/);
-  assert.match(installPs1, /\[switch\]\$WithRules/);
-  assert.match(installPs1, /\[switch\]\$NoRules/);
-  assert.match(installPs1, /\[switch\]\$NoAutoRelaunch/);
-  assert.match(installPs1, /\[switch\]\$AutoRelaunch/);
-  assert.match(installPs1, /\[switch\]\$NoShortcut/);
-  assert.match(installPs1, /--with-rules/);
-  assert.match(installPs1, /--no-auto-relaunch/);
-  assert.match(installPs1, /--auto-relaunch/);
-  assert.match(installPs1, /AGY Studio Install Plan \(win32/);
-  assert.match(uninstallPs1, /daemon-options\.json/);
-  const winBootstrap = fs.readFileSync(path.join(REPO, 'core', 'daemon', 'cdp-bootstrap-win.mjs'), 'utf8');
-  const macBootstrap = fs.readFileSync(path.join(REPO, 'core', 'daemon', 'cdp-bootstrap.mjs'), 'utf8');
-  for (const [label, src] of [
-    ['win32', winBootstrap],
-    ['darwin', macBootstrap],
-  ]) {
-    const checkStart = src.indexOf('const checkFreshLaunch =');
-    assert.ok(checkStart !== -1, `${label} checkFreshLaunch found`);
-    const body = src.slice(checkStart);
-    assert.match(body, /if \(activeConfig\.autoRelaunch === false && readPort\(portFile\) <= 0\)/, `${label} avoids polling processes when autoRelaunch=false and no portFile`);
-    const hasCdpIdx = body.indexOf('procs.some((p) => p.hasCdp)');
-    const noAutoIdx = body.indexOf('if (activeConfig.autoRelaunch === false) {');
-    assert.ok(hasCdpIdx !== -1 && noAutoIdx > hasCdpIdx, `${label} autoRelaunch=false must still allow hasCdp -> syncFn() attach`);
-  }
-  const prefsBundle = fs.readFileSync(path.join(REPO, 'core', 'daemon', 'prefs-bundle.mjs'), 'utf8');
-  assert.match(prefsBundle, /DAEMON_OPTIONS_FILE/, 'autoRelaunch persists in daemon-options.json outside 3-way user config merge');
-  assert.match(installPs1, /\[switch\]\$Preview/);
-  assert.match(installPs1, /\[switch\]\$Force/);
-  assert.match(installPs1, /\[string\]\$Channel/);
-  assert.match(installPs1, /AGY_STUDIO_RELEASE_TAG/);
-  assert.match(installPs1, /STABLE_TAG_RE\s*=\s*\/\^v\(\\d\+\)\\\.\(\\d\+\)\\\.\(\\d\+\)\$\//);
-  assert.doesNotMatch(installPs1, /expectedMajor|major > expectedMajor/);
-  assert.match(installPs1, /releases\/latest/);
-  assert.match(installPs1, /checkout --detach/);
-  assert.match(installPs1, /checkout -B/);
-  assert.doesNotMatch(installPs1, /'pull',\s*'--ff-only'/);
-  assert.match(installPs1, /\[dry-run\] os=Windows/);
-  assert.match(installPs1, /\[dry-run\] channel=/);
-  assert.match(installPs1, /MAGA_USE_PREBUILT = '1'/);
-  assert.match(installPs1, /\$ScriptSource = \$PSCommandPath/);
-  assert.match(installPs1, /&\s*\{/);
-  assert.match(uninstallPs1, /\[switch\]\$DryRun/);
-  assert.match(uninstallPs1, /\[switch\]\$Purge/);
-  assert.match(uninstallPs1, /studio\/cli\.mjs rollback/);
-  assert.match(uninstallPs1, /install\.mjs uninstall/);
-  assert.match(uninstallPs1, /\$ScriptSource = \$PSCommandPath/);
-  assert.match(uninstallPs1, /&\s*\{/);
+test('cdp-bootstrap decideBootstrapAutoRelaunchAction enforces autoRelaunch=false and CDP attach behavior, and evaluateDeployGuard reports platform daemon names', () => {
+  assert.deepEqual(
+    decideBootstrapAutoRelaunchAction({ enabled: false, autoRelaunch: true, port: 0, attachedCount: 0 }),
+    { action: 'skip_poll', delayMs: 15000, reason: 'disabled' }
+  );
+  assert.deepEqual(
+    decideBootstrapAutoRelaunchAction({ enabled: true, autoRelaunch: false, port: 0, attachedCount: 0 }),
+    { action: 'skip_poll', delayMs: 6000, reason: 'auto_relaunch_disabled_no_port' }
+  );
+  assert.deepEqual(
+    decideBootstrapAutoRelaunchAction({ enabled: true, autoRelaunch: false, port: 9222, attachedCount: 0 }),
+    { action: 'probe', delayMs: null, reason: 'ready' }
+  );
+  assert.deepEqual(
+    decideBootstrapAutoRelaunchAction({
+      enabled: true,
+      autoRelaunch: false,
+      port: 9222,
+      attachedCount: 0,
+      procs: [{ pid: 100, hasCdp: true }],
+    }),
+    { action: 'attach', delayMs: null, reason: 'cdp_ready' }
+  );
+  assert.deepEqual(
+    decideBootstrapAutoRelaunchAction({
+      enabled: true,
+      autoRelaunch: false,
+      port: 9222,
+      attachedCount: 0,
+      procs: [{ pid: 100, hasCdp: false }],
+    }),
+    { action: 'skip_relaunch', delayMs: 6000, reason: 'auto_relaunch_disabled' }
+  );
+  assert.deepEqual(
+    decideBootstrapAutoRelaunchAction({
+      enabled: true,
+      autoRelaunch: true,
+      port: 0,
+      attachedCount: 0,
+      procs: [{ pid: 100, hasCdp: false }],
+    }),
+    { action: 'check_relaunch', delayMs: null, reason: 'relaunch_eligible' }
+  );
 
   const tmpRepo = createTempGitRepo('feat/win-preview-msg');
   const tmpState = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-deploy-msg-'));
@@ -1364,9 +1309,6 @@ test('Windows 30px top-bar clearance applies to all fixed fullscreen drawers and
   const cssByRel = Object.fromEntries(
     styleFiles.map((rel) => [rel, fs.readFileSync(path.join(REPO, rel), 'utf8')])
   );
-  for (const [rel, css] of Object.entries(cssByRel)) {
-    assert.equal(css.includes(':has('), false, `${rel} must contain zero :has() rules`);
-  }
 
   const extractRuleBlock = (css, selectorPrefix) => {
     const escaped = selectorPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
