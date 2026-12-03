@@ -138,7 +138,7 @@ export function renderAutonomyProfileSection(p, { state, L }) {
       id: 'fleet',
       name: L('Fleet · 舰队', 'Fleet'),
       tag: '',
-      desc: L('多仓重度并行，自动复核与热瘦身', 'Multi-repo parallel · Auto review & compact'),
+      desc: L('多仓重度并行，非阻断复核建议与热瘦身', 'Multi-repo parallel · Review suggestions & hot compact'),
       traits: L('非阻断审查 · 80% 热压缩', 'Non-blocking review · 80% compact'),
     },
   ];
@@ -634,7 +634,7 @@ export function renderL3OpusGate(p, { L }) {
           'opusGateMode',
           'studio',
           L('工作模式', 'Gate Mode'),
-          L('半自动零阻断，仅在底栏亮起按需审查胶囊；受控自动在配额健康时通过 /swarm 自动派发只读审查（实验）', 'Semi-auto is non-blocking (on-demand dock pill only); Auto triggers quota-guarded /swarm reviews (experimental)'),
+          L('半自动零阻断，仅在底栏亮起按需审查胶囊；受控自动在配额健康时对复杂方案及收尾节点通过 /swarm 自动派发只读审查，并在活跃仓库生效（除非仓库治理显式设为关闭或由用户锁定）', 'Semi-auto is non-blocking (dock pill only); Auto runs quota-guarded /swarm reviews on complex plans & checkpoints across active repos unless disabled or user-pinned in project governance'),
           [
             ['off', L('关闭', 'Off')],
             ['semi', L('半自动', 'Semi-auto')],

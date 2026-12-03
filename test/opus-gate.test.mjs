@@ -41,6 +41,8 @@ const {
   isSelfOrHigherModel,
   detectLandingAction,
   computeAttributionHash,
+  isComplexPlanText,
+  resolveEffectiveGateMode,
 } = await import('../studio/plugin/maga-opus-gate/hooks/gate-check.mjs');
 const { createOpusGatePillRuntime } = await import('../studio/modules/opus-gate-pill.mjs');
 const { createAutonomyPillRuntime } = await import('../studio/modules/autonomy-pill.mjs');
@@ -2401,6 +2403,486 @@ test('Auto-dismisses consumed hook proposals across PreToolUse, PostToolUse and 
     );
     assert.equal(readProposal(dirs, cidStop)?.dismissed, false, 'clean Stop preserves semantic preflight proposal');
   } finally {
+    dirs.cleanup();
+  }
+});
+
+test('isComplexPlanText separates trivial follow-ups from complex multi-file or structured plans', () => {
+  assert.equal(isComplexPlanText(''), false);
+  assert.equal(isComplexPlanText('   \n  '), false);
+  assert.equal(isComplexPlanText('Fix the typo in README.md and run npm test.'), false);
+  assert.equal(
+    isComplexPlanText('# Follow-up\n1. Edit src/a.mjs\n2. Edit src/b.mjs\n3. Run test\n4. Done', 1),
+    false,
+    'non-first short follow-up under 600 chars should pass through'
+  );
+  assert.equal(
+    isComplexPlanText('Touch studio/a.mjs, studio/b.mjs, and test/c.test.mjs for the fix.'),
+    true,
+    '3+ distinct file paths trigger review gate'
+  );
+  assert.equal(
+    isComplexPlanText('# Architecture Plan\n1. Update gate hook\n2. Add snapshot file\n3. Wire mode check\n4. Verify tests'),
+    true,
+    'heading + 4+ steps trigger review gate'
+  );
+  assert.equal(isComplexPlanText('x'.repeat(1205)), true, '>1200 chars trigger review gate');
+});
+
+test('PreToolUse(exit_plan_mode) gates complex plans once per episode in auto mode, saves plan snapshot, and surfaces non-blocking pills in semi/downgrade', () => {
+  const dirs = makeTempDirs('og-exit-plan-');
+  const hookOpts = (extra = {}) => ({
+    stateDir: dirs.stateDir,
+    studioPrefsFile: dirs.studioPrefsFile,
+    quotaStateFile: dirs.quotaStateFile,
+    proposalsDir: dirs.proposalsDir,
+    pluginDataDir: dirs.pluginDataDir,
+    now: 980_000,
+    ...extra,
+  });
+  const complexPlan1 =
+    '# Plan v1\n1. Update studio/plugin/maga-opus-gate/hooks.json\n2. Update studio/plugin/maga-opus-gate/hooks/gate-check.mjs\n3. Update studio/modules/settings/views.mjs\n4. Run npm test';
+  const complexPlan1Revised =
+    '# Plan v1 Revised\n1. Update studio/plugin/maga-opus-gate/hooks.json\n2. Update studio/plugin/maga-opus-gate/hooks/lib/git-landing.mjs\n3. Update studio/modules/settings/views.mjs\n4. Run npm test';
+  const shortFollowUp =
+    '# Minor tweak\n1. Touch studio/a.mjs\n2. Touch studio/b.mjs\n3. Touch test/c.test.mjs\n4. Run test';
+  const complexPlan2 =
+    '# Plan v2\n1. Refactor studio/daemon/git-workflow-service.mjs\n2. Update studio/plugin/maga-git-workflow/lib/repo-profile.mjs\n3. Update test/adaptive-governance.test.mjs\n4. Verify suites\n\nDetails: ' +
+    'Ensure project-level governance entries created by auto-evolution use inherit unless explicitly pinned by the user, and keep full backward compatibility with observe/research-cluster repos while aligning Settings copy. '.repeat(3);
+  const complexPlan3 =
+    '# Plan v3\n1. Tune core/daemon.mjs\n2. Update core/runtime.js\n3. Update user/custom.css\n4. Run tests\n\nDetails: ' +
+    'Audit rendering invalidation, synchronize host configuration safely across daemon restarts, and verify Windows and macOS layout geometry regression tests remain green across all suites. '.repeat(3);
+
+  try {
+    fs.writeFileSync(
+      dirs.quotaStateFile,
+      JSON.stringify({ schema: 1, updatedAt: 980_000, claude: { fiveHourRemainingPct: 85, weeklyRemainingPct: 80 } })
+    );
+    fs.writeFileSync(
+      dirs.studioPrefsFile,
+      JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateMaxAutoPerSession: 2 })
+    );
+
+    // 1. Trivial plan passes without saving plan snapshot or burning autoCalls
+    const cidAuto = 'conv_exit_auto_1';
+    const trivialRes = evaluateHookEvent(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: cidAuto,
+        cwd: REPO,
+        toolCall: { name: 'exit_plan_mode', args: { plan: 'Run npm test and report.' } },
+      },
+      hookOpts()
+    );
+    assert.deepEqual(trivialRes, { decision: 'allow' });
+    assert.equal(
+      fs.readdirSync(dirs.pluginDataDir).filter((f) => f.endsWith('.md')).length,
+      0,
+      'trivial plan must not write snapshot'
+    );
+
+    // 2. Complex plan in auto mode is denied ONCE and saved to disk
+    const deny1 = evaluateHookEvent(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: cidAuto,
+        cwd: REPO,
+        toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan1 } },
+      },
+      hookOpts()
+    );
+    assert.equal(deny1.decision, 'deny');
+    assert.match(deny1.reason, /\[MAGA Review Gate · plan\]/);
+    const mdFiles = fs.readdirSync(dirs.pluginDataDir).filter((f) => f.startsWith(`${cidAuto}.plan-`) && f.endsWith('.md'));
+    assert.equal(mdFiles.length, 1);
+    const savedPlanPath = path.join(dirs.pluginDataDir, mdFiles[0]);
+    assert.equal(fs.readFileSync(savedPlanPath, 'utf8'), complexPlan1);
+    assert.ok(deny1.reason.includes(savedPlanPath.replace(/\\/g, '/')));
+    const stateAfterDeny1 = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cidAuto}.json`), 'utf8'));
+    assert.equal(stateAfterDeny1.autoCalls, 1);
+
+    // 3. Re-calling exit_plan_mode in same episode with a DIFFERENT revised plan hash is allowed (zero loop)
+    const allowRevised = evaluateHookEvent(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: cidAuto,
+        cwd: REPO,
+        toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan1Revised } },
+      },
+      hookOpts()
+    );
+    assert.deepEqual(allowRevised, { decision: 'allow' });
+
+    // Subsequent Stop must NOT re-trigger a stale plan gate
+    const stopAfterPlan = evaluateHookEvent(
+      { hookEventName: 'Stop', conversationId: cidAuto, cwd: REPO, terminationReason: 'NO_TOOL_CALL' },
+      hookOpts({ gitSummary: { gitRoot: REPO, changedAbsFiles: [], changedFiles: 0, changedLines: 0, gitHighRisk: [], diffHash: 'empty' } })
+    );
+    assert.deepEqual(stopAfterPlan, {});
+
+    // 4. Non-plan code edit advances execEpoch; short <600-char follow-up passes, while a substantial >=600-char plan in next episode is denied once
+    evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidAuto,
+        cwd: REPO,
+        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'src', 'app.mjs') } },
+      },
+      hookOpts()
+    );
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: cidAuto,
+          cwd: REPO,
+          toolCall: { name: 'exit_plan_mode', args: { plan: shortFollowUp } },
+        },
+        hookOpts()
+      ),
+      { decision: 'allow' },
+      'short <600-char follow-up after an initial complex plan must pass silently'
+    );
+    const deny2 = evaluateHookEvent(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: cidAuto,
+        cwd: REPO,
+        toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan2 } },
+      },
+      hookOpts()
+    );
+    assert.equal(deny2.decision, 'deny');
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: cidAuto,
+          cwd: REPO,
+          toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan2 } },
+        },
+        hookOpts()
+      ),
+      { decision: 'allow' }
+    );
+
+    // 5. Next episode hitting autoCalls cap allows & writes non-blocking plan proposal
+    evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidAuto,
+        cwd: REPO,
+        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'src', 'app2.mjs') } },
+      },
+      hookOpts()
+    );
+    const allowCapped = evaluateHookEvent(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: cidAuto,
+        cwd: REPO,
+        toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan3 } },
+      },
+      hookOpts()
+    );
+    assert.deepEqual(allowCapped, { decision: 'allow' });
+    const cappedProp = readProposal(dirs, cidAuto);
+    assert.equal(cappedProp?.kind, 'plan');
+    assert.equal(cappedProp?.dismissed, false);
+
+    // 6. Prior swarm review in current episode marks episode reviewed so exit_plan_mode passes immediately
+    const cidSwarm = 'conv_exit_swarm_2';
+    evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidSwarm,
+        cwd: REPO,
+        toolCall: { name: 'swarm', args: { action: 'add', name: 'review-opus' } },
+      },
+      hookOpts()
+    );
+    evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidSwarm,
+        cwd: REPO,
+        toolCall: { name: 'swarm', args: { action: 'kill', name: 'review-opus' } },
+      },
+      hookOpts()
+    );
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: cidSwarm,
+          cwd: REPO,
+          toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan1 } },
+        },
+        hookOpts()
+      ),
+      { decision: 'allow' }
+    );
+
+    // 7. Quota blocked in auto mode -> allows & writes non-blocking proposal; self/subagent -> silent allow
+    const cidQuota = 'conv_exit_quota_3';
+    fs.writeFileSync(
+      dirs.quotaStateFile,
+      JSON.stringify({ schema: 1, updatedAt: 980_000, claude: { fiveHourRemainingPct: 10, weeklyRemainingPct: 70 } })
+    );
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: cidQuota,
+          cwd: REPO,
+          toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan1 } },
+        },
+        hookOpts()
+      ),
+      { decision: 'allow' }
+    );
+    assert.equal(readProposal(dirs, cidQuota)?.kind, 'plan');
+    assert.equal(readProposal(dirs, cidQuota)?.quotaBlocked, true);
+
+    const cidSelf = 'conv_exit_self_4';
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: cidSelf,
+          cwd: REPO,
+          modelName: 'Claude Opus 5.5 (High)',
+          toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan1 } },
+        },
+        hookOpts()
+      ),
+      { decision: 'allow' }
+    );
+    assert.equal(readProposal(dirs, cidSelf), null);
+
+    const cidSub = 'conv_exit_sub_5';
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: cidSub,
+          cwd: REPO,
+          isSubagent: true,
+          toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan1 } },
+        },
+        hookOpts()
+      ),
+      { decision: 'allow' }
+    );
+    assert.equal(readProposal(dirs, cidSub), null);
+
+    // 8. Semi mode allows and writes non-blocking plan proposal referencing saved plan snapshot
+    const cidSemi = 'conv_exit_semi_6';
+    fs.writeFileSync(
+      dirs.quotaStateFile,
+      JSON.stringify({ schema: 1, updatedAt: 980_000, claude: { fiveHourRemainingPct: 85, weeklyRemainingPct: 80 } })
+    );
+    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'semi' }));
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: cidSemi,
+          cwd: REPO,
+          toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan1 } },
+        },
+        hookOpts()
+      ),
+      { decision: 'allow' }
+    );
+    const semiProp = readProposal(dirs, cidSemi);
+    assert.equal(semiProp?.kind, 'plan');
+    assert.equal(semiProp?.dismissed, false);
+    assert.ok(semiProp?.planFiles?.[0]?.includes(`${cidSemi}.plan-`));
+  } finally {
+    dirs.cleanup();
+  }
+});
+
+test('resolveEffectiveGateMode unifies hook and preflight precedence across legacy evolution, inherit, user pins, and project off', () => {
+  const dirs = makeTempDirs('og-eff-mode-');
+  const tempRepo = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'og-eff-repo-')));
+  try {
+    execFileSync('git', ['-C', tempRepo, 'init', '-b', 'main'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const repoKey = realpathNative(path.join(tempRepo, '.git')).replace(/\\/g, '/').toLowerCase();
+    const policyFile = path.join(dirs.stateDir, 'git-workflow-policy.json');
+    const writePolicy = (entry) => {
+      fs.writeFileSync(
+        policyFile,
+        JSON.stringify({
+          schema: 1,
+          defaultMode: 'observe',
+          projects: {
+            [repoKey]: {
+              mode: 'worktree-only',
+              profile: 'live-daemon',
+              displayRoot: tempRepo,
+              commonDir: path.join(tempRepo, '.git'),
+              ...entry,
+            },
+          },
+        })
+      );
+    };
+    const commonOpts = {
+      stateDir: dirs.stateDir,
+      studioPrefsFile: dirs.studioPrefsFile,
+      quotaStateFile: dirs.quotaStateFile,
+      proposalsDir: dirs.proposalsDir,
+      pluginDataDir: dirs.pluginDataDir,
+      now: 990_000,
+    };
+    const complexPlan =
+      '# Effective Mode Plan\n1. Update studio/a.mjs\n2. Update studio/b.mjs\n3. Update test/c.test.mjs\n4. Run tests';
+
+    fs.writeFileSync(
+      dirs.quotaStateFile,
+      JSON.stringify({ schema: 1, updatedAt: 990_000, claude: { fiveHourRemainingPct: 85, weeklyRemainingPct: 80 } })
+    );
+    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto' }));
+
+    // 1. Legacy evolution entry (`overrideReason: 'evolution:...'` + `gates.review: 'semi'` without reviewSource) inherits global 'auto'
+    writePolicy({ overrideReason: 'evolution:up:worktree-only', gates: { review: 'semi', shellLocks: 'hook' } });
+    assert.deepEqual(resolveEffectiveGateMode({ opusGateMode: 'auto' }, tempRepo, dirs.stateDir), {
+      mode: 'auto',
+      source: 'global',
+      projectMode: '',
+    });
+    assert.equal(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: 'conv_eff_legacy_1',
+          cwd: tempRepo,
+          toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan } },
+        },
+        commonOpts
+      ).decision,
+      'deny'
+    );
+    const pfLegacy = evaluatePreflight(
+      { kind: 'plan', reason: 'Legacy evolution check', cid: 'conv_eff_legacy_pf_1', cwd: tempRepo },
+      commonOpts
+    );
+    assert.equal(pfLegacy.action, 'run_swarm');
+    assert.equal(pfLegacy.mode, 'auto');
+
+    // 2. Explicit `review: 'inherit'` with `reviewSource: 'auto'` inherits global 'auto'
+    writePolicy({ gates: { review: 'inherit', reviewSource: 'auto', shellLocks: 'hook' } });
+    assert.deepEqual(resolveEffectiveGateMode({ opusGateMode: 'auto' }, tempRepo, dirs.stateDir), {
+      mode: 'auto',
+      source: 'global',
+      projectMode: '',
+    });
+    assert.equal(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: 'conv_eff_inherit_2',
+          cwd: tempRepo,
+          toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan } },
+        },
+        commonOpts
+      ).decision,
+      'deny'
+    );
+    assert.equal(
+      evaluatePreflight(
+        { kind: 'plan', reason: 'Inherit global auto', cid: 'conv_eff_inherit_pf_2', cwd: tempRepo },
+        commonOpts
+      ).action,
+      'run_swarm'
+    );
+
+    // 3. User-pinned `reviewSource: 'user'` ('semi') overrides global 'auto' in BOTH hook and preflight
+    writePolicy({ gates: { review: 'semi', reviewSource: 'user', shellLocks: 'hook' } });
+    assert.deepEqual(resolveEffectiveGateMode({ opusGateMode: 'auto' }, tempRepo, dirs.stateDir), {
+      mode: 'semi',
+      source: 'project',
+      projectMode: 'semi',
+    });
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: 'conv_eff_pin_3',
+          cwd: tempRepo,
+          toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan } },
+        },
+        commonOpts
+      ),
+      { decision: 'allow' }
+    );
+    assert.equal(readProposal(dirs, 'conv_eff_pin_3')?.kind, 'plan');
+    const pfPin = evaluatePreflight(
+      { kind: 'plan', reason: 'User pinned semi', cid: 'conv_eff_pin_pf_3', cwd: tempRepo },
+      commonOpts
+    );
+    assert.equal(pfPin.action, 'propose');
+    assert.equal(pfPin.mode, 'semi');
+
+    // 4. Project `review: 'off'` suppresses BOTH hook and preflight
+    writePolicy({ gates: { review: 'off', reviewSource: 'user', shellLocks: 'hook' } });
+    assert.deepEqual(resolveEffectiveGateMode({ opusGateMode: 'auto' }, tempRepo, dirs.stateDir), {
+      mode: 'off',
+      source: 'project',
+      projectMode: 'off',
+    });
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: 'conv_eff_off_4',
+          cwd: tempRepo,
+          toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan } },
+        },
+        commonOpts
+      ),
+      { decision: 'allow' }
+    );
+    assert.equal(readProposal(dirs, 'conv_eff_off_4'), null);
+    assert.deepEqual(
+      evaluatePreflight(
+        { kind: 'plan', reason: 'Project off check', cid: 'conv_eff_off_pf_4', cwd: tempRepo },
+        commonOpts
+      ),
+      { action: 'skip', reason: 'project_mode_off', mode: 'off' }
+    );
+
+    // 5. Global 'off' overrides even user-pinned project 'auto'
+    writePolicy({ gates: { review: 'auto', reviewSource: 'user', shellLocks: 'hook' } });
+    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'off' }));
+    assert.deepEqual(resolveEffectiveGateMode({ opusGateMode: 'off' }, tempRepo, dirs.stateDir), {
+      mode: 'off',
+      source: 'global',
+      projectMode: '',
+    });
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: 'conv_eff_global_off_5',
+          cwd: tempRepo,
+          toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan } },
+        },
+        commonOpts
+      ),
+      { decision: 'allow' }
+    );
+    assert.deepEqual(
+      evaluatePreflight(
+        { kind: 'plan', reason: 'Global off wins', cid: 'conv_eff_global_off_pf_5', cwd: tempRepo },
+        commonOpts
+      ),
+      { action: 'skip', reason: 'mode_off', mode: 'off' }
+    );
+  } finally {
+    fs.rmSync(tempRepo, { recursive: true, force: true });
     dirs.cleanup();
   }
 });

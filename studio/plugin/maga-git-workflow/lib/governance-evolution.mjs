@@ -26,10 +26,34 @@ export const RELAXABLE_WORKFLOW_RULES = new Set([
 ]);
 
 const MODE_TIER_RANK = Object.freeze({ observe: 0, 'protect-main': 1, 'worktree-only': 2 });
-const REVIEW_GATE_RANK = Object.freeze({ off: 0, semi: 1, auto: 2 });
+const REVIEW_GATE_RANK = Object.freeze({ off: 0, inherit: 1, semi: 1, auto: 2 });
 const DISMISS_MAX_PER_REPO = 30;
 const LOCK_STALE_MS = 5000;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+
+function buildEvolutionSuggestedGates(currentEntry, recommendation, recReview, recShellLocks) {
+  const curGates = currentEntry?.gates;
+  if (curGates?.reviewSource === 'user' && curGates.review) {
+    return {
+      review: curGates.review,
+      reviewSource: 'user',
+      shellLocks: recShellLocks,
+    };
+  }
+  const targetReview = recommendation?.gates?.review || recReview;
+  if (targetReview === 'off') {
+    return {
+      review: 'off',
+      reviewSource: 'auto',
+      shellLocks: recShellLocks,
+    };
+  }
+  return {
+    review: 'inherit',
+    reviewSource: 'auto',
+    shellLocks: recShellLocks,
+  };
+}
 
 function resolveStateDir(explicit = '') {
   return path.resolve(
@@ -316,7 +340,7 @@ export function evaluateGovernanceEvolution({
           suggestedMode: recMode,
           suggestedArchetype: recommendation.archetype || currentEntry.archetype || 'unclassified',
           suggestedTraits: mergedTraits,
-          suggestedGates: recommendation.gates || currentEntry.gates || { review: recReview, shellLocks: recShellLocks },
+          suggestedGates: buildEvolutionSuggestedGates(currentEntry, recommendation, recReview, recShellLocks),
           suggestedLocalOnlyPaths: Array.isArray(recommendation.suggestedLocalOnlyPaths)
             ? recommendation.suggestedLocalOnlyPaths
             : [],
@@ -397,7 +421,7 @@ export function evaluateGovernanceEvolution({
     suggestedMode: top.suggestedMode,
     suggestedArchetype: currentEntry.archetype || probe?.archetype || 'unclassified',
     suggestedTraits: currentEntry.traits || probe?.traits || { liveCheckout: false, shared: false, remoteBlast: false },
-    suggestedGates: currentEntry.gates || recommendation?.gates || { review: curReview, shellLocks: curShellLocks },
+    suggestedGates: buildEvolutionSuggestedGates(currentEntry, recommendation, curReview, curShellLocks),
     rule: top.rule,
     hitCount: top.hitCount,
     sessionCount: top.distinctCids.size,

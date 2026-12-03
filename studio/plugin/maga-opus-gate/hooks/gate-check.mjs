@@ -19,25 +19,31 @@ try {
 } catch {}
 import {
   HIGH_RISK_PATH_RE,
+  clampInt,
   detectLandingAction,
   findGitRootSync,
   getGitCommonDirNoSpawn,
   inspectGitSummary,
+  isComplexPlanText,
   normFsPathKey,
+  normalizeRelPath,
+  pruneDirFiles,
+  readJsonSafe,
   realpathSafe,
   resolveAbsPath,
+  resolveEffectiveGateMode,
   resolveEffectiveGitRoot,
   resolveLandingGitRoot,
+  sanitizePathDisplay,
+  sanitizePromptText,
   sha1Short,
 } from './lib/git-landing.mjs';
 
-export { detectLandingAction };
+export { detectLandingAction, isComplexPlanText, resolveEffectiveGateMode };
 
 const PLAN_PATH_RE =
   /(?:^|[\\/])(?:implementation_plan|plan|design|architecture|rfc|spec)(?:[._-][^\\/]*)?\.md$/i;
 const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
-const MAX_DIR_FILES = 32;
-const MAX_DIR_AGE_MS = 24 * 60 * 60 * 1000;
 const VALID_KINDS = new Set(['plan', 'risk', 'debug', 'stop', 'review']);
 const FILE_EDIT_TOOLS = new Set([
   'edit_file',
@@ -89,15 +95,6 @@ export function isSelfOrHigherModel(reviewerKey, currentModelName) {
   return /opus/i.test(m);
 }
 
-function readJsonSafe(filePath, fallback = null) {
-  try {
-    if (!filePath || !fs.existsSync(filePath)) return fallback;
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return fallback;
-  }
-}
-
 const GATE_RETRY_SLEEP_BUF =
   typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
 
@@ -131,67 +128,6 @@ function writeAtomicJson(filePath, obj) {
     } catch {}
     throw err;
   }
-}
-
-function clampInt(val, min, max, fallback) {
-  const n = Number(val);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.max(min, Math.min(max, Math.round(n)));
-}
-
-function normalizeRelPath(absPath, rootDir) {
-  if (!absPath || !rootDir) return '';
-  const rootReal = realpathSafe(rootDir);
-  const absReal = realpathSafe(absPath);
-  const rel = path.relative(rootReal, absReal);
-  if (!rel || rel === '.' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return '';
-  return rel.split(path.sep).join('/');
-}
-
-function sanitizePromptText(str, maxLen = 200) {
-  return String(str || '')
-    .replace(/`/g, "'")
-    .replace(/[\r\n\t]+/g, ' ')
-    .replace(/[\u0000-\u001F\u007F]/g, '')
-    .trim()
-    .slice(0, maxLen);
-}
-
-function sanitizePathDisplay(str) {
-  return String(str || '')
-    .replace(/\\/g, '/')
-    .replace(/[`'"\r\n\t\u0000-\u001F\u007F]/g, '')
-    .replace(/[^\w./@:+-]/g, '_')
-    .slice(0, 220);
-}
-
-function pruneDirFiles(dir, { maxFiles = MAX_DIR_FILES, maxAgeMs = MAX_DIR_AGE_MS, pruneNow = Date.now() } = {}) {
-  try {
-    if (!dir || !fs.existsSync(dir)) return;
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
-    const alive = [];
-    for (const ent of entries) {
-      if (!ent.isFile()) continue;
-      if (!/\.(?:json|log)$/i.test(ent.name)) continue;
-      const full = path.join(dir, ent.name);
-      try {
-        const st = fs.statSync(full);
-        if (pruneNow - st.mtimeMs > maxAgeMs) {
-          fs.rmSync(full, { force: true });
-        } else {
-          alive.push({ full, mtimeMs: st.mtimeMs });
-        }
-      } catch {}
-    }
-    if (alive.length > maxFiles) {
-      alive.sort((a, b) => a.mtimeMs - b.mtimeMs);
-      for (const item of alive.slice(0, alive.length - maxFiles)) {
-        try {
-          fs.rmSync(item.full, { force: true });
-        } catch {}
-      }
-    }
-  } catch {}
 }
 
 function loadPrefs(prefsPath) {
@@ -424,6 +360,10 @@ function defaultConvState() {
     lastAuditedLandingHash: '',
     activeReviewWorker: '',
     autoCalls: 0,
+    execEpoch: 0,
+    planGateDeniedEpoch: -1,
+    exitPlanCalls: 0,
+    lastPlanFile: '',
     lastAutoSemanticHash: '',
     lastSuggestedSemanticHash: '',
   };
@@ -438,6 +378,9 @@ function loadConvState(pluginDataDir, cid) {
   const conv = { ...defaultConvState(), ...(readJsonSafe(convFile, null) || {}) };
   if (!Array.isArray(conv.touchedAbsFiles)) conv.touchedAbsFiles = [];
   if (!Array.isArray(conv.planFiles)) conv.planFiles = [];
+  if (!Number.isFinite(conv.execEpoch)) conv.execEpoch = 0;
+  if (!Number.isFinite(conv.planGateDeniedEpoch)) conv.planGateDeniedEpoch = -1;
+  if (!Number.isFinite(conv.exitPlanCalls)) conv.exitPlanCalls = 0;
   const hadLog = foldTouchLog(conv, touchLogFile);
   return { convFile, touchLogFile, conv, hadLog };
 }
@@ -472,6 +415,10 @@ function foldTouchLog(conv, touchLogFile) {
         conv.pendingPlanHash = rec.planHash;
         if (rec.planReason) conv.pendingPlanReason = rec.planReason;
         if (rec.suggestedPlanHash) conv.lastSuggestedPlanHash = rec.suggestedPlanHash;
+        dirty = true;
+      }
+      if (rec.hasCodeEdit === true && conv.execEpoch <= conv.planGateDeniedEpoch) {
+        conv.execEpoch = conv.planGateDeniedEpoch + 1;
         dirty = true;
       }
     } catch {}
@@ -680,6 +627,7 @@ function applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginDataDir,
   }
   conv.blockingPlanHash = '';
   conv.blockingLandingHash = '';
+  conv.planGateDeniedEpoch = conv.execEpoch;
   if (git && attr) {
     if (attr.highRiskRel.length > 0) {
       const riskHash = sha1Short(attr.highRiskRel.slice().sort().join('\n'));
@@ -697,79 +645,6 @@ function applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginDataDir,
   persistConvState(convFile, conv, touchLogFile, pluginDataDir);
 }
 
-function normPolicyPathKey(p) {
-  const s = String(p || '').replace(/\\/g, '/');
-  return process.platform === 'darwin' || process.platform === 'win32'
-    ? s.toLowerCase()
-    : s.replace(/^[A-Z]:(?=\/)/, (m) => m.toLowerCase());
-}
-
-function resolveProjectReviewGateMode(cwd, stateDir) {
-  if (!cwd || !stateDir) return '';
-  const policy = readJsonSafe(path.join(stateDir, 'git-workflow-policy.json'), null);
-  const projects = policy?.projects && typeof policy.projects === 'object' ? policy.projects : null;
-  if (!projects) return '';
-
-  const gitRoot = findGitRootSync(cwd);
-  if (!gitRoot) return '';
-  const commonDir = getGitCommonDirNoSpawn(gitRoot) || path.join(gitRoot, '.git');
-  const mainRoot = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : gitRoot;
-  const commonKey = normPolicyPathKey(realpathSafe(commonDir));
-  const rootKey = normPolicyPathKey(realpathSafe(mainRoot));
-
-  let matched = projects[commonKey] || projects[rootKey] || null;
-  if (!matched) {
-    for (const [k, entry] of Object.entries(projects)) {
-      if (!entry || typeof entry !== 'object') continue;
-      const cmpK = normPolicyPathKey(k);
-      const disp = entry.displayRoot ? normPolicyPathKey(realpathSafe(entry.displayRoot)) : '';
-      if (cmpK === commonKey || cmpK === rootKey || (disp && disp === rootKey)) {
-        matched = entry;
-        break;
-      }
-    }
-  }
-  if (!matched) {
-    let bestLen = -1;
-    for (const [k, entry] of Object.entries(projects)) {
-      if (!entry || typeof entry !== 'object') continue;
-      const cmpK = normPolicyPathKey(k);
-      if (commonKey && cmpK && commonKey.startsWith(`${cmpK}/modules/`)) {
-        if (cmpK.length > bestLen) {
-          matched = entry;
-          bestLen = cmpK.length;
-        }
-        continue;
-      }
-      const entryRoot = entry.displayRoot
-        ? normPolicyPathKey(realpathSafe(entry.displayRoot))
-        : cmpK.endsWith('/.git')
-          ? cmpK.slice(0, -'/.git'.length)
-          : cmpK;
-      if (rootKey && entryRoot && entryRoot.length > 1 && rootKey !== entryRoot && rootKey.startsWith(`${entryRoot}/`)) {
-        if (entryRoot.length > bestLen) {
-          matched = entry;
-          bestLen = entryRoot.length;
-        }
-      }
-    }
-  }
-  if (!matched || typeof matched !== 'object') {
-    const researchKey = normPolicyPathKey(realpathSafe(path.join(os.homedir(), 'Research')));
-    return rootKey && (rootKey === researchKey || rootKey.startsWith(`${researchKey}/`)) ? 'off' : '';
-  }
-  const explicitReview =
-    matched.gates && typeof matched.gates === 'object' && typeof matched.gates.review === 'string'
-      ? matched.gates.review.trim()
-      : '';
-  if (explicitReview === 'off' || explicitReview === 'semi' || explicitReview === 'auto') {
-    return explicitReview;
-  }
-  if (matched.mode === 'observe') return 'off';
-  if (matched.mode === 'protect-main' || matched.mode === 'worktree-only') return '';
-  return matched.profile === 'research-cluster' ? 'off' : '';
-}
-
 /**
  * Evaluate a single Antigravity lifecycle hook payload synchronously.
  * Accepts optional path/clock overrides via `opts` for isolated unit tests.
@@ -784,16 +659,13 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
   if (basePrefs.opusGateMode === 'off') return emptyResult;
   if (isSelfOrHigherModel(basePrefs.opusGateModel, payload.modelName)) return emptyResult;
 
-  // Per-project explicit review gate (`off` | `semi` | `auto`), falling back to legacy research-cluster silence
+  // Per-project review gate (`off` | user-pinned `semi`/`auto` | inherit global), falling back to research-cluster silence
   // (on-demand `/swarm` remains available whenever explicitly requested).
-  const projectReviewMode = resolveProjectReviewGateMode(payload.cwd || '', stateDir);
-  if (projectReviewMode === 'off') {
+  const effectiveGate = resolveEffectiveGateMode(basePrefs, payload.cwd || '', stateDir);
+  if (effectiveGate.mode === 'off') {
     return emptyResult;
   }
-  const prefs =
-    projectReviewMode === 'semi' || projectReviewMode === 'auto'
-      ? { ...basePrefs, opusGateMode: projectReviewMode }
-      : basePrefs;
+  const prefs = effectiveGate.mode !== basePrefs.opusGateMode ? { ...basePrefs, opusGateMode: effectiveGate.mode } : basePrefs;
 
   const cid = getSafeCid(payload.conversationId);
   if (!cid) return emptyResult;
@@ -811,6 +683,102 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
   if (event === 'PreToolUse') {
     const toolName = String(payload.toolCall?.name || '').trim();
     const args = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
+
+    if (toolName === 'exit_plan_mode') {
+      const rawPlan = typeof args.plan === 'string' ? args.plan : '';
+      if (!prefs.opusGateCheckpoints.plan || !rawPlan.trim()) {
+        if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+        return emptyResult;
+      }
+      const planHash = sha1Short(`exit_plan_mode:${rawPlan.slice(0, 8000)}`);
+      if (
+        conv.planGateDeniedEpoch === conv.execEpoch ||
+        conv.lastAuditedPlanHash === planHash ||
+        conv.acknowledgedPlanHash === planHash
+      ) {
+        conv.blockingPlanHash = '';
+        conv.acknowledgedPlanHash = planHash;
+        if (conv.planGateDeniedEpoch === conv.execEpoch && conv.pendingPlanHash) {
+          conv.lastAuditedPlanHash = conv.pendingPlanHash;
+          conv.pendingPlanHash = '';
+          conv.pendingPlanReason = '';
+        }
+        conv.exitPlanCalls += 1;
+        dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'plan');
+        persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+        return emptyResult;
+      }
+      if (!isComplexPlanText(rawPlan, conv.exitPlanCalls)) {
+        if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+        return emptyResult;
+      }
+      let planFilePath = '';
+      try {
+        fs.mkdirSync(pluginDataDir, { recursive: true });
+        const candidatePath = path.join(pluginDataDir, `${cid}.plan-${planHash}.md`);
+        fs.writeFileSync(candidatePath, rawPlan, 'utf8');
+        planFilePath = candidatePath;
+        conv.lastPlanFile = planFilePath;
+        if (!conv.planFiles.includes(planFilePath)) {
+          conv.planFiles = conv.planFiles.concat(planFilePath).slice(-10);
+        }
+      } catch {}
+
+      const quotaPolicy = evaluateQuotaPolicy(prefs, quota, { currentModelName: payload.modelName });
+      if (prefs.opusGateMode === 'auto' && quotaPolicy.healthy && conv.autoCalls < prefs.opusGateMaxAutoPerSession) {
+        conv.autoCalls += 1;
+        conv.exitPlanCalls += 1;
+        conv.planGateDeniedEpoch = conv.execEpoch;
+        conv.pendingPlanHash = planHash;
+        conv.pendingPlanReason = 'Plan finalized via exit_plan_mode';
+        conv.blockingPlanHash = planHash;
+        removeProposalFile(proposalsDir, cid);
+        persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+        const fallbackNote = quotaPolicy.fallbackFrom ? ' [Quota Fallback: Opus -> Carbon High]' : '';
+        return {
+          decision: 'deny',
+          reason:
+            `[MAGA Review Gate · plan] Complex plan detected before execution.${fallbackNote}` +
+            (planFilePath ? ` Plan saved to: ${sanitizePathDisplay(planFilePath)}.` : '') +
+            ` Load the \`opus-gate\` skill and invoke \`swarm\` with one read-only ${quotaPolicy.label} worker \`${quotaPolicy.workerName}\` (\`model: "${quotaPolicy.recommendedModelId}"\`) to review this plan before implementing. Omit fork.` +
+            ` After applying review feedback (or to proceed without review), re-call \`exit_plan_mode\` — it will be allowed through.`,
+        };
+      }
+
+      conv.exitPlanCalls += 1;
+      conv.pendingPlanHash = planHash;
+      conv.pendingPlanReason = 'Plan finalized via exit_plan_mode';
+      if (prefs.opusGateMode === 'auto') {
+        conv.acknowledgedPlanHash = planHash;
+      }
+      const curProp = readJsonSafe(getProposalPath(proposalsDir, cid), null);
+      if (
+        conv.lastSuggestedPlanHash !== planHash &&
+        !(curProp?.dismissed === true && curProp?.dismissedDiffHash === planHash)
+      ) {
+        const effectiveGitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
+        writeProposalFile(
+          proposalsDir,
+          cid,
+          buildProposalRecord({
+            kind: 'plan',
+            source: 'hook',
+            reason: 'Plan finalized via exit_plan_mode',
+            diffHash: planHash,
+            changedFiles: conv.touchedAbsFiles.length,
+            planFiles: planFilePath ? [planFilePath] : [],
+            worktreeRoot: effectiveGitRoot,
+            conv,
+            quota,
+            quotaPolicy,
+            now,
+          })
+        );
+        conv.lastSuggestedPlanHash = planHash;
+      }
+      persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+      return emptyResult;
+    }
 
     if (FILE_EDIT_TOOLS.has(toolName)) {
       const rawFile = args.Path || args.path || args.TargetFile || args.AbsolutePath || '';
@@ -995,6 +963,7 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
 
       if (isReviewAdd) {
         conv.activeReviewWorker = name;
+        conv.planGateDeniedEpoch = conv.execEpoch;
         removeProposalFile(proposalsDir, cid);
         persistConvState(convFile, conv, touchLogFile, pluginDataDir);
         return {};
@@ -1068,7 +1037,7 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
       fs.mkdirSync(pluginDataDir, { recursive: true });
       fs.appendFileSync(
         touchLogFile,
-        `${JSON.stringify({ abs: absPath, isPlan, planHash, planReason, suggestedPlanHash })}\n`,
+        `${JSON.stringify({ abs: absPath, isPlan, hasCodeEdit: !isPlan, planHash, planReason, suggestedPlanHash })}\n`,
         'utf8'
       );
       return {};
@@ -1260,11 +1229,22 @@ export function evaluatePreflight(params = {}, opts = {}) {
   const rawKind = String(params?.kind || '').trim().toLowerCase();
   const kind = VALID_KINDS.has(rawKind) ? rawKind : 'review';
 
-  const { conversationsDir, prefsFile, quotaFile, proposalsDir, pluginDataDir } = resolvePaths(opts);
-  const prefs = loadPrefs(prefsFile);
-  if (prefs.opusGateMode === 'off') {
+  const { stateDir, conversationsDir, prefsFile, quotaFile, proposalsDir, pluginDataDir } = resolvePaths(opts);
+  const basePrefs = loadPrefs(prefsFile);
+  if (basePrefs.opusGateMode === 'off') {
     return { action: 'skip', reason: 'mode_off', mode: 'off' };
   }
+  const effectiveCwd = params?.cwd || opts?.cwd || '';
+  const effectiveGate = resolveEffectiveGateMode(basePrefs, effectiveCwd, stateDir);
+  if (effectiveGate.mode === 'off') {
+    return {
+      action: 'skip',
+      reason: effectiveGate.source === 'project' ? 'project_mode_off' : 'mode_off',
+      mode: 'off',
+    };
+  }
+  const prefs =
+    effectiveGate.mode !== basePrefs.opusGateMode ? { ...basePrefs, opusGateMode: effectiveGate.mode } : basePrefs;
   if (isSelfOrHigherModel(prefs.opusGateModel, params?.model)) {
     return { action: 'skip', reason: 'already_self_or_higher', reviewerModel: prefs.opusGateModel };
   }
@@ -1292,7 +1272,7 @@ export function evaluatePreflight(params = {}, opts = {}) {
   const semanticHash = sha1Short(`${kind}|${reasonText}|${fileList.join(',')}`);
   const recommendedModelId = quotaPolicy.recommendedModelId;
   const proposalPublished = Boolean(cid);
-  const effectiveGitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, opts.cwd || '');
+  const effectiveGitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, effectiveCwd);
 
   const writeSemanticProposal = () => {
     if (!cid) return;
@@ -1472,6 +1452,7 @@ if (isDirectCli()) {
         cid: args.cid,
         files: args.files,
         model: args.model,
+        cwd: args.cwd || process.cwd(),
       });
     } else {
       let payload = {};
