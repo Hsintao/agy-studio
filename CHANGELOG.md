@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **`[cross]` Managed Plugin Skill Refinements (`studio/plugin/maga-{opus-gate/skills/opus-gate,git-workflow/skills/git-workflow}/SKILL.md`)**: Clarified zero-token `waiting` reviewer warm reuse across multi-stage checkpoints and `-2`/`-3` suffixing after `kill` in `opus-gate`, and documented conditional `--force-active` same-session worktree cleanup in `git-workflow`.
+
 ## [2.3.1] - 2026-12-03
 
 Maintenance and smoothness release introducing automated Plan-Mode Review Gating on `exit_plan_mode`, Windows high-refresh UI performance optimizations, and a comprehensive test-suite & GitHub Actions CI modernization with hermetic build isolation and high-ROI behavioral unit coverage.
