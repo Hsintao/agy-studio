@@ -706,6 +706,7 @@ export function createProjectWorkspaceUi(ctx) {
     instructions,
     aiSuggestionsState = null,
     isLoadingAi = false,
+    isLoadingLearn = false,
   }) {
     if (!project || !Array.isArray(project.chats) || project.chats.length === 0) return '';
     const data = wsStatus && wsStatus.ok ? wsStatus : null;
@@ -713,11 +714,18 @@ export function createProjectWorkspaceUi(ctx) {
     const scripts = Array.isArray(data?.scripts) ? data.scripts : [];
     const aiList = Array.isArray(aiSuggestionsState?.suggestions) ? aiSuggestionsState.suggestions.slice(0, 3) : [];
     const showRefreshBtn = Boolean(hasLocalDir && aiSuggestionsState?.hasApiKey && aiSuggestionsState?.enabled);
+    const learnBtnHtml = `<button type="button" class="ag-pd-quick-pill ag-pd-learn-btn${isLoadingLearn ? ' is-busy' : ''}" data-ag-pd-learn-pack="true"${isLoadingLearn ? ' disabled' : ''} title="${escapeHtml(
+      L(
+        '跨会话扫描近期踩坑命令与中途纠偏，拉起审阅式经验提炼（按住 Shift 点击重扫最近 14 天全量）',
+        'Scan recent chats for command pivots & mid-chat corrections to launch a review-first distillation (Shift+Click to rescan full 14d)'
+      )
+    )}">${escapeHtml(isLoadingLearn ? L('提炼中…', 'Scanning…') : L('经验提炼', 'Distill'))}</button>`;
     const refreshBtnHtml = showRefreshBtn
       ? `<button type="button" class="ag-pd-quick-refresh${isLoadingAi ? ' is-busy' : ''}" data-ag-pd-sugg-refresh="true" title="${escapeHtml(
           L('基于最近对话刷新 AI 建议', 'Refresh AI suggestions from recent chats')
         )}" aria-label="${escapeHtml(L('刷新建议', 'Refresh suggestions'))}">${SVG_PROJ_REFRESH}</button>`
       : '';
+    const tailHtml = `<div class="ag-pd-quick-tail">${learnBtnHtml}${refreshBtnHtml}</div>`;
 
     if (aiList.length > 0) {
       const pills = aiList.map((s, idx) => {
@@ -735,7 +743,7 @@ export function createProjectWorkspaceUi(ctx) {
           .join('\n');
         return `<button type="button" class="ag-pd-quick-pill is-ai" data-ag-pd-ai-sugg-idx="${idx}" title="${escapeHtml(tip)}"><span class="ag-pd-quick-pill-spark" aria-hidden="true">${SVG_AI_SPARKLE}</span><span class="ag-pd-quick-pill-label">${escapeHtml(s.label)}</span>${branchBadge}</button>`;
       });
-      return `<div class="ag-pd-quick-strip" data-ag-pd-quick-strip="true" data-mode="ai" data-count="${aiList.length}"><div class="ag-pd-quick-pills">${pills.join('')}</div>${refreshBtnHtml}</div>`;
+      return `<div class="ag-pd-quick-strip" data-ag-pd-quick-strip="true" data-mode="ai" data-count="${aiList.length}"><div class="ag-pd-quick-pills">${pills.join('')}</div>${tailHtml}</div>`;
     }
 
     const actions = [];
@@ -761,14 +769,8 @@ export function createProjectWorkspaceUi(ctx) {
         prompt: L('请梳理最近几次 Git 提交的改动主线、当前阶段重点及下一步建议。', 'Summarize the recent Git commits, current project status, and suggested next steps.'),
       });
     }
-    if (instructions) {
-      actions.push({
-        label: L('完善 AGENTS.md', 'Refine AGENTS.md'),
-        prompt: L('请检查项目当前结构与 AGENTS.md 内容，补充或精简更实用的协作规范。', 'Review the repo layout and AGENTS.md to keep project rules sharp and accurate.'),
-      });
-    }
 
-    if (!actions.length && !refreshBtnHtml) return '';
+    if (!actions.length && !learnBtnHtml && !refreshBtnHtml) return '';
     const staticPills = actions
       .slice(0, 4)
       .map(
@@ -776,7 +778,7 @@ export function createProjectWorkspaceUi(ctx) {
           `<button type="button" class="ag-pd-quick-pill" data-ag-pd-starter-prompt="${escapeHtml(a.prompt)}" title="${escapeHtml(L('点击填入输入框 · 按住 Shift 直接发送', 'Click to fill · Shift+Click to send'))}">${escapeHtml(a.label)}</button>`
       )
       .join('');
-    return `<div class="ag-pd-quick-strip" data-ag-pd-quick-strip="true" data-mode="static"><div class="ag-pd-quick-pills">${staticPills}</div>${refreshBtnHtml}</div>`;
+    return `<div class="ag-pd-quick-strip" data-ag-pd-quick-strip="true" data-mode="static"><div class="ag-pd-quick-pills">${staticPills}</div>${tailHtml}</div>`;
   }
 
   function buildQuickStartersHtml({ project, hasLocalDir, wsStatus, instructions, filesCount }) {

@@ -11,6 +11,7 @@
  *   node studio/cli.mjs rollback        Strip studio blocks, remove managed plugins & restore stock defaults
  *   node studio/cli.mjs off | on        Pause or resume AGY Studio UI injection without uninstalling
  *   node studio/cli.mjs safe-mode       Inspect or clear host-drift read-only safe mode (status|off|on)
+ *   node studio/cli.mjs learn           Distill cross-session pivots & mid-chat corrections into a Learn Pack
  *   node studio/cli.mjs remote <subcmd> Manage AGY Studio Remote gateway & paired devices (on|off|status|pair|devices|revoke)
  */
 import { execFileSync } from 'node:child_process';
@@ -513,11 +514,45 @@ if (isMainModule) {
         console.error(`Unknown safe-mode subcommand: ${sub}\nUse: status | off | on`);
         process.exit(1);
       }
+    } else if (cmd === 'learn') {
+      const { buildLearnPackAsync } = await import('./daemon/learn-pack-service.mjs');
+      const targetDir = getArgValue(cliArgs, '--dir') || process.cwd();
+      const daysRaw = getArgValue(cliArgs, '--days');
+      const days = daysRaw ? Number(daysRaw) : 14;
+      const ignoreWatermark = cliArgs.includes('--all');
+      const dryRun = cliArgs.includes('--dry-run');
+      const langFlag = getArgValue(cliArgs, '--lang');
+      const lang = langFlag || (/^zh/i.test(process.env.LANG || '') ? 'zh' : 'en');
+      const res = await buildLearnPackAsync({
+        dirPath: targetDir,
+        days,
+        ignoreWatermark,
+        commitState: !dryRun,
+        lang,
+      });
+      if (cliArgs.includes('--json')) {
+        console.log(JSON.stringify(res, null, 2));
+      } else if (!res.ok) {
+        console.error('[AGY Studio] Learn Pack failed:', res.error || 'unknown');
+        process.exit(1);
+      } else if (res.empty) {
+        console.log(
+          res.hasOlderInWindow
+            ? `[AGY Studio] No new signals after watermark (scanned ${res.scannedChats} chats). Re-run with --all to scan full ${days}d window.`
+            : `[AGY Studio] No command pivots or mid-chat corrections found in ${res.scannedChats} recent chats.`
+        );
+      } else {
+        console.log(
+          `[AGY Studio] Learn Pack ready (${res.packMode}) | scanned=${res.scannedChats} recurring=${res.recurringCount} singleton=${res.singletonCount} interventions=${res.interventionChatCount}`
+        );
+        console.log(`[AGY Studio] Archive: ${res.archivePath}\n`);
+        console.log(res.prompt);
+      }
     } else if (cmd === 'remote') {
       const res = await handleRemoteCommand(cliArgs);
       console.log(JSON.stringify(res, null, 2));
     } else {
-      console.error(`Unknown command: ${cmd}\nUse: install | plan | deploy | sync-rules | doctor | rollback | off | on | safe-mode | remote`);
+      console.error(`Unknown command: ${cmd}\nUse: install | plan | deploy | sync-rules | doctor | rollback | off | on | safe-mode | learn | remote`);
       process.exit(1);
     }
   } catch (err) {

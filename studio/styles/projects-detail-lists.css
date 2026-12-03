@@ -465,6 +465,46 @@
   animation: agPdSpin 0.8s linear infinite !important;
 }
 
+#ag-claude-projects-view .ag-pd-quick-tail {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  flex-shrink: 0 !important;
+}
+
+#ag-claude-projects-view .ag-pd-learn-btn {
+  height: 28px !important;
+  border-radius: 8px !important;
+  border-color: rgba(217, 119, 87, 0.28) !important;
+  background-color: rgba(217, 119, 87, 0.08) !important;
+  color: #B45334 !important;
+  font-weight: 500 !important;
+  flex-shrink: 0 !important;
+}
+
+#ag-claude-projects-view .ag-pd-learn-btn:hover {
+  background-color: rgba(217, 119, 87, 0.16) !important;
+  border-color: rgba(217, 119, 87, 0.48) !important;
+  color: #9A4125 !important;
+}
+
+#ag-claude-projects-view .ag-pd-learn-btn.is-busy {
+  opacity: 0.6 !important;
+  pointer-events: none !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-pd-learn-btn {
+  background-color: rgba(217, 119, 87, 0.14) !important;
+  border-color: rgba(244, 165, 138, 0.28) !important;
+  color: #F4A58A !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-pd-learn-btn:hover {
+  background-color: rgba(217, 119, 87, 0.24) !important;
+  border-color: rgba(244, 165, 138, 0.5) !important;
+  color: #FDE5DC !important;
+}
+
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-pd-quick-pill.is-ai {
   background-color: #252523 !important;
   border-color: rgba(255, 255, 255, 0.09) !important;

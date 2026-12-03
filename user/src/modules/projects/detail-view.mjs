@@ -173,6 +173,7 @@ export function createProjectDetailView(projectCtx, deps = {}) {
     });
     const aiSuggestionsState = hasLocalDir ? (pState.projectSuggestionsMap[project.dirPath] || null) : null;
     const isLoadingAi = Boolean(hasLocalDir && pState.projectSuggestionsBusyDirs.has(project.dirPath));
+    const isLoadingLearn = Boolean(pState.projectLearnBusyIds?.has(project.id));
     const quickStripHtml = buildQuickActionsStripHtml({
       project,
       hasLocalDir,
@@ -180,6 +181,7 @@ export function createProjectDetailView(projectCtx, deps = {}) {
       instructions,
       aiSuggestionsState,
       isLoadingAi,
+      isLoadingLearn,
     });
     const pdChatIds = (Array.isArray(project.chats) ? project.chats : []).map((c) => c && c.id).filter(Boolean);
 
@@ -507,6 +509,105 @@ export function createProjectDetailView(projectCtx, deps = {}) {
           e.preventDefault();
           e.stopPropagation();
           suggestionsUi.loadProjectSuggestions(project, { force: true });
+        });
+      }
+      const learnPackBtn = el.querySelector('[data-ag-pd-learn-pack]');
+      if (learnPackBtn) {
+        learnPackBtn.addEventListener('click', async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (pState.projectLearnBusyIds?.has(project.id)) return;
+          if (typeof window.__agProjectCall !== 'function') {
+            showProjectsFloatingNotice(L('本地守护进程未连接，无法执行经验提炼。', 'Local daemon disconnected — cannot run Learn Pack scan.'));
+            return;
+          }
+          pState.projectLearnBusyIds?.add(project.id);
+          renderProjectsView();
+          try {
+            const chatInputs = (Array.isArray(project.chats) ? project.chats : [])
+              .slice(0, 50)
+              .map((c) => ({ id: c.id, title: c.title || '', updatedAt: c.updatedAt || 0 }));
+            const res = await window.__agProjectCall(
+              'buildLearnPack',
+              {
+                projectId: project.id || '',
+                projectName: project.name || '',
+                dirPath: project.dirPath || '',
+                chats: chatInputs,
+                days: 14,
+                ignoreWatermark: Boolean(e.shiftKey),
+                lang: FEAT.i18n ? 'zh' : 'en',
+              },
+              20000
+            );
+            if (!res?.ok) {
+              showProjectsFloatingNotice(`${L('经验提炼扫描失败：', 'Learn Pack scan failed: ')}${res?.error || 'unknown'}`);
+              return;
+            }
+            if (res.empty) {
+              showProjectsFloatingNotice(
+                res.hasOlderInWindow
+                  ? L('上次提炼后暂无新增踩坑记录（按住 Shift 点击可重扫最近 14 天全量对话）', 'No new friction signals since last run (Shift+Click to rescan full 14d window)')
+                  : L(
+                      `已扫描最近 ${res.scannedChats || 0} 场对话，暂无需要沉淀的命令踩坑或中途纠偏。`,
+                      `Scanned ${res.scannedChats || 0} recent chats — no command pivots or mid-chat corrections found.`
+                    )
+              );
+              return;
+            }
+            const launcher = window.__agClaudeUxBridge?.launchMilestoneHandoffChat;
+            if (typeof launcher === 'function') {
+              const launchRes = await launcher({
+                projectId: project.id || '',
+                repoRoot: project.dirPath || '',
+                prompt: res.prompt,
+                matchToken: '[agy-learn-pack:v1]',
+              });
+              if (launchRes?.ok && launchRes.newConversationId) {
+                Promise.resolve(
+                  window.__agProjectCall(
+                    'recordLearnPackSession',
+                    {
+                      projectId: project.id || '',
+                      dirPath: project.dirPath || '',
+                      cid: launchRes.newConversationId,
+                      packId: res.packId || '',
+                      watermarkMs: res.nextWatermarkMs || Date.now(),
+                      targetHashes: res.targetHashes || {},
+                    },
+                    6000
+                  )
+                ).catch(() => {});
+              } else if (!launchRes?.ok) {
+                showProjectsFloatingNotice(
+                  `${L('经验提炼会话拉起未确认：', 'Learn Pack launch status: ')}${launchRes?.error || launchRes?.status || 'failed'}`
+                );
+              }
+            } else {
+              startNewChatInProject(project, res.prompt, [], [], null, {
+                onOutcome: (ev) => {
+                  if (ev?.phase === 'submitted') {
+                    Promise.resolve(
+                      window.__agProjectCall(
+                        'recordLearnPackSession',
+                        {
+                          projectId: project.id || '',
+                          dirPath: project.dirPath || '',
+                          packId: res.packId || '',
+                          watermarkMs: res.nextWatermarkMs || 0,
+                          targetHashes: res.targetHashes || {},
+                        },
+                        6000
+                      )
+                    ).catch(() => {});
+                  }
+                },
+              });
+            }
+          } finally {
+            pState.projectLearnBusyIds?.delete(project.id);
+            if (!rtState.disposed) renderProjectsView();
+          }
         });
       }
       if (pState.pdMentionState.open && pState.pdMentionState.projectId === project.id) {
