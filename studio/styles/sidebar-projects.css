@@ -851,6 +851,9 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-sidebar-project
 
 html[data-agy-motion="off"] .ag-run-bg-dot,
 html[data-agy-motion="off"] .ag-run-bg-dot::after,
+html[data-agy-motion="off"] .ag-run-ico,
+html[data-agy-motion="off"] .ag-pend-svg,
+html[data-agy-motion="off"] svg[data-testid="status-task-running"],
 html[data-agy-motion="off"] .ag-run-ico-subagent .ag-run-bot-body,
 html[data-agy-motion="off"] .ag-run-ico-subagent .ag-run-bot-eyes,
 html[data-agy-motion="off"] .ag-run-ico-subagent .ag-run-bot-antenna,
@@ -872,6 +875,9 @@ html[data-agy-motion="off"] .ag-run-bg-dot::after {
 @media (prefers-reduced-motion: reduce) {
   .ag-run-bg-dot,
   .ag-run-bg-dot::after,
+  .ag-run-ico,
+  .ag-pend-svg,
+  svg[data-testid="status-task-running"],
   .ag-run-ico-subagent .ag-run-bot-body,
   .ag-run-ico-subagent .ag-run-bot-eyes,
   .ag-run-ico-subagent .ag-run-bot-antenna,
@@ -889,6 +895,54 @@ html[data-agy-motion="off"] .ag-run-bg-dot::after {
   .ag-run-bg-dot::after {
     opacity: 0 !important;
   }
+}
+
+@keyframes agLiteStatusPulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.48;
+  }
+}
+
+/* Windows / Lite Perf Mode: eliminate non-composited <svg> and inner-SVG <g>/<path> animations */
+html[data-agy-perf="lite"] .ag-run-ico-subagent .ag-run-bot-body,
+html[data-agy-perf="lite"] .ag-run-ico-subagent .ag-run-bot-eyes,
+html[data-agy-perf="lite"] .ag-run-ico-subagent .ag-run-bot-antenna,
+html[data-agy-perf="lite"] .ag-run-ico-timer .ag-run-clock-min,
+html[data-agy-perf="lite"] .ag-run-ico-timer .ag-run-clock-hour,
+html[data-agy-perf="lite"] .ag-run-ico-command .ag-run-term-cursor,
+html[data-agy-perf="lite"] .ag-run-ico-command .ag-run-term-prompt,
+html[data-agy-perf="lite"] .ag-pend-svg-bell .ag-pend-bell-body,
+html[data-agy-perf="lite"] .ag-pend-svg-lock .ag-pend-lock-shackle,
+html[data-agy-perf="lite"] .ag-pend-svg-term .ag-pend-term-prompt,
+html[data-agy-perf="lite"] .ag-pend-svg-term .ag-pend-term-cursor,
+html[data-agy-perf="lite"] .ag-pend-svg,
+html[data-agy-perf="lite"] svg[data-testid="status-task-running"],
+html[data-agy-perf="lite"] svg[data-testid="status-task-running"] path {
+  animation: none !important;
+}
+
+/* Compositor-only opacity pulse on HTML <span> wrapper keeps running status cue alive with zero PaintArtifactCompositor rebuilds */
+html[data-agy-perf="lite"]:not([data-agy-motion="off"]) .ag-run-ico {
+  will-change: opacity !important;
+  animation: agLiteStatusPulse 1.8s ease-in-out infinite !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-agy-perf="lite"]:not([data-agy-motion="off"]) .ag-run-ico {
+    animation: none !important;
+    will-change: auto !important;
+  }
+}
+
+/* Guarantee hidden native project containers never leak animations even against lite-mode selectors */
+html[data-agy-perf="lite"] [data-testid="conversation-list-sidebar"] [data-ag-sb-hide-proj="1"],
+html[data-agy-perf="lite"] [data-testid="conversation-list-sidebar"] [data-ag-sb-hide-proj="1"] *,
+html[data-agy-perf="lite"] [data-testid="conversation-list-sidebar"] [data-ag-sb-hide-proj="1"] svg[data-testid="status-task-running"] {
+  animation: none !important;
+  will-change: auto !important;
 }
 
 .ag-claude-folder-badge[data-kind="running"][data-subkind="subagent"] {

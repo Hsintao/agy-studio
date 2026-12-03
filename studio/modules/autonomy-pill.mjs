@@ -309,10 +309,13 @@ export function createAutonomyPillRuntime({
   let pendingMenuRefresh = false;
   let resizeRaf = 0;
   let fxRaf = 0;
+  let fxDelayTimer = 0;
+  let fxRo = null;
   let fxActiveModel = '';
   let fxClock = 0;
   let fxFlow = 0;
   let fxLastTs = 0;
+  let fxLastDrawTs = 0;
   let fxCanvas = null;
   let fxTickFn = null;
   let fxCachedW = 116;
@@ -357,12 +360,21 @@ export function createAutonomyPillRuntime({
   }
 
   function stopFxLoop() {
+    if (fxDelayTimer) {
+      clearTimeout(fxDelayTimer);
+      fxDelayTimer = 0;
+    }
     if (fxRaf && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(fxRaf);
     }
+    try {
+      fxRo?.disconnect?.();
+    } catch {}
+    fxRo = null;
     fxRaf = 0;
     fxActiveModel = '';
     fxLastTs = 0;
+    fxLastDrawTs = 0;
     fxCanvas = null;
     fxTickFn = null;
   }
@@ -384,7 +396,7 @@ export function createAutonomyPillRuntime({
     }
     if (!ctx) return false;
 
-    if (measureRect || fxFrameCounter % 30 === 0) {
+    if (measureRect) {
       const parent = canvas.parentElement;
       const cw = parent?.clientWidth || canvas.clientWidth || 0;
       const ch = parent?.clientHeight || canvas.clientHeight || 0;
@@ -426,9 +438,9 @@ export function createAutonomyPillRuntime({
     fxMediaReduced = Boolean(typeof window === 'object' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
     const staticOnly = motionLevel === 'off' || effortMotion === 'off' || fxMediaReduced;
 
-    if (fxCanvas === canvas && fxActiveModel === model && (fxRaf || fxTickFn || staticOnly)) {
+    if (fxCanvas === canvas && fxActiveModel === model && (fxRaf || fxDelayTimer || fxTickFn || staticOnly)) {
       if (staticOnly) {
-        if (fxRaf || fxTickFn) stopFxLoop();
+        if (fxRaf || fxDelayTimer || fxTickFn) stopFxLoop();
         paintFxFrame(canvas, model, true);
       }
       return;
@@ -442,14 +454,45 @@ export function createAutonomyPillRuntime({
     fxCanvas = canvas;
     fxActiveModel = model;
     fxLastTs = 0;
+    fxLastDrawTs = 0;
+
+    if (typeof ResizeObserver === 'function') {
+      try {
+        fxRo = new ResizeObserver((entries) => {
+          if (disposed || fxCanvas !== canvas) return;
+          const cr = entries?.[0]?.contentRect;
+          if (cr && cr.width > 0 && cr.height > 0) {
+            fxCachedW = Math.round(cr.width);
+            fxCachedH = Math.round(cr.height);
+          }
+        });
+        fxRo.observe(canvas.parentElement || canvas);
+      } catch {
+        fxRo = null;
+      }
+    }
+
+    const scheduleNextFx = (waitMs) => {
+      if (fxDelayTimer) {
+        clearTimeout(fxDelayTimer);
+        fxDelayTimer = 0;
+      }
+      fxRaf = 0;
+      fxDelayTimer = setTimeout(() => {
+        fxDelayTimer = 0;
+        if (!disposed && fxCanvas === canvas && canvas.isConnected && !(typeof document === 'object' && document.hidden) && !fxRaf) {
+          fxRaf = requestAnimationFrame(tickFx);
+        }
+      }, Math.max(4, Math.ceil(waitMs)));
+    };
 
     const tickFx = (ts) => {
+      fxRaf = 0;
       if (disposed || fxCanvas !== canvas || !canvas.isConnected) {
         stopFxLoop();
         return;
       }
       if (typeof document === 'object' && document.hidden) {
-        fxRaf = 0;
         fxLastTs = 0;
         return;
       }
@@ -464,14 +507,30 @@ export function createAutonomyPillRuntime({
         stopFxLoop();
         return;
       }
-      const dt = fxLastTs > 0 ? Math.min(0.05, Math.max(0.001, (ts - fxLastTs) / 1000)) : 0.016;
-      fxLastTs = ts;
+      const rootEl = typeof document === 'object' ? document.documentElement : null;
+      const isLiteOrWin = Boolean(
+        rootEl && (rootEl.getAttribute('data-agy-platform') === 'win32' || rootEl.getAttribute('data-agy-perf') === 'lite')
+      );
+      const minInterval = curMotion === 'reduced' || isLiteOrWin ? 48 : 33;
+      const nowTs =
+        typeof ts === 'number' && ts > 0
+          ? ts
+          : typeof performance === 'object' && typeof performance.now === 'function'
+            ? performance.now()
+            : Date.now();
+      if (fxLastDrawTs > 0 && nowTs - fxLastDrawTs < minInterval) {
+        scheduleNextFx(minInterval - (nowTs - fxLastDrawTs));
+        return;
+      }
+      fxLastDrawTs = nowTs;
+      const dt = fxLastTs > 0 ? Math.min(0.08, Math.max(0.001, (nowTs - fxLastTs) / 1000)) : 0.016;
+      fxLastTs = nowTs;
       const slow = curMotion === 'reduced' ? 0.45 : 1;
       const speedMul = Number(painted.pal?.speedMul || 1);
       fxClock += dt * slow;
       fxFlow += dt * slow * speedMul;
       paintFxFrame(canvas, fxActiveModel, false);
-      fxRaf = requestAnimationFrame(tickFx);
+      scheduleNextFx(minInterval);
     };
     fxTickFn = tickFx;
     if (typeof document === 'object' && document.hidden) {
@@ -1776,14 +1835,27 @@ export function createAutonomyPillRuntime({
     if (menuOpen) closeMenu();
   };
   const onVisibilityChange = () => {
-    if (disposed || document.hidden) return;
-    if (fxCanvas && fxActiveModel && fxTickFn && !fxRaf && fxCanvas.isConnected && typeof requestAnimationFrame === 'function') {
+    if (disposed) return;
+    if (document.hidden) {
+      if (fxDelayTimer) {
+        clearTimeout(fxDelayTimer);
+        fxDelayTimer = 0;
+      }
+      if (fxRaf && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(fxRaf);
+        fxRaf = 0;
+      }
+      fxLastTs = 0;
+      return;
+    }
+    if (fxCanvas && fxActiveModel && fxTickFn && !fxRaf && !fxDelayTimer && fxCanvas.isConnected && typeof requestAnimationFrame === 'function') {
       const curPrefs = studioPrefs?.get?.() || {};
       const curMotion = curPrefs.motionLevel || 'full';
       const curEffort = curPrefs.effortMotion || 'full';
       fxMediaReduced = Boolean(typeof window === 'object' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
       if (curMotion !== 'off' && curEffort !== 'off' && !fxMediaReduced) {
         fxLastTs = 0;
+        fxLastDrawTs = 0;
         fxRaf = requestAnimationFrame(fxTickFn);
       }
     }

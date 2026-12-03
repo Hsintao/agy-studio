@@ -91,14 +91,61 @@ export function createScrollbarClampRuntime() {
   let resizeBound = false;
   const bound = new Map();
 
-  function scheduleClamp(track) {
+  function measureTrackHeight(track) {
+    const ch = Number(track?.clientHeight) || 0;
+    if (ch > 0) return Math.floor(ch);
+    const rectH = typeof track?.getBoundingClientRect === 'function' ? track.getBoundingClientRect().height : 0;
+    return Math.floor(rectH || 0);
+  }
+
+  function snapshotEntryState(track, viewport, metrics, entry) {
+    const thumb = track?.querySelector?.('[data-testid="overlay-scrollbar-thumb"]');
+    if (metrics.trackH > 0) entry.cachedTrackH = metrics.trackH;
+    entry.dirtyGeometry = false;
+    entry.lastState = {
+      trackH: metrics.trackH,
+      ch: metrics.ch,
+      sh: metrics.sh,
+      st: metrics.st,
+      thumbH: thumb?.style?.height || '',
+      thumbTf: thumb?.style?.transform || '',
+    };
+  }
+
+  function scheduleClamp(track, markDirty = false) {
     const entry = bound.get(track);
-    if (!entry || entry.scheduled || disposed) return;
+    if (!entry || disposed) return;
+    if (markDirty) {
+      entry.dirtyGeometry = true;
+      entry.cachedTrackH = 0;
+    }
+    if (entry.scheduled) return;
     entry.scheduled = true;
     const run = () => {
       entry.scheduled = false;
       if (disposed || !track.isConnected || bound.get(track) !== entry) return;
-      clampOverlayScrollbar(track, entry.viewport);
+      const trackH = !entry.dirtyGeometry && entry.cachedTrackH > 0 ? entry.cachedTrackH : measureTrackHeight(track);
+      const ch = Number(entry.viewport?.clientHeight) || 0;
+      const sh = Number(entry.viewport?.scrollHeight) || 0;
+      const st = Number(entry.viewport?.scrollTop) || 0;
+      const thumb = track?.querySelector?.('[data-testid="overlay-scrollbar-thumb"]');
+      const thumbH = thumb?.style?.height || '';
+      const thumbTf = thumb?.style?.transform || '';
+      if (
+        !entry.dirtyGeometry &&
+        entry.lastState &&
+        trackH === entry.lastState.trackH &&
+        ch === entry.lastState.ch &&
+        sh === entry.lastState.sh &&
+        st === entry.lastState.st &&
+        thumbH === entry.lastState.thumbH &&
+        thumbTf === entry.lastState.thumbTf
+      ) {
+        return;
+      }
+      const metrics = { trackH, ch, sh, st };
+      clampOverlayScrollbar(track, entry.viewport, metrics);
+      snapshotEntryState(track, entry.viewport, metrics, entry);
     };
     if (typeof queueMicrotask === 'function') {
       queueMicrotask(run);
@@ -110,7 +157,7 @@ export function createScrollbarClampRuntime() {
   function onWindowResize() {
     if (disposed) return;
     for (const [track] of bound) {
-      if (track.isConnected) scheduleClamp(track);
+      if (track.isConnected) scheduleClamp(track, true);
     }
   }
 
@@ -152,16 +199,19 @@ export function createScrollbarClampRuntime() {
       }
       unbindTrack(track);
     }
-    const onEvent = () => scheduleClamp(track);
-    const trackEvents = ['pointerenter', 'pointerdown', 'pointermove', 'pointerup', 'wheel'];
-    const vpEvents = ['scroll', 'pointerenter', 'pointerover', 'wheel'];
+    const onEvent = () => scheduleClamp(track, false);
+    const onGeometryEvent = () => scheduleClamp(track, true);
+    const trackEvents = ['pointerdown', 'pointermove', 'pointerup', 'wheel'];
+    const vpEvents = ['scroll', 'pointerover', 'wheel'];
     for (const ev of trackEvents) track.addEventListener?.(ev, onEvent, { passive: true });
     for (const ev of vpEvents) viewport.addEventListener?.(ev, onEvent, { passive: true });
+    track.addEventListener?.('pointerenter', onGeometryEvent, { passive: true });
+    viewport.addEventListener?.('pointerenter', onGeometryEvent, { passive: true });
 
     let resizeObs = null;
     const observedContent = viewport.firstElementChild || null;
     if (typeof ResizeObserver === 'function') {
-      resizeObs = new ResizeObserver(onEvent);
+      resizeObs = new ResizeObserver(onGeometryEvent);
       resizeObs.observe?.(track);
       resizeObs.observe?.(viewport);
       if (observedContent) resizeObs.observe?.(observedContent);
@@ -170,10 +220,21 @@ export function createScrollbarClampRuntime() {
     const cleanup = () => {
       for (const ev of trackEvents) track.removeEventListener?.(ev, onEvent);
       for (const ev of vpEvents) viewport.removeEventListener?.(ev, onEvent);
+      track.removeEventListener?.('pointerenter', onGeometryEvent);
+      viewport.removeEventListener?.('pointerenter', onGeometryEvent);
       resizeObs?.disconnect?.();
       resizeObs = null;
     };
-    bound.set(track, { viewport, scheduled: false, resizeObs, observedContent, cleanup });
+    bound.set(track, {
+      viewport,
+      scheduled: false,
+      dirtyGeometry: true,
+      cachedTrackH: 0,
+      lastState: null,
+      resizeObs,
+      observedContent,
+      cleanup,
+    });
     ensureResizeBound();
   }
 
@@ -188,8 +249,11 @@ export function createScrollbarClampRuntime() {
       const track = tracks[i];
       const viewport = track?.parentElement?.querySelector?.('[data-testid="autoscroll-viewport"]') || null;
       if (!track || !viewport) continue;
-      const rectH = typeof track.getBoundingClientRect === 'function' ? track.getBoundingClientRect().height : 0;
-      const trackH = Math.floor(track.clientHeight || rectH || 0);
+      const existing = bound.get(track);
+      const trackH =
+        existing && !existing.dirtyGeometry && existing.cachedTrackH > 0
+          ? existing.cachedTrackH
+          : measureTrackHeight(track);
       const ch = Number(viewport.clientHeight) || 0;
       const sh = Number(viewport.scrollHeight) || 0;
       const st = Number(viewport.scrollTop) || 0;
@@ -216,6 +280,10 @@ export function createScrollbarClampRuntime() {
             ? { trackH: entry.trackH, ch: entry.ch, sh: entry.sh, st: entry.st }
             : null;
         clampOverlayScrollbar(track, viewport, metrics);
+        const boundEntry = bound.get(track);
+        if (boundEntry && metrics) {
+          snapshotEntryState(track, viewport, metrics, boundEntry);
+        }
       }
     }
     for (const [track] of bound) {

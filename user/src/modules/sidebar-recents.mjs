@@ -288,6 +288,7 @@ export function createSidebarRecentsModule(rt) {
       rowWidth: rowRect.width > 0 ? Math.max(168, Math.min(248, Math.round(rowRect.width))) : 216,
       sidebarRight: sbRect && sbRect.width > 0 ? sbRect.right : rowRect.right || 256
     };
+    bindPinnedDragWindowListeners();
   };
   const onPinnedRowPointerMove = (ev) => {
     if (!pinnedDragState || rtState.disposed) return;
@@ -340,6 +341,7 @@ export function createSidebarRecentsModule(rt) {
     if (!pinnedDragState) return;
     const st = pinnedDragState;
     pinnedDragState = null;
+    unbindPinnedDragWindowListeners();
     clearPinnedComposerDropHighlights();
     if (!st.active || rtState.disposed || ev.altKey) return;
     const hit = findComposerUnderPoint(ev.clientX, ev.clientY);
@@ -405,12 +407,25 @@ export function createSidebarRecentsModule(rt) {
   const onPinnedRowPointerCancel = () => {
     if (dispatchingSyntheticPointerCancel) return;
     pinnedDragState = null;
+    unbindPinnedDragWindowListeners();
     clearPinnedComposerDropHighlights();
   };
+  let pinnedDragWinBound = false;
+  const bindPinnedDragWindowListeners = () => {
+    if (pinnedDragWinBound || typeof window === 'undefined') return;
+    pinnedDragWinBound = true;
+    window.addEventListener('pointermove', onPinnedRowPointerMove, true);
+    window.addEventListener('pointerup', onPinnedRowPointerUp, true);
+    window.addEventListener('pointercancel', onPinnedRowPointerCancel, true);
+  };
+  const unbindPinnedDragWindowListeners = () => {
+    if (!pinnedDragWinBound || typeof window === 'undefined') return;
+    pinnedDragWinBound = false;
+    window.removeEventListener('pointermove', onPinnedRowPointerMove, true);
+    window.removeEventListener('pointerup', onPinnedRowPointerUp, true);
+    window.removeEventListener('pointercancel', onPinnedRowPointerCancel, true);
+  };
   document.addEventListener('pointerdown', onPinnedRowPointerDown, true);
-  window.addEventListener('pointermove', onPinnedRowPointerMove, true);
-  window.addEventListener('pointerup', onPinnedRowPointerUp, true);
-  window.addEventListener('pointercancel', onPinnedRowPointerCancel, true);
   rtState.recentCollapsed = (() => {
     try {
       if (trustLocalOverrides && typeof localStorage === 'object' && localStorage) {
@@ -1318,10 +1333,9 @@ export function createSidebarRecentsModule(rt) {
 
   function dispose() {
     clearPinnedMeasureRetry();
+    pinnedDragState = null;
     document.removeEventListener('pointerdown', onPinnedRowPointerDown, true);
-    window.removeEventListener('pointermove', onPinnedRowPointerMove, true);
-    window.removeEventListener('pointerup', onPinnedRowPointerUp, true);
-    window.removeEventListener('pointercancel', onPinnedRowPointerCancel, true);
+    unbindPinnedDragWindowListeners();
     clearPinnedComposerDropHighlights();
     window.removeEventListener('focus', onWindowSidebarEvent);
     window.removeEventListener('blur', onWindowSidebarEvent);

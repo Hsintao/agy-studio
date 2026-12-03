@@ -24,17 +24,39 @@ export function createProjectNativeStore(ctx) {
 
 
 
+  const FILE_URI_CACHE_MAX = 512;
+  const fileUriPathCache = new Map();
+
   function decodeFileUriToPath(uri) {
     const s = String(uri || '').trim();
     if (!s) return '';
     if (!/^file:\/\//i.test(s)) return s;
-    try {
-      let p = decodeURIComponent(new URL(s).pathname);
-      if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
-      return p;
-    } catch {
-      return '';
+    const cached = fileUriPathCache.get(s);
+    if (cached !== undefined) return cached;
+    let decoded = '';
+    if (/^file:\/\/\//i.test(s) && !s.includes('?') && !s.includes('#') && !s.includes('\\') && !s.includes('/.')) {
+      const rawPath = s.slice(7);
+      try {
+        let p = rawPath.indexOf('%') !== -1 ? decodeURIComponent(rawPath) : rawPath;
+        if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
+        decoded = p;
+      } catch {
+        decoded = '';
+      }
+    } else {
+      try {
+        let p = decodeURIComponent(new URL(s).pathname);
+        if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
+        decoded = p;
+      } catch {
+        decoded = '';
+      }
     }
+    if (fileUriPathCache.size >= FILE_URI_CACHE_MAX) {
+      fileUriPathCache.delete(fileUriPathCache.keys().next().value);
+    }
+    fileUriPathCache.set(s, decoded);
+    return decoded;
   }
 
   function formatShortHomePath(absPath) {
@@ -189,7 +211,39 @@ export function createProjectNativeStore(ctx) {
     return { store, bindings };
   }
 
-  function collectProjectConversations(project, state) {
+  function buildSummariesProjectIndex(summaries) {
+    const byProjectId = new Map();
+    const byNormDir = new Map();
+    if (!summaries || typeof summaries !== 'object') return { byProjectId, byNormDir };
+    for (const [cid, sum] of Object.entries(summaries)) {
+      if (!sum) continue;
+      const pid = sum.projectId || (sum.trajectoryMetadata && sum.trajectoryMetadata.projectId) || '';
+      if (pid) {
+        let set = byProjectId.get(pid);
+        if (!set) {
+          set = new Set();
+          byProjectId.set(pid, set);
+        }
+        set.add(cid);
+      }
+      const wsList = (sum.workspaces || []).concat((sum.trajectoryMetadata && sum.trajectoryMetadata.workspaces) || []);
+      for (const ws of wsList) {
+        const rawUri = ws && (ws.workspaceFolderAbsoluteUri || ws.uri || ws);
+        const norm = typeof rawUri === 'string' ? decodeFileUriToPath(rawUri).replace(/\/+$/, '') : '';
+        if (norm) {
+          let set = byNormDir.get(norm);
+          if (!set) {
+            set = new Set();
+            byNormDir.set(norm, set);
+          }
+          set.add(cid);
+        }
+      }
+    }
+    return { byProjectId, byNormDir };
+  }
+
+  function collectProjectConversations(project, state, prebuiltIndex = null) {
     if (!project || !state) return [];
     const summaries = (state.trajectorySummaries && state.trajectorySummaries.summaries) || {};
     const byProject = state.trajectorySummaries && state.trajectorySummaries.indexes && state.trajectorySummaries.indexes.byProject;
@@ -207,21 +261,34 @@ export function createProjectNativeStore(ctx) {
     }
 
     const normDir = String(project.dirPath || '').replace(/\/+$/, '');
-    for (const [cid, sum] of Object.entries(summaries)) {
-      if (!sum) continue;
-      const pid = sum.projectId || (sum.trajectoryMetadata && sum.trajectoryMetadata.projectId) || '';
-      if (pid === project.id) {
-        candidateIds.add(cid);
-        continue;
+    if (prebuiltIndex) {
+      const pidSet = prebuiltIndex.byProjectId.get(project.id);
+      if (pidSet) {
+        for (const cid of pidSet) candidateIds.add(cid);
       }
       if (normDir) {
-        const wsList = (sum.workspaces || []).concat((sum.trajectoryMetadata && sum.trajectoryMetadata.workspaces) || []);
-        for (const ws of wsList) {
-          const rawUri = ws && (ws.workspaceFolderAbsoluteUri || ws.uri || ws);
-          const norm = typeof rawUri === 'string' ? decodeFileUriToPath(rawUri).replace(/\/+$/, '') : '';
-          if (norm && norm === normDir) {
-            candidateIds.add(cid);
-            break;
+        const dirSet = prebuiltIndex.byNormDir.get(normDir);
+        if (dirSet) {
+          for (const cid of dirSet) candidateIds.add(cid);
+        }
+      }
+    } else {
+      for (const [cid, sum] of Object.entries(summaries)) {
+        if (!sum) continue;
+        const pid = sum.projectId || (sum.trajectoryMetadata && sum.trajectoryMetadata.projectId) || '';
+        if (pid === project.id) {
+          candidateIds.add(cid);
+          continue;
+        }
+        if (normDir) {
+          const wsList = (sum.workspaces || []).concat((sum.trajectoryMetadata && sum.trajectoryMetadata.workspaces) || []);
+          for (const ws of wsList) {
+            const rawUri = ws && (ws.workspaceFolderAbsoluteUri || ws.uri || ws);
+            const norm = typeof rawUri === 'string' ? decodeFileUriToPath(rawUri).replace(/\/+$/, '') : '';
+            if (norm && norm === normDir) {
+              candidateIds.add(cid);
+              break;
+            }
           }
         }
       }
@@ -666,14 +733,16 @@ export function createProjectNativeStore(ctx) {
     }
   }
 
-  function collectNativeProjects() {
+  function collectNativeProjects({ includeConversations = true } = {}) {
     const { store } = resolveProjectsStoreAndBindings();
     const state = store ? store.getState() : null;
     const rawProjects = (state && state.sidebarProjects && state.sidebarProjects.projects) || [];
     const presentRawIds = new Set();
     const out = [];
     const nowArchMs = Date.now();
-    const pm = resolveProjectManagementService();
+    const pm = includeConversations ? resolveProjectManagementService() : null;
+    const summaries = includeConversations ? (state && state.trajectorySummaries && state.trajectorySummaries.summaries) || {} : null;
+    const sumIndex = includeConversations ? buildSummariesProjectIndex(summaries) : null;
     for (const p of rawProjects) {
       if (!p || !p.id) continue;
       presentRawIds.add(p.id);
@@ -694,11 +763,15 @@ export function createProjectNativeStore(ctx) {
       const uris = Array.isArray(p.folderUris) ? p.folderUris : [];
       const firstLocalUri = uris.find((u) => /^file:\/\//i.test(String(u || '').trim()) || (typeof u === 'string' && u.startsWith('/')));
       const dirPath = firstLocalUri ? decodeFileUriToPath(firstLocalUri) : '';
-      const rawRec = !dirPath && !uris.some((u) => /^https?:\/\//i.test(String(u || ''))) ? getRawNativeProjectRecord(p.id, pm) : null;
-      const remoteInfo = isCliProject ? { remoteUrl: '', remoteLabel: '' } : extractProjectRemoteInfo(p, rawRec);
       const optName = pState.optimisticProjectNames.get(p.id);
       if (optName && optName === rawName) pState.optimisticProjectNames.delete(p.id);
       const name = isCliProject ? L('CLI 项目', 'CLI Project') : optName || rawName;
+      if (!includeConversations) {
+        out.push({ id: p.id, name, dirPath, isCliProject, isBuiltin: isCliProject });
+        continue;
+      }
+      const rawRec = !dirPath && !uris.some((u) => /^https?:\/\//i.test(String(u || ''))) ? getRawNativeProjectRecord(p.id, pm) : null;
+      const remoteInfo = isCliProject ? { remoteUrl: '', remoteLabel: '' } : extractProjectRemoteInfo(p, rawRec);
       const base = {
         id: p.id,
         name,
@@ -711,7 +784,7 @@ export function createProjectNativeStore(ctx) {
         isCliProject,
         isBuiltin: isCliProject
       };
-      const chats = collectProjectConversations(base, state);
+      const chats = collectProjectConversations(base, state, sumIndex);
       const runningChats = [];
       let waitingCount = 0;
       let runningCount = 0;
@@ -1000,6 +1073,10 @@ export function createProjectNativeStore(ctx) {
   }
 
 
+  function collectNativeProjectStubs() {
+    return collectNativeProjects({ includeConversations: false });
+  }
+
   return {
     clearNewProjectWatcher,
     decodeFileUriToPath,
@@ -1019,6 +1096,7 @@ export function createProjectNativeStore(ctx) {
     openRenameProjectModal,
     renderRenameProjectModal,
     collectNativeProjects,
+    collectNativeProjectStubs,
     saveProjectContextDelta,
     saveFilesDeltaForProject,
     pickAndAddFolderToProject,

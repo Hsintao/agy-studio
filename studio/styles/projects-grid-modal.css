@@ -402,6 +402,10 @@
   font-family: var(--font-sans) !important;
 }
 
+:is(html[data-agy-platform="win32"], html[data-agy-motion="off"]) #ag-claude-project-modal {
+  backdrop-filter: none !important;
+}
+
 #ag-claude-project-modal .ag-pm-dialog {
   width: 100% !important;
   max-width: 540px !important;

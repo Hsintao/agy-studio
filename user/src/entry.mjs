@@ -213,6 +213,7 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
     if (rtState.disposed || !Array.isArray(mutations)) return { needSync: false, sawChildList: false };
     let needSync = false;
     let sawChildList = false;
+    const childListTargets = [];
     for (let i = 0; i < mutations.length; i++) {
       const m = mutations[i];
       if (m.type === 'attributes') {
@@ -228,18 +229,34 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
         if (!rt.isOwnChildListMutation(m)) {
           needSync = true;
           sawChildList = true;
+          if (m.target) childListTargets.push(m.target);
         }
       }
     }
     /* Synchronously translate & reconcile Settings in the microtask BEFORE Frame 0 paints */
     if (sawChildList) {
       const sbNow = document.querySelector('[data-testid="settings-sidebar"]');
-      if (sbNow !== settingsHost.getSidebarRef() || sbNow) {
+      const prevSb = settingsHost.getSidebarRef();
+      if (sbNow !== prevSb) {
         if (FEAT.i18n && sbNow) {
           const dlgRoot = sbNow.closest('[role="dialog"]') || sbNow.closest('[data-split-root]') || sbNow.parentElement || sbNow;
           i18n.uxTranslateSubtree(dlgRoot);
         }
         settingsHost.reconcileSettingsPanel();
+      } else if (sbNow) {
+        const dlgRoot = sbNow.closest('[role="dialog"]') || sbNow.closest('[data-split-root]') || sbNow.parentElement || sbNow;
+        let touchedSettings = false;
+        for (let i = 0; i < childListTargets.length; i++) {
+          const ct = childListTargets[i];
+          if (ct && (dlgRoot.contains(ct) || ct.contains(dlgRoot))) {
+            touchedSettings = true;
+            break;
+          }
+        }
+        if (touchedSettings) {
+          if (FEAT.i18n) i18n.uxTranslateSubtree(dlgRoot);
+          settingsHost.reconcileSettingsPanel();
+        }
       }
     }
     return { needSync, sawChildList };

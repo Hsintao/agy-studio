@@ -1208,6 +1208,7 @@ export function createUpstreamEffort(opts = {}) {
     var lastFrameMs = 0;
 
     var claudeRafId = null;
+    var claudeDelayTimer = null;
     var claudeAnimStart = 0;
     // 点阵流动相位（秒）：按「帧间隔 × 当前速度倍率」累加，而不是 elapsed × 倍率，
     // 这样拖动中速度连续变化时波纹不会因倍率突变而跳帧/倒退
@@ -1472,11 +1473,38 @@ export function createUpstreamEffort(opts = {}) {
       }
     }
 
+    function clearClaudeDelay() {
+      if (claudeDelayTimer !== null && win && typeof win.clearTimeout === "function") {
+        win.clearTimeout(claudeDelayTimer);
+      } else if (claudeDelayTimer !== null) {
+        clearTimeout(claudeDelayTimer);
+      }
+      claudeDelayTimer = null;
+    }
+
     function stopClaudeCanvasAnimation() {
+      clearClaudeDelay();
       if (claudeRafId !== null && win && typeof win.cancelAnimationFrame === "function") {
         win.cancelAnimationFrame(claudeRafId);
       }
       claudeRafId = null;
+    }
+
+    function scheduleClaudeIdleTick(waitMs) {
+      clearClaudeDelay();
+      claudeRafId = null;
+      var delayMs = Math.max(4, Math.ceil(waitMs));
+      var sched = win && typeof win.setTimeout === "function" ? win.setTimeout : setTimeout;
+      claudeDelayTimer = sched(function () {
+        claudeDelayTimer = null;
+        if (!destroyed && claudeIntensity > 0 && !(doc && doc.hidden) && claudeRafId === null) {
+          if (win && typeof win.requestAnimationFrame === "function") {
+            claudeRafId = win.requestAnimationFrame(stepClaudeCanvas);
+          } else {
+            stepClaudeCanvas(nowMs());
+          }
+        }
+      }, delayMs);
     }
 
     function rememberClaudeTrackSize(rect) {
@@ -1498,14 +1526,10 @@ export function createUpstreamEffort(opts = {}) {
       var progress = motionDisabled ? 1 : Math.min(1, elapsed / sweepMs);
       var isTransitioning = dragging || rafId !== null || progress < 0.999;
 
-      if (claudeLastDrawTs > 0 && !motionDisabled && !isTransitioning) {
-        var minInterval = isMotionReducedAttr(doc) ? 48 : claudeMotion === "full" ? 30 : 38;
-        if (now - claudeLastDrawTs < minInterval) {
-          if (win && typeof win.requestAnimationFrame === "function") {
-            claudeRafId = win.requestAnimationFrame(stepClaudeCanvas);
-          }
-          return;
-        }
+      var minInterval = isMotionReducedAttr(doc) ? 48 : claudeMotion === "full" ? 30 : 38;
+      if (claudeLastDrawTs > 0 && !motionDisabled && !isTransitioning && now - claudeLastDrawTs < minInterval) {
+        scheduleClaudeIdleTick(minInterval - (now - claudeLastDrawTs));
+        return;
       }
       claudeLastDrawTs = now;
 
@@ -1559,11 +1583,16 @@ export function createUpstreamEffort(opts = {}) {
         }
       }
       if (!motionDisabled && !(doc && doc.hidden) && win && typeof win.requestAnimationFrame === "function") {
-        claudeRafId = win.requestAnimationFrame(stepClaudeCanvas);
+        if (!isTransitioning) {
+          scheduleClaudeIdleTick(minInterval);
+        } else {
+          claudeRafId = win.requestAnimationFrame(stepClaudeCanvas);
+        }
       }
     }
 
     function startClaudeCanvasAnimation() {
+      clearClaudeDelay();
       if (destroyed || claudeRafId !== null || (doc && doc.hidden)) return;
       if (win && typeof win.requestAnimationFrame === "function") {
         claudeRafId = win.requestAnimationFrame(stepClaudeCanvas);
@@ -2206,7 +2235,6 @@ export const UPSTREAM_EFFORT_CSS = `
   border-radius: 14px 0 0 14px;
   background: var(--ces-fill-bg, #4d93f8);
   pointer-events: none;
-  will-change: width, background;
 }
 .ces-energy {
   position: absolute;
@@ -2304,7 +2332,6 @@ export const UPSTREAM_EFFORT_CSS = `
   background: #ffffff;
   box-shadow: 0 1px 5px rgba(0, 0, 0, 0.34), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
   pointer-events: none;
-  will-change: left;
 }
 /* ── Gemini 元素主题适配 (data-theme='gemini') ── */
 .ces-root[data-theme='gemini'] .ces-stars,

@@ -452,7 +452,9 @@
       if (document.documentElement.getAttribute('data-theme') !== mode) {
         document.documentElement.setAttribute('data-theme', mode);
       }
-      document.documentElement.style.setProperty('color-scheme', mode);
+      if (document.documentElement.style.getPropertyValue('color-scheme') !== mode) {
+        document.documentElement.style.setProperty('color-scheme', mode);
+      }
     } else {
       syncNativeWindowChrome(isDark);
       if (typeof window.__agSyncHostThemeMode === 'function' && window.__ag_last_synced_host_mode !== mode) {

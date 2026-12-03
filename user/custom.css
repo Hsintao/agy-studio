@@ -293,6 +293,11 @@ html[data-ag-pinned-chat-drop="true"] body > div.fixed.pointer-events-none.bg-pr
   color: #ececea !important;
 }
 
+html[data-agy-platform="win32"] .ag-pinned-drag-ghost {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
 .ag-pinned-drag-ghost-title {
   min-width: 0 !important;
   flex: 1 1 auto !important;

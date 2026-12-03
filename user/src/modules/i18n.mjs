@@ -20,6 +20,24 @@ export function createI18nModule(rt) {
   let uxI18nDictRef = null;
   let uxI18nDictCi = null;
 
+  function isFastI18nIgnored(node) {
+    let cur = node && (node.nodeType === 1 ? node : node.parentElement);
+    const body = typeof document !== 'undefined' ? document.body : null;
+    const docEl = typeof document !== 'undefined' ? document.documentElement : null;
+    while (cur && cur.nodeType === 1) {
+      if (
+        cur.hasAttribute?.('data-ag-i18n-ignore') ||
+        cur.hasAttribute?.('data-maga-own') ||
+        cur.hasAttribute?.('data-markdown-root')
+      ) {
+        return true;
+      }
+      if (cur === body || cur === docEl) break;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
   function getUxI18nExcludeSelector() {
     const extra =
       typeof ctx !== 'undefined' && ctx && ctx.config && ctx.config.selectors && ctx.config.selectors.excludeI18n
@@ -390,11 +408,14 @@ export function createI18nModule(rt) {
           if (rtState.disposed || !FEAT.i18n) return;
           const roots = new Set();
           for (const m of mutations) {
+            if (m.target && isFastI18nIgnored(m.target)) continue;
             if (m.type === 'characterData' && m.target) {
               roots.add(m.target);
             } else if (m.type === 'childList') {
               for (const n of m.addedNodes) {
-                if (n.nodeType === 1 || n.nodeType === 3) roots.add(n);
+                if ((n.nodeType === 1 || n.nodeType === 3) && !isFastI18nIgnored(n)) {
+                  roots.add(n);
+                }
               }
             } else if (m.type === 'attributes' && m.target && m.target.nodeType === 1) {
               roots.add(m.target);
