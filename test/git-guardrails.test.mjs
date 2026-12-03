@@ -553,7 +553,7 @@ test('PreToolUse hook expands $VAR/${VAR} safely across standalone assignments, 
       cwd: wtDir,
       toolCall: {
         name: 'run_command',
-        args: { CommandLine: `REPO=${mainRepo}; cd "$REPO" && git commit -m "blocked"` },
+        args: { CommandLine: `REPO="${mainRepo}"; cd "$REPO" && git commit -m "blocked"` },
       },
     });
     assert.equal(denyVar.decision, 'deny');
@@ -563,7 +563,7 @@ test('PreToolUse hook expands $VAR/${VAR} safely across standalone assignments, 
       cwd: wtDir,
       toolCall: {
         name: 'run_command',
-        args: { CommandLine: `export REPO=${mainRepo}; git -C "\${REPO}" commit -m "blocked"` },
+        args: { CommandLine: `export REPO="${mainRepo}"; git -C "\${REPO}" commit -m "blocked"` },
       },
     });
     assert.equal(denyBrace.decision, 'deny');
@@ -574,7 +574,7 @@ test('PreToolUse hook expands $VAR/${VAR} safely across standalone assignments, 
       cwd: wtDir,
       toolCall: {
         name: 'run_command',
-        args: { CommandLine: `REPO=${mainRepo}; FOO=bar git -C "$REPO" commit -m "blocked"` },
+        args: { CommandLine: `REPO="${mainRepo}"; FOO=bar git -C "$REPO" commit -m "blocked"` },
       },
     });
     assert.equal(denyPrefix.decision, 'deny');
@@ -584,7 +584,7 @@ test('PreToolUse hook expands $VAR/${VAR} safely across standalone assignments, 
     assert.deepEqual(singleQuoteTokens, ['git', '-C', '$REPO', 'status']);
 
     const singleQuoteInv = extractGitInvocations(
-      `REPO=${mainRepo}; git -C '$REPO' status && git status`,
+      `REPO="${mainRepo}"; git -C '$REPO' status && git status`,
       wtDir
     );
     assert.equal(singleQuoteInv.length, 2);
@@ -593,7 +593,7 @@ test('PreToolUse hook expands $VAR/${VAR} safely across standalone assignments, 
 
     // 4. Pipeline segment isolation: assignment/cd inside pipeline does not leak to outer cwd
     const pipeInv = extractGitInvocations(
-      `WT=${mainRepo} | echo ok; echo ok | cd "${mainRepo}" && git status`,
+      `WT="${mainRepo}" | echo ok; echo ok | cd "${mainRepo}" && git status`,
       wtDir
     );
     assert.equal(pipeInv.length, 1);
@@ -685,7 +685,7 @@ test('PreToolUse hook expands $VAR/${VAR} safely across standalone assignments, 
         cwd: mainRepo,
         toolCall: {
           name: 'run_command',
-          args: { CommandLine: `WT=${wtDir}; cd "$WT" && git status` },
+          args: { CommandLine: `WT="${wtDir}"; cd "$WT" && git status` },
         },
       }),
       env: {
