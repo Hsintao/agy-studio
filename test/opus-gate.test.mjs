@@ -44,6 +44,7 @@ const {
   isComplexPlanText,
   resolveEffectiveGateMode,
 } = await import('../studio/plugin/maga-opus-gate/hooks/gate-check.mjs');
+const { sanitizePathDisplay } = await import('../studio/plugin/maga-opus-gate/hooks/lib/git-landing.mjs');
 const { createOpusGatePillRuntime } = await import('../studio/modules/opus-gate-pill.mjs');
 const { createAutonomyPillRuntime } = await import('../studio/modules/autonomy-pill.mjs');
 const { buildStudioBundle } = await import('../studio/build.mjs');
@@ -2497,6 +2498,11 @@ test('PreToolUse(exit_plan_mode) gates complex plans once per episode in auto mo
     const savedPlanPath = path.join(dirs.pluginDataDir, mdFiles[0]);
     assert.equal(fs.readFileSync(savedPlanPath, 'utf8'), complexPlan1);
     assert.ok(deny1.reason.includes(savedPlanPath.replace(/\\/g, '/')));
+    assert.equal(
+      sanitizePathDisplay('D:\\a\\_temp\\测试 用户 (x64)\\plan.md'),
+      'D:/a/_temp/测试 用户 (x64)/plan.md'
+    );
+    assert.equal(sanitizePathDisplay('path/with`cmd`\n$VAR;rm'), 'path/withcmd_VAR_rm');
     const stateAfterDeny1 = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cidAuto}.json`), 'utf8'));
     assert.equal(stateAfterDeny1.autoCalls, 1);
 

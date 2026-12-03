@@ -749,7 +749,7 @@ export function sanitizePathDisplay(str) {
   return String(str || '')
     .replace(/\\/g, '/')
     .replace(/[`'"\r\n\t\u0000-\u001F\u007F]/g, '')
-    .replace(/[^\w./@:+-]/g, '_')
+    .replace(/[^\p{L}\p{N}_./@:+() -]/gu, '_')
     .slice(0, 220);
 }
 
