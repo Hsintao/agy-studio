@@ -722,6 +722,38 @@ test('git-workflow-service syncs plugin with pinned Node, manages policy atomica
     const pyEntry2 = Object.values(setRes2.policy.projects)[0];
     assert.equal(pyEntry2.mode, 'protect-main');
     assert.deepEqual(pyEntry2.localOnlyPaths, ['scratch', 'analysis', 'ENV.md', 'GEMINI.md'], 'mode toggle preserves existing localOnlyPaths');
+
+    // gatesPatch updates remoteKill without wiping existing mode/gates, rejects invalid gatesPatch, surfaces in status & UI
+    await setGitWorkflowPolicy(
+      { dirPath: pyRepo, mode: 'observe', gates: { review: 'off', shellLocks: 'launcher' } },
+      { stateDir: polStateDir, nativeProjectsDir: nativeProjDir }
+    );
+    const badPatchRes = await setGitWorkflowPolicy(
+      { dirPath: pyRepo, gatesPatch: { remoteKill: 'bogus' } },
+      { stateDir: polStateDir, nativeProjectsDir: nativeProjDir }
+    );
+    assert.equal(badPatchRes.ok, false);
+    assert.equal(badPatchRes.error, 'invalid_project_gates');
+
+    const patchRes = await setGitWorkflowPolicy(
+      { dirPath: pyRepo, gatesPatch: { remoteKill: 'dedicated' } },
+      { stateDir: polStateDir, nativeProjectsDir: nativeProjDir }
+    );
+    assert.equal(patchRes.ok, true);
+    const pyEntry3 = Object.values(patchRes.policy.projects)[0];
+    assert.equal(pyEntry3.mode, 'observe');
+    assert.deepEqual(pyEntry3.gates, { review: 'off', reviewSource: 'user', shellLocks: 'launcher', remoteKill: 'dedicated' });
+
+    const statusAfterPatch = await handleGitWorkflowRpc(
+      'getGitWorkflowPolicy',
+      {},
+      { stateDir: polStateDir, nativeProjectsDir: nativeProjDir }
+    );
+    const pySummary = statusAfterPatch.projectsSummary.find((p) => p.dirPath === pyRepo);
+    assert.equal(pySummary?.remoteKill, 'dedicated');
+
+    const l3RemoteKillHtml = renderL3GitWorkflow({ gitWorkflowStatus: statusAfterPatch }, { L });
+    assert.match(l3RemoteKillHtml, /data-ms-wf-proj-remote-kill="dedicated" aria-checked="true"/);
   } finally {
     fs.rmSync(`${pyRepo}-wt`, { recursive: true, force: true });
     fs.rmSync(`${nodeRepo}-wt`, { recursive: true, force: true });

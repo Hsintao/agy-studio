@@ -33,11 +33,13 @@ const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 function buildEvolutionSuggestedGates(currentEntry, recommendation, recReview, recShellLocks) {
   const curGates = currentEntry?.gates;
+  const remoteKillPart = curGates?.remoteKill ? { remoteKill: curGates.remoteKill } : {};
   if (curGates?.reviewSource === 'user' && curGates.review) {
     return {
       review: curGates.review,
       reviewSource: 'user',
       shellLocks: recShellLocks,
+      ...remoteKillPart,
     };
   }
   const targetReview = recommendation?.gates?.review || recReview;
@@ -46,12 +48,14 @@ function buildEvolutionSuggestedGates(currentEntry, recommendation, recReview, r
       review: 'off',
       reviewSource: 'auto',
       shellLocks: recShellLocks,
+      ...remoteKillPart,
     };
   }
   return {
     review: 'inherit',
     reviewSource: 'auto',
     shellLocks: recShellLocks,
+    ...remoteKillPart,
   };
 }
 

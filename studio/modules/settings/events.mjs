@@ -296,20 +296,30 @@ export function bindSettingsRootEvents(root, {
       return;
     }
 
-    const wfProjBtn = target.closest('[data-ms-wf-proj-dir][data-ms-wf-proj-mode]');
+    const wfProjBtn = target.closest('[data-ms-wf-proj-dir][data-ms-wf-proj-mode], [data-ms-wf-proj-dir][data-ms-wf-proj-remote-kill]');
     if (wfProjBtn && typeof window.__agProjectCall === 'function') {
       const dirPath = wfProjBtn.getAttribute('data-ms-wf-proj-dir') || '';
-      const mode = wfProjBtn.getAttribute('data-ms-wf-proj-mode') || 'default';
       if (!dirPath) return;
-      const res = await window.__agProjectCall('setGitWorkflowPolicy', { dirPath, mode }, 5000).catch(() => null);
+      const remoteKill = wfProjBtn.getAttribute('data-ms-wf-proj-remote-kill');
+      const patch = remoteKill
+        ? { dirPath, gatesPatch: { remoteKill } }
+        : { dirPath, mode: wfProjBtn.getAttribute('data-ms-wf-proj-mode') || 'default' };
+      const res = await window.__agProjectCall('setGitWorkflowPolicy', patch, 5000).catch(() => null);
       if (res?.ok) {
         state.gitWorkflowStatus = res;
         renderActiveHost(true);
-        flashToast('✓ 已更新项目护栏', '✓ Project workflow saved');
+        flashToast(
+          remoteKill ? '✓ 已更新远端清理策略' : '✓ 已更新项目护栏',
+          remoteKill ? '✓ Remote cleanup policy saved' : '✓ Project workflow saved'
+        );
       } else if (res?.error === 'policy_locked' || res?.retryable) {
         flashToast('策略文件正忙，请重试', 'Policy busy (locked), please retry', 'error');
       } else {
-        flashToast('更新项目护栏失败', 'Update failed', 'error');
+        flashToast(
+          remoteKill ? '更新远端清理策略失败' : '更新项目护栏失败',
+          'Update failed',
+          'error'
+        );
       }
       return;
     }

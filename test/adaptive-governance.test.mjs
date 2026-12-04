@@ -730,6 +730,12 @@ test('sanitizeProjectGates, evaluateGovernanceEvolution, and setGitWorkflowPolic
     review: 'semi',
     shellLocks: 'launcher',
   });
+  assert.deepEqual(sanitizeProjectGates({ review: 'off', shellLocks: 'launcher', remoteKill: 'dedicated' }), {
+    review: 'off',
+    shellLocks: 'launcher',
+    remoteKill: 'dedicated',
+  });
+  assert.equal(sanitizeProjectGates({ remoteKill: 'invalid-val' }), null);
 
   // 2. evaluateGovernanceEvolution emits 'inherit' + reviewSource:'auto' for non-off repos, preserves 'off' & user pins
   const now = 1_750_000_000_000;
@@ -851,6 +857,46 @@ test('sanitizeProjectGates, evaluateGovernanceEvolution, and setGitWorkflowPolic
       review: 'semi',
       reviewSource: 'user',
       shellLocks: 'hook',
+    });
+
+    // 4. evaluateGovernanceEvolution & gov.mjs apply preserve existing gates.remoteKill
+    const evoPreserve = evaluateGovernanceEvolution({
+      currentEntry: {
+        ...baseEntry,
+        gates: { review: 'off', shellLocks: 'hook', remoteKill: 'dedicated' },
+      },
+      probe: sharedProbe,
+      recommendation: {
+        archetype: 'app',
+        mode: 'protect-main',
+        traits: { liveCheckout: false, shared: true, remoteBlast: false },
+        gates: { review: 'semi', shellLocks: 'hook' },
+        evidence: ['Shared repo/CI signals'],
+      },
+      now,
+    });
+    assert.deepEqual(evoPreserve?.suggestedGates, {
+      review: 'inherit',
+      reviewSource: 'auto',
+      shellLocks: 'hook',
+      remoteKill: 'dedicated',
+    });
+
+    execFileSync(
+      process.execPath,
+      [GOV_CLI, 'apply', '--dir', repo, '--mode', 'observe', '--gates', '{"remoteKill":"dedicated"}', '--json'],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, ANTI_CLAUDE_STATE_DIR: stateDir },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }
+    );
+    saved = loadGitWorkflowPolicy({ stateDir, policyFile });
+    assert.deepEqual(saved.projects[repoKey]?.gates, {
+      review: 'semi',
+      reviewSource: 'user',
+      shellLocks: 'hook',
+      remoteKill: 'dedicated',
     });
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });

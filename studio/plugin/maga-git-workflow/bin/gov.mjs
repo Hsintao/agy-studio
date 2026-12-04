@@ -302,7 +302,7 @@ async function runCli() {
     };
     printOut(out, asJson, [
       `Plan for ${afterEntry.displayRoot}: ${beforeEntry?.mode || 'unregistered'} -> ${afterEntry.mode} (${afterEntry.archetype})`,
-      `Gates: review=${afterEntry.gates.review}, shellLocks=${afterEntry.gates.shellLocks}`,
+      `Gates: review=${afterEntry.gates.review}, shellLocks=${afterEntry.gates.shellLocks}${afterEntry.gates.remoteKill ? `, remoteKill=${afterEntry.gates.remoteKill}` : ''}`,
     ]);
     return;
   }
@@ -342,7 +342,11 @@ async function runCli() {
         const reason = String(flags.get('--reason') || 'gov apply').trim().slice(0, 200);
 
         const parsedTraits = sanitizeProjectTraits(parseJsonFlag(flags.get('--traits'), null)) || prevEntry?.traits || null;
-        const parsedGates = sanitizeProjectGates(parseJsonFlag(flags.get('--gates'), null)) || prevEntry?.gates || null;
+        const incomingGates = sanitizeProjectGates(parseJsonFlag(flags.get('--gates'), null));
+        const prevSanitizedGates = sanitizeProjectGates(prevEntry?.gates);
+        const parsedGates = incomingGates
+          ? sanitizeProjectGates({ ...(prevSanitizedGates || {}), ...incomingGates })
+          : prevSanitizedGates || null;
         const localCsv = parseCsvFlag(flags.get('--local-only'));
         const localOnlyPaths =
           localCsv !== null

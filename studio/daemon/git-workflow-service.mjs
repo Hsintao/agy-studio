@@ -540,6 +540,7 @@ export async function getGitWorkflowStatus(payload = {}, opts = {}) {
       source: localGuardrailActive ? 'local-guardrail' : eff.source,
       overrideMode: overrideEntry?.mode || '',
       overrideProfile: overrideEntry?.profile || '',
+      remoteKill: eff.entry?.gates?.remoteKill || 'guarded',
       localGuardrailActive,
       protectedBranches: Array.from(eff.protectedBranches),
     });
@@ -560,6 +561,7 @@ export async function getGitWorkflowStatus(payload = {}, opts = {}) {
       source: 'project',
       overrideMode: entry.mode,
       overrideProfile: entry.profile || '',
+      remoteKill: entry.gates?.remoteKill || 'guarded',
       localGuardrailActive: false,
       protectedBranches: Array.isArray(entry.protectedBranches) ? entry.protectedBranches : ['main', 'master'],
     });
@@ -615,14 +617,18 @@ export async function setGitWorkflowPolicy(payload = {}, opts = {}) {
     }
     const rawOverrideReason =
       typeof payload.overrideReason === 'string' ? payload.overrideReason.trim().slice(0, 200) : undefined;
-    let nextGates = payload.gates !== undefined ? sanitizeProjectGates(payload.gates) : undefined;
-    if (nextGates) {
+    const attachReviewSource = (gatesObj) => {
+      if (!gatesObj) return gatesObj;
       const isEvo = /^evolution:/i.test(rawOverrideReason || '');
-      if (['off', 'semi', 'auto'].includes(nextGates.review) && !nextGates.reviewSource) {
-        nextGates = { ...nextGates, reviewSource: isEvo ? 'auto' : 'user' };
-      } else if (nextGates.review === 'inherit' && !nextGates.reviewSource) {
-        nextGates = { ...nextGates, reviewSource: isEvo ? 'auto' : 'user' };
+      if ((['off', 'semi', 'auto'].includes(gatesObj.review) || gatesObj.review === 'inherit') && !gatesObj.reviewSource) {
+        return { ...gatesObj, reviewSource: isEvo ? 'auto' : 'user' };
       }
+      return gatesObj;
+    };
+    const nextGates = payload.gates !== undefined ? attachReviewSource(sanitizeProjectGates(payload.gates)) : undefined;
+    const gatesPatch = payload.gatesPatch !== undefined ? attachReviewSource(sanitizeProjectGates(payload.gatesPatch)) : null;
+    if (payload.gatesPatch !== undefined && !gatesPatch) {
+      return { ok: false, error: 'invalid_project_gates' };
     }
     projectChange = {
       absProj,
@@ -632,6 +638,7 @@ export async function setGitWorkflowPolicy(payload = {}, opts = {}) {
       nextArchetype: rawArch,
       nextTraits: payload.traits !== undefined ? sanitizeProjectTraits(payload.traits) : undefined,
       nextGates,
+      gatesPatch,
       nextOverrideReason: rawOverrideReason,
     };
   } else if (typeof payload.commonDirKey === 'string' && payload.commonDirKey.trim() && (payload.mode === 'default' || !payload.mode)) {
@@ -674,7 +681,13 @@ export async function setGitWorkflowPolicy(payload = {}, opts = {}) {
       } else if (projectChange?.gitCtx) {
         const { gitCtx, nextMode } = projectChange;
         const rawPrev = draft.projects[gitCtx.commonDirKey] ? { ...draft.projects[gitCtx.commonDirKey] } : null;
-        if (!nextMode || nextMode === 'default') {
+        const hasProjectFieldUpdates = Boolean(
+          projectChange.gatesPatch ||
+            projectChange.nextGates !== undefined ||
+            projectChange.nextTraits !== undefined ||
+            projectChange.nextArchetype
+        );
+        if (nextMode === 'default' || (!nextMode && !hasProjectFieldUpdates)) {
           if (rawPrev) {
             snapshotPending = {
               commonDirKey: gitCtx.commonDirKey,
@@ -688,6 +701,10 @@ export async function setGitWorkflowPolicy(payload = {}, opts = {}) {
             delete draft.projects[normRoot];
           }
         } else {
+          const effectiveMode =
+            nextMode ||
+            (rawPrev && VALID_WORKFLOW_MODES.includes(rawPrev.mode) ? rawPrev.mode : null) ||
+            (VALID_WORKFLOW_MODES.includes(draft.defaultMode) ? draft.defaultMode : 'observe');
           snapshotPending = {
             commonDirKey: gitCtx.commonDirKey,
             prevEntry: rawPrev,
@@ -703,12 +720,19 @@ export async function setGitWorkflowPolicy(payload = {}, opts = {}) {
           const nextSanitizeExclude = Array.isArray(payload.sanitizeExclude)
             ? sanitizeExcludeList(payload.sanitizeExclude)
             : sanitizeExcludeList(prevEntry.sanitizeExclude);
-          const resolvedProfile = projectChange.nextProfile || inferRepoProfileFromMode(nextMode);
+          const resolvedProfile =
+            projectChange.nextProfile ||
+            (rawPrev?.profile && inferWorkflowModeFromProfile(rawPrev.profile) === effectiveMode
+              ? rawPrev.profile
+              : inferRepoProfileFromMode(effectiveMode));
           const resolvedArch = projectChange.nextArchetype || (isValidProjectArchetype(prevEntry.archetype) ? prevEntry.archetype : '');
           const resolvedTraits =
             projectChange.nextTraits !== undefined ? projectChange.nextTraits : sanitizeProjectTraits(prevEntry.traits);
-          const resolvedGates =
-            projectChange.nextGates !== undefined ? projectChange.nextGates : sanitizeProjectGates(prevEntry.gates);
+          const prevGates = sanitizeProjectGates(prevEntry.gates);
+          let resolvedGates = projectChange.nextGates !== undefined ? projectChange.nextGates : prevGates;
+          if (projectChange.gatesPatch) {
+            resolvedGates = sanitizeProjectGates({ ...(resolvedGates || {}), ...projectChange.gatesPatch });
+          }
           const resolvedReason =
             projectChange.nextOverrideReason !== undefined
               ? projectChange.nextOverrideReason
@@ -716,7 +740,7 @@ export async function setGitWorkflowPolicy(payload = {}, opts = {}) {
                 ? prevEntry.overrideReason.trim().slice(0, 200)
                 : '';
           draft.projects[gitCtx.commonDirKey] = {
-            mode: nextMode,
+            mode: effectiveMode,
             profile: resolvedProfile,
             ...(resolvedArch ? { archetype: resolvedArch } : {}),
             ...(resolvedTraits ? { traits: resolvedTraits } : {}),

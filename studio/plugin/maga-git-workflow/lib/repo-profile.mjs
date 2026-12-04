@@ -34,6 +34,9 @@ const VALID_REVIEW_SOURCE_SET = new Set(VALID_REVIEW_SOURCES);
 export const VALID_SHELL_LOCK_GATES = Object.freeze(['hook', 'launcher']);
 const VALID_SHELL_LOCK_GATE_SET = new Set(VALID_SHELL_LOCK_GATES);
 
+export const VALID_REMOTE_KILL_GATES = Object.freeze(['guarded', 'dedicated']);
+const VALID_REMOTE_KILL_GATE_SET = new Set(VALID_REMOTE_KILL_GATES);
+
 export const PROFILE_TO_WORKFLOW_MODE = Object.freeze({
   'live-daemon': 'worktree-only',
   'app-repo': 'protect-main',
@@ -87,6 +90,9 @@ export function sanitizeProjectGates(raw) {
   }
   if (typeof raw.shellLocks === 'string' && VALID_SHELL_LOCK_GATE_SET.has(raw.shellLocks.trim())) {
     out.shellLocks = raw.shellLocks.trim();
+  }
+  if (typeof raw.remoteKill === 'string' && VALID_REMOTE_KILL_GATE_SET.has(raw.remoteKill.trim())) {
+    out.remoteKill = raw.remoteKill.trim();
   }
   return Object.keys(out).length > 0 ? out : null;
 }
