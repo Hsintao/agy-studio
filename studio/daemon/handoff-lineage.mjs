@@ -147,6 +147,11 @@ export function registerPendingHandoffNonce({
   fromTitle = '',
   nextStep = '',
   compactionCount = 0,
+  phase = 'EXECUTING',
+  retireParentSchedules = false,
+  archiveParent = false,
+  activeWorktreeRoot = '',
+  mainRepoRoot = '',
   now = Date.now(),
 } = {}) {
   const cleanCid = getSafeCid(fromCid);
@@ -159,6 +164,11 @@ export function registerPendingHandoffNonce({
     fromTitle: sanitizeTitleText(fromTitle, 120),
     nextStep: sanitizeTitleText(nextStep, 200),
     compactionCount: Math.max(0, Number(compactionCount) || 0),
+    phase: phase === 'DISCUSS_PENDING' ? 'DISCUSS_PENDING' : 'EXECUTING',
+    retireParentSchedules: Boolean(retireParentSchedules),
+    archiveParent: Boolean(archiveParent),
+    activeWorktreeRoot: typeof activeWorktreeRoot === 'string' ? activeWorktreeRoot.trim() : '',
+    mainRepoRoot: typeof mainRepoRoot === 'string' ? mainRepoRoot.trim() : '',
     ts: now,
   });
   return true;
@@ -175,6 +185,29 @@ export function resolveHandoffLineageForCid(rawCid, opts = {}) {
   const direct = Array.isArray(doc.byFrom[cid]) ? doc.byFrom[cid].map((e) => ({ ...e })) : [];
   const handedOffFrom = doc.byTo[cid] ? { ...doc.byTo[cid] } : null;
   if (direct.length === 0 && !handedOffFrom) return null;
+
+  // Backward ancestor walk (`Hop 0 -> ... -> Parent`) for multi-hop Charter & Topbar jump-back
+  const ancestorsRev = [];
+  const backVisited = new Set([cid]);
+  let backCursor = cid;
+  for (let depth = 1; depth <= MAX_CHAIN_HOPS; depth += 1) {
+    const parentEdge = doc.byTo[backCursor];
+    if (!parentEdge?.fromCid || backVisited.has(parentEdge.fromCid)) break;
+    backVisited.add(parentEdge.fromCid);
+    ancestorsRev.push({
+      cid: parentEdge.fromCid,
+      title: parentEdge.fromTitle || '',
+      ts: Number(parentEdge.ts || 0),
+      nonce: parentEdge.nonce || '',
+    });
+    backCursor = parentEdge.fromCid;
+  }
+  const ancestors = ancestorsRev.reverse().map((node, idx) => ({
+    ...node,
+    hopIndex: idx,
+  }));
+  const rootCid = ancestors.length > 0 ? ancestors[0].cid : cid;
+  const hopIndex = ancestors.length;
 
   const chain = [];
   const visited = new Set([cid]);
@@ -207,6 +240,9 @@ export function resolveHandoffLineageForCid(rawCid, opts = {}) {
     chainTip: tipNode ? { ...tipNode } : null,
     latestCompactionCountAtHandoff,
     handedOffFrom,
+    ancestors,
+    rootCid,
+    hopIndex,
   };
 }
 
@@ -268,10 +304,20 @@ export function recordHandoffLineage(payload = {}, opts = {}) {
   };
 
   writeLineageStore(filePath, doc);
+  const recordedMeta = pendingRec
+    ? {
+        phase: pendingRec.phase || 'EXECUTING',
+        retireParentSchedules: Boolean(pendingRec.retireParentSchedules),
+        archiveParent: Boolean(pendingRec.archiveParent),
+        activeWorktreeRoot: pendingRec.activeWorktreeRoot || '',
+        mainRepoRoot: pendingRec.mainRepoRoot || '',
+      }
+    : null;
   if (pendingRec) pendingNonces.delete(pendingKey);
   return {
     ok: true,
     lineage: resolveHandoffLineageForCid(fromCid, opts),
+    ...(recordedMeta ? { recordedMeta } : {}),
   };
 }
 

@@ -461,6 +461,15 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
         sidebarRecents.findSidebarBindings()
       );
     },
+    archiveConversation(cid, archived = true) {
+      const cleanId = String(cid || '').trim();
+      if (!cleanId) return Promise.resolve(false);
+      return sidebarRecents.mutateRecentConversationAnnotation(
+        cleanId,
+        { archived: Boolean(archived) },
+        sidebarRecents.findSidebarBindings()
+      );
+    },
     getConversationInfo(cid) {
       const cleanId = String(cid || '').trim();
       if (!cleanId) return { storeReady: false, exists: false, archived: false, title: '', customTitle: '' };

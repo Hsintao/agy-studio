@@ -22,6 +22,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   let statusCache = { cid: '', ts: 0, inFlight: false, data: null };
   let handoffInFlight = false;
   const nextStepByCid = new Map();
+  const optionsByCid = new Map();
   const activeTimers = new Set();
   let handoffFeedback = { cid: '', tone: '', text: '' };
   let handoffFeedbackTimer = 0;
@@ -90,10 +91,15 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     if (!sig) return '';
     const fb = sig.feedback ? `${sig.feedback.tone || ''}:${sig.feedback.text || ''}` : '';
     const tgt = sig.handoffTarget ? `${sig.handoffTarget.cid}:${sig.handoffTarget.title}` : '';
+    const anc = Array.isArray(sig.ancestors) ? sig.ancestors.map((a) => `${a.cid}:${a.title || ''}`).join(',') : '';
+    const drifts = Array.isArray(sig.docDrifts) ? sig.docDrifts.map((d) => d.id).join(',') : '';
+    const schedCnt = Array.isArray(sig.activeParentSchedules) ? sig.activeParentSchedules.length : 0;
+    const opts = sig.options || {};
+    const optSig = `${opts.archiveParent !== false ? 1 : 0}:${opts.retireSchedules !== false ? 1 : 0}:${opts.syncDocDrift !== false ? 1 : 0}`;
     const meta = sig.handoffMeta
       ? `${sig.handoffMeta.approxKb || 0}:${sig.handoffMeta.hasCheckpoint ? 1 : 0}:${sig.handoffMeta.postTurnCount || 0}`
       : '';
-    return `${sig.enabled ? 1 : 0}|${sig.cid}|${sig.compactionCount}|${sig.recommended ? 1 : 0}|${sig.handedOff ? 1 : 0}|${tgt}|${sig.stripDismissed ? 1 : 0}|${meta}|${sig.repoRoot}|${sig.projectName}|${sig.composerDraft}|${sig.inFlight ? 1 : 0}|${fb}|${sig.legacyAnchorsFile || ''}`;
+    return `${sig.enabled ? 1 : 0}|${sig.cid}|${sig.compactionCount}|${sig.recommended ? 1 : 0}|${sig.handedOff ? 1 : 0}|${sig.phase || ''}|${tgt}|${anc}|${drifts}|${schedCnt}|${optSig}|${sig.parentModelLabel || ''}|${sig.activeWorktreeRoot || ''}|${sig.stripDismissed ? 1 : 0}|${meta}|${sig.repoRoot}|${sig.projectName}|${sig.composerDraft}|${sig.inFlight ? 1 : 0}|${fb}|${sig.legacyAnchorsFile || ''}`;
   }
 
   function emitChange(force = false, precomputedSig = null) {
@@ -184,7 +190,27 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
       repoRoot,
       composerDraft: String(base?.composerDraft || ''),
       title: String(base?.title || ''),
+      activeModelLabel: String(base?.activeModelLabel || ''),
+      activeModelId: String(base?.activeModelId || ''),
     };
+  }
+
+  function getHandoffOptions(cid = getActiveRouteCid()) {
+    const base = { archiveParent: true, retireSchedules: true, syncDocDrift: true };
+    if (!cid) return base;
+    const cur = optionsByCid.get(cid);
+    return cur ? { ...base, ...cur } : base;
+  }
+
+  function patchHandoffOptions(cid = getActiveRouteCid(), patch = {}) {
+    if (!cid || !patch || typeof patch !== 'object') return getHandoffOptions(cid);
+    const next = { ...getHandoffOptions(cid) };
+    if (patch.archiveParent !== undefined) next.archiveParent = Boolean(patch.archiveParent);
+    if (patch.retireSchedules !== undefined) next.retireSchedules = Boolean(patch.retireSchedules);
+    if (patch.syncDocDrift !== undefined) next.syncDocDrift = Boolean(patch.syncDocDrift);
+    optionsByCid.set(cid, next);
+    emitChange(true);
+    return next;
   }
 
   function fetchStatus(cid, force = false) {
@@ -263,9 +289,20 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     return false;
   }
 
-  function finalizeCreatedHandoff({ fromCid, newCid, daemonRes, currentGen, fromTitle, nextStep, lang }) {
+  function finalizeCreatedHandoff({
+    fromCid,
+    newCid,
+    daemonRes,
+    currentGen,
+    fromTitle,
+    nextStep,
+    lang,
+    options = {},
+  }) {
     if (disposed || !fromCid || !newCid || typeof window.__agProjectCall !== 'function') return;
     const fallbackTitle = String(daemonRes?.fallbackTitle || '').trim();
+    const shouldArchiveParent = options.archiveParent !== false;
+    const shouldRetireSchedules = options.retireSchedules !== false;
 
     if (daemonRes?.handoffNonce) {
       Promise.resolve(
@@ -278,6 +315,11 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
             title: fallbackTitle,
             fromTitle,
             compactionCountAtHandoff: currentGen,
+            phase: daemonRes.phase || 'EXECUTING',
+            retireParentSchedules: shouldRetireSchedules,
+            archiveParent: shouldArchiveParent,
+            activeWorktreeRoot: daemonRes.activeWorktreeRoot || '',
+            mainRepoRoot: daemonRes.repoRoot || '',
           },
           4000
         )
@@ -364,6 +406,8 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     emitChange();
 
     const nextStep = String(nextStepByCid.get(cid) || '').trim();
+    const handoffOpts = getHandoffOptions(cid);
+    const parentModelHint = String(hCtx.activeModelLabel || hCtx.activeModelId || '').trim();
     const copyToClipboard = async (text) => {
       if (!text || !navigator?.clipboard?.writeText) return false;
       try {
@@ -382,9 +426,13 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
           repoRoot,
           projectId: hCtx.projectId || '',
           fromTitle: hCtx.title || '',
+          parentModelHint,
           lang,
           userInitiated: true,
           nextStep,
+          archiveParent: !copyOnly && handoffOpts.archiveParent !== false,
+          retireParentSchedules: !copyOnly && handoffOpts.retireSchedules !== false,
+          syncDocDrift: !copyOnly && handoffOpts.syncDocDrift !== false,
           promptOnly: Boolean(copyOnly),
           preferRendererLaunch: Boolean(
             !copyOnly && typeof window.__agClaudeUxBridge?.launchMilestoneHandoffChat === 'function'
@@ -411,7 +459,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
           cid,
           copied ? 'ok' : 'warn',
           copied
-            ? L('已复制无损交接单到剪贴板 ✓', 'Copied lossless handoff prompt ✓')
+            ? L('已复制谱系宪章交接单到剪贴板 ✓', 'Copied Lineage Charter handoff prompt ✓')
             : L('交接单已生成，但剪贴板写入受限。', 'Handoff built, but clipboard write failed.')
         );
         return copied;
@@ -428,10 +476,14 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
           fromTitle: hCtx.title || '',
           nextStep,
           lang,
+          options: handoffOpts,
         });
         window.__agClaudeUxBridge?.openConversationFromProject?.(daemonRes.newConversationId);
+        if (handoffOpts.archiveParent !== false) {
+          void window.__agClaudeUxBridge?.archiveConversation?.(cid, true);
+        }
         window.__agClaudeUxBridge?.showProjectsFloatingNotice?.(
-          L('已完成里程碑换窗交接 ✓', 'Milestone handoff chat started ✓')
+          L('已完成谱系换窗交接 ✓', 'Lineage handoff chat started ✓')
         );
         onSuccessClose?.();
         return true;
@@ -456,6 +508,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
         repoRoot: repoRoot || daemonRes.repoRoot || '',
         prompt: daemonRes.handoffPrompt,
         expectedFromCid: cid,
+        modelHint: parentModelHint || daemonRes.parentModelHint || '',
       });
       if (disposed) return false;
 
@@ -470,7 +523,11 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
             fromTitle: hCtx.title || '',
             nextStep,
             lang,
+            options: handoffOpts,
           });
+        }
+        if (handoffOpts.archiveParent !== false) {
+          void window.__agClaudeUxBridge?.archiveConversation?.(cid, true);
         }
         onSuccessClose?.();
         window.__agClaudeUxBridge?.showProjectsFloatingNotice?.(
@@ -623,15 +680,37 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     const repoRoot = cached?.repoRoot || hCtx.repoRoot || '';
     const { target, reArmed } = resolveLiveHandoffTarget(cid);
     const handedOff = Boolean(target && !reArmed);
+    const rawAncestors = Array.isArray(cached?.handoffLineage?.ancestors) ? cached.handoffLineage.ancestors : [];
+    const getConvInfo =
+      typeof window !== 'undefined' && typeof window.__agClaudeUxBridge?.getConversationInfo === 'function'
+        ? window.__agClaudeUxBridge.getConversationInfo
+        : null;
+    const ancestors = rawAncestors.map((anc) => {
+      const liveInfo = getConvInfo ? getConvInfo(anc.cid) : null;
+      return {
+        ...anc,
+        title: String(liveInfo?.title || anc.title || anc.cid.slice(0, 8)).trim(),
+      };
+    });
+    const immediateParent = ancestors.length > 0 ? ancestors[ancestors.length - 1] : null;
     return {
       enabled,
       cid,
       compactionCount,
-      recommended: compactionCount >= 3 && (!target || reArmed),
+      recommended: compactionCount >= 2 && (!target || reArmed),
       handedOff,
+      phase: cached?.handoffPhase || 'EXECUTING',
       handoffTarget: target,
+      ancestors,
+      hopIndex: ancestors.length,
+      ancestorStripDismissed: Boolean(immediateParent && isStripDismissed(cid, `anc:${immediateParent.cid}`)),
       stripDismissed: Boolean(target && isStripDismissed(cid, target.cid)),
       handoffMeta: cached?.handoffSummaryMeta || null,
+      docDrifts: Array.isArray(cached?.docDrifts) ? cached.docDrifts : [],
+      activeParentSchedules: Array.isArray(cached?.activeParentSchedules) ? cached.activeParentSchedules : [],
+      activeWorktreeRoot: cached?.activeWorktreeRoot || '',
+      parentModelLabel: hCtx.activeModelLabel || '',
+      options: getHandoffOptions(cid),
       repoRoot,
       projectName: hCtx.projectName || '',
       composerDraft: hCtx.composerDraft || '',
@@ -693,6 +772,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     offStudioPrefs?.();
     handoffInFlight = false;
     nextStepByCid.clear();
+    optionsByCid.clear();
     handoffFeedback = { cid: '', tone: '', text: '' };
     if (handoffFeedbackTimer) clearTimeout(handoffFeedbackTimer);
     if (settleTimer) clearTimeout(settleTimer);
@@ -710,6 +790,8 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     fetchStatus,
     getNextStep,
     setNextStep,
+    getHandoffOptions,
+    patchHandoffOptions,
     executeHandoff,
     openHandoffTarget,
     dismissStrip,

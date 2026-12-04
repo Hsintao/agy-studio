@@ -1,0 +1,990 @@
+/**
+ * Persistent Multi-Hop Lineage Charter, Phase Detector & Repo Doc-Drift Engine
+ * (`studio/daemon/lineage-charter.mjs`).
+ *
+ * Acyclic leaf service imported by `anchors-service.mjs`:
+ * - Walks `handoff-lineage.json` back to `Hop 0` (`rootCid`) so the original user goal and
+ *   earlier `brain/<hopCid>/*.md` artifacts never evaporate across 2–8+ handoff hops.
+ * - Maintains `<stateDir>/lineage-charter/<rootCid>.json` incrementally via per-hop byte watermarks:
+ *   1. Authoritative Spine (0ms deterministic): Hop-0 root goal, `(proposalAnchor, userVerdict)` pairs
+ *      with explicit `[superseded_by: <cid>#<step>]` pivot tags, negative-knowledge / taste guardrails,
+ *      active sub-worktree path discovery, and `DISCUSS_PENDING` vs `EXECUTING` phase classification.
+ *   2. Non-Blocking Derived Layer (optional background Flash/Carbon pass): enriches `derivedSummary`
+ *      asynchronously without delaying Handoff clicks by 1ms; strictly zero CoT inspection (Invariant I12).
+ * - Scans repo `AGENTS.md` / `GEMINI.md` / `ENV.md` for literal `KEY=VALUE` drift against newer user
+ *   verdicts and applies user-approved patches atomically with SHA-256 CAS + primary-`main` protection.
+ */
+import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { readJsonOrFallback, writeAtomicUtf8 } from '../../core/daemon/env.mjs';
+import {
+  redactSensitiveText,
+  resolveAnchorPaths,
+  sha1Short,
+} from '../plugin/maga-anchors/hooks/anchor-guard.mjs';
+import { resolveHandoffLineageForCid } from './handoff-lineage.mjs';
+import {
+  extractCleanHandoffUserRequest,
+  sanitizeUntrustedSummaryBlock,
+} from './handoff-transcript.mjs';
+import {
+  DEFAULT_GEMINI_BASE_URL,
+  DEFAULT_SUGGESTIONS_MODEL,
+  buildThinkingConfig,
+  loadProjectSuggestionsConfig,
+} from './project-suggestions.mjs';
+
+export const CHARTER_SCHEMA_VERSION = 1;
+
+const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
+const MAX_HOP_SCAN_BYTES = 2 * 1024 * 1024;
+const MAX_STORED_DECISIONS = 24;
+const MAX_RENDERED_DECISIONS = 12;
+const MAX_STORED_GUARDRAILS = 16;
+const MAX_RENDERED_GUARDRAILS = 8;
+const MAX_CHAIN_ARTIFACTS = 12;
+const MAX_DOC_DRIFTS = 8;
+const MAX_DOC_FILE_BYTES = 128 * 1024;
+const realpathNative = fs.realpathSync.native || fs.realpathSync;
+
+const EDIT_AND_PATH_TOOLS = new Set([
+  'edit_file',
+  'write_file',
+  'write_to_file',
+  'replace_file_content',
+  'multi_replace_file_content',
+  'read_file',
+  'run_command',
+]);
+
+const SYNTHETIC_HANDOFF_HEADER_RE =
+  /^#\s*(?:Milestone Continuation|Fork\s*&\s*Race Contender Assignment)\b/i;
+
+const SYNTHETIC_SYSTEM_INPUT_RE =
+  /^(?:\[(?:Message|board|plan review|MAGA\b|AGY Studio\b)|The following is a <SYSTEM_MESSAGE>)/i;
+
+const STATUS_POLL_NOISE_RE =
+  /^(?:\/compact\b|查询进度[。！!？?]*|看下进度[。！!？?]*|看看进度[。！!？?]*|检查进度[。！!？?]*|现在什么进度[？?]*|跑完了吗[？?]*|check\s+(?:progress|status)\.?|status\s*\??)$/i;
+
+const SHORT_APPROVAL_RE =
+  /^(?:好|好的|可以|行|同意|没问题|通过|按推荐(?:的)?(?:方案|方式)?(?:来|做|执行)?|选(?:择)?推荐(?:的)?(?:方案|方式)?|开始(?:吧|落地)?|直接(?:开始|做|合入|落地)|继续|ok|okay|yes|sounds good|approved|lgtm|go ahead|proceed|[1-4]\.\s*(?:同意|可以|选推荐)|选\s*[A-D1-4])\s*[。！!]*$/i;
+
+const EXPLICIT_EXEC_APPROVAL_RE =
+  /(?:同意|按推荐|选择推荐|开始(?:落地|执行|做|跑|实现)?|直接(?:做|改|跑|合入|部署|落地)|先做|继续(?:执行|推进)?|照这个来|按方案\s*[A-D1-4]|选\s*[A-D1-4]|go ahead|proceed|ship it|approved|let['’]?s do|implement)/i;
+
+const GUARDRAIL_CUE_RE =
+  /(?:不要|别再|禁止|严禁|不准|切勿|必须|务必|强制|严格对齐|统一用|一律|never\b|do\s+not\b|don['’]t\b|must\s+(?:always|never|not)\b|strictly\b|avoid\b)/i;
+
+const PIVOT_CUE_RE =
+  /(?:改为|切成|切换为|换成|放弃|不再|只跑|只看|仅保留|冻结|调整为|instead\s+of|switch\s+to|drop\b|abandon\b|freeze\b|only\s+run)/i;
+
+const ASSISTANT_PENDING_PROPOSAL_RE =
+  /(?:需要你(?:拍板|确认|决定|选择)|请(?:确认|选择|拍板|告知)|是否同意|你更倾向于|等待你(?:确认|拍板|回复)|待(?:你)?拍板|(?:方案|选项)\s*[A-C1-3]\s*[：:·(（]|Wave\s*1[AB]\b|Option\s+[A-C1-3]\b|Which\s+(?:option|approach)|Would\s+you\s+like\s+me\s+to|Please\s+confirm\s+whether)/i;
+
+const DOC_CANDIDATE_REL_PATHS = ['AGENTS.md', 'ENV.md', 'GEMINI.md', 'docs/ENV.md'];
+
+const inFlightDistillations = new Set();
+
+function getSafeCid(raw) {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  return SAFE_CID_RE.test(s) ? path.basename(s) : '';
+}
+
+function getCharterDir(stateDir) {
+  return path.join(stateDir, 'lineage-charter');
+}
+
+function getCharterFilePath(stateDir, rootCid) {
+  return path.join(getCharterDir(stateDir), `${rootCid}.json`);
+}
+
+function stripHandoffPromptToUserFocus(rawReq) {
+  const text = String(rawReq || '').trim();
+  if (!text) return '';
+  if (!SYNTHETIC_HANDOFF_HEADER_RE.test(text)) return text;
+  const nextIdx = text.search(/^##\s+Next Instruction\b/im);
+  if (nextIdx === -1) return '';
+  const afterHdr = text.slice(nextIdx).replace(/^##\s+Next Instruction[^\n]*\n?/i, '').trim();
+  if (
+    !afterHdr ||
+    /continue directly with the unfinished next step/i.test(afterHdr) ||
+    /wait for my next instruction/i.test(afterHdr) ||
+    /Summarize the pending options/i.test(afterHdr)
+  ) {
+    return '';
+  }
+  return afterHdr
+    .replace(/^Verify repository ground truth[^\n]*\n?/i, '')
+    .trim();
+}
+
+function summarizeAssistantProposalAnchor(assistantText, maxLen = 220) {
+  const raw = String(assistantText || '').trim();
+  if (!raw) return '';
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^\s*[-*#>+]+\s*/, '').trim())
+    .filter(Boolean);
+  if (lines.length === 0) return '';
+
+  // Prefer option / decision lines near the end of the assistant reply
+  const decisionLines = lines.filter((l) =>
+    /(?:方案|选项|Option|Wave|推荐|1\.|2\.|3\.|是否|确认|拍板|\?|？)/i.test(l)
+  );
+  const picked = (decisionLines.length > 0 ? decisionLines.slice(-3) : lines.slice(-2)).join(' / ');
+  const cleaned = redactSensitiveText(picked).replace(/\s+/g, ' ').trim();
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
+}
+
+function extractTopicKeyFromVerdict(text) {
+  const s = String(text || '');
+  const kvMatch = s.match(/\b([A-Za-z][A-Za-z0-9_]{1,31})\s*[:=]\s*([^\s,，。；;]+)/);
+  if (kvMatch) return `kv:${kvMatch[1].toLowerCase()}`;
+  if (/\b(?:FA2|flash[_-]?attention|SDPA)\b/i.test(s)) return 'topic:attention_backend';
+  if (/\b(?:GBS|global[_-]?batch[_-]?size)\b/i.test(s)) return 'topic:global_batch_size';
+  if (/\b(?:MME-RW|mmerealworld)\b/i.test(s)) return 'topic:mmerw_eval_split';
+  if (/\bQwen3(?:\.5|-VL)?\b/i.test(s)) return 'topic:qwen_family';
+  return '';
+}
+
+function extractKeyValueAssertions(text) {
+  const out = [];
+  const src = String(text || '');
+  if (!src || SYNTHETIC_HANDOFF_HEADER_RE.test(src)) return out;
+
+  // 1. Explicit KEY=VALUE or KEY: VALUE tokens (e.g., GBS=128, PID=48291, MAX_LR=1e-4)
+  const kvRe = /\b([A-Za-z][A-Za-z0-9_]{1,31})\s*=\s*([A-Za-z0-9._/-]{1,48})\b/g;
+  let m;
+  while ((m = kvRe.exec(src)) !== null) {
+    const key = m[1];
+    const value = m[2];
+    if (/^(?:https?|file|conversation|id|step|line)$/i.test(key)) continue;
+    out.push({ kind: 'kv', key, value, quote: src.slice(0, 140) });
+  }
+
+  // 2. Attention backend canonical pivot (FA2 <-> SDPA)
+  if (
+    /(?:切(?:换)?|改(?:用)?|用|开启|启用|锁死|统一)\s*(?:为|成)?\s*(?:FA2|flash_attention_2)\b/i.test(src) &&
+    !/不要\s*FA2/i.test(src)
+  ) {
+    out.push({ kind: 'token_swap', key: 'attention_backend', fromToken: 'SDPA', value: 'FA2', quote: src.slice(0, 140) });
+  } else if (/(?:切(?:换)?回|改为|改用)\s*SDPA\b/i.test(src)) {
+    out.push({ kind: 'token_swap', key: 'attention_backend', fromToken: 'FA2', value: 'SDPA', quote: src.slice(0, 140) });
+  }
+
+  return out;
+}
+
+function resolveGitWorktreeRootFromPath(candidatePath) {
+  if (!candidatePath || typeof candidatePath !== 'string' || !path.isAbsolute(candidatePath)) return null;
+  let cur = candidatePath;
+  try {
+    const st = fs.statSync(cur, { throwIfNoEntry: false });
+    if (!st) {
+      cur = path.dirname(cur);
+      if (!fs.existsSync(cur)) return null;
+    } else if (!st.isDirectory()) {
+      cur = path.dirname(cur);
+    }
+    cur = realpathNative(cur);
+  } catch {
+    return null;
+  }
+
+  for (let depth = 0; depth < 24; depth += 1) {
+    const dotGit = path.join(cur, '.git');
+    try {
+      const gst = fs.statSync(dotGit, { throwIfNoEntry: false });
+      if (gst) {
+        if (gst.isFile()) {
+          const ptr = fs.readFileSync(dotGit, 'utf8').trim();
+          const m = ptr.match(/^gitdir:\s*(.+)$/im);
+          if (m && m[1]) {
+            const gitDir = path.resolve(cur, m[1].trim());
+            let commonDir = path.resolve(gitDir, '..', '..');
+            try {
+              const cf = path.join(gitDir, 'commondir');
+              if (fs.existsSync(cf)) {
+                const rel = fs.readFileSync(cf, 'utf8').trim();
+                if (rel) commonDir = path.resolve(gitDir, rel);
+              }
+            } catch {}
+            const realCommon = fs.existsSync(commonDir) ? realpathNative(commonDir) : commonDir;
+            const mainRoot = path.basename(realCommon) === '.git' ? path.dirname(realCommon) : cur;
+            return { topLevel: cur, mainRoot, isLinkedWorktree: cur !== mainRoot };
+          }
+        }
+        if (gst.isDirectory()) {
+          return { topLevel: cur, mainRoot: cur, isLinkedWorktree: false };
+        }
+      }
+    } catch {}
+    const parent = path.dirname(cur);
+    if (!parent || parent === cur) break;
+    cur = parent;
+  }
+  return null;
+}
+
+function scanHopTranscriptSignals(cid, transcriptPath, { startOffset = 0, isRootHop = false } = {}) {
+  const result = {
+    nextOffset: startOffset,
+    fileSize: 0,
+    hopFirstGoal: '',
+    decisions: [],
+    guardrails: [],
+    kvAssertions: [],
+    observedPaths: [],
+    lastSubstantiveUser: null,
+    lastSubstantiveAssistant: null,
+    lastStepIdx: 0,
+  };
+  if (!transcriptPath || !fs.existsSync(transcriptPath)) return result;
+
+  let st;
+  try {
+    st = fs.statSync(transcriptPath);
+  } catch {
+    return result;
+  }
+  if (!st.isFile() || st.size <= 0) return result;
+  result.fileSize = st.size;
+
+  const fd = fs.openSync(transcriptPath, 'r');
+  try {
+    // 1. Root goal scan from head when on Hop 0 and not yet captured
+    if (isRootHop) {
+      const headLen = Math.min(st.size, 96 * 1024);
+      const headBuf = Buffer.allocUnsafe(headLen);
+      const nHead = fs.readSync(fd, headBuf, 0, headLen, 0);
+      if (nHead > 0) {
+        const headStr = headBuf.subarray(0, nHead).toString('utf8');
+        const headLines = headStr.split(/\r?\n/).filter(Boolean);
+        for (const line of headLines) {
+          try {
+            const step = JSON.parse(line);
+            if ((step?.source === 'USER_EXPLICIT' || step?.source === 'USER') && step?.type === 'USER_INPUT') {
+              const rawReq = extractCleanHandoffUserRequest(step.content);
+              if (!rawReq || STATUS_POLL_NOISE_RE.test(rawReq) || SYNTHETIC_SYSTEM_INPUT_RE.test(rawReq)) continue;
+              const unwrapped = stripHandoffPromptToUserFocus(rawReq);
+              if (unwrapped) {
+                result.hopFirstGoal = sanitizeUntrustedSummaryBlock(redactSensitiveText(unwrapped), 900);
+                break;
+              }
+            }
+          } catch {}
+        }
+      }
+    }
+
+    // 2. Bounded incremental or tail scan (never reads `thinking` / `rawThinking` — Invariant I12)
+    let readStart = Number(startOffset) >= 0 && startOffset <= st.size ? startOffset : 0;
+    let partialFirstLine = false;
+    if (st.size - readStart > MAX_HOP_SCAN_BYTES) {
+      readStart = st.size - MAX_HOP_SCAN_BYTES;
+      partialFirstLine = true;
+    }
+    const readLen = st.size - readStart;
+    if (readLen <= 0) {
+      result.nextOffset = st.size;
+      return result;
+    }
+
+    const buf = Buffer.allocUnsafe(readLen);
+    const bytesRead = fs.readSync(fd, buf, 0, readLen, readStart);
+    if (bytesRead <= 0) return result;
+    const slice = buf.subarray(0, bytesRead);
+    const lastNl = slice.lastIndexOf(0x0a);
+    if (lastNl === -1) return result;
+
+    let startIdx = 0;
+    if (partialFirstLine) {
+      const firstNl = slice.indexOf(0x0a);
+      if (firstNl === -1 || firstNl >= lastNl) {
+        result.nextOffset = readStart + lastNl + 1;
+        return result;
+      }
+      startIdx = firstNl + 1;
+    }
+
+    result.nextOffset = readStart + lastNl + 1;
+    const lines = slice.subarray(startIdx, lastNl + 1).toString('utf8').split(/\r?\n/).filter(Boolean);
+
+    let prevAssistantContent = '';
+    for (const line of lines) {
+      let step;
+      try {
+        step = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!step || typeof step !== 'object') continue;
+      const stepIdx = Number(step.step_index) || 0;
+      if (stepIdx > result.lastStepIdx) result.lastStepIdx = stepIdx;
+
+      if (step.source === 'MODEL' && step.type === 'PLANNER_RESPONSE') {
+        const content = typeof step.content === 'string' ? step.content.trim() : '';
+        if (content) {
+          prevAssistantContent = content;
+          result.lastSubstantiveAssistant = {
+            stepIdx,
+            text: content,
+          };
+        }
+        if (Array.isArray(step.tool_calls)) {
+          for (const tc of step.tool_calls) {
+            if (!tc || !EDIT_AND_PATH_TOOLS.has(tc.name)) continue;
+            const args = tc.args && typeof tc.args === 'object' ? tc.args : {};
+            const p = args.Path || args.TargetFile || args.path || args.Cwd || args.cwd || '';
+            if (typeof p === 'string' && path.isAbsolute(p)) {
+              result.observedPaths.push(p);
+            } else if (tc.name === 'run_command') {
+              const cmd = String(args.CommandLine || args.command || '');
+              const cdMatch = cmd.match(/(?:^|\s)cd\s+["']?(\/[^"'\s;&|]+)/);
+              if (cdMatch && cdMatch[1]) result.observedPaths.push(cdMatch[1]);
+            }
+          }
+        }
+        continue;
+      }
+
+      if ((step.source === 'USER_EXPLICIT' || step.source === 'USER') && step.type === 'USER_INPUT') {
+        const rawReq = extractCleanHandoffUserRequest(step.content);
+        if (!rawReq || STATUS_POLL_NOISE_RE.test(rawReq) || SYNTHETIC_SYSTEM_INPUT_RE.test(rawReq)) continue;
+        const cleanReq = stripHandoffPromptToUserFocus(rawReq);
+        if (!cleanReq || STATUS_POLL_NOISE_RE.test(cleanReq)) continue;
+
+        const redactedVerdict = sanitizeUntrustedSummaryBlock(redactSensitiveText(cleanReq), 420);
+        if (!redactedVerdict) continue;
+
+        result.lastSubstantiveUser = {
+          stepIdx,
+          text: redactedVerdict,
+        };
+
+        const needsAnchor =
+          SHORT_APPROVAL_RE.test(cleanReq) ||
+          cleanReq.length <= 36 ||
+          /^(?:\d+\.\s*[^\n]{1,24}\s*)+$/.test(cleanReq);
+        const proposalAnchor =
+          needsAnchor && prevAssistantContent ? summarizeAssistantProposalAnchor(prevAssistantContent, 200) : '';
+
+        const topicKey = extractTopicKeyFromVerdict(cleanReq);
+        const isPivot = PIVOT_CUE_RE.test(cleanReq);
+        result.decisions.push({
+          hopCid: cid,
+          stepIdx,
+          proposalAnchor,
+          userVerdict: redactedVerdict,
+          topicKey,
+          isPivot,
+          supersededBy: '',
+        });
+
+        if (GUARDRAIL_CUE_RE.test(cleanReq)) {
+          result.guardrails.push({
+            hopCid: cid,
+            stepIdx,
+            rule: sanitizeUntrustedSummaryBlock(redactSensitiveText(cleanReq), 280),
+          });
+        }
+
+        const kvs = extractKeyValueAssertions(cleanReq);
+        for (const kv of kvs) {
+          result.kvAssertions.push({ ...kv, hopCid: cid, stepIdx });
+        }
+      }
+    }
+  } finally {
+    try {
+      fs.closeSync(fd);
+    } catch {}
+  }
+  return result;
+}
+
+function mergeDecisionsWithSupersession(existingDecisions, newDecisions) {
+  const combined = [...existingDecisions];
+  const seenKeys = new Set(combined.map((d) => `${d.hopCid}:${d.stepIdx}`));
+
+  for (const dec of newDecisions) {
+    const idKey = `${dec.hopCid}:${dec.stepIdx}`;
+    if (seenKeys.has(idKey)) continue;
+    seenKeys.add(idKey);
+
+    if (dec.topicKey || dec.isPivot) {
+      for (const prev of combined) {
+        if (prev.supersededBy) continue;
+        if (dec.topicKey && prev.topicKey && prev.topicKey === dec.topicKey) {
+          prev.supersededBy = `${dec.hopCid.slice(0, 8)}#${dec.stepIdx}`;
+        }
+      }
+    }
+    combined.push({ ...dec });
+  }
+
+  return combined.slice(-MAX_STORED_DECISIONS);
+}
+
+function mergeGuardrails(existingGuardrails, newGuardrails) {
+  const combined = [...existingGuardrails];
+  const seen = new Set(combined.map((g) => `${g.hopCid}:${g.stepIdx}`));
+  for (const g of newGuardrails) {
+    const k = `${g.hopCid}:${g.stepIdx}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    combined.push({ ...g });
+  }
+  return combined.slice(-MAX_STORED_GUARDRAILS);
+}
+
+export function classifyHandoffPhase({
+  cleanNextStep = '',
+  waitForInput = false,
+  lastUser = null,
+  lastAssistant = null,
+} = {}) {
+  if (waitForInput === true) return 'DISCUSS_PENDING';
+  if (String(cleanNextStep || '').trim()) return 'EXECUTING';
+  if (!lastAssistant || !lastAssistant.text) return 'EXECUTING';
+
+  // If the user spoke AFTER the last assistant turn with an approval/instruction, phase is EXECUTING
+  if (lastUser && Number(lastUser.stepIdx) > Number(lastAssistant.stepIdx)) {
+    if (EXPLICIT_EXEC_APPROVAL_RE.test(lastUser.text) || !/\?|？/.test(lastUser.text)) {
+      return 'EXECUTING';
+    }
+  }
+
+  const tail = String(lastAssistant.text).slice(-1600);
+  if (ASSISTANT_PENDING_PROPOSAL_RE.test(tail)) {
+    return 'DISCUSS_PENDING';
+  }
+  // Trailing direct question from assistant at the end of reply (excluding URLs or markdown links)
+  const trimmedLines = tail
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !/^\[Open the Swarm UI\]/i.test(l));
+  const lastLine = trimmedLines[trimmedLines.length - 1] || '';
+  if ((/[？?]\s*$/.test(lastLine) && !/^https?:\/\//i.test(lastLine)) && lastLine.length >= 8) {
+    return 'DISCUSS_PENDING';
+  }
+  return 'EXECUTING';
+}
+
+function collectChainBrainArtifacts(brainDir, hopCids) {
+  if (!brainDir || !Array.isArray(hopCids) || hopCids.length === 0) return [];
+  const byName = new Map();
+  for (let hopIdx = 0; hopIdx < hopCids.length; hopIdx += 1) {
+    const hCid = hopCids[hopIdx];
+    const convDir = path.join(brainDir, hCid);
+    let entries = [];
+    try {
+      entries = fs.readdirSync(convDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (!ent.isFile() || !ent.name.endsWith('.md') || ent.name.startsWith('.')) continue;
+      const fullPath = path.join(convDir, ent.name);
+      try {
+        const st = fs.statSync(fullPath);
+        const prev = byName.get(ent.name);
+        if (!prev || st.mtimeMs >= prev.mtimeMs) {
+          byName.set(ent.name, {
+            name: ent.name,
+            path: fullPath,
+            bytes: st.size,
+            mtimeMs: st.mtimeMs,
+            hopCid: hCid,
+            hopIndex: hopIdx,
+          });
+        }
+      } catch {}
+    }
+  }
+  return Array.from(byName.values())
+    .sort((a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name))
+    .slice(0, MAX_CHAIN_ARTIFACTS);
+}
+
+function isFileGitTrackedSync(repoDir, relPath) {
+  try {
+    execFileSync('git', ['--no-optional-locks', '-C', repoDir, 'ls-files', '--error-unmatch', '--', relPath], {
+      stdio: 'ignore',
+      timeout: 600,
+      windowsHide: true,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function detectRepoDocDrift(gitRoots, kvAssertions = []) {
+  const workDir = gitRoots?.topLevel || gitRoots?.mainRoot || '';
+  if (!workDir || !fs.existsSync(workDir) || !Array.isArray(kvAssertions) || kvAssertions.length === 0) {
+    return [];
+  }
+  const isLinkedWorktree = Boolean(gitRoots?.mainRoot && gitRoots?.topLevel && gitRoots.mainRoot !== gitRoots.topLevel);
+
+  // Deduplicate assertions keeping the latest value per key
+  const latestByKey = new Map();
+  for (const item of kvAssertions) {
+    if (!item?.key || !item?.value) continue;
+    latestByKey.set(item.key.toLowerCase(), item);
+  }
+  if (latestByKey.size === 0) return [];
+
+  const drifts = [];
+  for (const relPath of DOC_CANDIDATE_REL_PATHS) {
+    if (drifts.length >= MAX_DOC_DRIFTS) break;
+    const absPath = path.join(workDir, relPath);
+    let st;
+    try {
+      st = fs.statSync(absPath, { throwIfNoEntry: false });
+    } catch {
+      continue;
+    }
+    if (!st || !st.isFile() || st.size <= 0 || st.size > MAX_DOC_FILE_BYTES) continue;
+
+    let rawContent = '';
+    let fileSha256 = '';
+    try {
+      const buf = fs.readFileSync(absPath);
+      fileSha256 = crypto.createHash('sha256').update(buf).digest('hex');
+      rawContent = buf.toString('utf8');
+    } catch {
+      continue;
+    }
+
+    const tracked = isFileGitTrackedSync(workDir, relPath);
+    const canApplyInPlace = isLinkedWorktree || !tracked;
+    const blockedReason = canApplyInPlace ? '' : 'tracked_on_main';
+    const lines = rawContent.split(/\r?\n/);
+
+    for (const [, assertion] of latestByKey) {
+      if (drifts.length >= MAX_DOC_DRIFTS) break;
+      if (assertion.kind === 'kv') {
+        const escKey = assertion.key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const lineAssignRe = new RegExp(`(\\b${escKey}\\s*=\\s*)([A-Za-z0-9._/-]+)\\b`);
+        for (let i = 0; i < lines.length; i += 1) {
+          const m = lines[i].match(lineAssignRe);
+          if (!m) continue;
+          const docVal = m[2];
+          if (docVal === assertion.value) break;
+          const newLine = lines[i].replace(lineAssignRe, `$1${assertion.value}`);
+          drifts.push({
+            id: sha1Short(`${relPath}:${i + 1}:${assertion.key}:${assertion.value}`),
+            relPath,
+            absPath,
+            lineNo: i + 1,
+            key: assertion.key,
+            docValue: docVal,
+            sessionValue: assertion.value,
+            oldLine: redactSensitiveText(lines[i]).slice(0, 160),
+            newLine: redactSensitiveText(newLine).slice(0, 160),
+            rawOldLine: lines[i],
+            rawNewLine: newLine,
+            expectedSha256: fileSha256,
+            isGitTracked: tracked,
+            canApplyInPlace,
+            blockedReason,
+          });
+          break;
+        }
+      } else if (assertion.kind === 'token_swap' && assertion.fromToken) {
+        const escFrom = assertion.fromToken.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const tokRe = new RegExp(`\\b${escFrom}\\b`);
+        for (let i = 0; i < lines.length; i += 1) {
+          if (!tokRe.test(lines[i])) continue;
+          if (lines[i].includes(assertion.value)) continue;
+          const newLine = lines[i].replace(tokRe, assertion.value);
+          drifts.push({
+            id: sha1Short(`${relPath}:${i + 1}:${assertion.key}:${assertion.value}`),
+            relPath,
+            absPath,
+            lineNo: i + 1,
+            key: assertion.key,
+            docValue: assertion.fromToken,
+            sessionValue: assertion.value,
+            oldLine: redactSensitiveText(lines[i]).slice(0, 160),
+            newLine: redactSensitiveText(newLine).slice(0, 160),
+            rawOldLine: lines[i],
+            rawNewLine: newLine,
+            expectedSha256: fileSha256,
+            isGitTracked: tracked,
+            canApplyInPlace,
+            blockedReason,
+          });
+          break;
+        }
+      }
+    }
+  }
+  return drifts;
+}
+
+export function applyApprovedDocDriftPatches(gitRoots, drifts = [], approvedIds = null, { userInitiated = false } = {}) {
+  if (!userInitiated) return { ok: false, error: 'user_approval_required', applied: [] };
+  const workDir = gitRoots?.topLevel || gitRoots?.mainRoot || '';
+  if (!workDir || !fs.existsSync(workDir)) return { ok: true, applied: [] };
+  const realWorkDir = realpathNative(workDir);
+
+  const allowSet = Array.isArray(approvedIds) ? new Set(approvedIds) : null;
+  const byFile = new Map();
+  for (const d of Array.isArray(drifts) ? drifts : []) {
+    if (!d || !d.canApplyInPlace || !d.absPath || !d.expectedSha256) continue;
+    if (allowSet && !allowSet.has(d.id)) continue;
+    const list = byFile.get(d.absPath) || [];
+    list.push(d);
+    byFile.set(d.absPath, list);
+  }
+
+  const applied = [];
+  const skipped = [];
+  for (const [absPath, items] of byFile.entries()) {
+    try {
+      const lst = fs.lstatSync(absPath);
+      if (!lst.isFile() || lst.isSymbolicLink()) {
+        skipped.push({ path: absPath, reason: 'not_regular_file' });
+        continue;
+      }
+      const realTarget = realpathNative(absPath);
+      const relCheck = path.relative(realWorkDir, realTarget);
+      if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+        skipped.push({ path: absPath, reason: 'outside_worktree' });
+        continue;
+      }
+      const buf = fs.readFileSync(realTarget);
+      const actualSha = crypto.createHash('sha256').update(buf).digest('hex');
+      if (actualSha !== items[0].expectedSha256) {
+        skipped.push({ path: items[0].relPath, reason: 'sha256_cas_mismatch' });
+        continue;
+      }
+      const text = buf.toString('utf8');
+      const eol = text.includes('\r\n') ? '\r\n' : '\n';
+      const lines = text.split(/\r?\n/);
+      let fileChanged = false;
+      for (const patch of items) {
+        const idx = Number(patch.lineNo) - 1;
+        if (idx >= 0 && idx < lines.length && lines[idx] === patch.rawOldLine && typeof patch.rawNewLine === 'string') {
+          lines[idx] = patch.rawNewLine;
+          fileChanged = true;
+          applied.push({ id: patch.id, relPath: patch.relPath, lineNo: patch.lineNo, key: patch.key, value: patch.sessionValue });
+        }
+      }
+      if (fileChanged) {
+        writeAtomicUtf8(realTarget, lines.join(eol));
+      }
+    } catch {
+      skipped.push({ path: absPath, reason: 'write_failed' });
+    }
+  }
+  return { ok: true, applied, skipped };
+}
+
+function maybeScheduleAsyncCharterDistillation(charterFile, doc, opts = {}) {
+  const cfg = loadProjectSuggestionsConfig(opts);
+  const fetchImpl = opts.charterFetchImpl || null;
+  // Never fire network requests during hermetic unit tests unless explicitly injected via charterFetchImpl
+  if (!cfg?.apiKey || (!fetchImpl && process.env.NODE_TEST_CONTEXT)) return;
+  const fn = fetchImpl || globalThis.fetch;
+  if (typeof fn !== 'function') return;
+  if (inFlightDistillations.has(charterFile)) return;
+  if (Number(doc.derivedSummary?.derivedDecisionCount || 0) >= doc.decisions.length) return;
+
+  inFlightDistillations.add(charterFile);
+  const cleanModel = cfg.model || DEFAULT_SUGGESTIONS_MODEL;
+  const cleanBase = cfg.baseUrl || DEFAULT_GEMINI_BASE_URL;
+  const url = `${cleanBase}/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`;
+  const payloadDecisions = doc.decisions.slice(-14).map((d) => ({
+    hop: d.hopCid.slice(0, 8),
+    step: d.stepIdx,
+    proposal: d.proposalAnchor,
+    verdict: d.userVerdict,
+    supersededBy: d.supersededBy || undefined,
+  }));
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  if (typeof timer?.unref === 'function') timer.unref();
+
+  const generationConfig = {
+    temperature: 0.1,
+    maxOutputTokens: 320,
+    responseMimeType: 'application/json',
+    responseSchema: {
+      type: 'OBJECT',
+      required: ['activeInvariants', 'tombstones'],
+      properties: {
+        activeInvariants: { type: 'ARRAY', items: { type: 'STRING' } },
+        tombstones: { type: 'ARRAY', items: { type: 'STRING' } },
+      },
+    },
+  };
+  const thinkingConfig = buildThinkingConfig(cleanModel);
+  if (thinkingConfig) generationConfig.thinkingConfig = thinkingConfig;
+
+  Promise.resolve(
+    fn(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.apiKey },
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [
+            {
+              text: 'Distill active user invariants and falsified dead-ends (tombstones) concisely (<= 5 items each, <= 90 chars per item). Never drop core method names or active dataset locks.',
+            },
+          ],
+        },
+        contents: [{ role: 'user', parts: [{ text: JSON.stringify({ rootGoal: doc.rootUserGoal, decisions: payloadDecisions, guardrails: doc.guardrails }) }] }],
+        generationConfig,
+      }),
+      signal: controller.signal,
+    })
+  )
+    .then(async (res) => {
+      if (!res?.ok) return;
+      const body = await res.json();
+      const rawText =
+        body?.candidates?.[0]?.content?.parts
+          ?.filter((p) => p && p.thought !== true && typeof p.text === 'string')
+          .map((p) => p.text)
+          .join('') || '';
+      if (!rawText) return;
+      const parsed = JSON.parse(rawText);
+      const latest = readJsonOrFallback(charterFile, null);
+      if (!latest || typeof latest !== 'object') return;
+      latest.derivedSummary = {
+        derivedAtMs: Date.now(),
+        derivedDecisionCount: doc.decisions.length,
+        activeInvariants: (Array.isArray(parsed?.activeInvariants) ? parsed.activeInvariants : [])
+          .map((s) => sanitizeUntrustedSummaryBlock(redactSensitiveText(String(s || '')), 140))
+          .filter(Boolean)
+          .slice(0, 5),
+        tombstones: (Array.isArray(parsed?.tombstones) ? parsed.tombstones : [])
+          .map((s) => sanitizeUntrustedSummaryBlock(redactSensitiveText(String(s || '')), 140))
+          .filter(Boolean)
+          .slice(0, 5),
+      };
+      writeAtomicUtf8(charterFile, `${JSON.stringify(latest, null, 2)}\n`);
+    })
+    .catch(() => {})
+    .finally(() => {
+      clearTimeout(timer);
+      inFlightDistillations.delete(charterFile);
+    });
+}
+
+export function syncAndBuildLineageCharter(
+  cidRaw,
+  paths,
+  {
+    gitRoots = null,
+    cleanNextStep = '',
+    waitForInput = false,
+    persist = true,
+    opts = {},
+  } = {}
+) {
+  const cid = getSafeCid(cidRaw);
+  if (!cid || !paths?.stateDir || !paths?.brainDir) {
+    return {
+      rootCid: cid || '',
+      hopIndex: 0,
+      hopChainCids: cid ? [cid] : [],
+      rootUserGoal: '',
+      decisions: [],
+      guardrails: [],
+      phase: waitForInput ? 'DISCUSS_PENDING' : 'EXECUTING',
+      activeSubWorktree: null,
+      chainArtifacts: [],
+      docDrifts: [],
+      charterMarkdown: '',
+    };
+  }
+
+  const lineage = resolveHandoffLineageForCid(cid, opts);
+  const ancestorNodes = Array.isArray(lineage?.ancestors) ? lineage.ancestors : [];
+  const hopChainCids = [...ancestorNodes.map((a) => a.cid), cid];
+  const rootCid = hopChainCids[0] || cid;
+  const hopIndex = hopChainCids.length - 1;
+
+  const charterFile = getCharterFilePath(paths.stateDir, rootCid);
+  const stored = readJsonOrFallback(charterFile, null);
+  const doc =
+    stored && typeof stored === 'object' && stored.schema === CHARTER_SCHEMA_VERSION
+      ? {
+          schema: CHARTER_SCHEMA_VERSION,
+          rootCid,
+          rootUserGoal: typeof stored.rootUserGoal === 'string' ? stored.rootUserGoal : '',
+          hopWatermarks: stored.hopWatermarks && typeof stored.hopWatermarks === 'object' ? { ...stored.hopWatermarks } : {},
+          decisions: Array.isArray(stored.decisions) ? stored.decisions.map((d) => ({ ...d })) : [],
+          guardrails: Array.isArray(stored.guardrails) ? stored.guardrails.map((g) => ({ ...g })) : [],
+          kvAssertions: Array.isArray(stored.kvAssertions) ? stored.kvAssertions.slice(-24) : [],
+          derivedSummary: stored.derivedSummary && typeof stored.derivedSummary === 'object' ? stored.derivedSummary : null,
+        }
+      : {
+          schema: CHARTER_SCHEMA_VERSION,
+          rootCid,
+          rootUserGoal: '',
+          hopWatermarks: {},
+          decisions: [],
+          guardrails: [],
+          kvAssertions: [],
+          derivedSummary: null,
+        };
+
+  let lastUser = null;
+  let lastAssistant = null;
+  const recentObservedPaths = [];
+  let dirty = false;
+
+  for (let i = 0; i < hopChainCids.length; i += 1) {
+    const hCid = hopChainCids[i];
+    const tfPath = path.join(paths.brainDir, hCid, '.system_generated', 'logs', 'transcript_full.jsonl');
+    const prevWm = doc.hopWatermarks[hCid] || { offset: 0, size: 0 };
+    const isCurrentTailHop = i === hopChainCids.length - 1;
+    let curSize = 0;
+    try {
+      curSize = fs.statSync(tfPath).size;
+    } catch {
+      curSize = 0;
+    }
+
+    // Re-scan current hop tail (last 256 KB) to always know live phase & active worktree paths,
+    // while skipping already-watermarked ancestor hops in 0ms!
+    if (!isCurrentTailHop && curSize > 0 && prevWm.size === curSize && prevWm.offset === curSize && (i > 0 || doc.rootUserGoal)) {
+      continue;
+    }
+
+    const startOffset = isCurrentTailHop
+      ? Math.max(0, Math.min(prevWm.offset || 0, Math.max(0, curSize - 256 * 1024)))
+      : prevWm.size <= curSize
+        ? prevWm.offset || 0
+        : 0;
+
+    const scanned = scanHopTranscriptSignals(hCid, tfPath, {
+      startOffset,
+      isRootHop: i === 0 && !doc.rootUserGoal,
+    });
+
+    if (i === 0 && scanned.hopFirstGoal && !doc.rootUserGoal) {
+      doc.rootUserGoal = scanned.hopFirstGoal;
+      dirty = true;
+    }
+    if (scanned.decisions.length > 0) {
+      doc.decisions = mergeDecisionsWithSupersession(doc.decisions, scanned.decisions);
+      dirty = true;
+    }
+    if (scanned.guardrails.length > 0) {
+      doc.guardrails = mergeGuardrails(doc.guardrails, scanned.guardrails);
+      dirty = true;
+    }
+    if (scanned.kvAssertions.length > 0) {
+      const seenKv = new Set(doc.kvAssertions.map((x) => `${x.hopCid}:${x.stepIdx}:${x.key}:${x.value}`));
+      for (const kv of scanned.kvAssertions) {
+        const k = `${kv.hopCid}:${kv.stepIdx}:${kv.key}:${kv.value}`;
+        if (!seenKv.has(k)) {
+          seenKv.add(k);
+          doc.kvAssertions.push(kv);
+        }
+      }
+      doc.kvAssertions = doc.kvAssertions.slice(-24);
+      dirty = true;
+    }
+    if (isCurrentTailHop) {
+      lastUser = scanned.lastSubstantiveUser;
+      lastAssistant = scanned.lastSubstantiveAssistant;
+      recentObservedPaths.push(...scanned.observedPaths.slice(-16));
+    }
+    if (scanned.fileSize > 0 && (prevWm.offset !== scanned.nextOffset || prevWm.size !== scanned.fileSize)) {
+      doc.hopWatermarks[hCid] = { offset: scanned.nextOffset, size: scanned.fileSize };
+      dirty = true;
+    }
+  }
+
+  if (persist && dirty) {
+    try {
+      fs.mkdirSync(path.dirname(charterFile), { recursive: true });
+      writeAtomicUtf8(charterFile, `${JSON.stringify(doc, null, 2)}\n`);
+      maybeScheduleAsyncCharterDistillation(charterFile, doc, opts);
+    } catch {}
+  }
+
+  // Discover real active sub-worktree (conv-worktrees binding OR recent tool paths inside a linked worktree)
+  let activeSubWorktree = null;
+  const convWt = readJsonOrFallback(path.join(paths.stateDir, 'conv-worktrees', `${cid}.json`), null);
+  if (convWt?.worktreePath && fs.existsSync(convWt.worktreePath)) {
+    const wtInfo = resolveGitWorktreeRootFromPath(convWt.worktreePath);
+    if (wtInfo?.isLinkedWorktree) activeSubWorktree = wtInfo;
+  }
+  if (!activeSubWorktree && recentObservedPaths.length > 0) {
+    for (let i = recentObservedPaths.length - 1; i >= 0; i -= 1) {
+      const wtInfo = resolveGitWorktreeRootFromPath(recentObservedPaths[i]);
+      if (wtInfo?.isLinkedWorktree) {
+        activeSubWorktree = wtInfo;
+        break;
+      }
+    }
+  }
+
+  const effectiveGitRoots = activeSubWorktree || gitRoots;
+  const docDrifts = detectRepoDocDrift(effectiveGitRoots, doc.kvAssertions);
+  const chainArtifacts = collectChainBrainArtifacts(paths.brainDir, hopChainCids);
+  const phase = classifyHandoffPhase({ cleanNextStep, waitForInput, lastUser, lastAssistant });
+
+  const charterSections = [];
+  if (doc.rootUserGoal) {
+    charterSections.push(`- **Original Root Goal (Hop 0 \`${rootCid.slice(0, 8)}\`)**: ${doc.rootUserGoal}`);
+  }
+  if (hopIndex > 0) {
+    charterSections.push(`- **Lineage Depth**: Hop ${hopIndex + 1} (Root \`${rootCid.slice(0, 8)}\` -> Current \`${cid.slice(0, 8)}\`)`);
+  }
+  if (activeSubWorktree?.topLevel) {
+    charterSections.push(`- **Active Sub-Worktree (Use This Path, Not Primary Checkout)**: \`${activeSubWorktree.topLevel}\``);
+  }
+  if (docDrifts.length > 0) {
+    const driftBullets = docDrifts
+      .map((d) => `  - \`${d.relPath}:L${d.lineNo}\` has stale \`${d.key}=${d.docValue}\` -> **Authoritative Active Value**: \`${d.key}=${d.sessionValue}\``)
+      .join('\n');
+    charterSections.push(`- **Stale Repo Doc Overrides (Session Verdicts Win Over Repo Files)**:\n${driftBullets}`);
+  }
+  if (doc.derivedSummary?.activeInvariants?.length > 0) {
+    charterSections.push(
+      `- **Distilled Active Invariants (\`derived@${doc.derivedSummary.derivedDecisionCount}\`)**:\n${doc.derivedSummary.activeInvariants.map((s) => `  - ${s}`).join('\n')}`
+    );
+  }
+  if (doc.guardrails.length > 0 || doc.derivedSummary?.tombstones?.length > 0) {
+    const items = [
+      ...(doc.derivedSummary?.tombstones || []).map((t) => `  - [Tombstone] ${t}`),
+      ...doc.guardrails.slice(-MAX_RENDERED_GUARDRAILS).map((g) => `  - [${g.hopCid.slice(0, 8)}#${g.stepIdx}] ${g.rule}`),
+    ];
+    charterSections.push(`- **Explicit User Guardrails, Taste & Negative Knowledge**:\n${items.join('\n')}`);
+  }
+  if (doc.decisions.length > 0) {
+    const decLines = doc.decisions.slice(-MAX_RENDERED_DECISIONS).map((d) => {
+      const sup = d.supersededBy ? ` *(SUPERSEDED by ${d.supersededBy} — do NOT revert to this)*` : '';
+      const anchor = d.proposalAnchor ? ` [Context: ${d.proposalAnchor}] ->` : '';
+      return `  - \`${d.hopCid.slice(0, 8)}#${d.stepIdx}\`${anchor} **User**: ${d.userVerdict}${sup}`;
+    });
+    charterSections.push(`- **Lineage Decision Ledger (Proposal -> Explicit User Verdict)**:\n${decLines.join('\n')}`);
+  }
+
+  return {
+    rootCid,
+    hopIndex,
+    hopChainCids,
+    rootUserGoal: doc.rootUserGoal,
+    decisions: doc.decisions,
+    guardrails: doc.guardrails,
+    phase,
+    activeSubWorktree,
+    chainArtifacts,
+    docDrifts: docDrifts.map(({ rawOldLine, rawNewLine, ...publicFields }) => publicFields),
+    rawDocDrifts: docDrifts,
+    charterMarkdown: charterSections.join('\n'),
+  };
+}

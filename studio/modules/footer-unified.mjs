@@ -438,7 +438,7 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
       setLeafText(genSpan, `G${compactionCount}`);
       if (genSpan.hidden) genSpan.hidden = false;
       setAttr(ring, 'data-agy-has-gen', 'true');
-      setAttr(ring, 'data-agy-gen-warn', compactionCount >= 3 ? '1' : null);
+      setAttr(ring, 'data-agy-gen-warn', compactionCount >= 2 ? '1' : null);
     } else {
       if (!genSpan.hidden) genSpan.hidden = true;
       setAttr(ring, 'data-agy-has-gen', null);
