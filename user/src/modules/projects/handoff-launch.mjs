@@ -405,6 +405,16 @@ export function createHandoffLaunchHelper(deps) {
       }
     }
 
+    let activeModelLabel = '';
+    let activeModelId = '';
+    try {
+      const mApi = modelApi?.discoverModelSelectorApi?.() || modelApi?.buildReduxModelSelectorApi?.() || null;
+      if (mApi?.selectedModel) {
+        activeModelLabel = String(mApi.selectedModel.label || '').trim();
+        activeModelId = String(mApi.selectedModel.modelId || '').trim();
+      }
+    } catch {}
+
     return {
       cid,
       projectId: project?.id || '',
@@ -413,6 +423,8 @@ export function createHandoffLaunchHelper(deps) {
       composerDraft: readLiveComposerDraft(),
       title: String((sum?.annotations && sum.annotations.title) || sum?.summary || '').trim(),
       archived: Boolean(sum?.annotations && sum.annotations.archived),
+      activeModelLabel,
+      activeModelId,
     };
   }
 
@@ -448,6 +460,7 @@ export function createHandoffLaunchHelper(deps) {
     repoRoot = '',
     prompt = '',
     expectedFromCid = '',
+    modelHint = '',
     postconditionTimeoutMs = 4000,
     pollIntervalMs = 120,
     navTimeoutMs = 6000,
@@ -534,8 +547,18 @@ export function createHandoffLaunchHelper(deps) {
         );
       }, Math.max(100, Number(navTimeoutMs) || 6000));
 
+      const cleanModelHint = String(modelHint || '').trim();
+      const effectiveBeforeSubmit =
+        typeof beforeSubmit === 'function'
+          ? beforeSubmit
+          : cleanModelHint
+            ? async () => {
+                await trySwitchModelFailSoft(cleanModelHint, { modelApi, verifyWaitMs: 45 });
+              }
+            : null;
+
       startNewChatInProject(targetProj || null, cleanPrompt, [], [], null, {
-        ...(typeof beforeSubmit === 'function' ? { beforeSubmit } : {}),
+        ...(effectiveBeforeSubmit ? { beforeSubmit: effectiveBeforeSubmit } : {}),
         scopeGuard: () => {
           if (settled) return { ok: false, reason: 'launch_cancelled' };
           const sel = store && typeof store.getState === 'function' ? store.getState()?.newConvoResourceSelector : null;

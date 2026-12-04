@@ -20,8 +20,11 @@ const DEFAULT_HEAD_SCAN_BYTES = 64 * 1024;
 const MAX_HEAD_SCAN_BYTES = 1024 * 1024;
 const DEFAULT_MAX_TAIL_SCAN_BYTES = 32 * 1024 * 1024;
 const DEFAULT_MAX_TOTAL_CHARS = 36_000;
+const DEFAULT_CHARTER_MAX_TOTAL_CHARS = 15_000;
 const MAX_CHECKPOINT_CHARS = 26_000;
+const MAX_CHARTER_CHECKPOINT_CHARS = 4_500;
 const MAX_LEDGER_CHARS = 4_000;
+const MAX_CHARTER_LEDGER_CHARS = 1_600;
 const MAX_ARTIFACTS = 12;
 const SUMMARY_META_CACHE_MAX = 64;
 const SUMMARY_META_TTL_MS = 30_000;
@@ -125,6 +128,9 @@ function readFirstUserGoal(fd, fileSize, headBytes = DEFAULT_HEAD_SCAN_BYTES) {
         if (!isUser || typeof step.content !== 'string') continue;
         const cleanReq = extractCleanHandoffUserRequest(step.content);
         if (!cleanReq || /^\/compact\b/i.test(cleanReq)) continue;
+        if (/^#\s*(?:Milestone Continuation|Fork\s*&\s*Race Contender Assignment)\b/i.test(cleanReq)) {
+          continue;
+        }
         return sanitizeUntrustedSummaryBlock(redactSensitiveText(cleanReq), 800);
       }
     }
@@ -171,6 +177,7 @@ function projectStepForHandoff(raw) {
       : [];
     return {
       type: 'PLANNER_RESPONSE',
+      model: typeof raw.model === 'string' ? raw.model.trim() : '',
       content: typeof raw.content === 'string' ? raw.content : '',
       toolCalls,
     };
@@ -195,7 +202,7 @@ function scanFromTailToLatestCheckpoint(
   fileSize,
   { chunkSize = DEFAULT_CHUNK_BYTES, maxScanBytes = DEFAULT_MAX_TAIL_SCAN_BYTES } = {}
 ) {
-  if (!fileSize || fileSize <= 0) return { checkpointStep: null, postSteps: [] };
+  if (!fileSize || fileSize <= 0) return { checkpointStep: null, postSteps: [], preCpSteps: [] };
   const safeChunk = Math.max(8192, Number(chunkSize) || DEFAULT_CHUNK_BYTES);
   const safeMaxScan = Math.max(safeChunk, Number(maxScanBytes) || DEFAULT_MAX_TAIL_SCAN_BYTES);
 
@@ -203,6 +210,7 @@ function scanFromTailToLatestCheckpoint(
   let bytesScanned = 0;
   let carryChunks = [];
   let postChunks = [];
+  let preCpSteps = [];
   let checkpointStep = null;
 
   while (offset > 0 && bytesScanned < safeMaxScan) {
@@ -257,6 +265,35 @@ function scanFromTailToLatestCheckpoint(
     if (foundCpIndex >= 0) {
       const afterCp = chunkSteps.slice(foundCpIndex + 1);
       if (afterCp.length > 0) postChunks.unshift(afterCp);
+
+      // Capture pre-CHECKPOINT dialogue tail so `/compact`-then-Handoff never loses the last assistant reply!
+      let beforeCp = chunkSteps.slice(0, foundCpIndex);
+      const hasPreAssistant = beforeCp.some((s) => s.type === 'PLANNER_RESPONSE' && s.content.trim());
+      if (!hasPreAssistant && readStart > 0) {
+        const lookStart = Math.max(0, readStart - safeChunk);
+        const lookLen = readStart - lookStart;
+        if (lookLen > 0) {
+          const lookBuf = Buffer.allocUnsafe(lookLen);
+          try {
+            const ln = fs.readSync(fd, lookBuf, 0, lookLen, lookStart);
+            if (ln > 0) {
+              const rawLook = lookBuf.subarray(0, ln);
+              const firstLookNl = lookStart > 0 ? rawLook.indexOf(0x0a) : -1;
+              const bodyLook = firstLookNl >= 0 ? rawLook.subarray(firstLookNl + 1) : rawLook;
+              const combinedLook = carryChunks.length ? Buffer.concat([bodyLook, ...carryChunks]) : bodyLook;
+              const extraSteps = [];
+              for (const l of combinedLook.toString('utf8').split(/\r?\n/).filter(Boolean)) {
+                try {
+                  const p = projectStepForHandoff(JSON.parse(l));
+                  if (p && p.type !== 'CHECKPOINT') extraSteps.push(p);
+                } catch {}
+              }
+              beforeCp = [...extraSteps, ...beforeCp];
+            }
+          } catch {}
+        }
+      }
+      preCpSteps = beforeCp.slice(-16);
       break;
     }
 
@@ -268,6 +305,7 @@ function scanFromTailToLatestCheckpoint(
   return {
     checkpointStep,
     postSteps: postChunks.flat(),
+    preCpSteps,
   };
 }
 
@@ -316,7 +354,11 @@ function buildPostCheckpointLedgerAndDialogue(postSteps) {
     const step = postSteps[i];
     if (step.type === 'USER_INPUT') {
       const cleanReq = extractCleanHandoffUserRequest(step.content);
-      if (cleanReq && !/^\/compact\b/i.test(cleanReq)) {
+      if (
+        cleanReq &&
+        !/^\/compact\b/i.test(cleanReq) &&
+        !/^#\s*(?:Milestone Continuation|Fork\s*&\s*Race Contender Assignment)\b/i.test(cleanReq)
+      ) {
         const redacted = sanitizeUntrustedSummaryBlock(redactSensitiveText(cleanReq), 1200);
         if (redacted) dialogueEntries.push({ role: 'User', text: redacted });
       }
@@ -477,7 +519,9 @@ export function extractLosslessHandoffTranscript(cid, paths, opts = {}) {
     firstUserGoal: '',
     checkpointText: '',
     postDialogueText: '',
+    preCheckpointDialogueText: '',
     toolLedgerText: '',
+    lastModelId: '',
     artifacts: [],
     hasCheckpoint: false,
     postTurnCount: 0,
@@ -519,7 +563,7 @@ export function extractLosslessHandoffTranscript(cid, paths, opts = {}) {
 
   let fd = null;
   let firstUserGoal = '';
-  let tailScan = { checkpointStep: null, postSteps: [] };
+  let tailScan = { checkpointStep: null, postSteps: [], preCpSteps: [] };
   try {
     fd = fs.openSync(transcriptPath, 'r');
     firstUserGoal = readFirstUserGoal(fd, st.size, opts.headScanBytes);
@@ -537,10 +581,48 @@ export function extractLosslessHandoffTranscript(cid, paths, opts = {}) {
     }
   }
 
-  const rawCheckpoint = tailScan.checkpointStep ? extractTailPreservingCheckpoint(tailScan.checkpointStep.content) : '';
+  const compactCharterMode = Boolean(opts.compactCharterMode);
+  const cpBudget = compactCharterMode ? MAX_CHARTER_CHECKPOINT_CHARS : MAX_CHECKPOINT_CHARS;
+  const rawCheckpoint = tailScan.checkpointStep
+    ? extractTailPreservingCheckpoint(tailScan.checkpointStep.content, cpBudget)
+    : '';
   const { dialogueEntries, editedFiles, commands } = buildPostCheckpointLedgerAndDialogue(tailScan.postSteps);
-  const rawLedger = buildToolLedgerText(editedFiles, commands);
-  const maxTotalChars = Math.max(4000, Number(opts.maxTotalChars) || DEFAULT_MAX_TOTAL_CHARS);
+
+  // Extract parent conversation's latest active model ID (`gemini-4-carbon-high`, `claude-opus-5-5-high`, etc.)
+  let lastModelId = '';
+  const combinedModelScan = [...(tailScan.preCpSteps || []), ...(tailScan.postSteps || [])];
+  for (let i = combinedModelScan.length - 1; i >= 0; i -= 1) {
+    const s = combinedModelScan[i];
+    if (s?.type === 'PLANNER_RESPONSE' && s.model) {
+      lastModelId = s.model;
+      break;
+    }
+  }
+
+  // When `/compact` ran immediately before Handoff (`dialogueEntries.length === 0`), recover the exact last exchange!
+  let preCheckpointDialogueText = '';
+  if (dialogueEntries.length === 0 && Array.isArray(tailScan.preCpSteps) && tailScan.preCpSteps.length > 0) {
+    const preParsed = buildPostCheckpointLedgerAndDialogue(tailScan.preCpSteps);
+    if (preParsed.dialogueEntries.length > 0) {
+      const lastPreTurns = preParsed.dialogueEntries
+        .slice(-2)
+        .map((e) => formatDialogueTurnText(e.role, e.text, e.role === 'User' ? 900 : 2800))
+        .filter(Boolean);
+      preCheckpointDialogueText = sanitizeUntrustedSummaryBlock(lastPreTurns.join('\n'), 3800);
+    }
+  }
+
+  // In Charter Mode, drop 30-command `exit 0` noise and keep only Edited/Written files + failed/running command alerts!
+  const ledgerCommands = compactCharterMode
+    ? commands.filter((c) => c && c.outcome !== 'ran' && c.outcome !== 'exit 0')
+    : commands;
+  const rawLedger = buildToolLedgerText(
+    editedFiles,
+    ledgerCommands,
+    compactCharterMode ? MAX_CHARTER_LEDGER_CHARS : MAX_LEDGER_CHARS
+  );
+  const defaultTotal = compactCharterMode ? DEFAULT_CHARTER_MAX_TOTAL_CHARS : DEFAULT_MAX_TOTAL_CHARS;
+  const maxTotalChars = Math.max(4000, Number(opts.maxTotalChars) || defaultTotal);
 
   const budgeted = applyPriorityBudget({
     firstUserGoal,
@@ -555,6 +637,7 @@ export function extractLosslessHandoffTranscript(cid, paths, opts = {}) {
     budgeted.firstUserGoal.length +
     budgeted.checkpointText.length +
     budgeted.postDialogueText.length +
+    preCheckpointDialogueText.length +
     budgeted.toolLedgerText.length +
     artifacts.reduce((acc, a) => acc + a.name.length + a.path.length + 20, 0);
 
@@ -568,23 +651,27 @@ export function extractLosslessHandoffTranscript(cid, paths, opts = {}) {
     approxKb,
   };
 
-  setCachedSummaryMeta(
-    transcriptPath,
-    st.size,
-    st.mtimeMs,
-    {
-      hasCheckpoint: stats.hasCheckpoint,
-      postTurnCount: stats.postTurnCount,
-      approxKb: stats.approxKb,
-    },
-    Number(opts.now) || Date.now()
-  );
+  if (!compactCharterMode) {
+    setCachedSummaryMeta(
+      transcriptPath,
+      st.size,
+      st.mtimeMs,
+      {
+        hasCheckpoint: stats.hasCheckpoint,
+        postTurnCount: stats.postTurnCount,
+        approxKb: stats.approxKb,
+      },
+      Number(opts.now) || Date.now()
+    );
+  }
 
   return {
     firstUserGoal: budgeted.firstUserGoal,
     checkpointText: budgeted.checkpointText,
     postDialogueText: budgeted.postDialogueText,
+    preCheckpointDialogueText,
     toolLedgerText: budgeted.toolLedgerText,
+    lastModelId,
     artifacts,
     hasCheckpoint: stats.hasCheckpoint,
     postTurnCount: stats.postTurnCount,

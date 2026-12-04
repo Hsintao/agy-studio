@@ -814,3 +814,318 @@ test('Opus gate P1/P2 regressions: isolated lineage error, bounded 30s meta TTL,
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Lineage Charter v2: 4-hop root-goal preservation, superseded_by pivots, pre-checkpoint tail recovery, DISCUSS_PENDING PreToolUse gate, Doc-Drift CAS sync, model inheritance & ancestor bar', async () => {
+  clearPendingHandoffNonces();
+  const { execFileSync } = await import('node:child_process');
+  const { JSDOM } = await import('jsdom');
+  const { evaluateLocksPreToolUse } = await import(
+    pathToFileURL(path.join(REPO_ROOT, 'studio', 'plugin', 'maga-anchors', 'hooks', 'anchor-guard.mjs')).href
+  );
+  const { createHandoffLineageBarRuntime } = await import(
+    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'handoff-lineage-bar.mjs')).href
+  );
+
+  const { root, stateDir, brainDir, conversationsDir } = createTempHandoffEnv('agy-charter-v2-');
+  const repoDir = path.join(root, 'repo-main');
+  fs.mkdirSync(repoDir, { recursive: true });
+  execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir, stdio: 'ignore' });
+  fs.writeFileSync(path.join(repoDir, 'tracked.txt'), 'v1\n', 'utf8');
+  execFileSync('git', ['add', 'tracked.txt'], { cwd: repoDir, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' });
+
+  // Local-only ENV.md (untracked/git-excluded) with stale GBS=64 & SDPA
+  fs.writeFileSync(path.join(repoDir, 'ENV.md'), '# Cluster Env\nGBS=64\nBACKEND=SDPA\n', 'utf8');
+
+  const opts = { stateDir, brainDir, conversationsDir };
+  const writeHopTranscript = (cid, steps) => {
+    const dir = path.join(brainDir, cid, '.system_generated', 'logs');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'transcript_full.jsonl'),
+      `${steps.map((s) => JSON.stringify(s)).join('\n')}\n`,
+      'utf8'
+    );
+  };
+
+  try {
+    // Hop 0: True original user goal + Hop-0 design artifact + initial GBS=64
+    fs.mkdirSync(path.join(brainDir, 'hop-0'), { recursive: true });
+    fs.writeFileSync(path.join(brainDir, 'hop-0', 'hop0_architecture.md'), '# LeVi Core Spec\n', 'utf8');
+    writeHopTranscript('hop-0', [
+      {
+        step_index: 1,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        content: '<USER_REQUEST>HOP0_TRUE_ROOT_GOAL: Train LeVi multimodal encoder with GBS=64</USER_REQUEST>',
+      },
+      {
+        step_index: 2,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        model: 'gemini-4-neon-xhigh',
+        content: 'Option A: Keep GBS=64 on 16 cards\nOption B: Scale to GBS=128 with FA2',
+      },
+      {
+        step_index: 3,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        content: '<USER_REQUEST>选 Option B，改为 GBS=128 并切换为 FA2；严禁使用 mmerealworld_lite，必须跑 MME-RW full</USER_REQUEST>',
+      },
+    ]);
+
+    // Link Hop 0 -> Hop 1 -> Hop 2 (with Russian-doll Milestone Continuation headers on Hop 1 & Hop 2!)
+    registerPendingHandoffNonce({ nonce: '00000001', fromCid: 'hop-0', compactionCount: 2 });
+    recordHandoffLineage({ fromCid: 'hop-0', toCid: 'hop-1', nonce: '00000001', fromTitle: 'LeVi Run', title: 'LeVi Run · 续' }, opts);
+    writeHopTranscript('hop-1', [
+      {
+        step_index: 0,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        content: '<USER_REQUEST># Milestone Continuation (Seeded from conversation://hop-0)\n## Next Instruction\ncontinue directly with the unfinished next step</USER_REQUEST>',
+      },
+      {
+        step_index: 1,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        content: '<USER_REQUEST>查询进度</USER_REQUEST>',
+      },
+      {
+        step_index: 2,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        content: '<USER_REQUEST>/compact</USER_REQUEST>',
+      },
+    ]);
+
+    registerPendingHandoffNonce({ nonce: '00000002', fromCid: 'hop-1', compactionCount: 2 });
+    recordHandoffLineage({ fromCid: 'hop-1', toCid: 'hop-2', nonce: '00000002', fromTitle: 'LeVi Run · 续', title: 'LeVi Run · 续2' }, opts);
+
+    // Hop 2 ends with an unapproved Wave 1A vs Wave 1B proposal followed IMMEDIATELY by `/compact` (`CHECKPOINT`)!
+    writeHopTranscript('hop-2', [
+      {
+        step_index: 0,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        content: '<USER_REQUEST># Milestone Continuation (Seeded from conversation://hop-1)\n[sanitized-tag]</USER_REQUEST>',
+      },
+      {
+        step_index: 10,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        model: 'gemini-4-neon-xhigh',
+        content: 'S1 finished cleanly. Next we have two choices:\n- Wave 1A: Freeze S1 and launch S2 at lr=1e-4\n- Wave 1B: Jointly unfreeze ViT last 4 blocks\n请确认选择 Wave 1A 还是 Wave 1B？',
+      },
+      {
+        step_index: 11,
+        source: 'SYSTEM',
+        type: 'CHECKPOINT',
+        content: `## Task Overview\n${'Compacted history '.repeat(600)}\n## Next Steps\n1. Run S2`,
+      },
+    ]);
+
+    // Check G >= 2 status & Doc-Drift detection on Hop 2
+    fs.mkdirSync(path.join(stateDir, 'anchors-data'), { recursive: true });
+    fs.writeFileSync(path.join(stateDir, 'anchors-data', 'hop-2.json'), JSON.stringify({ transcriptCheckpoints: 2 }), 'utf8');
+    const stHop2 = getAnchorsStatus({ cascadeId: 'hop-2', repoRoot: repoDir }, opts);
+    assert.equal(stHop2.handoffRecommended, true, 'G >= 2 recommends handoff');
+    assert.equal(stHop2.handoffPhase, 'DISCUSS_PENDING', 'Detects pending Wave 1A vs 1B proposal across CHECKPOINT');
+    assert.equal(stHop2.handoffLineage.ancestors.length, 2);
+    assert.equal(stHop2.handoffLineage.ancestors[0].cid, 'hop-0');
+    assert.ok(stHop2.docDrifts.some((d) => d.relPath === 'ENV.md' && d.key === 'GBS' && d.sessionValue === '128'));
+
+    // Launch Hop 2 -> Hop 3 via wire with archiveParent + retireParentSchedules + syncDocDrift
+    const wireCalls = [];
+    const hop3Res = await createMilestoneHandoff(
+      {
+        cascadeId: 'hop-2',
+        repoRoot: repoDir,
+        userInitiated: true,
+        archiveParent: true,
+        retireParentSchedules: true,
+        syncDocDrift: true,
+      },
+      {
+        ...opts,
+        activeParentSchedulesOverride: [{ taskId: 'hop-2/task-9', summary: 'cron `*/10 * * * *`', preview: 'check loss' }],
+        lsAddress: '127.0.0.1:54321',
+        csrfToken: 'tok-v2',
+        fetchImpl: async (url, init) => {
+          const body = JSON.parse(init.body);
+          wireCalls.push({ url, body });
+          if (url.endsWith('/CreateConversation')) {
+            return { ok: true, status: 200, json: async () => ({ conversation: { id: 'hop-3' } }) };
+          }
+          return { ok: true, status: 200, json: async () => ({ conversation: { id: body.conversationId } }) };
+        },
+      }
+    );
+
+    assert.equal(hop3Res.ok, true);
+    assert.equal(hop3Res.mode, 'created');
+    assert.equal(hop3Res.phase, 'DISCUSS_PENDING');
+    assert.equal(hop3Res.parentModelHint, 'gemini-4-neon-xhigh');
+
+    // 1. Wire CreateConversation inherited parent model (NOT 'pro') & UpdateConversation archived hop-2!
+    const createCall = wireCalls.find((c) => c.url.endsWith('/CreateConversation'));
+    assert.equal(createCall.body.model, 'gemini-4-neon-xhigh');
+    const archiveCall = wireCalls.find((c) => c.url.endsWith('/UpdateConversation'));
+    assert.ok(archiveCall, 'UpdateConversation called to archive parent hop-2');
+    assert.equal(archiveCall.body.conversationId, 'hop-2');
+    assert.equal(archiveCall.body.annotations.archived, true);
+
+    // 2. Doc-Drift patched ENV.md in place (GBS=128 & FA2)!
+    const updatedEnvMd = fs.readFileSync(path.join(repoDir, 'ENV.md'), 'utf8');
+    assert.match(updatedEnvMd, /GBS=128/);
+    assert.match(updatedEnvMd, /FA2/);
+
+    // 3. Hop-0 goal, Hop-0 artifact, superseded_by pivot, guardrail, and pre-CHECKPOINT Wave 1A/1B all preserved in <= 16 KB!
+    assert.ok(hop3Res.stats.approxKb <= 16, `expected compact charter <= 16 KB, got ${hop3Res.stats.approxKb}`);
+    assert.match(hop3Res.handoffPrompt, /HOP0_TRUE_ROOT_GOAL/);
+    assert.doesNotMatch(hop3Res.handoffPrompt, /\[sanitized-tag\]/);
+    assert.match(hop3Res.handoffPrompt, /hop0_architecture\.md/);
+    assert.match(hop3Res.handoffPrompt, /MME-RW full/);
+    assert.match(hop3Res.handoffPrompt, /Wave 1A/);
+    assert.match(hop3Res.handoffPrompt, /DISCUSS_PENDING — Awaiting User Confirmation/);
+    assert.doesNotMatch(hop3Res.handoffPrompt, /continue directly with the unfinished next step/i);
+
+    // 4. PreToolUse hard gate on Hop-3 (`DISCUSS_PENDING`) blocks mutating tools on Turn 1, allows read-only checks, and unlocks on Turn 2!
+    writeHopTranscript('hop-3', [
+      {
+        step_index: 0,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        content: `<USER_REQUEST>${hop3Res.handoffPrompt}</USER_REQUEST>`,
+      },
+    ]);
+    const roCheck = evaluateLocksPreToolUse(
+      { conversationId: 'hop-3', cwd: repoDir, toolCall: { name: 'run_command', args: { CommandLine: 'git status' } } },
+      opts
+    );
+    assert.equal(roCheck.decision, 'allow');
+
+    const blockedTrain = evaluateLocksPreToolUse(
+      { conversationId: 'hop-3', cwd: repoDir, toolCall: { name: 'run_command', args: { CommandLine: 'ssh node0 bash launch_s2.sh' } } },
+      opts
+    );
+    assert.equal(blockedTrain.decision, 'deny');
+    assert.match(blockedTrain.reason, /DISCUSS_PENDING/);
+
+    const blockedEdit = evaluateLocksPreToolUse(
+      { conversationId: 'hop-3', cwd: repoDir, toolCall: { name: 'edit_file', args: { Path: path.join(repoDir, 'tracked.txt') } } },
+      opts
+    );
+    assert.equal(blockedEdit.decision, 'deny');
+
+    // Subagent / workflow / schedule delegation cannot bypass DISCUSS_PENDING gate either
+    const blockedSubagent = evaluateLocksPreToolUse(
+      { conversationId: 'hop-3', cwd: repoDir, toolCall: { name: 'invoke_subagent', args: { TypeName: 'self', Role: 'Runner', Prompt: 'go' } } },
+      opts
+    );
+    assert.equal(blockedSubagent.decision, 'deny');
+
+    // Fail-soft (I10): if transcript is missing/unreadable on another cid, gate never permanently locks out edits
+    fs.writeFileSync(
+      path.join(stateDir, 'anchors-data', 'hop-missing-tx.json'),
+      JSON.stringify({ pendingDiscussionGate: { active: true, fromCid: 'hop-2', createdAt: Date.now() } }),
+      'utf8'
+    );
+    const missingTxAllow = evaluateLocksPreToolUse(
+      { conversationId: 'hop-missing-tx', cwd: repoDir, toolCall: { name: 'edit_file', args: { Path: path.join(repoDir, 'tracked.txt') } } },
+      opts
+    );
+    assert.equal(missingTxAllow.decision, 'allow');
+
+    // User sends Turn 2 confirmation -> gate automatically clears!
+    writeHopTranscript('hop-3', [
+      {
+        step_index: 0,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        content: `<USER_REQUEST>${hop3Res.handoffPrompt}</USER_REQUEST>`,
+      },
+      {
+        step_index: 4,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        content: '<USER_REQUEST>选 Wave 1A，开始启动吧</USER_REQUEST>',
+      },
+    ]);
+    const unlockedTrain = evaluateLocksPreToolUse(
+      { conversationId: 'hop-3', cwd: repoDir, toolCall: { name: 'run_command', args: { CommandLine: 'ssh node0 bash launch_s2.sh' } } },
+      opts
+    );
+    assert.equal(unlockedTrain.decision, 'allow');
+
+    // 5. Parent Schedule Handover Guard on hop-2 blocks orphaned cron `run_command` while allowing `manage_task`!
+    const parentCronBlocked = evaluateLocksPreToolUse(
+      { conversationId: 'hop-2', cwd: repoDir, toolCall: { name: 'run_command', args: { CommandLine: 'ssh node0 nvidia-smi' } } },
+      opts
+    );
+    assert.equal(parentCronBlocked.decision, 'deny');
+    assert.match(parentCronBlocked.reason, /Schedule Handover/);
+    const parentKillTaskAllowed = evaluateLocksPreToolUse(
+      { conversationId: 'hop-2', cwd: repoDir, toolCall: { name: 'manage_task', args: { Action: 'kill', TaskId: 'hop-2/task-9' } } },
+      opts
+    );
+    assert.equal(parentKillTaskAllowed.decision, 'allow');
+
+    // 6. Bidirectional `#agy-handoff-lineage-bar` shows Ancestor jump-back in new Hop-3 window!
+    const dom = new JSDOM('<!doctype html><html><body><div class="wrap"><div id="antigravity.agentSidePanelInputBox"></div></div></body></html>');
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    globalThis.window = dom.window;
+    globalThis.document = dom.window.document;
+    try {
+      let openedAncestorCid = '';
+      const barRt = createHandoffLineageBarRuntime({
+        handoffController: {
+          getSignal: () => ({
+            enabled: true,
+            cid: 'hop-3',
+            handedOff: false,
+            handoffTarget: null,
+            hopIndex: 3,
+            ancestors: [
+              { cid: 'hop-0', title: 'LeVi Run', hopIndex: 0 },
+              { cid: 'hop-1', title: 'LeVi Run · 续', hopIndex: 1 },
+              { cid: 'hop-2', title: 'LeVi Run · 续2', hopIndex: 2 },
+            ],
+            ancestorStripDismissed: false,
+          }),
+          openHandoffTarget: (targetCid) => {
+            openedAncestorCid = targetCid;
+          },
+          dismissStrip: () => {},
+        },
+      });
+      barRt.write({
+        cid: 'hop-3',
+        isZh: true,
+        mainBox: dom.window.document.getElementById('antigravity.agentSidePanelInputBox'),
+        handoff: barRt.read({
+          cid: 'hop-3',
+          isZh: true,
+          mainBox: dom.window.document.getElementById('antigravity.agentSidePanelInputBox'),
+        }).handoff,
+      });
+      const barEl = dom.window.document.getElementById('agy-handoff-lineage-bar');
+      assert.ok(barEl && !barEl.hidden);
+      assert.equal(barEl.getAttribute('data-lineage-mode'), 'ancestor');
+      assert.match(barEl.textContent, /谱系 H3/);
+      assert.match(barEl.textContent, /LeVi Run · 续2/);
+      barEl.querySelector('.agy-hlb-jump').click();
+      assert.equal(openedAncestorCid, 'hop-2');
+      barRt.dispose();
+    } finally {
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+      dom.window.close();
+    }
+  } finally {
+    clearPendingHandoffNonces();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

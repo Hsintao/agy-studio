@@ -408,6 +408,109 @@ function hasValidLockedFileConsent(state, lockKey, now) {
   return ts > 0 && now - ts < CONSENT_TTL_MS;
 }
 
+const READONLY_INSPECTION_BINS = new Set([
+  'ls',
+  'cat',
+  'head',
+  'tail',
+  'wc',
+  'grep',
+  'egrep',
+  'fgrep',
+  'rg',
+  'diff',
+  'stat',
+  'du',
+  'pwd',
+  'which',
+  'jq',
+]);
+
+function isReadOnlyShellInspection(rawCmd) {
+  const cmd = String(rawCmd || '').trim();
+  if (!cmd) return true;
+  // Reject output redirects, subshells, backgrounding, or remote execution during DISCUSS_PENDING
+  if (/[>`]|(?:\$\()|&\s*$/.test(cmd)) return false;
+  const parts = cmd
+    .split(/&&|\|\||;|\|/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return true;
+  for (const seg of parts) {
+    const tokens = seg.split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) continue;
+    const bin = path.basename(tokens[0]).toLowerCase();
+    if (bin === 'git') {
+      const sub = tokens.find((t, idx) => idx > 0 && !t.startsWith('-')) || '';
+      if (!/^(?:status|diff|log|show|ls-files|rev-parse|branch|worktree)$/.test(sub)) return false;
+      if (sub === 'branch' && tokens.some((t) => /^-[dDmMcC]/.test(t))) return false;
+      if (sub === 'worktree' && !tokens.includes('list')) return false;
+      continue;
+    }
+    if (!READONLY_INSPECTION_BINS.has(bin)) return false;
+  }
+  return true;
+}
+
+const DELEGATED_MUTATION_TOOLS = new Set([
+  'invoke_subagent',
+  'run_workflow',
+  'swarm',
+  'schedule',
+]);
+
+function countConversationUserTurnsFast(cid, payload, paths) {
+  let tfPath = '';
+  if (typeof payload?.transcriptPath === 'string' && payload.transcriptPath.trim()) {
+    const candidate = payload.transcriptPath.trim();
+    if (fs.existsSync(candidate)) tfPath = candidate;
+  }
+  if (!tfPath && cid && paths?.brainDir) {
+    const full = path.join(paths.brainDir, cid, '.system_generated', 'logs', 'transcript_full.jsonl');
+    const compact = path.join(paths.brainDir, cid, '.system_generated', 'logs', 'transcript.jsonl');
+    if (fs.existsSync(full)) tfPath = full;
+    else if (fs.existsSync(compact)) tfPath = compact;
+  }
+  if (!tfPath) return { found: false, count: 0, latestUserTs: 0 };
+  let fd = null;
+  try {
+    const st = fs.statSync(tfPath);
+    if (!st.isFile() || st.size <= 0) return { found: false, count: 0, latestUserTs: st.mtimeMs || 0 };
+    fd = fs.openSync(tfPath, 'r');
+    const maxBytes = Math.min(st.size, 256 * 1024);
+    const buf = Buffer.allocUnsafe(maxBytes);
+    const n = fs.readSync(fd, buf, 0, maxBytes, st.size - maxBytes);
+    if (n <= 0) return { found: false, count: 0, latestUserTs: 0 };
+    const lines = buf.subarray(0, n).toString('utf8').split(/\r?\n/).filter(Boolean);
+    let count = 0;
+    let latestUserTs = 0;
+    for (const line of lines) {
+      if (!line.includes('"USER_INPUT"')) continue;
+      try {
+        const parsed = JSON.parse(line);
+        if ((parsed?.source === 'USER_EXPLICIT' || parsed?.source === 'USER') && parsed?.type === 'USER_INPUT') {
+          const text = String(parsed.content || '');
+          // Ignore synthetic <SYSTEM_MESSAGE> timer wakeups when counting genuine human turns
+          if (!/^The following is a <SYSTEM_MESSAGE>/i.test(text.trim())) {
+            count += 1;
+            const parsedTs = parsed.created_at ? Date.parse(parsed.created_at) : 0;
+            if (Number.isFinite(parsedTs) && parsedTs > latestUserTs) latestUserTs = parsedTs;
+          }
+        }
+      } catch {}
+    }
+    return { found: true, count, latestUserTs };
+  } catch {
+    return { found: false, count: 0, latestUserTs: 0 };
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
 export function evaluateLocksPreToolUse(payload, opts = {}) {
   const paths = resolveAnchorPaths(opts);
   if (!isAnchorsEnabled(paths.prefsFile)) return { decision: 'allow' };
@@ -417,6 +520,66 @@ export function evaluateLocksPreToolUse(payload, opts = {}) {
   const toolName = String(payload?.toolCall?.name || '').toLowerCase();
   const cid = getSafeCid(payload?.conversationId);
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+
+  if (cid) {
+    const { stateFile, state: handoffConvState } = loadConvAnchorState(paths.pluginDataDir, cid);
+
+    // 0a. Parent Schedule Handover Guard: stop orphaned parent timers from colliding, while auto-clearing if user speaks again in old chat
+    if (handoffConvState?.retiredParentSchedules?.toCid) {
+      const retiredAt = Number(handoffConvState.retiredParentSchedules.retiredAt || 0);
+      const turnInfo = countConversationUserTurnsFast(cid, payload, paths);
+      if (turnInfo.found && retiredAt > 0 && turnInfo.latestUserTs > retiredAt + 500) {
+        delete handoffConvState.retiredParentSchedules;
+        try {
+          writeAtomicJson(stateFile, handoffConvState);
+        } catch {}
+      } else {
+        const targetToCid = String(handoffConvState.retiredParentSchedules.toCid);
+        const isRoCmd =
+          toolName === 'run_command' && isReadOnlyShellInspection(String(args.CommandLine || args.command || ''));
+        if (!isRoCmd && (FILE_EDIT_TOOLS.has(toolName) || toolName === 'run_command' || DELEGATED_MUTATION_TOOLS.has(toolName))) {
+          return {
+            decision: 'deny',
+            reason: `[AGY Studio Schedule Handover] This parent conversation was handed off to conversation://${targetToCid} with schedule retirement enabled. Do NOT execute mutating/remote commands here; call manage_task(Action="kill") on any active schedules and end your turn.`,
+          };
+        }
+      }
+    }
+
+    // 0b. DISCUSS_PENDING Anti-Premature-Execution Gate (I10 fail-soft if transcript unreadable or TTL expired)
+    if (handoffConvState?.pendingDiscussionGate?.active === true) {
+      const createdAt = Number(handoffConvState.pendingDiscussionGate.createdAt || 0);
+      const ttlExpired = createdAt > 0 && now - createdAt > CONSENT_TTL_MS;
+      const turnInfo = countConversationUserTurnsFast(cid, payload, paths);
+      if (!turnInfo.found || ttlExpired || turnInfo.count >= 2) {
+        if (ttlExpired || turnInfo.count >= 2) {
+          handoffConvState.pendingDiscussionGate = {
+            ...handoffConvState.pendingDiscussionGate,
+            active: false,
+            clearedAt: now,
+          };
+          try {
+            writeAtomicJson(stateFile, handoffConvState);
+          } catch {}
+        }
+      } else if (FILE_EDIT_TOOLS.has(toolName) || DELEGATED_MUTATION_TOOLS.has(toolName)) {
+        return {
+          decision: 'deny',
+          reason:
+            '[AGY Studio Handoff Gate · DISCUSS_PENDING] The prior conversation ended with an unconfirmed proposal/options. Present a concise summary of the options and wait for explicit user confirmation before editing files or spawning subagents/tasks.',
+        };
+      } else if (toolName === 'run_command') {
+        const cmd = String(args.CommandLine || args.command || '');
+        if (!isReadOnlyShellInspection(cmd)) {
+          return {
+            decision: 'deny',
+            reason:
+              '[AGY Studio Handoff Gate · DISCUSS_PENDING] The prior conversation ended with an unconfirmed proposal/options. Only read-only ground-truth checks are allowed right now; wait for explicit user confirmation in chat before running mutating commands or launching jobs.',
+          };
+        }
+      }
+    }
+  }
 
   if (FILE_EDIT_TOOLS.has(toolName)) {
     const rawPath = args.Path || args.TargetFile || args.path || args.file_path || '';

@@ -1141,3 +1141,110 @@ html[data-agy-motion="off"] #agy-autonomy-menu .agy-am-handed-chev {
   border-color: rgba(225, 132, 99, 0.6) !important;
   background: rgba(225, 132, 99, 0.24) !important;
 }
+
+/* Lineage Charter v2 Handoff Controls (Phase Chip, Ancestor Trail, Checklist & Doc-Drift Diff) */
+#agy-autonomy-menu .agy-am-phase-chip {
+  flex: 0 0 auto !important;
+  font-size: 10px !important;
+  font-weight: 600 !important;
+  padding: 1.5px 6px !important;
+  border-radius: 999px !important;
+  white-space: nowrap !important;
+}
+#agy-autonomy-menu .agy-am-phase-chip.is-discuss {
+  background: rgba(217, 119, 6, 0.15) !important;
+  color: #B45309 !important;
+  border: 1px solid rgba(217, 119, 6, 0.35) !important;
+}
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-menu .agy-am-phase-chip.is-discuss {
+  background: rgba(245, 158, 11, 0.18) !important;
+  color: #FBBF24 !important;
+  border-color: rgba(245, 158, 11, 0.38) !important;
+}
+#agy-autonomy-menu .agy-am-phase-chip.is-exec {
+  background: rgba(16, 185, 129, 0.13) !important;
+  color: #047857 !important;
+  border: 1px solid rgba(16, 185, 129, 0.28) !important;
+}
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-autonomy-menu .agy-am-phase-chip.is-exec {
+  background: rgba(52, 211, 153, 0.15) !important;
+  color: #6EE7B7 !important;
+  border-color: rgba(52, 211, 153, 0.32) !important;
+}
+
+#agy-autonomy-menu .agy-am-ancestor-trail {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  gap: 4px !important;
+}
+#agy-autonomy-menu .agy-am-ancestor-lbl {
+  font-size: 10px !important;
+  color: var(--muted-foreground, #787774) !important;
+}
+#agy-autonomy-menu .agy-am-ancestor-chip {
+  max-width: 132px !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+  padding: 1.5px 6px !important;
+  border-radius: 5px !important;
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent) !important;
+  background: color-mix(in srgb, currentColor 5%, transparent) !important;
+  color: inherit !important;
+  font-size: 10px !important;
+  cursor: pointer !important;
+}
+#agy-autonomy-menu .agy-am-ancestor-chip:hover {
+  background: color-mix(in srgb, currentColor 10%, transparent) !important;
+}
+
+#agy-autonomy-menu .agy-am-opt-group {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 4.5px !important;
+  padding: 5px 6px !important;
+  border-radius: 7px !important;
+  background: color-mix(in srgb, currentColor 4%, transparent) !important;
+}
+#agy-autonomy-menu .agy-am-opt-row {
+  display: flex !important;
+  align-items: flex-start !important;
+  gap: 6px !important;
+  font-size: 11px !important;
+  line-height: 1.35 !important;
+  cursor: pointer !important;
+}
+#agy-autonomy-menu .agy-am-opt-row.is-disabled {
+  opacity: 0.6 !important;
+  cursor: default !important;
+}
+#agy-autonomy-menu .agy-am-opt-cb {
+  margin: 2px 0 0 0 !important;
+  flex: 0 0 auto !important;
+}
+#agy-autonomy-menu .agy-am-opt-body {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 2px !important;
+  min-width: 0 !important;
+}
+#agy-autonomy-menu .agy-am-drift-readonly {
+  font-size: 10.5px !important;
+  color: var(--muted-foreground, #787774) !important;
+}
+#agy-autonomy-menu .agy-am-drift-preview {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 2px !important;
+  padding: 4px 6px !important;
+  border-radius: 5px !important;
+  background: color-mix(in srgb, currentColor 6%, transparent) !important;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace) !important;
+  font-size: 10px !important;
+  line-height: 1.35 !important;
+  overflow-x: auto !important;
+}
+#agy-autonomy-menu .agy-am-drift-line {
+  white-space: nowrap !important;
+}

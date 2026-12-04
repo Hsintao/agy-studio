@@ -145,8 +145,9 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
     jumpBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      if (!disposed && currentTargetCid) {
-        handoffController?.openHandoffTarget?.(currentTargetCid);
+      const navCid = barEl?.getAttribute?.('data-target-cid') || currentTargetCid.replace(/^anc:/, '');
+      if (!disposed && navCid) {
+        handoffController?.openHandoffTarget?.(navCid);
       }
     });
 
@@ -225,8 +226,14 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
     if (!plan) return false;
 
     const { cid, isZh, mainBox, handoff } = plan;
-    const target = handoff?.handoffTarget || null;
-    const visible = Boolean(cid && mainBox && handoff?.enabled && target?.cid && !handoff?.stripDismissed);
+    const forwardTarget = handoff?.handoffTarget || null;
+    const ancestors = Array.isArray(handoff?.ancestors) ? handoff.ancestors : [];
+    const parentTarget = !forwardTarget?.cid && ancestors.length > 0 ? ancestors[ancestors.length - 1] : null;
+    const isAncestorMode = Boolean(!forwardTarget?.cid && parentTarget?.cid);
+    const activeTarget = forwardTarget?.cid ? forwardTarget : parentTarget;
+    const dismissKeyTarget = isAncestorMode && activeTarget ? `anc:${activeTarget.cid}` : activeTarget?.cid || '';
+    const isDismissed = isAncestorMode ? Boolean(handoff?.ancestorStripDismissed) : Boolean(handoff?.stripDismissed);
+    const visible = Boolean(cid && mainBox && handoff?.enabled && activeTarget?.cid && !isDismissed);
 
     if (!visible) {
       setLinkedBox(null);
@@ -247,24 +254,51 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
 
     clearDismissAnim();
     currentCid = cid;
-    currentTargetCid = target.cid;
+    currentTargetCid = dismissKeyTarget;
 
     const bar = ensureBarEl();
     mountBarNearBox(bar, mainBox);
     setLinkedBox(mainBox);
     if (bar.hidden) bar.hidden = false;
 
-    const title = String(target.title || target.cid.slice(0, 8));
+    const title = String(activeTarget.title || activeTarget.cid.slice(0, 8));
+    const hopNum = Number(handoff?.hopIndex || ancestors.length || 1);
     const langTag = isZh ? 'zh' : 'en';
-    const sig = `${cid}|${target.cid}|${title}|${langTag}|${handoff.handedOff ? 1 : 0}`;
+    const modeTag = isAncestorMode ? `anc:${hopNum}` : 'fwd';
+    const sig = `${cid}|${modeTag}|${activeTarget.cid}|${title}|${langTag}|${handoff.handedOff ? 1 : 0}`;
     if (bar.getAttribute('data-sig') !== sig) {
       setAttr(bar, 'data-sig', sig);
-      setAttr(bar, 'data-target-cid', target.cid);
-      const tagTxt = isZh ? '旧会话' : 'Handed off';
-      const prefixTxt = isZh ? '已在' : 'Continued in';
-      const fullTitle = isZh ? `旧会话 · 已在 ${title} 中继续` : `Continued in ${title}`;
-      const jumpLbl = isZh ? '前往新会话' : 'Open new';
-      const dismissTitle = isZh ? '隐藏交接提示' : 'Dismiss handoff notice';
+      setAttr(bar, 'data-target-cid', activeTarget.cid);
+      setAttr(bar, 'data-lineage-mode', isAncestorMode ? 'ancestor' : 'forward');
+      const tagTxt = isAncestorMode
+        ? isZh
+          ? `谱系 H${hopNum}`
+          : `Hop ${hopNum}`
+        : isZh
+          ? '旧会话'
+          : 'Handed off';
+      const prefixTxt = isAncestorMode
+        ? isZh
+          ? '续自'
+          : 'From'
+        : isZh
+          ? '已在'
+          : 'Continued in';
+      const fullTitle = isAncestorMode
+        ? isZh
+          ? `谱系第 ${hopNum} 跳 · 续自「${title}」（点击回看上一跳旧窗口）`
+          : `Lineage Hop ${hopNum} · Continued from "${title}"`
+        : isZh
+          ? `旧会话 · 已在 ${title} 中继续`
+          : `Continued in ${title}`;
+      const jumpLbl = isAncestorMode
+        ? isZh
+          ? '回看上跳'
+          : 'Open parent'
+        : isZh
+          ? '前往新会话'
+          : 'Open new';
+      const dismissTitle = isZh ? '隐藏谱系提示' : 'Dismiss lineage notice';
       setLeafText(tagEl, tagTxt);
       setLeafText(prefixEl, prefixTxt);
       setLeafText(targetEl, title);
