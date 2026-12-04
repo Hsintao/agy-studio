@@ -19,6 +19,7 @@
     "deploy": "node studio/cli.mjs deploy",
     "doctor": "node studio/cli.mjs doctor",
     "probe:host": "node studio/probe-host.mjs",
+    "learn": "node studio/cli.mjs learn",
     "smoke:live": "node studio/smoke-live.mjs",
     "studio:off": "node studio/cli.mjs off",
     "studio:on": "node studio/cli.mjs on",

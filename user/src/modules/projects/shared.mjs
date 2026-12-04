@@ -135,6 +135,7 @@ export function createProjectSharedContext(rt, modelApi) {
     pdGovReplayBusyByProj: {},
     projectSuggestionsMap: {},
     projectSuggestionsBusyDirs: new Set(),
+    projectLearnBusyIds: new Set(),
   };
 
   const pHooks = Object.create(null);

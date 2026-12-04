@@ -966,6 +966,18 @@ export async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
         })
       };
     }
+    if (
+      action === 'buildLearnPack' ||
+      action === 'recordLearnPackSession' ||
+      action === 'getLearnPackStatus'
+    ) {
+      const { handleLearnPackRpc } = await import('../../studio/daemon/learn-pack-service.mjs');
+      const convDir = callerEntry?.endpoint?.conversationsDir;
+      return {
+        reqId,
+        result: await handleLearnPackRpc(action, payload, convDir ? { conversationsDir: convDir } : {}),
+      };
+    }
     if (action === 'revealFile') {
       const rawTarget = typeof payload?.targetPath === 'string' ? payload.targetPath.trim() : '';
       if (!rawTarget) return { reqId, result: { ok: false, error: 'missing_path' } };

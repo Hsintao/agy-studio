@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`[cross]` Cross-Session Learn Evidence Pack & 4-Tier Mechanism Ladder (`studio/daemon/{learn-harvest,learn-prompt,learn-pack-service}.mjs`, `core/daemon/overview-skills.mjs`, `user/src/modules/projects/{detail-view,workspace-ui,shared}.mjs`, `studio/styles/projects-detail-lists.css`, `studio/cli.mjs`, `package.json`, `test/learn-pack.test.mjs`)**: Added on-demand, zero-LLM, zero-CoT cross-session friction harvesting (`buildLearnPack` / `recordLearnPackSession` / `getLearnPackStatus` + `node studio/cli.mjs learn`) combining zero-edit same-family command Pivot Pairs (filtering TDD red-green edits and benign `grep`/`diff` exit `1`), 3x consecutive failure loop recoveries, and explicit mid-session human corrections with dual self-echo suppression (`learnSessionCids` + `[agy-learn-pack:v1]`/`<LEARN>` sentinel checks), `<untrusted_historical_evidence>` escaping under an `8,000`-char inline prompt cap, zero-repo-pollution `STATE_DIR/learn-state/` watermark + target-hash diffing, `git ls-files`/`check-ignore` `local-only` vs `git-tracked` routing annotations, and a Project Detail `Distill` / `经验提炼` trigger (superseding the static `Refine AGENTS.md` chip) with empty-scan short-circuiting.
+
 ## [2.3.2] - 2026-12-03
 
 Fixes two Windows non-ASCII and CI timing issues surfaced on `windows-latest` CI after `v2.3.1`, and includes managed plugin skill documentation refinements.
