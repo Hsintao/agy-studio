@@ -103,11 +103,27 @@ test('t0-guards allow/deny matrix blocks irreversible blasts and allows safe dis
     'cat <<\'EOF\' > script.sh\nrm -rf /should/not/trigger\nEOF',
     'ssh gpu-node "git reset --hard origin/main"',
     'kill -TERM 4242',
+    'ssh gpu-node "kill -0 $PID"',
+    'ssh gpu-node "kill -s 0 $PID"',
+    'ssh gpu-node "pkill -f \'torchrun.*native_caption_alignment\'"',
+    'ssh gpu-node "pkill -f \'[b]aseline_tmerge_midtrain\'"',
   ];
   for (const cmd of allowed) {
     const hit = evaluateT0CommandGuards(cmd, tmpRepo, {}, opts);
     assert.equal(hit, null, `Expected zero-friction allow for '${cmd}', got ${JSON.stringify(hit)}`);
   }
+
+  for (const cmd of ['ssh gpu-node "pkill -f \'^(python|torchrun)$\'"', 'ssh gpu-node "pkill -f \'python\'"', 'ssh gpu-node "pkill -f \'[a-z]+\'"']) {
+    const hit = evaluateT0CommandGuards(cmd, tmpRepo, {}, opts);
+    assert.ok(hit && hit.decision === 'force_ask', `Expected guarded force_ask for '${cmd}'`);
+  }
+
+  const dedOpts = { ...opts, remoteKillMode: 'dedicated' };
+  assert.equal(evaluateT0CommandGuards('ssh gpu-node "pkill -f \'[s]wift/cli/sft.py\'"', tmpRepo, {}, dedOpts), null);
+  assert.equal(evaluateT0CommandGuards('ssh gpu-node "fuser -k /dev/nvidia0"', tmpRepo, {}, dedOpts), null);
+  assert.equal(evaluateT0CommandGuards('ssh gpu-node "pkill -f \'sshd\'"', tmpRepo, {}, dedOpts)?.decision, 'force_ask');
+  assert.equal(evaluateT0CommandGuards('ssh gpu-node "kill -9 -1"', tmpRepo, {}, dedOpts)?.decision, 'force_ask');
+  assert.equal(evaluateT0CommandGuards('ssh gpu-node "fuser -k /"', tmpRepo, {}, dedOpts)?.decision, 'force_ask');
 
   const r1 = recordForceAskTelemetry({ cid: 'conv-t0-matrix', ruleId: 't0_rm_rf', tool: 'run_command', ts: 1_000_000 }, { stateDir: tmpState });
   const r2 = recordForceAskTelemetry({ cid: 'conv-t0-matrix', ruleId: 't0_rm_rf', tool: 'run_command', ts: 1_000_500 }, { stateDir: tmpState });

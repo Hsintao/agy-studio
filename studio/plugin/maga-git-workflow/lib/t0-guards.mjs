@@ -89,8 +89,14 @@ const BARE_UNRESOLVED_VAR_RE = /^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$/;
 const UNRESOLVED_VAR_REF_RE = /\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*/g;
 const POSITIVE_INT_RE = /^[1-9]\d*$/;
 const POSITIVE_INT_LIST_RE = /^[1-9]\d*(?:,[1-9]\d*)*$/;
-const BROAD_KILL_PATTERN_RE =
-  /(?:python|torchrun|deepspeed|accelerate|train|sft|swift|vllm|lmms_eval|ray|gunicorn|uvicorn|\.\*|\.\+)/i;
+const SAFE_SIGNAL_ZERO_RE = /^(?:0|SIGNULL|NULL)$/i;
+const BROADCAST_OR_PGID_TARGET_RE = /^(?:-1|0|1|-\d+|-\$.*)$/;
+const SHORT_FLAG_FRAGMENT_RE = /^-[A-Za-z0-9_?]{1,3}$/;
+const DEDICATED_FUSER_DEV_RE = /^\/dev\/(?:davinci|nvidia|dri\/|kfd)/i;
+const SYSTEM_DAEMON_FRAGMENT_RE =
+  /^(?:(?:[A-Za-z0-9_.\/-]*\/)?s?bin\/)?(?:init|systemd(?:-[a-z0-9_-]+)?|sshd|ssh-agent|dockerd|containerd(?:-shim)?|kubelet|crond?|rsyslogd|dbus-daemon|bash|zsh|dash|fish|sh|tmux|screen|login)$/i;
+const GENERIC_RUNTIME_FRAGMENT_RE =
+  /^(?:(?:[A-Za-z0-9_.\/-]*\/)?s?bin\/)?(?:python(?:[23](?:\.\d+)?)?|(?:ba|z|da|k|c)?sh|node|bun|deno|ruby|perl|java|torchrun|torch\.distributed\.(?:run|launch)|deepspeed(?:\.launcher\.runner)?|accelerate(?:\.commands\.launch)?|swift(?:\.cli\.(?:main|sft)|\/cli\/(?:sft|main)(?:\.py)?)?|sft(?:\.py)?|train(?:\.py)?|eval(?:\.py)?|run\.py|main\.py|vllm(?:\.entrypoints(?:\.[a-z0-9_.]+)?)?|lmms_eval|ray|gunicorn|uvicorn|celery|horovodrun|mpirun|mpiexec)$/i;
 const SAFE_RESET_REF_RE = /^(?:origin\/\S+|@\{(?:u|upstream)\}|FETCH_HEAD)$/i;
 const HIGH_VALUE_COMPONENT_RE = /^(?:checkpoints?|weights?|datasets?)$/i;
 const WEIGHT_EXT_RE = /\.(?:pt|pth|ckpt|safetensors|bin)$/i;
@@ -415,18 +421,171 @@ function extractGitSubcommandAndArgs(cmdTokens) {
   return { subcommand, subArgs };
 }
 
-function evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline) {
-  if (bin === 'kill') {
-    if (inPipeline) {
-      return {
-        ruleId: 't0_cluster_kill',
-        decision: 'force_ask',
-        reason: `[AGY Studio T0 Safety Guard] Piped remote \`kill\` command (dynamic PID list) may terminate co-tenant processes. Verify target before approving.`,
-      };
+function hasBalancedOuterParens(s) {
+  if (!s.startsWith('(') || !s.endsWith(')')) return false;
+  let depth = 0;
+  let inBracket = false;
+  let bracketStart = -1;
+  let escaped = false;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (escaped) {
+      escaped = false;
+      continue;
     }
+    if (ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (inBracket) {
+      if (ch === ']') {
+        const afterOpen = i === bracketStart + 1 || (s[bracketStart + 1] === '^' && i === bracketStart + 2);
+        if (!afterOpen) inBracket = false;
+      }
+      continue;
+    }
+    if (ch === '[') {
+      inBracket = true;
+      bracketStart = i;
+      continue;
+    }
+    if (ch === '(') {
+      depth += 1;
+    } else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) return i === s.length - 1;
+    }
+  }
+  return false;
+}
+
+function splitTopLevelAlternation(pattern, depth = 0) {
+  const raw = String(pattern || '').trim();
+  if (!raw) return [''];
+  if (depth >= 3) return [raw];
+  const branches = [];
+  let buf = '';
+  let parenDepth = 0;
+  let inBracket = false;
+  let bracketStart = -1;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (escaped) {
+      buf += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      buf += ch;
+      escaped = true;
+      continue;
+    }
+    if (inBracket) {
+      buf += ch;
+      if (ch === ']') {
+        const afterOpen = i === bracketStart + 1 || (raw[bracketStart + 1] === '^' && i === bracketStart + 2);
+        if (!afterOpen) inBracket = false;
+      }
+      continue;
+    }
+    if (ch === '[') {
+      inBracket = true;
+      bracketStart = i;
+      buf += ch;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+      buf += ch;
+      continue;
+    }
+    if (ch === ')') {
+      if (parenDepth > 0) parenDepth -= 1;
+      buf += ch;
+      continue;
+    }
+    if (ch === '|' && parenDepth === 0) {
+      branches.push(buf);
+      buf = '';
+      continue;
+    }
+    buf += ch;
+  }
+  branches.push(buf);
+  if (branches.length === 1) {
+    const stripped = branches[0].trim().replace(/^(?:\^|\\b|\\<)+/, '').replace(/(?:\$|\\b|\\>)+$/, '');
+    if (hasBalancedOuterParens(stripped)) {
+      return splitTopLevelAlternation(stripped.slice(1, -1), depth + 1);
+    }
+  }
+  return branches;
+}
+
+function stripOuterPkillAnchors(branch) {
+  return String(branch || '')
+    .trim()
+    .replace(/^(?:\^|\\b|\\<)+/, '')
+    .replace(/(?:\$|\\b|\\>)+$/, '');
+}
+
+function replaceSingleCharBrackets(s) {
+  return String(s || '').replace(/\[([^\^\[\]\\])\]/g, '$1');
+}
+
+function normalizePkillBranch(branch) {
+  return replaceSingleCharBrackets(stripOuterPkillAnchors(branch)).replace(/\\([./\-_:])/g, '$1');
+}
+
+function getLiteralDiscriminatorLength(branch) {
+  const noAnchors = replaceSingleCharBrackets(stripOuterPkillAnchors(branch));
+  const stripped = noAnchors
+    .replace(/\\[sSwWdD][+*?]?/g, '')
+    .replace(/\.\*|\.\+|\.\?/g, '')
+    .replace(/\[[^\]]*\][+*?]?/g, '')
+    .replace(/\{\d+(?:,\d*)?\}/g, '')
+    .replace(/[+*?^$|()\\]/g, '')
+    .replace(/\s+/g, '');
+  return stripped.length;
+}
+
+function extractNonTrivialFragments(normalizedBranch) {
+  return normalizedBranch
+    .split(/(?:\.\*|\.\+|\.\?|\\s[+*?]?|\\S[+*?]?|\s+)+/)
+    .map((frag) => frag.replace(/^[\^()|]+|[\$()|]+$/g, '').trim())
+    .filter((frag) => frag.length >= 3 && !SHORT_FLAG_FRAGMENT_RE.test(frag));
+}
+
+function isCatastrophicPkillPattern(rawPattern) {
+  const raw = String(rawPattern || '').trim();
+  if (!raw) return true;
+  return splitTopLevelAlternation(raw).some((branch) => {
+    if (getLiteralDiscriminatorLength(branch) <= 2) return true;
+    const frags = extractNonTrivialFragments(normalizePkillBranch(branch));
+    return frags.length === 0 || frags.every((f) => SYSTEM_DAEMON_FRAGMENT_RE.test(f));
+  });
+}
+
+function isBroadPkillPattern(rawPattern) {
+  if (isCatastrophicPkillPattern(rawPattern)) return true;
+  return splitTopLevelAlternation(String(rawPattern || '').trim()).some((branch) => {
+    const frags = extractNonTrivialFragments(normalizePkillBranch(branch));
+    return frags.length === 0 || frags.every((f) => SYSTEM_DAEMON_FRAGMENT_RE.test(f) || GENERIC_RUNTIME_FRAGMENT_RE.test(f));
+  });
+}
+
+function isBroadcastOrPgidTarget(target) {
+  return BROADCAST_OR_PGID_TARGET_RE.test(String(target || '').trim());
+}
+
+function evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline, { remoteKillMode = 'guarded' } = {}) {
+  const isDedicated = remoteKillMode === 'dedicated';
+
+  if (bin === 'kill') {
     const targets = [];
     let afterDD = false;
     let consumedSignal = false;
+    let signalSpec = '';
     for (let i = 1; i < cmdTokens.length; i += 1) {
       const tok = String(cmdTokens[i] || '');
       if (!tok) continue;
@@ -445,18 +604,46 @@ function evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline) {
       }
       if ((tok === '-s' || tok === '--signal') && i + 1 < cmdTokens.length) {
         consumedSignal = true;
+        signalSpec = String(cmdTokens[i + 1] || '');
         i += 1;
         continue;
       }
       if (tok.startsWith('--signal=')) {
         consumedSignal = true;
+        signalSpec = tok.slice('--signal='.length);
         continue;
       }
-      if (!consumedSignal && tok.startsWith('-') && i + 1 < cmdTokens.length && /^-(?:[A-Za-z]+|\d+)$/.test(tok)) {
+      if (
+        !consumedSignal &&
+        tok.startsWith('-') &&
+        (i + 1 < cmdTokens.length || inPipeline) &&
+        /^-(?:[A-Za-z]+|\d+)$/.test(tok)
+      ) {
         consumedSignal = true;
+        signalSpec = tok.slice(1);
         continue;
       }
       targets.push(tok);
+    }
+    if (SAFE_SIGNAL_ZERO_RE.test(signalSpec.trim())) {
+      return null;
+    }
+    if (targets.some(isBroadcastOrPgidTarget)) {
+      return {
+        ruleId: 't0_cluster_kill',
+        decision: 'force_ask',
+        reason: `[AGY Studio T0 Safety Guard] Remote \`kill\` targeting process-group or system PID (${targets.join(' ')}) may affect critical processes. Confirm before approving.`,
+      };
+    }
+    if (isDedicated) {
+      return null;
+    }
+    if (inPipeline) {
+      return {
+        ruleId: 't0_cluster_kill',
+        decision: 'force_ask',
+        reason: `[AGY Studio T0 Safety Guard] Piped remote \`kill\` command (dynamic PID list) may terminate co-tenant processes. Verify target before approving.`,
+      };
     }
     const hasUnsafeTarget = targets.some((t) => !POSITIVE_INT_RE.test(t));
     if (hasUnsafeTarget) {
@@ -470,7 +657,7 @@ function evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline) {
   }
 
   if (bin === 'pkill') {
-    const valueFlags = new Set(['-P', '--parent', '-u', '--euid', '-U', '--uid', '-g', '--pgroup', '-G', '--group', '-s', '--session', '-t', '--terminal', '-F', '--pidfile']);
+    const valueFlags = new Set(['-P', '--parent', '-u', '--euid', '-U', '--uid', '-g', '--pgroup', '-G', '--group', '-s', '--session', '-t', '--terminal', '-F', '--pidfile', '--signal']);
     let hasUserFlag = false;
     let hasParentDigitsOnly = false;
     let hasFullFlag = false;
@@ -522,7 +709,14 @@ function evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline) {
     if (hasParentDigitsOnly && patterns.length === 0 && !hasFullFlag) {
       return null;
     }
-    if (patterns.some((p) => BROAD_KILL_PATTERN_RE.test(p) || p.trim().length <= 2) || (hasForceNine && patterns.length === 0)) {
+    if (patterns.some((p) => isCatastrophicPkillPattern(p)) || (hasForceNine && patterns.length === 0)) {
+      return {
+        ruleId: 't0_cluster_kill',
+        decision: 'force_ask',
+        reason: `[AGY Studio T0 Safety Guard] Broad or system-level remote \`pkill\` pattern (${patterns.join(' ') || 'broad'}) may terminate critical processes. Verify host and pattern before approving.`,
+      };
+    }
+    if (!isDedicated && patterns.some((p) => isBroadPkillPattern(p))) {
       return {
         ruleId: 't0_cluster_kill',
         decision: 'force_ask',
@@ -550,7 +744,14 @@ function evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline) {
       if (tok.startsWith('-')) continue;
       targets.push(tok);
     }
-    if (hasUser || targets.some((p) => BROAD_KILL_PATTERN_RE.test(p))) {
+    if (hasUser || targets.some((p) => isCatastrophicPkillPattern(p))) {
+      return {
+        ruleId: 't0_cluster_kill',
+        decision: 'force_ask',
+        reason: `[AGY Studio T0 Safety Guard] Broad or system-level remote \`killall\` (${targets.join(' ') || '-u'}) may terminate critical processes. Confirm before approving.`,
+      };
+    }
+    if (!isDedicated && targets.some((p) => isBroadPkillPattern(p))) {
       return {
         ruleId: 't0_cluster_kill',
         decision: 'force_ask',
@@ -563,6 +764,28 @@ function evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline) {
   if (bin === 'fuser') {
     const hasKill = cmdTokens.slice(1).some((t) => t === '--kill' || /^-[a-zA-Z]*k/.test(t));
     if (hasKill) {
+      if (isDedicated) {
+        const targets = [];
+        let afterDD = false;
+        for (let i = 1; i < cmdTokens.length; i += 1) {
+          const tok = String(cmdTokens[i] || '');
+          if (!tok) continue;
+          if (STANDALONE_REDIR_OP_RE.test(tok)) {
+            i += 1;
+            continue;
+          }
+          if (INLINE_REDIR_TOKEN_RE.test(tok)) continue;
+          if (tok === '--') {
+            afterDD = true;
+            continue;
+          }
+          if (!afterDD && tok.startsWith('-')) continue;
+          targets.push(tok);
+        }
+        if (targets.length > 0 && targets.every((t) => DEDICATED_FUSER_DEV_RE.test(t))) {
+          return null;
+        }
+      }
       return {
         ruleId: 't0_cluster_kill',
         decision: 'force_ask',
@@ -737,7 +960,8 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
 
     // 4. Remote-only guards: broad kills, rsync --delete, destructive git reset/clean
     if (isRemote) {
-      const killHit = evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline);
+      const remoteKillMode = opts?.remoteKillMode === 'dedicated' ? 'dedicated' : 'guarded';
+      const killHit = evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline, { remoteKillMode });
       if (killHit) return killHit;
 
       if (bin === 'rsync' && cmdTokens.slice(1).some((t) => /^--delete(?:-[a-z-]+)?$/i.test(t))) {

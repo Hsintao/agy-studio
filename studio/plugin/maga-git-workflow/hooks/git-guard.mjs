@@ -40,6 +40,7 @@ import {
 } from '../lib/shell-parser.mjs';
 import {
   VALID_REPO_PROFILES,
+  findGitRootsNoSpawn,
   findMatchingProjectEntry,
   inferRepoProfileFromMode,
   inferWorkflowModeFromProfile,
@@ -1124,6 +1125,17 @@ function evaluateGovCliMutationGate(commandLine, initialCwd, payload, platform, 
   return null;
 }
 
+function resolveProjectRemoteKillMode(initialCwd, policy, opts = {}) {
+  if (opts?.forcedPolicy?.gates?.remoteKill === 'dedicated') return 'dedicated';
+  if (opts?.forcedPolicy?.gates?.remoteKill === 'guarded') return 'guarded';
+  const roots = findGitRootsNoSpawn(initialCwd);
+  const { entry } = findMatchingProjectEntry(
+    policy?.projects,
+    roots ? { commonDirKey: roots.commonDirKey, mainRoot: roots.mainRoot } : { mainRoot: initialCwd }
+  );
+  return entry?.gates?.remoteKill === 'dedicated' ? 'dedicated' : 'guarded';
+}
+
 function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
   const platform = opts.platform || process.platform;
   const args = payload?.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
@@ -1139,7 +1151,8 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
 
   // T0 Irreversible Blast-Radius Guards (run once in global plugin only — skip in repo-local wrappers to prevent double prompt/telemetry)
   if (!opts.skipT0Guards && !opts.isLocalRepoHook) {
-    const t0Hit = evaluateT0CommandGuards(commandLine, initialCwd, payload, opts);
+    const remoteKillMode = resolveProjectRemoteKillMode(initialCwd, policy, opts);
+    const t0Hit = evaluateT0CommandGuards(commandLine, initialCwd, payload, { ...opts, remoteKillMode });
     if (t0Hit) {
       return {
         result: { decision: t0Hit.decision, reason: t0Hit.reason },

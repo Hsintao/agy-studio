@@ -875,3 +875,123 @@ test('Profile drift resolution & nearest-ancestor inheritance across git-guard, 
     fs.rmSync(stateDir, { recursive: true, force: true });
   }
 });
+
+test('Remote kill precision (Layer 1 ERE disambiguation + Layer 2 gates.remoteKill dedicated host & ancestor inheritance)', async () => {
+  const { dir: parentRepo, git } = createTempRepo('maga-lfg-remotekill-');
+  const nestedRepo = path.join(parentRepo, 'upstream', 'VisionProj');
+  const wtDir = `${parentRepo}-wt`;
+  const stateDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-lfg-rk-state-')));
+  const agRoot = path.dirname(stateDir);
+  const cid = 'conv-remote-kill-01';
+  const sharedProj = '/mnt/' + 'shared/VisionProj';
+
+  const evalCmd = (CommandLine, cwd = parentRepo) =>
+    evaluateHookPayload(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: cid,
+        cwd,
+        toolCall: { name: 'run_command', args: { CommandLine } },
+      },
+      { stateDir, agRoot }
+    );
+
+  try {
+    fs.mkdirSync(nestedRepo, { recursive: true });
+    execFileSync('git', ['-C', nestedRepo, 'init', '-b', 'main'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync('git', ['-C', nestedRepo, 'config', 'user.email', 'test@example.com'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync('git', ['-C', nestedRepo, 'config', 'user.name', 'Test User'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    fs.writeFileSync(path.join(nestedRepo, 'run.py'), 'print(1)\n', 'utf8');
+    execFileSync('git', ['-C', nestedRepo, 'add', 'run.py'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync('git', ['-C', nestedRepo, 'commit', '-m', 'init'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    git('worktree', 'add', '-b', 'feat/rk-test', wtDir);
+
+    // Layer 1 (default 'guarded' mode): scoped experiment patterns & kill -0 MUST allow
+    const guardedSafeCorpus = [
+      `ssh ascend64-0 'pkill -TERM -f "torchrun.*native_caption_alignment"'`,
+      `ssh ascend64-0 'pkill -KILL -f "[t]orchrun.*native_caption"'`,
+      `ssh ascend64-0 'pkill -TERM -f "[s]0\\.sh.*native_caption_alignment"'`,
+      `ssh ascend64-0 'pkill -TERM -f "[b]aseline_tmerge_midtrain_gbs64_s2_img25_vid20"'`,
+      `ssh ascend64-0 'pkill -9 -f "[l]evi/training/run\\.py"'`,
+      `ssh ascend64-0 'pkill -TERM -f "[r]un_w1_[23]_s0_32npu\\.sh|[l]aunch_64npu_910b_v2\\.sh|[s]cripts/train/run\\.sh"'`,
+      `ssh host-a 'pkill -f "docker pull quay.io/ascend/vllm-ascend:v0.19.1rc1"'`,
+      `ssh host-a 'kill -0 "$PID"'`,
+      `ssh host-a 'kill -s 0 "$PID"'`,
+      `ssh host-a 'kill --signal=0 "$PID"'`,
+      `ssh host-a 'kill -SIGNULL "$PID"'`,
+    ];
+    for (const cmd of guardedSafeCorpus) {
+      assert.deepEqual(evalCmd(cmd), { decision: 'allow' }, `Layer 1 guarded mode must allow: ${cmd}`);
+    }
+
+    // Layer 1 (default 'guarded' mode): broad framework kills, catastrophic patterns & PGID kills MUST still force_ask
+    const guardedBlockedCorpus = [
+      `ssh host-a 'pkill -9 -f python'`,
+      `ssh host-a 'pkill -9 -f sft.py'`,
+      `ssh host-a 'pkill -9 -f train.py'`,
+      `ssh host-a 'pkill -f "[s]wift/cli/sft.py"'`,
+      `ssh host-a 'pkill -f "[t]orch.distributed.run"'`,
+      `ssh host-a 'pkill -f "my_exp|python"'`,
+      `ssh host-a 'pkill -f ".*"'`,
+      `ssh host-a 'pkill -f "[a-z]+"'`,
+      `ssh host-a 'pkill -f "sshd"'`,
+      `ssh host-a 'pkill -u root python'`,
+      `ssh host-a 'kill -9 -1'`,
+      `ssh host-a 'kill -TERM -12345'`,
+      `ssh host-a 'kill -TERM "$PID"'`,
+    ];
+    for (const cmd of guardedBlockedCorpus) {
+      assert.equal(evalCmd(cmd).decision, 'force_ask', `Layer 1 guarded mode must force_ask: ${cmd}`);
+    }
+
+    // Layer 2: enable `gates: { remoteKill: 'dedicated' }` on parentRepo (inherits to nestedRepo & wtDir)
+    await setGitWorkflowPolicy(
+      {
+        dirPath: parentRepo,
+        mode: 'observe',
+        gates: { review: 'off', shellLocks: 'launcher', remoteKill: 'dedicated' },
+      },
+      { stateDir, allowUnregistered: true, authorizedDirs: [parentRepo] }
+    );
+
+    const dedicatedAllowedCorpus = [
+      `ssh host-a 'pkill -f "[s]wift/cli/sft.py"'`,
+      `ssh host-a 'pkill -9 -f "[l]evi/training/run\\.py|[t]orch\\.distributed\\.run"'`,
+      `ssh host-a 'pkill -9 -f python'`,
+      `ssh host-a 'kill -TERM "$PID"'`,
+      `ssh host-a 'pgrep -f swift | xargs kill -9'`,
+      `ssh host-a 'fuser -k /dev/davinci0'`,
+    ];
+    for (const cwd of [parentRepo, nestedRepo, wtDir]) {
+      for (const cmd of dedicatedAllowedCorpus) {
+        assert.deepEqual(evalCmd(cmd, cwd), { decision: 'allow' }, `Dedicated mode (${cwd}) must allow: ${cmd}`);
+      }
+    }
+
+    // Layer 2 security floor: destructive deletes, scheduler kills, system daemons & broadcast/PGID kills STILL force_ask
+    const dedicatedHardFloorCorpus = [
+      `ssh host-a 'rm -rf ${sharedProj}'`,
+      `ssh host-a 'rm -rf datasets/prepared/s2/*.jsonl'`,
+      `scancel 49201`,
+      `kubectl delete pod x`,
+      `ssh host-a 'pkill -u ma-user swift'`,
+      `ssh host-a 'pkill -f ".*"'`,
+      `ssh host-a 'pkill -f "sshd"'`,
+      `ssh host-a 'pkill -f "bash"'`,
+      `ssh host-a 'kill -9 -1'`,
+      `ssh host-a 'kill -TERM -12345'`,
+      `ssh host-a 'kill -9 1'`,
+      `ssh host-a 'fuser -k /'`,
+      `ssh host-a 'rsync -a --delete ./a/ ./b/'`,
+      `ssh host-a 'git reset --hard HEAD~2'`,
+      `ssh host-a 'git clean -fd'`,
+    ];
+    for (const cmd of dedicatedHardFloorCorpus) {
+      assert.equal(evalCmd(cmd, nestedRepo).decision, 'force_ask', `Dedicated mode hard floor must force_ask: ${cmd}`);
+    }
+  } finally {
+    fs.rmSync(wtDir, { recursive: true, force: true });
+    fs.rmSync(parentRepo, { recursive: true, force: true });
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});

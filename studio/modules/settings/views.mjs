@@ -1110,12 +1110,32 @@ export function renderL3GitWorkflow(state, { L }) {
                   })
                   .join('')}
               </div>`;
+          const remoteKillVal = proj.remoteKill === 'dedicated' ? 'dedicated' : 'guarded';
+          const remoteKillTitle = L(
+            '共享护栏：放行带具体项目/脚本标识的清理，泛化 pkill 弹窗确认；独占宿主机：免除训练框架进程清理弹窗，仍拦截系统守护进程、危险 rm -rf 与广播 kill',
+            'Shared Guard: allows scoped cleanup and prompts on generic pkill; Dedicated Host: skips generic worker kill prompts while still gating system daemons, rm -rf, and broadcast kills'
+          );
+          const remoteKillHtml = `<div class="agy-ms-wf-proj-sub" title="${esc(remoteKillTitle)}">
+              <span class="agy-ms-wf-sub-lbl">${esc(L('远端进程清理', 'Remote Process Cleanup'))}</span>
+              <div class="agy-ms-seg" role="radiogroup" aria-label="${esc(`${proj.name} ${L('远端进程清理', 'Remote Process Cleanup')}`)}">
+                ${[
+                  ['guarded', L('共享护栏', 'Shared Guard')],
+                  ['dedicated', L('独占宿主机', 'Dedicated Host')],
+                ]
+                  .map(([val, lbl]) => {
+                    const active = remoteKillVal === val;
+                    return `<button type="button" class="agy-ms-seg-btn" role="radio" data-ms-wf-proj-dir="${esc(proj.dirPath)}" data-ms-wf-proj-remote-kill="${esc(val)}" aria-checked="${active ? 'true' : 'false'}">${esc(lbl)}</button>`;
+                  })
+                  .join('')}
+              </div>
+            </div>`;
           return `<div class="agy-ms-wf-proj-row">
             <div class="agy-ms-row-text">
               <div class="agy-ms-row-title">${esc(proj.name)}</div>
               <div class="agy-ms-row-desc">${esc(proj.dirPath)}</div>
             </div>
             ${ctrlHtml}
+            ${remoteKillHtml}
           </div>`;
         })
         .join('')

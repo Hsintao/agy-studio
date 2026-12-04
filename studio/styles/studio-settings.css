@@ -959,6 +959,17 @@
 .agy-ms-wf-proj-row + .agy-ms-wf-proj-row {
   border-top: 1px solid var(--ms-border);
 }
+.agy-ms-wf-proj-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+.agy-ms-wf-sub-lbl {
+  font-size: 11px;
+  color: var(--ms-muted);
+}
 .agy-ms-wf-lock {
   align-self: flex-start;
   display: inline-flex;
