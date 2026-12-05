@@ -676,31 +676,32 @@ test('worktree UI (Topbar, #agy-wt-menu, Cockpit strip, chat badges) & compiled 
         return { ok: true, removedPath: payload.worktreePath, branch: 'feat/wt-2', branchDeleted: false };
       }
       if (action === 'getTopbarVerifyLandStatus') {
+        const isWt1 = payload.worktreePath === wt1Path;
         return {
           ok: true,
           cid: payload.cid || '',
           isLinkedWorktree: true,
           repoRoot: mainPath,
           worktreePath: payload.worktreePath || wt2Path,
-          branch: 'feat/wt-2',
+          branch: isWt1 ? 'feat/wt-1' : 'feat/wt-2',
           baseBranch: 'main',
           headSha: 'deadbeef123456',
           headShortSha: 'deadbee',
           dirtyCount: 0,
-          ahead: 2,
+          ahead: isWt1 ? 0 : 2,
           behind: 0,
-          filesChanged: 1,
-          added: 10,
-          deleted: 2,
-          verificationState: 'passed',
-          editedAfterLastTest: false,
+          filesChanged: isWt1 ? 0 : 1,
+          added: isWt1 ? 0 : 10,
+          deleted: isWt1 ? 0 : 2,
+          verificationState: isWt1 ? 'unverified_after_edit' : 'passed',
+          editedAfterLastTest: isWt1,
           antiCheatAvailable: true,
           antiCheatPassed: true,
           antiCheatViolations: [],
-          canLand: true,
+          canLand: !isWt1,
           recommendedMode: 'merge',
-          blockReasons: [],
-          collisions: [{ otherBranch: 'feat/wt-1', worktreePath: wt1Path, files: ['app.mjs'], hasMergeConflict: false }],
+          blockReasons: isWt1 ? ['nothing_to_land'] : [],
+          collisions: isWt1 ? [] : [{ otherBranch: 'feat/wt-1', worktreePath: wt1Path, files: ['app.mjs'], hasMergeConflict: false }],
         };
       }
       if (action === 'exportReceiptMarkdown') {
@@ -782,37 +783,56 @@ test('worktree UI (Topbar, #agy-wt-menu, Cockpit strip, chat badges) & compiled 
     assert.equal(gitBtn.getAttribute('data-collision'), 'true');
     assert.equal(projMod.getConversationBranchBadge(cid), 'feat/wt-1');
 
-    // Open #agy-wt-menu portal, inspect advisory warning, switch to feat/wt-2
+    // Open #agy-wt-menu portal at realistic right-side coordinates, inspect advisory warning & localized reasons, switch to feat/wt-2 in-place
+    gitBtn.getBoundingClientRect = () => ({ left: 520, top: 8, right: 640, bottom: 34, width: 120, height: 26 });
     gitBtn.click();
+    await settle(30);
     const wtMenu = d.getElementById('agy-wt-menu');
     assert.ok(wtMenu && wtMenu.parentElement === d.body);
     assert.equal(wtMenu.getAttribute('data-maga-own'), '1');
+    assert.equal(wtMenu.style.left, '520px', 'menu anchors under live Topbar pill without jumping to 8px');
     assert.ok(wtMenu.querySelector('.ag-wt-warn'), 'renders advisory collision banner');
+    assert.doesNotMatch(wtMenu.textContent || '', /nothing_to_land|unverified_after_edit/, 'localizes verify state & reason codes');
+    assert.match(wtMenu.querySelector('.ag-wt-v-reasons')?.textContent || '', /No commits ahead to land/);
+
     wtMenu.querySelector(`[data-ag-wt-bind="${wt2Path}"]`).click();
     await settle(40);
 
     const gitBtnAfterBind = d.querySelector('#agy-conv-project-bar .ag-cpb-git');
     assert.equal(gitBtnAfterBind.textContent.trim(), 'feat/wt-2');
-    assert.equal(gitBtnAfterBind.hasAttribute('data-collision'), false);
+    assert.equal(gitBtnAfterBind.getAttribute('data-collision'), 'true', 'immediate verify warm surfaces file collision dot on newly bound feat/wt-2');
     assert.equal(projMod.getConversationBranchBadge(cid), 'feat/wt-2');
 
-    // Re-opening menu after manual pin exposes Auto tracking reset button + Topbar Verify & Land + Collision Radar + Push Toggle
-    gitBtnAfterBind.click();
-    await settle(30);
+    // Menu stays open in-place after branch switch, keeps anchored position, and refreshes to feat/wt-2 Verify & Land card
     const wtMenu2 = d.getElementById('agy-wt-menu');
+    assert.ok(wtMenu2, 'branch switch keeps #agy-wt-menu open in-place');
+    assert.equal(wtMenu2.querySelector('.ag-wt-warn'), null, 'advisory multi-chat banner clears on feat/wt-2');
+    assert.notEqual(wtMenu2.style.left, '8px', 'detached old anchor does not teleport menu to 8px');
+    assert.equal(wtMenu2.style.left, '520px');
     assert.ok(wtMenu2.querySelector('[data-ag-wt-auto]'), 'manual pin shows Auto reset button');
     assert.ok(wtMenu2.querySelector('.ag-wt-verify[data-state="collision"]'), 'renders Verify & Land card with Collision Radar');
     assert.match(wtMenu2.querySelector('.ag-wt-radar')?.textContent || '', /feat\/wt-1.*app\.mjs/);
     assert.equal(wtMenu2.querySelector('[data-ag-wt-land]')?.textContent?.trim(), 'Land → main');
-    const pushToggle = wtMenu2.querySelector('[data-ag-wt-push-toggle]');
+
+    // Clicking the newly rendered Topbar pill toggles menu closed, and clicking again re-opens it
+    gitBtnAfterBind.getBoundingClientRect = () => ({ left: 530, top: 8, right: 650, bottom: 34, width: 120, height: 26 });
+    gitBtnAfterBind.click();
+    assert.equal(d.getElementById('agy-wt-menu'), null, 'Topbar pill closes open menu even after button node replacement');
+    gitBtnAfterBind.click();
+    await settle(30);
+    const wtMenu3 = d.getElementById('agy-wt-menu');
+    assert.ok(wtMenu3);
+    assert.equal(wtMenu3.style.left, '530px');
+
+    const pushToggle = wtMenu3.querySelector('[data-ag-wt-push-toggle]');
     assert.ok(pushToggle);
     pushToggle.checked = true;
     pushToggle.dispatchEvent(new w.Event('change', { bubbles: true }));
-    assert.equal(wtMenu2.querySelector('[data-ag-wt-land]')?.textContent?.trim(), 'Land → main + Push');
-    wtMenu2.querySelector('[data-ag-wt-pr-summary]')?.click();
+    assert.equal(wtMenu3.querySelector('[data-ag-wt-land]')?.textContent?.trim(), 'Land → main + Push');
+    wtMenu3.querySelector('[data-ag-wt-pr-summary]')?.click();
     await settle(15);
     assert.ok(rpcCalls.some((c) => c.action === 'exportReceiptMarkdown'));
-    wtMenu2.querySelector('[data-ag-wt-land]')?.click();
+    wtMenu3.querySelector('[data-ag-wt-land]')?.click();
     await settle(30);
     const landCall = rpcCalls.find((c) => c.action === 'landWorktreeFromReceipt');
     assert.ok(landCall && landCall.payload?.pushOrigin === true, 'dispatches landWorktreeFromReceipt with pushOrigin=true');
