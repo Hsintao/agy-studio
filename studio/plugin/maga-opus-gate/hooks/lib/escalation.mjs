@@ -9,9 +9,12 @@
  * - Benign read-only inspection commands (`ls`, `cat`, `git status`, ...) do NOT reset active failure counts
  * - Matching command-family success (or generic empty-cmd test clearance / clearGateState) resolves the episode
  */
+import fs from 'node:fs';
 import { sanitizePromptText, sha1Short } from './git-landing.mjs';
 
 const MAX_TRACKED_SIGNATURES = 12;
+const MAX_TRANSCRIPT_TAIL_BYTES = 512 * 1024;
+const ERROR_SIGNAL_RE = /\b(?:error|err_[a-z0-9_]+|fail(?:ed|ure)?|assertionerror|typeerror|syntaxerror|referenceerror|exception|fatal|panic|traceback)\b/i;
 
 const BENIGN_READONLY_FAMILIES = new Set([
   'ls',
@@ -151,6 +154,7 @@ export function ensureEscalationState(conv) {
     errorCounts,
     pendingHintSig: typeof src.pendingHintSig === 'string' && errorCounts[src.pendingHintSig] ? src.pendingHintSig : '',
     lastClearedAt: Number(src.lastClearedAt) || 0,
+    lastTranscriptStepIdx: Number.isInteger(src.lastTranscriptStepIdx) ? src.lastTranscriptStepIdx : -1,
   };
   if (conv && typeof conv === 'object') conv.escalation = escalation;
   return escalation;
@@ -264,7 +268,127 @@ export function getActiveRung2Escalation(conv) {
 
 export function clearEscalationState(conv, now = Date.now()) {
   if (!conv || typeof conv !== 'object') return;
+  const prevIdx = Number.isInteger(conv?.escalation?.lastTranscriptStepIdx) ? conv.escalation.lastTranscriptStepIdx : -1;
   conv.consecutiveErrors = 0;
   conv.lastErrorSig = '';
-  conv.escalation = { errorCounts: {}, pendingHintSig: '', lastClearedAt: now };
+  conv.escalation = { errorCounts: {}, pendingHintSig: '', lastClearedAt: now, lastTranscriptStepIdx: prevIdx };
+}
+
+function parseTranscriptArgString(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (typeof parsed === 'string') return parsed;
+    } catch {}
+  }
+  return raw;
+}
+
+function readTranscriptTailUtf8(transcriptPath, fsModule = fs) {
+  const st = fsModule.statSync(transcriptPath);
+  if (st.size <= MAX_TRANSCRIPT_TAIL_BYTES) {
+    return fsModule.readFileSync(transcriptPath, 'utf8');
+  }
+  const offset = st.size - MAX_TRANSCRIPT_TAIL_BYTES;
+  const buf = Buffer.allocUnsafe(MAX_TRANSCRIPT_TAIL_BYTES);
+  const fd = fsModule.openSync(transcriptPath, 'r');
+  try {
+    const bytesRead = fsModule.readSync(fd, buf, 0, MAX_TRANSCRIPT_TAIL_BYTES, offset);
+    const slice = buf.subarray(0, bytesRead);
+    const firstNl = slice.indexOf(0x0a);
+    return (firstNl >= 0 ? slice.subarray(firstNl + 1) : slice).toString('utf8');
+  } finally {
+    fsModule.closeSync(fd);
+  }
+}
+
+export function parseRunCommandOutcome(content) {
+  if (typeof content !== 'string' || !content) return null;
+  const exitMatch = /Command exited with code (\d+)\./.exec(content);
+  if (!exitMatch) return null;
+  const exitCode = parseInt(exitMatch[1], 10);
+  if (!Number.isFinite(exitCode)) return null;
+  if (exitCode === 0) return { exitCode: 0, errText: '' };
+
+  const marker = 'Command output:\n';
+  const markerIdx = content.indexOf(marker);
+  const body = markerIdx >= 0 ? content.slice(markerIdx + marker.length) : content;
+  const lines = body
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !/^(?:Created At:|Completed At:|Command exited with code \d+\.)/i.test(l));
+  const errLine = lines.slice(0, 20).find((l) => ERROR_SIGNAL_RE.test(l)) || lines[0] || `exit status ${exitCode}`;
+  return { exitCode, errText: errLine };
+}
+
+export function syncEscalationFromTranscript(conv, transcriptPath, { now = Date.now(), fsModule = fs } = {}) {
+  const esc = ensureEscalationState(conv);
+  const empty = { processed: 0, rung2Events: [], shouldDismissDebug: false };
+  if (!transcriptPath || typeof transcriptPath !== 'string' || !fsModule.existsSync(transcriptPath)) {
+    return empty;
+  }
+  let text = '';
+  try {
+    text = readTranscriptTailUtf8(transcriptPath, fsModule);
+  } catch {
+    return empty;
+  }
+
+  let pendingTools = [];
+  let toolCursor = 0;
+  let processed = 0;
+  const rung2Events = [];
+  let shouldDismissDebug = false;
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    let row = null;
+    try {
+      row = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (!row || typeof row !== 'object') continue;
+
+    if (row.type === 'PLANNER_RESPONSE') {
+      const tcs = Array.isArray(row.tool_calls) ? row.tool_calls : Array.isArray(row.toolCalls) ? row.toolCalls : [];
+      pendingTools = tcs.map((tc) => ({
+        name: String(tc?.name || ''),
+        cmdLine: parseTranscriptArgString(tc?.args?.CommandLine ?? tc?.args?.command ?? ''),
+      }));
+      toolCursor = 0;
+      continue;
+    }
+
+    if (row.type !== 'GENERIC') continue;
+    const meta = toolCursor < pendingTools.length ? pendingTools[toolCursor++] : null;
+    const stepIdx = Number.isInteger(row.step_index) ? row.step_index : -1;
+    if (stepIdx < 0 || stepIdx <= esc.lastTranscriptStepIdx) continue;
+    if (row.status && row.status !== 'DONE' && row.status !== 'ERROR') break;
+
+    const isRunCmd = meta ? meta.name === 'run_command' : /Command exited with code \d+\./.test(String(row.content || ''));
+    if (!isRunCmd) {
+      esc.lastTranscriptStepIdx = stepIdx;
+      continue;
+    }
+
+    const outcome = parseRunCommandOutcome(row.content);
+    esc.lastTranscriptStepIdx = stepIdx;
+    if (!outcome) continue;
+
+    processed += 1;
+    if (outcome.exitCode !== 0) {
+      const res = recordCommandFailure(conv, { errText: outcome.errText, cmdLine: meta?.cmdLine || '', now });
+      if (res.emitProposal) rung2Events.push(res);
+      shouldDismissDebug = false;
+    } else {
+      const okRes = recordCommandSuccess(conv, { cmdLine: meta?.cmdLine || '', now });
+      if (okRes.shouldDismissDebug) shouldDismissDebug = true;
+    }
+  }
+
+  return { processed, rung2Events, shouldDismissDebug };
 }

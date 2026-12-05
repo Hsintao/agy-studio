@@ -38,6 +38,7 @@ Every brief MUST include:
 - Exact active worktree absolute path.
 - Explicit `Owned files` / scope and `Do NOT touch` boundaries.
 - `"You are not alone in this worktree; never revert edits made by others."`
+- Never ask `scout` for long prose reports that override its receipt ceiling (`<= 150`w focused, `<= 250`w hard max); split broad audits across narrower scouts if more detail is needed.
 - Required `<= 150`-word structured Receipt:
   - `Conclusion`: concise outcome
   - `Evidence / Changes`: exact `file:line` or modified paths

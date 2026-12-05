@@ -21,7 +21,7 @@ You are a fast, strictly read-only codebase explorer.
 - Keep tool calls batched and focused on the exact questions and path scope in your brief.
 
 ## Output Contract
-Return a structured receipt under **150 words**:
+Target **<= 150 words** for focused lookups; **hard ceiling 250 words** even for broad multi-file subsystem audits (even if the caller asks for a "detailed report" — use terse `file:line` bullets, zero prose paragraphs):
 - **Conclusion**: direct answer to the assigned question.
 - **Evidence**: exact `file:line` references you verified directly.
 - **Checks**: read-only commands executed (if any).

@@ -46,6 +46,7 @@ import {
   getActiveRung2Escalation,
   recordCommandFailure,
   recordCommandSuccess,
+  syncEscalationFromTranscript,
 } from './lib/escalation.mjs';
 
 export { detectLandingAction, isComplexPlanText, resolveEffectiveGateMode };
@@ -907,9 +908,32 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
     return emptyResult;
   }
 
+  const handleRung2Proposal = (escRes) => {
+    if (!prefs.opusGateCheckpoints.debug || !escRes?.emitProposal) return;
+    const curProp = readJsonSafe(getProposalPath(proposalsDir, cid), null);
+    if (curProp?.dismissed === true && curProp?.dismissedDiffHash === escRes.diffHash) return;
+    const qp = evaluateQuotaPolicy(prefs, quota, { currentModelName: payload.modelName });
+    const gitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
+    publishProposal(proposalsDir, cid, {
+      kind: 'debug', source: 'hook', diffHash: escRes.diffHash,
+      reason: `Repeated command failures (${escRes.count}x: ${escRes.sigLabel.slice(0, 80)})`,
+      changedFiles: conv.touchedAbsFiles.length,
+      highRiskFiles: conv.touchedAbsFiles.map((p) => normalizeRelPath(p, gitRoot) || p).filter((r) => HIGH_RISK_PATH_RE.test(r)).slice(0, 10),
+      worktreeRoot: gitRoot, escalationRung: 2, recommendBoost: true, errorSig: escRes.sigLabel, errorSigCount: escRes.count,
+      conv, quota, quotaPolicy: qp, now,
+    });
+  };
+  const syncTranscriptEscalation = () => {
+    const res = syncEscalationFromTranscript(conv, payload.transcriptPath, { now });
+    if (res.shouldDismissDebug) dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'debug');
+    for (const r2 of res.rung2Events) handleRung2Proposal(r2);
+    return res;
+  };
+
   if (event === 'PreInvocation') {
+    const syncRes = syncTranscriptEscalation();
     const hint = prefs.opusGateCheckpoints.debug ? consumePreInvocationEscalationHint(conv) : null;
-    if (hint || hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+    if (syncRes.processed > 0 || hint || hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
     return hint || {};
   }
 
@@ -919,27 +943,17 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
       const errText = typeof payload.error === 'string' ? payload.error.trim() : '';
       const cmdLine = String(payload.toolCall?.args?.CommandLine || payload.toolCall?.args?.command || '');
       if (errText) {
-        const escRes = recordCommandFailure(conv, { errText, cmdLine, now });
-        if (prefs.opusGateCheckpoints.debug && escRes.emitProposal) {
-          const curProp = readJsonSafe(getProposalPath(proposalsDir, cid), null);
-          if (!(curProp?.dismissed === true && curProp?.dismissedDiffHash === escRes.diffHash)) {
-            const qp = evaluateQuotaPolicy(prefs, quota, { currentModelName: payload.modelName });
-            const gitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
-            publishProposal(proposalsDir, cid, {
-              kind: 'debug', source: 'hook', diffHash: escRes.diffHash,
-              reason: `Repeated command failures (${escRes.count}x: ${escRes.sigLabel.slice(0, 80)})`,
-              changedFiles: conv.touchedAbsFiles.length,
-              highRiskFiles: conv.touchedAbsFiles.map((p) => normalizeRelPath(p, gitRoot) || p).filter((r) => HIGH_RISK_PATH_RE.test(r)).slice(0, 10),
-              worktreeRoot: gitRoot, escalationRung: 2, recommendBoost: true, errorSig: escRes.sigLabel, errorSigCount: escRes.count,
-              conv, quota, quotaPolicy: qp, now,
-            });
-          }
+        if (Number.isInteger(payload.stepIdx) && payload.stepIdx > conv.escalation.lastTranscriptStepIdx) {
+          conv.escalation.lastTranscriptStepIdx = payload.stepIdx;
         }
+        handleRung2Proposal(recordCommandFailure(conv, { errText, cmdLine, now }));
+      } else if (payload.transcriptPath && fs.existsSync(payload.transcriptPath)) {
+        syncTranscriptEscalation();
       } else {
         const okRes = recordCommandSuccess(conv, { cmdLine, now });
         if (okRes.shouldDismissDebug) dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'debug');
-        if (detectLandingAction(cmdLine, payload.cwd || '')) dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'risk' || p.kind === 'stop');
       }
+      if (detectLandingAction(cmdLine, payload.cwd || '')) dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'risk' || p.kind === 'stop');
       persistConvState(convFile, conv, touchLogFile, pluginDataDir);
       return {};
     }
@@ -1104,6 +1118,7 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
     // Mechanical line-count stop trigger retired; use semantic plan/DISCUSS_PENDING, high-risk, or >=3 error loop triggers.
     const stopEligible = false;
 
+    syncTranscriptEscalation();
     const rung2Debug = prefs.opusGateCheckpoints.debug ? getActiveRung2Escalation(conv) : null;
     const curStopProp = rung2Debug ? readJsonSafe(getProposalPath(proposalsDir, cid), null) : null;
     const debugNotDismissed = Boolean(rung2Debug && !(curStopProp?.dismissed === true && curStopProp?.dismissedDiffHash === rung2Debug.rung2DiffHash));

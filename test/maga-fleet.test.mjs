@@ -13,6 +13,7 @@ import {
 } from '../studio/daemon/fleet-service.mjs';
 import { buildBoostHandoffBrief, getOpusGateStatus } from '../studio/daemon/opus-gate-service.mjs';
 import { evaluateHookEvent } from '../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
+import { parseRunCommandOutcome, syncEscalationFromTranscript } from '../studio/plugin/maga-opus-gate/hooks/lib/escalation.mjs';
 import { resolveAutonomyPillViewModel } from '../studio/modules/autonomy-pill.mjs';
 import {
   appendBoostEscalateCardToFragment,
@@ -483,5 +484,86 @@ test('Boost ViewModel gating, Pure-DOM persistent textarea & native SlashCommand
     assert.ok(computeBoostCardSig({ key: 'k1', errorSigCount: 5 }, boostState).includes('boost:k1'));
   } finally {
     globalThis.document = prevDoc;
+  }
+});
+
+test('transcript escalation sync handles empty PostToolUse payload.error on exit!=0, preserves counts across ls/cat, and triggers Rung 1 -> Rung 2', () => {
+  const dirs = makeTempDirs('fleet-transcript-');
+  const cid = 'conv_transcript_esc_1';
+  const transcriptPath = path.join(dirs.root, 'transcript.jsonl');
+  const opts = makeHookOpts(dirs, { transcriptPath });
+
+  const appendJsonl = (obj) => fs.appendFileSync(transcriptPath, `${JSON.stringify(obj)}\n`, 'utf8');
+  const checkCmd = JSON.stringify('cd /tmp/eval && node check.mjs');
+
+  try {
+    fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi', opusGateCheckpoints: { debug: true } }), 'utf8');
+
+    // Unit check for parseRunCommandOutcome
+    assert.deepEqual(
+      parseRunCommandOutcome('Created At: 2026-12-05\nCommand exited with code 1.\n\nCommand output:\nERR_FRAME_CHECKSUM: frame 101 mismatch\r\n'),
+      { exitCode: 1, errText: 'ERR_FRAME_CHECKSUM: frame 101 mismatch' }
+    );
+    assert.deepEqual(parseRunCommandOutcome('Command exited with code 0.\n\nCommand output:\nPASS'), { exitCode: 0, errText: '' });
+    assert.equal(parseRunCommandOutcome('Showing lines 1-10 of 10'), null);
+
+    // Failures 1 & 2 interleaved with benign ls/cat; PostToolUse sends empty `error` when exit != 0
+    appendJsonl({ step_index: 0, type: 'USER_INPUT', status: 'DONE' });
+    appendJsonl({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args: { CommandLine: checkCmd } }] });
+    appendJsonl({ step_index: 2, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 1.\n\nCommand output:\nERR_FRAME_CHECKSUM: frame 101 mismatch\n' });
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, transcriptPath, toolCall: { name: 'run_command', args: { CommandLine: 'cd /tmp/eval && node check.mjs' } }, error: '' }, opts);
+
+    // Inspect with ls + cat in parallel (exit 0 benign read-only)
+    appendJsonl({
+      step_index: 3,
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      tool_calls: [
+        { name: 'run_command', args: { CommandLine: JSON.stringify('ls -la /tmp/eval') } },
+        { name: 'run_command', args: { CommandLine: JSON.stringify('cat /tmp/eval/check.mjs') } },
+      ],
+    });
+    appendJsonl({ step_index: 4, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.\n\nCommand output:\ntotal 8' });
+    appendJsonl({ step_index: 5, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.\n\nCommand output:\nprocess.exit(1);' });
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, transcriptPath, toolCall: { name: 'run_command', args: { CommandLine: 'ls -la /tmp/eval' } }, error: '' }, opts);
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, transcriptPath, toolCall: { name: 'run_command', args: { CommandLine: 'cat /tmp/eval/check.mjs' } }, error: '' }, opts);
+
+    // Failure #2 -> PreInvocation deferred flush (simulate transcript written right before PreInvocation)
+    appendJsonl({ step_index: 6, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args: { CommandLine: checkCmd } }] });
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, transcriptPath, toolCall: { name: 'run_command', args: { CommandLine: 'cd /tmp/eval && node check.mjs' } }, error: '' }, opts);
+    appendJsonl({ step_index: 7, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 1.\n\nCommand output:\nERR_FRAME_CHECKSUM: frame 101 mismatch\n' });
+    assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, transcriptPath }, opts), {});
+
+    // Failure #3 -> PreInvocation injects [MAGA Escalation · Rung 1]
+    appendJsonl({ step_index: 8, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args: { CommandLine: checkCmd } }] });
+    appendJsonl({ step_index: 9, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 1.\n\nCommand output:\nERR_FRAME_CHECKSUM: frame 101 mismatch\n' });
+    const preRung1 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, transcriptPath }, opts);
+    assert.equal(Array.isArray(preRung1.injectSteps), true);
+    assert.match(preRung1.injectSteps[0].systemMessage.systemMessage, /\[MAGA Escalation · Rung 1\].*ERR_FRAME_CHECKSUM: frame 101 mismatch/);
+
+    // Failures #4 & #5 (with #5 synced on Stop before model stops) -> Rung 2 debug proposal with recommendBoost: true
+    appendJsonl({ step_index: 10, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args: { CommandLine: checkCmd } }] });
+    appendJsonl({ step_index: 11, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 1.\n\nCommand output:\nERR_FRAME_CHECKSUM: frame 101 mismatch\n' });
+    assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, transcriptPath }, opts), {});
+
+    appendJsonl({ step_index: 12, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args: { CommandLine: checkCmd } }] });
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, transcriptPath, toolCall: { name: 'run_command', args: { CommandLine: 'cd /tmp/eval && node check.mjs' } }, error: '' }, opts);
+    appendJsonl({ step_index: 13, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 1.\n\nCommand output:\nERR_FRAME_CHECKSUM: frame 101 mismatch\n' });
+    evaluateHookEvent({ hookEventName: 'Stop', conversationId: cid, transcriptPath, terminationReason: 'NO_TOOL_CALL' }, opts);
+
+    const prop = JSON.parse(fs.readFileSync(path.join(dirs.proposalsDir, `${cid}.json`), 'utf8'));
+    assert.equal(prop.kind, 'debug');
+    assert.equal(prop.escalationRung, 2);
+    assert.equal(prop.recommendBoost, true);
+    assert.equal(prop.errorSigCount, 5);
+    assert.match(prop.errorSig, /ERR_FRAME_CHECKSUM: frame 101 mismatch/);
+
+    const convSaved = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cid}.json`), 'utf8'));
+    assert.equal(convSaved.escalation.lastTranscriptStepIdx, 13);
+
+    // syncEscalationFromTranscript is idempotent on subsequent calls
+    assert.equal(syncEscalationFromTranscript(convSaved, transcriptPath).processed, 0);
+  } finally {
+    dirs.cleanup();
   }
 });
