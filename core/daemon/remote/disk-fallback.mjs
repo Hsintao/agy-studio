@@ -709,6 +709,80 @@ export function extractLatestStepPlanFromStepsList(steps) {
 
 export const MAX_STEP_PLAN_LOOKBACK_STEPS = 400;
 
+export function extractLatestStepPlanFromOpenDb(
+  db,
+  {
+    maxLookbackSteps = MAX_STEP_PLAN_LOOKBACK_STEPS,
+    lastUserIdx = null,
+  } = {}
+) {
+  if (!db || typeof db.prepare !== 'function') return null;
+  const limit = Number.isInteger(maxLookbackSteps) && maxLookbackSteps > 0 ? maxLookbackSteps : MAX_STEP_PLAN_LOOKBACK_STEPS;
+  const floorRow = db.prepare('SELECT idx FROM steps ORDER BY idx DESC LIMIT 1 OFFSET ?').get(limit - 1);
+  const minIdx = Number.isInteger(floorRow?.idx) ? Number(floorRow.idx) : -1;
+  let effectiveLastUserIdx = Number.isInteger(lastUserIdx) ? lastUserIdx : null;
+  if (effectiveLastUserIdx === null) {
+    const userRow = db
+      .prepare('SELECT COALESCE(MAX(idx), -1) AS lastIdx FROM steps WHERE step_type = 14 AND idx >= ?')
+      .get(minIdx);
+    effectiveLastUserIdx = Number.isInteger(userRow?.lastIdx) ? Number(userRow.lastIdx) : -1;
+  }
+
+  const rows = db
+    .prepare(
+      `SELECT idx, step_type, metadata,
+              CASE WHEN step_type = 15 THEN step_payload ELSE NULL END AS step_payload
+       FROM steps
+       WHERE idx >= ?
+         AND (
+           (metadata IS NOT NULL AND (
+             instr(metadata, X'7570646174655f7374657073') > 0 OR
+             instr(metadata, X'7570646174655374657073') > 0
+           ))
+           OR
+           (step_type = 15 AND step_payload IS NOT NULL AND (
+             instr(step_payload, X'7570646174655f7374657073') > 0 OR
+             instr(step_payload, X'7570646174655374657073') > 0
+           ))
+         )
+       ORDER BY idx DESC
+       LIMIT 12`
+    )
+    .all(minIdx);
+
+  for (const row of rows) {
+    const idx = Number(row.idx);
+    // Check metadata tool call (field 4 -> name field 2, args field 3)
+    if (row.metadata instanceof Uint8Array) {
+      const metaMap = parsePbMap(row.metadata);
+      const tcBuf = metaMap.get(4)?.[0];
+      if (tcBuf instanceof Uint8Array) {
+        const tcMap = parsePbMap(tcBuf);
+        const name = asUtf8(tcMap.get(2)?.[0]);
+        if (/^(?:.*:)?update_?steps$/i.test(name.trim())) {
+          const items = parseStepPlanItemsFromRawArgs(asUtf8(tcMap.get(3)?.[0]));
+          if (items) {
+            return { stepIdx: idx, items, hasLaterUserTurn: effectiveLastUserIdx > idx };
+          }
+        }
+      }
+    }
+    // Also check PLANNER_RESPONSE embedded toolCalls (step_type 15, field 20 -> field 7)
+    if (Number(row.step_type) === 15 && row.step_payload instanceof Uint8Array) {
+      const pb = decodeProtoStepFields(row);
+      for (let j = pb.toolCalls.length - 1; j >= 0; j -= 1) {
+        const tc = pb.toolCalls[j];
+        if (!/^(?:.*:)?update_?steps$/i.test(String(tc?.name || '').trim())) continue;
+        const items = parseStepPlanItemsFromRawArgs(tc?.args);
+        if (items) {
+          return { stepIdx: idx, items, hasLaterUserTurn: effectiveLastUserIdx > idx };
+        }
+      }
+    }
+  }
+  return null;
+}
+
 export function extractLatestStepPlanFromDisk(
   cascadeId,
   {
@@ -729,46 +803,7 @@ export function extractLatestStepPlanFromDisk(
     try {
       db = openReadOnlySqlite(dbPath);
       if (db) {
-        const rows = db
-          .prepare('SELECT idx, step_type, metadata, step_payload FROM steps ORDER BY idx DESC LIMIT ?')
-          .all(limit);
-        let lastUserIdx = -1;
-        for (const row of rows) {
-          const idx = Number(row.idx);
-          if (lastUserIdx < 0 && Number(row.step_type) === 14) {
-            lastUserIdx = idx;
-          }
-          // Check metadata tool call (field 4 -> name field 2, args field 3)
-          if (row.metadata instanceof Uint8Array) {
-            const metaMap = parsePbMap(row.metadata);
-            const tcBuf = metaMap.get(4)?.[0];
-            if (tcBuf instanceof Uint8Array) {
-              const tcMap = parsePbMap(tcBuf);
-              const name = asUtf8(tcMap.get(2)?.[0]);
-              if (/^(?:.*:)?update_?steps$/i.test(name.trim())) {
-                const items = parseStepPlanItemsFromRawArgs(asUtf8(tcMap.get(3)?.[0]));
-                if (items) {
-                  bestFromDb = { stepIdx: idx, items, hasLaterUserTurn: lastUserIdx > idx };
-                  break;
-                }
-              }
-            }
-          }
-          // Also check PLANNER_RESPONSE embedded toolCalls (step_type 15, field 20 -> field 7)
-          if (Number(row.step_type) === 15 && row.step_payload instanceof Uint8Array) {
-            const pb = decodeProtoStepFields(row);
-            for (let j = pb.toolCalls.length - 1; j >= 0; j -= 1) {
-              const tc = pb.toolCalls[j];
-              if (!/^(?:.*:)?update_?steps$/i.test(String(tc?.name || '').trim())) continue;
-              const items = parseStepPlanItemsFromRawArgs(tc?.args);
-              if (items) {
-                bestFromDb = { stepIdx: idx, items, hasLaterUserTurn: lastUserIdx > idx };
-                break;
-              }
-            }
-            if (bestFromDb) break;
-          }
-        }
+        bestFromDb = extractLatestStepPlanFromOpenDb(db, { maxLookbackSteps: limit });
       }
     } catch {
     } finally {

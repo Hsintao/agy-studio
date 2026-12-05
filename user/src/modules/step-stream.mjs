@@ -12,8 +12,114 @@ export function createStepStreamModule(rt) {
   const pendingProbes = new WeakSet();
   const openSnapshots = new WeakMap();
   const runningTimers = new WeakMap();
+  const userToolGroupPref = new WeakMap();
+  const autoCollapseToolBurst = new WeakMap();
+  const programmaticToolCollapse = new WeakSet();
+  const autoCollapsedToolGroups = new WeakSet();
   let stepRowCache = new WeakMap();
   let timerIntervalId = null;
+
+  function isCollapseToolDetailsEnabled() {
+    const docRoot = typeof document !== 'undefined' ? document.documentElement : null;
+    if (docRoot && docRoot.getAttribute && docRoot.getAttribute('data-agy-collapse-tool-details') === '0') {
+      return false;
+    }
+    if (typeof window !== 'undefined' && window.__agyStudioPrefs && typeof window.__agyStudioPrefs.get === 'function') {
+      try {
+        if (window.__agyStudioPrefs.get()?.collapseToolDetails === false) return false;
+      } catch {}
+    }
+    return true;
+  }
+
+  function toolGroupHasWaitingStep(btn) {
+    if (!btn) return false;
+    let foundFiberSteps = false;
+    try {
+      const fk = Object.keys(btn).find((k) => k.startsWith('__reactFiber$'));
+      let f = fk ? btn[fk] : null;
+      for (let i = 0; i < 8 && f; i += 1, f = f.return) {
+        const steps = f.memoizedProps?.steps;
+        if (Array.isArray(steps)) {
+          foundFiberSteps = true;
+          for (const s of steps) {
+            if (!s) continue;
+            const st = s.status;
+            if (
+              st === 9 ||
+              st === 'WAITING' ||
+              st === 'CORTEX_STEP_STATUS_WAITING' ||
+              (Boolean(s.requestedInteraction) && (st == null || st === 1 || st === 2 || st === 8))
+            ) {
+              return true;
+            }
+          }
+          break;
+        }
+      }
+    } catch {}
+    const panel = btn.nextElementSibling;
+    if (panel && (!panel.classList || !panel.classList.contains('ag-collapse-ghost')) && panel.querySelector) {
+      if (
+        panel.querySelector(
+          'button[data-testid*="accept"], button[data-testid*="allow"], button[data-testid*="approve"], button[data-testid*="reject"], button[data-testid*="deny"], button[data-testid*="confirm"], button[data-testid*="submit"], [role="radiogroup"]'
+        )
+      ) {
+        return true;
+      }
+      if (!foundFiberSteps && panel.querySelector('textarea, input:not([type="hidden"]):not([type="checkbox"])')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function tryAutoCollapseToolGroup(btn) {
+    if (rtState.disposed || !isCollapseToolDetailsEnabled() || !btn || !btn.isConnected) return false;
+    if (btn.getAttribute('aria-expanded') !== 'true') return false;
+    if (userToolGroupPref.get(btn) === 'open') return false;
+    if (toolGroupHasWaitingStep(btn)) return false;
+    const now = Date.now();
+    const prev = autoCollapseToolBurst.get(btn);
+    const count = prev && now - prev.lastTs < 1500 ? prev.count : 0;
+    if (count >= 6) return false;
+    autoCollapseToolBurst.set(btn, { count: count + 1, lastTs: now });
+    openSnapshots.delete(btn);
+    programmaticToolCollapse.add(btn);
+    autoCollapsedToolGroups.add(btn);
+    btn.click();
+    return true;
+  }
+
+  function reconcileToolGroupButtons(root = document) {
+    if (rtState.disposed || !isCollapseToolDetailsEnabled() || !root) return;
+    if (root.matches && root.matches('button[data-testid="tool-group-collapsible"]')) {
+      const exp = root.getAttribute('aria-expanded');
+      if (exp === 'true') {
+        tryAutoCollapseToolGroup(root);
+      } else if (
+        exp === 'false' &&
+        autoCollapsedToolGroups.has(root) &&
+        userToolGroupPref.get(root) !== 'closed' &&
+        toolGroupHasWaitingStep(root)
+      ) {
+        autoCollapsedToolGroups.delete(root);
+        root.click();
+      }
+    }
+    if (!root.querySelectorAll) return;
+    const openBtns = root.querySelectorAll('button[data-testid="tool-group-collapsible"][aria-expanded="true"]');
+    for (const btn of openBtns) {
+      tryAutoCollapseToolGroup(btn);
+    }
+    const closedBtns = root.querySelectorAll('button[data-testid="tool-group-collapsible"][aria-expanded="false"]');
+    for (const btn of closedBtns) {
+      if (autoCollapsedToolGroups.has(btn) && userToolGroupPref.get(btn) !== 'closed' && toolGroupHasWaitingStep(btn)) {
+        autoCollapsedToolGroups.delete(btn);
+        btn.click();
+      }
+    }
+  }
 
   function resolveWorkedStreamHost(btn) {
     if (!btn || !btn.parentElement) return null;
@@ -212,6 +318,12 @@ export function createStepStreamModule(rt) {
     if (!isTrustedClick(e)) return;
     const btn = e.target && e.target.closest && e.target.closest('button[data-testid="worked-for-collapsible"]');
     if (btn) userToggled.add(btn);
+    const toolBtn = e.target && e.target.closest && e.target.closest('button[data-testid="tool-group-collapsible"]');
+    if (toolBtn) {
+      programmaticToolCollapse.delete(toolBtn);
+      autoCollapsedToolGroups.delete(toolBtn);
+      userToolGroupPref.set(toolBtn, toolBtn.getAttribute('aria-expanded') === 'true' ? 'closed' : 'open');
+    }
   };
   document.addEventListener('click', onDocClick, true);
 
@@ -956,12 +1068,27 @@ export function createStepStreamModule(rt) {
       }
       return;
     }
-    if (!FEAT.collapseAnim || testid !== 'tool-group-collapsible') return;
-    const exp = t.getAttribute('aria-expanded');
-    if (exp === 'false') {
-      animateCollapseIfNeeded(t);
-    } else if (exp === 'true' && t.parentElement) {
-      t.parentElement.querySelectorAll(':scope > .ag-collapse-ghost').forEach((g) => g.remove());
+    if (testid === 'tool-group-collapsible') {
+      const exp = t.getAttribute('aria-expanded');
+      if (exp === 'true') {
+        if (t.parentElement) {
+          t.parentElement.querySelectorAll(':scope > .ag-collapse-ghost').forEach((g) => g.remove());
+        }
+        tryAutoCollapseToolGroup(t);
+      } else if (exp === 'false') {
+        if (programmaticToolCollapse.has(t)) {
+          programmaticToolCollapse.delete(t);
+          openSnapshots.delete(t);
+          return;
+        }
+        if (autoCollapsedToolGroups.has(t) && userToolGroupPref.get(t) !== 'closed' && toolGroupHasWaitingStep(t)) {
+          autoCollapsedToolGroups.delete(t);
+          t.click();
+          return;
+        }
+        if (FEAT.collapseAnim) animateCollapseIfNeeded(t);
+      }
+      return;
     }
   }
 
@@ -1028,6 +1155,7 @@ export function createStepStreamModule(rt) {
     } else {
       teardownWorkedInlineState();
     }
+    reconcileToolGroupButtons(document);
     if (FEAT.collapseAnim) captureOpenToolPanels();
     syncCustomDomFlags();
     syncRunningToolIndicators(panes);
@@ -1061,6 +1189,7 @@ export function createStepStreamModule(rt) {
     collectPanes,
     syncRunningToolIndicators,
     handleAriaExpandedMutation,
+    reconcileToolGroupButtons,
     teardownCodeBlocks,
     restoreInlinePillBoundaries,
     dispose,

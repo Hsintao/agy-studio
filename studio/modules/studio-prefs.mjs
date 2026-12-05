@@ -100,6 +100,13 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     } else if (docRoot.hasAttribute('data-agy-show-thinking')) {
       docRoot.removeAttribute('data-agy-show-thinking');
     }
+    if (cur.collapseToolDetails === false) {
+      if (docRoot.getAttribute('data-agy-collapse-tool-details') !== '0') {
+        docRoot.setAttribute('data-agy-collapse-tool-details', '0');
+      }
+    } else if (docRoot.hasAttribute('data-agy-collapse-tool-details')) {
+      docRoot.removeAttribute('data-agy-collapse-tool-details');
+    }
     const motionVal = cur.motionLevel || 'full';
     if (docRoot.getAttribute('data-agy-motion') !== motionVal) {
       docRoot.setAttribute('data-agy-motion', motionVal);
@@ -747,6 +754,8 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
         ? raw.studioPrefs
         : typeof raw.showEffortBar === 'boolean' ||
             typeof raw.hideThinkingProse === 'boolean' ||
+            typeof raw.collapseToolDetails === 'boolean' ||
+            typeof raw.stepPlanDockEnabled === 'boolean' ||
             typeof raw.autonomyProfile === 'string'
           ? raw
           : null;

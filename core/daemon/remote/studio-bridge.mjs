@@ -193,6 +193,8 @@ export function readRemoteStudioPrefs(opts = {}) {
     orchestratorMode: p.orchestratorMode || 'dock',
     orchestratorIcon: p.orchestratorIcon || 'prism',
     hideThinkingProse: p.hideThinkingProse !== false,
+    collapseToolDetails: p.collapseToolDetails !== false,
+    stepPlanDockEnabled: p.stepPlanDockEnabled !== false,
     opusGateMode: p.opusGateMode || 'semi',
     opusGateModel: p.opusGateModel === 'carbon' ? 'carbon' : 'opus',
     opusGateMinQuota5hPct: Number(p.opusGateMinQuota5hPct ?? 20),

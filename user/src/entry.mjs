@@ -230,6 +230,14 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
           needSync = true;
           sawChildList = true;
           if (m.target) childListTargets.push(m.target);
+          if (m.addedNodes && m.addedNodes.length) {
+            for (let j = 0; j < m.addedNodes.length; j++) {
+              const added = m.addedNodes[j];
+              if (added && added.nodeType === 1) {
+                stepStream.reconcileToolGroupButtons(added);
+              }
+            }
+          }
         }
       }
     }

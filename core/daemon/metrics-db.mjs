@@ -12,6 +12,7 @@ import {
   setBounded
 } from './env.mjs';
 import { getActiveConfig } from './prefs-bundle.mjs';
+import { extractLatestStepPlanFromOpenDb } from './remote/disk-fallback.mjs';
 
 function parseProto(buf) {
   const bytes = buf instanceof Uint8Array ? buf : Buffer.from(buf || []);
@@ -397,7 +398,15 @@ export function parseConversationMetrics(cascadeId, conversationsDir) {
   try {
     const dbRes = withReadOnlyDb(dbPath, 150, (db) => {
       const rows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC').all();
-      if (!rows.length) return { empty: true };
+      if (!rows.length) {
+        let latestStepPlan = null;
+        try {
+          latestStepPlan = extractLatestStepPlanFromOpenDb(db);
+        } catch {
+          latestStepPlan = null;
+        }
+        return { empty: true, latestStepPlan };
+      }
       const userStat = db
         .prepare('SELECT COUNT(*) AS cnt, COALESCE(MAX(idx), -1) AS lastIdx FROM steps WHERE step_type = 14')
         .get();
@@ -417,11 +426,22 @@ export function parseConversationMetrics(cascadeId, conversationsDir) {
           compactionCount = cpFallback?.cnt ?? 0;
         } catch {}
       }
-      return { empty: false, rows, userStepsCount, rawTurnSteps, compactionCount };
+      let latestStepPlan = null;
+      try {
+        latestStepPlan = extractLatestStepPlanFromOpenDb(db, { lastUserIdx });
+      } catch {
+        latestStepPlan = null;
+      }
+      return { empty: false, rows, userStepsCount, rawTurnSteps, compactionCount, latestStepPlan };
     });
 
     if (dbRes.empty) {
-      const emptyPayload = { cascadeId, hasData: false, sig: compositeSig };
+      const emptyPayload = {
+        cascadeId,
+        hasData: false,
+        sig: compositeSig,
+        ...(dbRes.latestStepPlan ? { latestStepPlan: dbRes.latestStepPlan } : {}),
+      };
       setBounded(metricsPayloadCache, dbPath, { sig: compositeSig, payload: emptyPayload }, 64);
       return emptyPayload;
     }
@@ -443,7 +463,12 @@ export function parseConversationMetrics(cascadeId, conversationsDir) {
     }
 
     if (!valid.length) {
-      const emptyPayload = { cascadeId, hasData: false, sig: compositeSig };
+      const emptyPayload = {
+        cascadeId,
+        hasData: false,
+        sig: compositeSig,
+        ...(dbRes.latestStepPlan ? { latestStepPlan: dbRes.latestStepPlan } : {}),
+      };
       setBounded(metricsPayloadCache, dbPath, { sig: compositeSig, payload: emptyPayload }, 64);
       return emptyPayload;
     }
@@ -613,7 +638,16 @@ export function parseConversationMetrics(cascadeId, conversationsDir) {
       childOut
     };
 
-    const payload = { cascadeId, hasData: true, sig: compositeSig, inlineHtml, tooltipHtml, stats, metrics };
+    const payload = {
+      cascadeId,
+      hasData: true,
+      sig: compositeSig,
+      inlineHtml,
+      tooltipHtml,
+      stats,
+      metrics,
+      ...(dbRes.latestStepPlan ? { latestStepPlan: dbRes.latestStepPlan } : {}),
+    };
     setBounded(metricsPayloadCache, dbPath, { sig: compositeSig, payload }, 64);
     return payload;
   } catch {
