@@ -74,6 +74,43 @@ export function resolveSockPath(
   return candidate;
 }
 
+export function resolveCompanionSockPath(
+  remoteDir = resolveRemoteDir(),
+  overrideSockPath = null,
+  { env = process.env, platform = process.platform } = {}
+) {
+  const rawOverride =
+    typeof overrideSockPath === 'string' && overrideSockPath.trim()
+      ? overrideSockPath.trim()
+      : typeof env?.MAGA_REMOTE_COMPANION_SOCK_PATH === 'string' && env.MAGA_REMOTE_COMPANION_SOCK_PATH.trim()
+        ? env.MAGA_REMOTE_COMPANION_SOCK_PATH.trim()
+        : '';
+
+  if (rawOverride) {
+    if (isWindowsNamedPipe(rawOverride)) {
+      return rawOverride;
+    }
+    const resolved = path.resolve(rawOverride);
+    if (platform === 'win32') {
+      const hash16 = crypto.createHash('sha256').update(resolved).digest('hex').slice(0, 16);
+      return `\\\\.\\pipe\\maga-comp-${hash16}`;
+    }
+    return resolved;
+  }
+
+  const resolvedDir = path.resolve(remoteDir);
+  if (platform === 'win32') {
+    const hash16 = crypto.createHash('sha256').update(resolvedDir).digest('hex').slice(0, 16);
+    return `\\\\.\\pipe\\maga-comp-${hash16}`;
+  }
+  const candidate = path.join(resolvedDir, 'companion-rpc.sock');
+  if (Buffer.byteLength(candidate, 'utf8') > 95) {
+    const hash12 = crypto.createHash('sha256').update(resolvedDir).digest('hex').slice(0, 12);
+    return path.join(os.tmpdir(), `maga-comp-${hash12}.sock`);
+  }
+  return candidate;
+}
+
 export function getRemotePaths(overrideDir = null, overrideSockPath = null, opts = {}) {
   const env = opts?.env || process.env;
   const remoteDir = resolveRemoteDir(overrideDir, env);
@@ -88,6 +125,7 @@ export function getRemotePaths(overrideDir = null, overrideSockPath = null, opts
     auditFile: path.join(remoteDir, 'audit.jsonl'),
     identityFile: path.join(remoteDir, 'gateway-identity.json'),
     sockPath: resolveSockPath(remoteDir, overrideSockPath, opts),
+    companionSockPath: resolveCompanionSockPath(remoteDir, null, opts),
   };
 }
 

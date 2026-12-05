@@ -63,6 +63,9 @@ object NativeWsWatcher {
     private val writeLock = Any()
     private val fgLock = Object()
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
+    private val companionExecutor = Executors.newFixedThreadPool(2) { r ->
+        Thread(r, "AGY-CompanionRpc").apply { isDaemon = true }
+    }
 
     @Volatile
     private var appCtx: Context? = null
@@ -369,6 +372,9 @@ object NativeWsWatcher {
             put("lastSeq", 0)
             put("lastEpoch", "")
             put("watcher", true)
+            if (CompanionSocketClient.isAvailable()) {
+                put("capabilities", JSONArray().put("companion_rpc"))
+            }
         }
         sendTextFrame(output, hello.toString())
 
@@ -520,6 +526,29 @@ object NativeWsWatcher {
                 for (i in 0 until arr.length()) {
                     val d = arr.optJSONObject(i) ?: continue
                     handleSingleDelta(ctx, d)
+                }
+                return false
+            }
+            "companion.req" -> {
+                val reqId = msg.optString("reqId", "").trim()
+                val tool = msg.optString("tool", "").trim()
+                val args = msg.optJSONObject("args") ?: JSONObject()
+                if (reqId.isNotEmpty() && tool.isNotEmpty()) {
+                    companionExecutor.execute {
+                        val res = CompanionSocketClient.call(reqId, tool, args)
+                        val reply = JSONObject().apply {
+                            put("type", "companion.res")
+                            put("reqId", reqId)
+                            put("ok", res.optBoolean("ok", false))
+                            if (res.optBoolean("ok", false)) {
+                                put("result", res.optJSONObject("result") ?: JSONObject())
+                            } else {
+                                put("error_code", res.optString("error_code", "E_ROOTD"))
+                                put("error", res.optString("error", "companion error"))
+                            }
+                        }
+                        runCatching { sendTextFrame(output, reply.toString()) }
+                    }
                 }
                 return false
             }
