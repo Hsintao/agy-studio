@@ -389,3 +389,85 @@ test('Phase 3 desktop Settings UI: L1 card, L2 Remote Control view, QR SVG, XSS 
     dom.window.close();
   }
 });
+
+test('Android APK custom UA tag defaults to disabled and honors Settings config & CLI overrides', async (t) => {
+  const { resolveAndroidBuildParams } = await import(pathToFileURL(path.join(REPO, 'scripts', 'build-android-apk.mjs')).href);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-android-ua-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const remoteDir = path.join(tmpDir, 'remote');
+  const pwaDistDir = path.join(tmpDir, 'pwa-dist');
+  fs.mkdirSync(pwaDistDir, { recursive: true });
+  fs.writeFileSync(path.join(pwaDistDir, 'index.html'), '<!doctype html>', 'utf8');
+  fs.writeFileSync(path.join(pwaDistDir, 'app.js'), '// ok', 'utf8');
+
+  // 1. Default status & build params do NOT include any custom UA tag
+  const st0 = await rpcMod.getRemoteControlStatus({ remoteDir, pwaDistDir, probeHealth: async () => 'stopped' });
+  assert.equal(st0.config.androidIncludeUaTag, false);
+  assert.equal(st0.config.androidUaTag, '');
+  const p0 = resolveAndroidBuildParams({ config: {}, env: {}, argv: [] });
+  assert.equal(p0.includeUaTag, false);
+  assert.equal(p0.uaTag, '');
+
+  // 2. Enabling without tag or with invalid tag is rejected
+  const miss = await rpcMod.saveRemoteControlConfig({ androidIncludeUaTag: true, androidUaTag: '' }, { remoteDir, pwaDistDir, onConfigChanged: () => {} });
+  assert.equal(miss.ok, false);
+  assert.equal(miss.error, 'missing_android_ua_tag');
+  const bad = await rpcMod.saveRemoteControlConfig({ androidIncludeUaTag: true, androidUaTag: 'bad tag!' }, { remoteDir, pwaDistDir, onConfigChanged: () => {} });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.error, 'invalid_android_ua_tag');
+
+  // 3. Valid custom UA tag persists cleanly and build script injects it only when enabled
+  const saved = await rpcMod.saveRemoteControlConfig(
+    { androidIncludeUaTag: true, androidUaTag: 'AGYRemote/test-tag-1234' },
+    { remoteDir, pwaDistDir, onConfigChanged: () => {} }
+  );
+  assert.equal(saved.ok, true);
+  assert.equal(saved.config.androidIncludeUaTag, true);
+  assert.equal(saved.config.androidUaTag, 'AGYRemote/test-tag-1234');
+
+  const cfgOn = { androidBuild: { includeUaTag: true, uaTag: 'AGYRemote/test-tag-1234' }, allowedOrigins: ['https://agy.example.com'] };
+  const pOn = resolveAndroidBuildParams({ config: cfgOn, env: {}, argv: [] });
+  assert.equal(pOn.includeUaTag, true);
+  assert.equal(pOn.uaTag, 'AGYRemote/test-tag-1234');
+  assert.equal(pOn.serverUrl, 'https://agy.example.com');
+
+  const pNoFlag = resolveAndroidBuildParams({ config: cfgOn, env: {}, argv: ['--no-ua'] });
+  assert.equal(pNoFlag.includeUaTag, false);
+  assert.equal(pNoFlag.uaTag, '');
+
+  const cfgOff = { androidBuild: { includeUaTag: false, uaTag: 'AGYRemote/test-tag-1234' } };
+  const pOff = resolveAndroidBuildParams({ config: cfgOff, env: {}, argv: [] });
+  assert.equal(pOff.includeUaTag, false);
+  assert.equal(pOff.uaTag, '');
+
+  // 4. Settings L2 view hides UA input when toggle is off and reveals it when toggled on
+  const htmlOff = remViewMod.renderL2Remote({ remoteStatus: st0 }, { L: (zh) => zh });
+  assert.ok(htmlOff.includes('data-ms-key="androidIncludeUaTag"'));
+  assert.equal(htmlOff.includes('data-ms-remote-input="androidUaTag"'), false);
+  const htmlOn = remViewMod.renderL2Remote({ remoteStatus: saved }, { L: (zh) => zh });
+  assert.ok(htmlOn.includes('data-ms-remote-input="androidUaTag"'));
+  assert.ok(htmlOn.includes('AGYRemote/test-tag-1234'));
+
+  // 5. Reverse-proxy local mode hides IP fields and defaults to 127.0.0.1; LAN mode auto-fills blank listenIp
+  const tok = 'a'.repeat(64);
+  const localProxy = await rpcMod.saveRemoteControlConfig(
+    { transport: 'trusted-proxy', publicUrl: 'https://agy.example.com:8443', proxyLocation: 'local', proxyToken: tok },
+    { remoteDir, pwaDistDir, onConfigChanged: () => {}, detectedLanIps: ['fd00::20'] }
+  );
+  assert.equal(localProxy.ok, true);
+  assert.equal(localProxy.config.proxyListenIp, '127.0.0.1');
+  assert.equal(localProxy.config.proxyPeerIp, '127.0.0.1');
+  const htmlLocal = remViewMod.renderL2Remote({ remoteStatus: localProxy }, { L: (zh) => zh });
+  assert.equal(htmlLocal.includes('data-ms-remote-input="proxyListenIp"'), false, 'local mode hides LAN IP fields');
+  assert.ok(htmlLocal.includes('http://127.0.0.1:18791'));
+
+  const lanProxy = await rpcMod.saveRemoteControlConfig(
+    { transport: 'trusted-proxy', publicUrl: 'https://agy.example.com:8443', proxyLocation: 'lan', proxyListenIp: '', proxyPeerIp: 'fd00::30' },
+    { remoteDir, pwaDistDir, onConfigChanged: () => {}, detectedLanIps: ['fd00::20'] }
+  );
+  assert.equal(lanProxy.ok, true);
+  assert.equal(lanProxy.config.proxyListenIp, 'fd00::20', 'blank listenIp auto-fills detected host IP');
+  assert.equal(lanProxy.config.proxyPeerIp, 'fd00::30');
+  const htmlLan = remViewMod.renderL2Remote({ remoteStatus: lanProxy }, { L: (zh) => zh });
+  assert.ok(htmlLan.includes('data-ms-remote-input="proxyListenIp"'), 'LAN mode reveals LAN IP fields');
+});

@@ -3,12 +3,17 @@
  */
 
 const REMOTE_ERR_MESSAGES = {
+  invalid_proxy_origin: ['请填写完整的 HTTPS 域名和外网端口，例如 https://agy.example.com:8443', 'Enter an HTTPS domain and external port'],
+  invalid_proxy_ip: ['监听与代理来源必须是具体的内网或回环 IP', 'Enter a specific private or loopback address for both IPs'],
+  invalid_proxy_token: ['请生成代理密钥，或使用 32–128 位字母、数字、下划线、短横线', 'Generate a key or enter 32–128 URL-safe characters'],
   missing_cf_access_config: ['请先填写 Cloudflare Team Domain 与 AUD', 'Enter Cloudflare Team Domain & AUD first'],
   missing_tailscale_allowlist: ['请至少填写一个允许的 Tailscale 邮箱', 'Enter at least one allowed Tailscale user'],
   invalid_public_url: ['公网访问地址格式无效', 'Invalid public HTTPS URL'],
   public_url_must_be_https: ['外网地址必须使用 HTTPS', 'Public URL must use HTTPS'],
   invalid_port: ['端口需为 1024–65535 整数', 'Port must be between 1024 and 65535'],
   wildcard_forbidden: ['安全策略禁止通配符 * 或 0.0.0.0', 'Wildcard * or 0.0.0.0 is forbidden'],
+  invalid_android_ua_tag: ['自定义 UA 标记需为 8–96 位字母、数字、._/-', 'UA tag must be 8–96 chars (A-Z, 0-9, . _ / -)'],
+  missing_android_ua_tag: ['请先填写或生成自定义 UA 标记，再保存', 'Enter or generate a custom UA tag before saving'],
 };
 
 function readRemoteDraftFromRoot(root, state) {
@@ -21,15 +26,38 @@ function readRemoteDraftFromRoot(root, state) {
   const cfTeamEl = root.querySelector('[data-ms-remote-input="cfAccessTeamDomain"]');
   const cfAudEl = root.querySelector('[data-ms-remote-input="cfAccessAud"]');
   const tsUsersEl = root.querySelector('[data-ms-remote-input="tailscaleUsers"]');
+  const androidUaEl = root.querySelector('[data-ms-remote-input="androidUaTag"]');
+
+  const proxyLoc =
+    draft.proxyLocation === 'lan' || draft.proxyLocation === 'local'
+      ? draft.proxyLocation
+      : cur.proxyListenIp && cur.proxyListenIp !== '127.0.0.1' && cur.proxyListenIp !== '::1'
+        ? 'lan'
+        : cur.proxyPeerIp && cur.proxyPeerIp !== '127.0.0.1' && cur.proxyPeerIp !== '::1'
+          ? 'lan'
+          : 'local';
 
   return {
     transport,
     port,
+    ...(transport === 'trusted-proxy' ? {
+      proxyLocation: proxyLoc,
+      ...(proxyLoc === 'lan' ? {
+        proxyListenIp: root.querySelector('[data-ms-remote-input="proxyListenIp"]')?.value.trim() ?? '',
+        proxyPeerIp: root.querySelector('[data-ms-remote-input="proxyPeerIp"]')?.value.trim() ?? '',
+      } : {
+        proxyListenIp: '127.0.0.1',
+        proxyPeerIp: '127.0.0.1',
+      }),
+      proxyToken: root.querySelector('[data-ms-remote-input="proxyToken"]')?.value.trim() || '',
+    } : {}),
     ...(publicUrlEl ? { publicUrl: publicUrlEl.value.trim() } : draft.publicUrl !== undefined ? { publicUrl: draft.publicUrl } : {}),
     ...(cfTeamEl ? { cfAccessTeamDomain: cfTeamEl.value.trim() } : draft.cfAccessTeamDomain !== undefined ? { cfAccessTeamDomain: draft.cfAccessTeamDomain } : {}),
     ...(cfAudEl ? { cfAccessAud: cfAudEl.value.trim() } : draft.cfAccessAud !== undefined ? { cfAccessAud: draft.cfAccessAud } : {}),
     ...(tsUsersEl ? { tailscaleAllowedUsers: tsUsersEl.value.trim() } : draft.tailscaleUsers !== undefined ? { tailscaleAllowedUsers: draft.tailscaleUsers } : {}),
     ...(draft.allowLocalPairingWithoutEdge !== undefined ? { allowLocalPairingWithoutEdge: draft.allowLocalPairingWithoutEdge } : {}),
+    ...(draft.androidIncludeUaTag !== undefined ? { androidIncludeUaTag: Boolean(draft.androidIncludeUaTag) } : {}),
+    ...(androidUaEl ? { androidUaTag: androidUaEl.value.trim() } : draft.androidUaTag !== undefined ? { androidUaTag: draft.androidUaTag } : {}),
   };
 }
 
@@ -41,11 +69,17 @@ function captureDraftFields(root, state) {
   const cfTeamEl = root.querySelector('[data-ms-remote-input="cfAccessTeamDomain"]');
   const cfAudEl = root.querySelector('[data-ms-remote-input="cfAccessAud"]');
   const tsUsersEl = root.querySelector('[data-ms-remote-input="tailscaleUsers"]');
+  const androidUaEl = root.querySelector('[data-ms-remote-input="androidUaTag"]');
+  for (const key of ['proxyListenIp', 'proxyPeerIp']) {
+    const el = root.querySelector(`[data-ms-remote-input="${key}"]`);
+    if (el) next[key] = el.value.trim();
+  }
   if (portEl && portEl.value.trim()) next.port = Number(portEl.value.trim());
   if (pubEl) next.publicUrl = pubEl.value.trim();
   if (cfTeamEl) next.cfAccessTeamDomain = cfTeamEl.value.trim();
   if (cfAudEl) next.cfAccessAud = cfAudEl.value.trim();
   if (tsUsersEl) next.tailscaleUsers = tsUsersEl.value.trim();
+  if (androidUaEl) next.androidUaTag = androidUaEl.value.trim();
   state.remoteDraft = next;
 }
 
@@ -94,6 +128,7 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
     const res = await callRpc('saveRemoteControlConfig', { ...formPayload, enabled: nextEnabled }, 6000).catch(() => null);
     if (res?.ok) {
       state.remoteStatus = res;
+      state.remotePairing = null;
       state.remoteDraft = null;
       renderActiveHost(true);
       flashToast(nextEnabled ? '✓ 远程网关已启用' : '✓ 远程网关已关闭', nextEnabled ? '✓ Remote enabled' : '✓ Remote disabled');
@@ -116,6 +151,54 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
     } else {
       toastError(flashToast, res?.error, '保存失败', 'Save failed');
     }
+    return true;
+  }
+
+  const androidUaToggleBtn = target.closest('[data-ms-kind="remote-android-ua"][data-ms-key="androidIncludeUaTag"]');
+  if (androidUaToggleBtn && typeof callRpc === 'function') {
+    captureDraftFields(root, state);
+    const nextVal = androidUaToggleBtn.getAttribute('aria-checked') !== 'true';
+    const curTag = String(state.remoteDraft?.androidUaTag ?? state.remoteStatus?.config?.androidUaTag ?? '').trim();
+    if (!nextVal) {
+      const formPayload = readRemoteDraftFromRoot(root, state);
+      const res = await callRpc('saveRemoteControlConfig', { ...formPayload, androidIncludeUaTag: false }, 5000).catch(() => null);
+      if (res?.ok) {
+        state.remoteStatus = res;
+        state.remoteDraft = Object.assign({}, state.remoteDraft || {}, { androidIncludeUaTag: false });
+        renderActiveHost(true);
+        flashToast('✓ 已关闭打包自定义 UA 标记', '✓ APK custom UA tag disabled');
+      } else {
+        toastError(flashToast, res?.error, '保存失败', 'Save failed');
+      }
+      return true;
+    }
+    state.remoteDraft = Object.assign({}, state.remoteDraft || {}, {
+      androidIncludeUaTag: true,
+      ...(curTag ? { androidUaTag: curTag } : {}),
+    });
+    if (curTag) {
+      const formPayload = readRemoteDraftFromRoot(root, state);
+      const res = await callRpc('saveRemoteControlConfig', { ...formPayload, androidIncludeUaTag: true, androidUaTag: curTag }, 5000).catch(() => null);
+      if (res?.ok) {
+        state.remoteStatus = res;
+        renderActiveHost(true);
+        flashToast('✓ 已开启打包自定义 UA 标记', '✓ APK custom UA tag enabled');
+        return true;
+      }
+    }
+    renderActiveHost(true);
+    return true;
+  }
+
+  const proxyLocBtn = target.closest('[data-ms-remote-proxy-loc]');
+  if (proxyLocBtn) {
+    captureDraftFields(root, state);
+    const nextLoc = proxyLocBtn.getAttribute('data-ms-remote-proxy-loc') === 'lan' ? 'lan' : 'local';
+    state.remoteDraft = Object.assign({}, state.remoteDraft || {}, {
+      proxyLocation: nextLoc,
+      ...(nextLoc === 'local' ? { proxyListenIp: '127.0.0.1', proxyPeerIp: '127.0.0.1' } : {}),
+    });
+    renderActiveHost(true);
     return true;
   }
 
@@ -177,7 +260,40 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
   if (!remActBtn) return false;
   const act = remActBtn.getAttribute('data-ms-remote-action');
 
-  if (act === 'refresh' && typeof callRpc === 'function') {
+  if (act === 'generate-android-ua') {
+    const tag = `AGYRemote/${Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
+    const uaInput = root.querySelector('[data-ms-remote-input="androidUaTag"]');
+    if (uaInput) uaInput.value = tag;
+    state.remoteDraft = Object.assign({}, state.remoteDraft || {}, { androidIncludeUaTag: true, androidUaTag: tag });
+    if (await copyText(tag)) {
+      flashToast('✓ 已生成并复制 UA 标记，点击「保存打包配置」生效', '✓ UA tag generated & copied; click Save to apply');
+    } else {
+      flashToast('✓ 已生成 UA 标记，点击「保存打包配置」生效', '✓ UA tag generated; click Save to apply');
+    }
+  } else if (act === 'copy-android-ua') {
+    const val = root.querySelector('[data-ms-remote-input="androidUaTag"]')?.value?.trim() || state.remoteStatus?.config?.androidUaTag || '';
+    if (val && (await copyText(val))) flashToast('✓ 已复制自定义 UA 标记', '✓ Custom UA tag copied');
+  } else if (act === 'save-android-build' && typeof callRpc === 'function') {
+    captureDraftFields(root, state);
+    const formPayload = readRemoteDraftFromRoot(root, state);
+    const res = await callRpc('saveRemoteControlConfig', formPayload, 6000).catch(() => null);
+    if (res?.ok) {
+      state.remoteStatus = res;
+      state.remoteDraft = null;
+      renderActiveHost(true);
+      flashToast('✓ Android 打包配置已保存', '✓ Android build config saved');
+    } else {
+      toastError(flashToast, res?.error, '保存打包配置失败', 'Failed to save build config');
+    }
+  } else if (act === 'generate-proxy-token') {
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
+    if (await copyText(token)) {
+      root.querySelector('[data-ms-remote-input="proxyToken"]').value = token;
+      flashToast('已复制。粘贴到反代请求头，再保存通道配置', 'Copied. Paste into the proxy header, then save the transport.');
+    } else {
+      flashToast('剪贴板不可用，请手动填入代理密钥', 'Clipboard unavailable; enter a proxy key manually.', 'error');
+    }
+  } else if (act === 'refresh' && typeof callRpc === 'function') {
     const res = await callRpc('getRemoteControlStatus', {}, 5000).catch(() => null);
     if (res?.ok) {
       state.remoteStatus = res;
@@ -200,6 +316,7 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
     const res = await callRpc('saveRemoteControlConfig', formPayload, 6000).catch(() => null);
     if (res?.ok) {
       state.remoteStatus = res;
+      state.remotePairing = null;
       state.remoteDraft = null;
       state.remoteDiagnostics = null;
       renderActiveHost(true);
@@ -222,6 +339,9 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
     if (await copyText(state.remotePairing?.pairingUrl)) flashToast('✓ 已复制配对链接', '✓ Pairing URL copied');
   } else if (act === 'copy-pair-code') {
     if (await copyText(state.remotePairing?.code)) flashToast('✓ 已复制配对码', '✓ Code copied');
+  } else if (act === 'copy-proxy-target') {
+    const val = remActBtn.getAttribute('data-ms-copy-val') || '';
+    if (val && (await copyText(val))) flashToast('✓ 已复制反代转发目标地址', '✓ Proxy backend target copied');
   } else if (act === 'copy-tunnel-target') {
     const portVal = root.querySelector('[data-ms-remote-input="port"]')?.value?.trim() || state.remoteStatus?.config?.port || 18791;
     if (await copyText(`http://127.0.0.1:${portVal}`)) flashToast('✓ 已复制本地源站地址', '✓ Tunnel origin copied');

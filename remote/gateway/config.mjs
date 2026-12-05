@@ -5,6 +5,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { isIP } from 'node:net';
 import {
   ensureRemoteDir,
   getRemotePaths,
@@ -33,6 +34,7 @@ export {
 
 export const ALLOWED_TRANSPORTS = Object.freeze([
   'loopback',
+  'trusted-proxy',
   'tailscale-serve',
   'cloudflare-access',
 ]);
@@ -40,6 +42,7 @@ export const ALLOWED_TRANSPORT_SET = new Set(ALLOWED_TRANSPORTS);
 
 export const ALLOWED_ROLES = Object.freeze(['observe', 'steer', 'admin']);
 export const ALLOWED_ROLE_SET = new Set(ALLOWED_ROLES);
+export const MAX_TICKETS_PER_DEVICE = 24;
 
 export const DEFAULT_REMOTE_CONFIG = Object.freeze({
   enabled: false,
@@ -51,7 +54,26 @@ export const DEFAULT_REMOTE_CONFIG = Object.freeze({
   cfAccessAud: '',
   tailscaleAllowedUsers: [],
   allowLocalPairingWithoutEdge: true,
+  androidBuild: {
+    includeUaTag: false,
+    uaTag: '',
+  },
 });
+
+export const ANDROID_UA_TAG_RE = /^[A-Za-z0-9._/-]{8,96}$/;
+
+export function normalizeAndroidBuildConfig(input = {}) {
+  const src = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const includeUaTag = Boolean(src.includeUaTag);
+  const uaTag = String(src.uaTag ?? '').trim();
+  if (uaTag && !ANDROID_UA_TAG_RE.test(uaTag)) {
+    throw new Error('invalid_android_ua_tag');
+  }
+  if (includeUaTag && !uaTag) {
+    throw new Error('missing_android_ua_tag');
+  }
+  return { includeUaTag, uaTag };
+}
 
 export function parseTimestampMs(val) {
   if (typeof val === 'number' && Number.isFinite(val)) return val;
@@ -69,12 +91,58 @@ function normalizeStringArray(val, fallback = []) {
     .filter(Boolean);
 }
 
+export function normalizePrivateIp(raw) {
+  const ip = String(raw ?? '').trim().toLowerCase();
+  if (isIP(ip) === 4) {
+    const [a, b] = ip.split('.').map(Number);
+    if (a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) return ip;
+  }
+  if (isIP(ip) === 6 && !ip.includes('%')) {
+    const canonical = new URL(`http://[${ip}]`).hostname.slice(1, -1);
+    if (canonical === '::1' || /^f[cd]/.test(canonical)) return canonical;
+  }
+  return null;
+}
+
+export function normalizeProxyConfig(input = {}, token) {
+  const raw = String(input?.origin || '').trim();
+  let url;
+  try {
+    url = new URL(raw.includes('://') ? raw : `https://${raw}`);
+  } catch {
+    throw new Error('invalid_proxy_origin');
+  }
+  if (url.protocol !== 'https:' || !url.hostname.includes('.') || url.port === '0' ||
+      isIP(url.hostname) || /[\s*\\?#@]/.test(raw) || url.pathname !== '/' || url.username || url.password) {
+    throw new Error('invalid_proxy_origin');
+  }
+  const listenIp = normalizePrivateIp(input.listenIp ?? '127.0.0.1');
+  const peerIp = normalizePrivateIp(input.peerIp ?? '127.0.0.1');
+  if (!listenIp || !peerIp) throw new Error('invalid_proxy_ip');
+
+  let tokenHash = input.tokenHash;
+  if (token) {
+    if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new Error('invalid_proxy_token');
+    tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  }
+  if (!/^[a-f0-9]{64}$/.test(tokenHash || '')) throw new Error('invalid_proxy_token');
+  return { origin: url.origin, listenIp, peerIp, tokenHash };
+}
+
+export function proxyBackendUrl(config, port) {
+  const ip = config.transport === 'trusted-proxy' ? config.proxy.listenIp : '127.0.0.1';
+  return `http://${ip.includes(':') ? '[' + ip + ']' : ip}:${port}`;
+}
+
 export function validateAndNormalizeConfig(raw = {}, overrides = {}) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const ov = overrides && typeof overrides === 'object' && !Array.isArray(overrides) ? overrides : {};
   const merged = { ...DEFAULT_REMOTE_CONFIG, ...src, ...ov };
 
-  // Enforce strict 127.0.0.1 bind rule: reject any explicit non-127.0.0.1 host configuration
+  const transport = String(merged.transport || 'loopback').trim();
+  if (!ALLOWED_TRANSPORT_SET.has(transport)) throw new Error(`invalid_transport:${transport}`);
+  const proxy = transport === 'trusted-proxy' ? normalizeProxyConfig(merged.proxy) : null;
+  // Host overrides cannot open up a listener. Only a validated proxy configuration can select a LAN IP.
   const hostCandidates = [
     ov.host,
     ov.bindHost,
@@ -87,7 +155,8 @@ export function validateAndNormalizeConfig(raw = {}, overrides = {}) {
     process.env.MAGA_REMOTE_HOST,
   ];
   for (const cand of hostCandidates) {
-    if (cand !== undefined && cand !== null && String(cand).trim() !== '' && String(cand).trim() !== '127.0.0.1') {
+    const host = String(cand ?? '').trim();
+    if (host && host !== '127.0.0.1' && host !== proxy?.listenIp) {
       throw new Error(`refusing_non_loopback_bind:${String(cand)}`);
     }
   }
@@ -96,11 +165,6 @@ export function validateAndNormalizeConfig(raw = {}, overrides = {}) {
   const port = Number(merged.port);
   if (!Number.isInteger(port) || (allowEphemeralPort ? port < 0 || port > 65535 : port < 1 || port > 65535)) {
     throw new Error(`invalid_port:${String(merged.port)}`);
-  }
-
-  const transport = String(merged.transport || 'loopback').trim();
-  if (!ALLOWED_TRANSPORT_SET.has(transport)) {
-    throw new Error(`invalid_transport:${transport}`);
   }
 
   const allowedHosts = normalizeStringArray(
@@ -130,17 +194,21 @@ export function validateAndNormalizeConfig(raw = {}, overrides = {}) {
     ? merged.allowLocalPairingWithoutEdge !== false
     : transport === 'loopback';
 
+  const androidBuild = normalizeAndroidBuildConfig(merged.androidBuild);
+
   return {
     enabled: Boolean(merged.enabled),
     port,
-    host: '127.0.0.1',
+    host: proxy?.listenIp || '127.0.0.1',
+    ...(merged.proxy ? { proxy: proxy || merged.proxy } : {}),
     transport,
-    allowedHosts: allowedHosts.length > 0 ? allowedHosts : [...DEFAULT_REMOTE_CONFIG.allowedHosts],
-    allowedOrigins,
+    allowedHosts: proxy ? [new URL(proxy.origin).host] : (allowedHosts.length > 0 ? allowedHosts : [...DEFAULT_REMOTE_CONFIG.allowedHosts]),
+    allowedOrigins: proxy ? [proxy.origin] : allowedOrigins,
     cfAccessTeamDomain,
     cfAccessAud,
     tailscaleAllowedUsers,
     allowLocalPairingWithoutEdge,
+    androidBuild,
   };
 }
 
@@ -157,6 +225,7 @@ export function saveRemoteConfig(config, { remoteDir = null } = {}) {
   const { configFile } = getRemotePaths(remoteDir);
   const normalized = validateAndNormalizeConfig(config);
   const persisted = {
+    ...(normalized.proxy ? { proxy: normalized.proxy } : {}),
     enabled: normalized.enabled,
     port: normalized.port,
     transport: normalized.transport,
@@ -166,6 +235,9 @@ export function saveRemoteConfig(config, { remoteDir = null } = {}) {
     cfAccessAud: normalized.cfAccessAud,
     tailscaleAllowedUsers: normalized.tailscaleAllowedUsers,
     allowLocalPairingWithoutEdge: normalized.allowLocalPairingWithoutEdge,
+    ...(normalized.androidBuild?.includeUaTag || normalized.androidBuild?.uaTag
+      ? { androidBuild: normalized.androidBuild }
+      : {}),
   };
   writeJsonAtomic(configFile, persisted, { mode: 0o600, dirMode: 0o700 });
   return persisted;

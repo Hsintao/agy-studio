@@ -265,15 +265,22 @@ export function invalidateWorktreeListCache(dirPath = '') {
   }
 }
 
-export async function listRepoWorktreesAsync(
-  rawDir,
-  { force = false, includeStats = false, activeWorktreePath = '', convWtDir = CONV_WORKTREES_DIR } = {}
-) {
+const runningStatsLists = new Map();
+
+export async function listRepoWorktreesAsync(rawDir, options = {}) {
   const absDir = resolveLocalProjectDir(rawDir);
   if (!absDir) {
     return { ok: false, error: 'invalid_project_dir', mainDirPath: '', baseBranch: '', worktrees: [] };
   }
+  if (!options.includeStats) return buildWorktreeList(absDir, options);
+  const key = JSON.stringify([absDir, options.convWtDir || CONV_WORKTREES_DIR, Boolean(options.force)]);
+  if (runningStatsLists.has(key)) return runningStatsLists.get(key);
+  const task = buildWorktreeList(absDir, options).finally(() => runningStatsLists.delete(key));
+  runningStatsLists.set(key, task);
+  return task;
+}
 
+async function buildWorktreeList(absDir, { force = false, includeStats = false, activeWorktreePath = '', convWtDir = CONV_WORKTREES_DIR }) {
   const baseEntries = await fetchBaseWorktreeListAsync(absDir, { force });
   const mainEntry = baseEntries.find((w) => w.isMain) || baseEntries[0] || null;
   const mainDirPath = mainEntry ? mainEntry.realPath : getRealPathPreserveCase(absDir);

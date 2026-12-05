@@ -5,34 +5,150 @@
  * - Collapsible Per-Session TURBO Confirmation UI Helper
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
-import { appendNodes, clearNode, el, isRunningStatus } from './ui-helpers.mjs';
+import { appendNodes, clearNode, el, hasBackgroundTasks, isConversationTurnActive, isRunningStatus } from './ui-helpers.mjs';
 import {
   bindNativeAndroidBridge,
   checkNativeAppUpdate,
   getNativeAppVersion,
   isNativeAndroidApp,
   isNativeKeepAliveEnabled,
+  markNativeConversationRead,
   openNativeSettingsDialog,
   requestNativeNotificationPermission,
   sendNativeNotification,
   setNativeKeepAliveEnabled,
+  syncNativeWatcherBinding,
+  syncNativeWatcherConfig,
+  updateNativeKeepAliveState,
   updateNativeKeepAliveStatus,
   vibrateNative,
 } from './native-bridge.mjs';
-export { bindNativeAndroidBridge };
+export { bindNativeAndroidBridge, syncNativeWatcherBinding };
 
 const ALERTS_STORAGE_KEY = 'rc:alertsEnabled';
+const ALERTS_PROJECT_STORAGE_KEY = 'rc:alertsIncludeProject';
 
 export const STORAGE_KEYS = {
   layoutPref: 'agy_remote_layout_mode',
-  themePref: 'agy_remote_theme',
+  themePref: 'agy_remote_theme_v2',
   sidebarCollapsed: 'agy_remote_sidebar_collapsed',
   overviewCollapsed: 'agy_remote_overview_collapsed',
   sidebarWidth: 'agy_remote_sidebar_w',
   overviewWidth: 'agy_remote_overview_w',
-  sidebarGroupBy: 'agy_remote_sidebar_group',
+  sidebarGroupBy: 'agy_remote_sidebar_group_v3',
   collapsedProjects: 'agy_remote_collapsed_projects',
+  composerFooterVis: 'agy_remote_composer_footer_vis_v1',
+  turboConfirmedCids: 'agy_remote_turbo_ack_cids_v1',
+  newChatTurboDefault: 'agy_remote_new_chat_turbo_default_v1',
 };
+
+function matchesIdentityScope(obj, identity) {
+  if (!obj || !identity || !identity.deviceId) return false;
+  if (String(obj.deviceId || '') !== String(identity.deviceId)) return false;
+  const expectedFp = String(identity.gatewayFingerprint || '');
+  if (expectedFp && String(obj.gatewayFingerprint || '') !== expectedFp) return false;
+  return true;
+}
+
+export function loadTurboConfirmedCids(identity) {
+  if (!identity || !identity.deviceId) return new Set();
+  try {
+    const raw = readStoredPref(STORAGE_KEYS.turboConfirmedCids, '');
+    if (!raw) return new Set();
+    const obj = JSON.parse(raw);
+    if (!matchesIdentityScope(obj, identity) || !Array.isArray(obj.cids)) return new Set();
+    return new Set(obj.cids.map(String).filter(Boolean));
+  } catch {
+    return new Set();
+  }
+}
+
+export function saveTurboConfirmedCid(identity, cascadeId, confirmed) {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (!identity?.deviceId) {
+      window.localStorage.removeItem(STORAGE_KEYS.turboConfirmedCids);
+      return;
+    }
+    const cid = String(cascadeId || '').trim();
+    if (!cid) return;
+    const set = loadTurboConfirmedCids(identity);
+    if (confirmed) {
+      set.delete(cid);
+      set.add(cid);
+    } else {
+      set.delete(cid);
+    }
+    const cids = Array.from(set).slice(-120);
+    writeStoredPref(
+      STORAGE_KEYS.turboConfirmedCids,
+      JSON.stringify({
+        deviceId: String(identity.deviceId),
+        gatewayFingerprint: String(identity.gatewayFingerprint || ''),
+        cids,
+        updatedAt: Date.now(),
+      })
+    );
+  } catch {}
+}
+
+export function loadNewChatTurboDefault(identity) {
+  if (!identity || !identity.deviceId) return false;
+  try {
+    const raw = readStoredPref(STORAGE_KEYS.newChatTurboDefault, '');
+    if (!raw) return false;
+    const obj = JSON.parse(raw);
+    return Boolean(matchesIdentityScope(obj, identity) && obj.enabled === true);
+  } catch {
+    return false;
+  }
+}
+
+export function saveNewChatTurboDefault(identity, enabled) {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (!identity?.deviceId) {
+      window.localStorage.removeItem(STORAGE_KEYS.newChatTurboDefault);
+      return;
+    }
+    writeStoredPref(
+      STORAGE_KEYS.newChatTurboDefault,
+      JSON.stringify({
+        deviceId: String(identity.deviceId),
+        gatewayFingerprint: String(identity.gatewayFingerprint || ''),
+        enabled: Boolean(enabled),
+        updatedAt: Date.now(),
+      })
+    );
+  } catch {}
+}
+
+export function loadComposerFooterVis() {
+  const def = { context: true, speed: true, quota: true };
+  try {
+    const raw = readStoredPref(STORAGE_KEYS.composerFooterVis, '');
+    if (!raw) return def;
+    const obj = JSON.parse(raw);
+    if (!obj || typeof obj !== 'object') return def;
+    return {
+      context: obj.context !== false,
+      speed: obj.speed !== false,
+      quota: obj.quota !== false,
+    };
+  } catch {
+    return def;
+  }
+}
+
+export function saveComposerFooterVis(vis) {
+  const clean = {
+    context: vis?.context !== false,
+    speed: vis?.speed !== false,
+    quota: vis?.quota !== false,
+  };
+  writeStoredPref(STORAGE_KEYS.composerFooterVis, JSON.stringify(clean));
+  return clean;
+}
 
 export function readStoredJsonSet(key) {
   try {
@@ -69,6 +185,37 @@ export function writeStoredPref(key, value) {
   } catch {}
 }
 
+export function layoutButtonLabel(pref) {
+  if (pref === 'desktop') return '视图: 桌面';
+  if (pref === 'mobile') return '视图: 移动';
+  return '视图: 自动';
+}
+
+export function themeButtonLabel(pref) {
+  if (pref === 'light') return '外观: 浅色';
+  if (pref === 'dark') return '外观: 深色';
+  return '外观: 跟随系统';
+}
+
+export function mergeStepsByIdx(olderSteps, newerSteps) {
+  const byIdx = new Map();
+  for (const s of Array.isArray(olderSteps) ? olderSteps : []) {
+    if (s && Number.isInteger(s.idx)) byIdx.set(s.idx, s);
+  }
+  for (const s of Array.isArray(newerSteps) ? newerSteps : []) {
+    if (s && Number.isInteger(s.idx)) byIdx.set(s.idx, s);
+  }
+  return Array.from(byIdx.values()).sort((a, b) => a.idx - b.idx);
+}
+
+export function resolveKeepAliveFocusTarget(state, target, unreadIds = []) {
+  if (!Array.isArray(state?.conversations) || state.conversations.length === 0) return '';
+  const ka = buildKeepAliveState(state, { unreadIds });
+  if (target === '__first_running__') return ka.firstRunningId;
+  if (target === '__first_unread__') return ka.firstUnreadId;
+  return ka.firstDefaultId;
+}
+
 export function applyThemePref(pref = 'auto') {
   if (typeof document === 'undefined') return 'auto';
   const normalized = pref === 'light' || pref === 'dark' ? pref : 'auto';
@@ -83,7 +230,7 @@ export function applyThemePref(pref = 'auto') {
         ? window.matchMedia('(prefers-color-scheme: dark)')
         : null;
     const dark = normalized === 'dark' || (normalized === 'auto' && Boolean(darkMql?.matches));
-    const color = dark ? '#212120' : '#ffffff';
+    const color = dark ? '#0c0c0e' : '#ffffff';
     let liveMeta = document.getElementById('rc-theme-color-live');
     if (!liveMeta && document.head) {
       liveMeta = document.createElement('meta');
@@ -124,7 +271,7 @@ export function bindViewportHeightSync() {
   const darkMql =
     typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
   const syncThemeMeta = () => {
-    applyThemePref(readStoredPref(STORAGE_KEYS.themePref, 'auto'));
+    applyThemePref(readStoredPref(STORAGE_KEYS.themePref, 'dark'));
   };
   apply();
   syncThemeMeta();
@@ -164,10 +311,187 @@ function writeAlertsPref(enabled) {
   } catch {}
 }
 
-export function createAlertManager({ baseTitle = 'AGY Studio Remote' } = {}) {
+function readAlertsProjectPref() {
+  try {
+    const raw = window.localStorage.getItem(ALERTS_PROJECT_STORAGE_KEY);
+    if (raw === 'false') return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+function writeAlertsProjectPref(enabled) {
+  try {
+    window.localStorage.setItem(ALERTS_PROJECT_STORAGE_KEY, enabled ? 'true' : 'false');
+  } catch {}
+}
+
+function truncateAlertChars(raw, maxChars, suffix) {
+  const clean = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const chars = Array.from(clean);
+  if (chars.length <= maxChars) return clean;
+  return `${chars.slice(0, maxChars).join('')}${suffix}`;
+}
+
+function cleanNotificationSnippet(raw, maxChars = 88) {
+  const clean = String(raw || '')
+    .replace(/```[\s\S]*?```/g, ' [代码] ')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/[#*_>`~]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return truncateAlertChars(clean, maxChars, '…');
+}
+
+function extractResultFromSnapshot(snapshot, statusUpper = '') {
+  const steps = Array.isArray(snapshot?.steps) ? snapshot.steps : [];
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const s = steps[i];
+    if (!s) continue;
+    const t = String(s.type || '');
+    if (statusUpper.includes('ERROR') && (t === 'ERROR_MESSAGE' || t === '17')) {
+      const msg = String(s.text || s.error?.message || '').trim();
+      if (msg) return cleanNotificationSnippet(msg, 88);
+    }
+    if (t === 'PLANNER_RESPONSE' || t === '15') {
+      const txt = String(s.text || '').trim();
+      if (txt) return cleanNotificationSnippet(txt, 88);
+    }
+  }
+  return '';
+}
+
+export function formatAlertNotificationContent({
+  kind = 'completed',
+  conversation = null,
+  projectName = '',
+  includeProject = true,
+  snapshot = null,
+} = {}) {
+  const c = conversation || {};
+  const rawTitle = String(c.title || c.summary || (c.id ? c.id.slice(0, 8) : '') || '会话').trim();
+  const shortSession = truncateAlertChars(rawTitle, 5, '..');
+  const cleanProj = String(projectName || '').trim();
+  const useProj = Boolean(includeProject && cleanProj && cleanProj !== '独立会话');
+  const targetLabel = useProj ? `${shortSession}(${truncateAlertChars(cleanProj, 5, '.')})` : shortSession;
+
+  if (kind === 'approval') {
+    const ownWaiting = Array.isArray(c.waitingSteps) ? c.waitingSteps : [];
+    const subWaiting = Array.isArray(c.waitingSubagents)
+      ? c.waitingSubagents.flatMap((s) => (Array.isArray(s?.waitingSteps) ? s.waitingSteps : []))
+      : [];
+    const allWaiting = ownWaiting.concat(subWaiting);
+    const first = allWaiting[0] || null;
+    let detail = '需要确认桌面端操作';
+    if (first) {
+      if (first.interactionCase === 'askQuestion' && first.questions?.[0]?.question) {
+        detail = `等待回答：${cleanNotificationSnippet(first.questions[0].question, 72)}`;
+      } else if (first.commandLine) {
+        detail = `等待执行：${cleanNotificationSnippet(first.commandLine, 72)}`;
+      } else if (first.toolName || first.action) {
+        detail = `等待确认：${[first.toolName, first.action].filter(Boolean).join(' · ')}`;
+      }
+    }
+    const isQuestion = first?.interactionCase === 'askQuestion';
+    const countSuffix = allWaiting.length > 1 ? `（共 ${allWaiting.length} 项）` : '';
+    return {
+      title: isQuestion ? '❓ 等待你的回复' : '⏳ 等待桌面端审批',
+      body: `${targetLabel} · ${detail}${countSuffix}`,
+      targetLabel,
+    };
+  }
+
+  const stUpper = String(c.status || '').toUpperCase();
+  const title = stUpper.includes('ERROR')
+    ? '⚠ 执行出错'
+    : stUpper.includes('CANCEL')
+      ? '⏹ 任务已取消'
+      : '✓ 任务已完成';
+
+  let resultText = extractResultFromSnapshot(snapshot, stUpper);
+  if (!resultText && c.lastReplyPreview) {
+    resultText = cleanNotificationSnippet(c.lastReplyPreview, 88);
+  }
+  if (!resultText) {
+    const stepCount = Number(c.stepCount || 0);
+    if (stUpper.includes('ERROR')) {
+      resultText = stepCount > 0 ? `执行遇到错误（共 ${stepCount} 步）` : '执行遇到错误，点击查看详情';
+    } else if (stUpper.includes('CANCEL')) {
+      resultText = stepCount > 0 ? `任务已取消（共 ${stepCount} 步）` : '任务已取消';
+    } else {
+      resultText = stepCount > 0 ? `本轮处理已完成（共 ${stepCount} 步）` : '本轮处理已完成';
+    }
+  }
+  return {
+    title,
+    body: `${targetLabel} · ${resultText}`,
+    targetLabel,
+  };
+}
+
+export function createAlertManager({
+  baseTitle = 'AGY Studio Remote',
+  resolveProjectName = null,
+  getSnapshot = null,
+  getActiveViewedCid = null,
+  completionSettleMs = 4500,
+  completionCooldownMs = 20_000,
+} = {}) {
   let enabled = readAlertsPref();
+  let includeProject = readAlertsProjectPref();
   let seeded = false;
-  const prevStateById = new Map(); // id -> { running, waitingCount }
+  const prevStateById = new Map(); // id -> { running, waitingCount, waitingSig, stepCount }
+  const pendingCompletions = new Map(); // id -> timerId
+  const lastCompletedNotifAt = new Map(); // id -> ts
+  const latestConvoById = new Map(); // id -> latest convo object
+  const unreadIds = new Set();
+
+  const cancelPendingCompletion = (cid) => {
+    const t = pendingCompletions.get(cid);
+    if (t) {
+      clearTimeout(t);
+      pendingCompletions.delete(cid);
+    }
+  };
+
+  const buildWaitingSig = (c) => {
+    const parts = [];
+    for (const w of Array.isArray(c?.waitingSteps) ? c.waitingSteps : []) {
+      parts.push(`${w?.stepIndex ?? ''}:${w?.interactionCase || ''}:${w?.toolName || ''}:${w?.commandLine || ''}`);
+    }
+    for (const sub of Array.isArray(c?.waitingSubagents) ? c.waitingSubagents : []) {
+      for (const w of Array.isArray(sub?.waitingSteps) ? sub.waitingSteps : []) {
+        parts.push(`s:${sub?.id || ''}:${w?.stepIndex ?? ''}:${w?.interactionCase || ''}:${w?.commandLine || ''}`);
+      }
+    }
+    return parts.join('|');
+  };
+
+  const emitCompletionAlert = (convo) => {
+    if (!enabled || !convo || !convo.id) return;
+    const nowTs = Date.now();
+    const lastTs = lastCompletedNotifAt.get(convo.id) || 0;
+    if (completionCooldownMs > 0 && nowTs - lastTs < completionCooldownMs) return;
+    lastCompletedNotifAt.set(convo.id, nowTs);
+    const proj = typeof resolveProjectName === 'function' ? resolveProjectName(convo) : convo?.projectName || '';
+    const formatted = formatAlertNotificationContent({
+      kind: 'completed',
+      conversation: convo,
+      projectName: proj,
+      includeProject,
+      snapshot: typeof getSnapshot === 'function' ? getSnapshot(convo.id) : null,
+    });
+    if (isDocHidden() || isNativeAndroidApp()) {
+      setDocTitle(`${formatted.title} · ${baseTitle}`);
+      fireWebNotification(formatted.title, formatted.body, `agy-done-${convo.id}`, {
+        category: 'completed',
+        cascadeId: convo.id,
+      });
+    }
+    vibratePattern([35, 50, 35]);
+  };
 
   const isDocHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
 
@@ -213,31 +537,62 @@ export function createAlertManager({ baseTitle = 'AGY Studio Remote' } = {}) {
     const approvals = [];
     const seenIds = new Set();
 
+    const activeCid =
+      !isDocHidden() && typeof getActiveViewedCid === 'function' ? String(getActiveViewedCid() || '') : '';
+    if (activeCid) unreadIds.delete(activeCid);
+
     for (const c of conversations) {
       if (!c || !c.id) continue;
       seenIds.add(c.id);
-      const running = isRunningStatus(c.status);
-      const waitingCount = Array.isArray(c.waitingSteps) ? c.waitingSteps.length : 0;
+      latestConvoById.set(c.id, c);
+      const running = typeof c.turnActive === 'boolean' ? c.turnActive : isRunningStatus(c.status);
+      const stepCount = Number(c.stepCount || 0);
+      const isSubagent = Boolean(c.parentConversationId);
+      let waitingCount = Array.isArray(c.waitingSteps) ? c.waitingSteps.length : 0;
+      if (Array.isArray(c.waitingSubagents)) {
+        for (const sub of c.waitingSubagents) {
+          if (Array.isArray(sub?.waitingSteps)) waitingCount += sub.waitingSteps.length;
+        }
+      }
+      const waitingSig = waitingCount > 0 ? buildWaitingSig(c) : '';
+      if (running || waitingCount > 0) {
+        cancelPendingCompletion(c.id);
+      }
       const prev = prevStateById.get(c.id);
-      if (seeded && prev) {
-        if (waitingCount > prev.waitingCount) {
+      if (!seeded) {
+        if (waitingCount > 0 && c.id !== activeCid && !isSubagent) {
+          unreadIds.add(c.id);
+        }
+      } else if (prev) {
+        if (waitingCount > 0 && (waitingCount > prev.waitingCount || waitingSig !== prev.waitingSig)) {
           approvals.push({
             id: c.id,
             title: c.title || c.summary || c.id.slice(0, 8),
             count: waitingCount,
+            convo: c,
           });
-        } else if (prev.running && !running && waitingCount === 0) {
+          if (c.id !== activeCid && !isSubagent) unreadIds.add(c.id);
+        } else if (!isSubagent && prev.running && !running && waitingCount === 0) {
           completed.push({
             id: c.id,
             title: c.title || c.summary || c.id.slice(0, 8),
+            convo: c,
           });
+          if (c.id !== activeCid) unreadIds.add(c.id);
+        } else if (!isSubagent && !running && stepCount > prev.stepCount && c.id !== activeCid) {
+          unreadIds.add(c.id);
         }
       }
-      prevStateById.set(c.id, { running, waitingCount });
+      prevStateById.set(c.id, { running, waitingCount, waitingSig, stepCount });
     }
 
     for (const id of Array.from(prevStateById.keys())) {
-      if (!seenIds.has(id)) prevStateById.delete(id);
+      if (!seenIds.has(id)) {
+        cancelPendingCompletion(id);
+        prevStateById.delete(id);
+        latestConvoById.delete(id);
+        unreadIds.delete(id);
+      }
     }
 
     if (!seeded) {
@@ -249,23 +604,41 @@ export function createAlertManager({ baseTitle = 'AGY Studio Remote' } = {}) {
 
     if (approvals.length > 0) {
       const total = approvals.reduce((acc, a) => acc + a.count, 0);
-      setDocTitle(`⏳ 待审批 (${total}) · ${baseTitle}`);
+      const first = approvals[0];
+      const proj = typeof resolveProjectName === 'function' ? resolveProjectName(first.convo) : first.convo?.projectName || '';
+      const formatted = formatAlertNotificationContent({
+        kind: 'approval',
+        conversation: first.convo,
+        projectName: proj,
+        includeProject,
+        snapshot: typeof getSnapshot === 'function' ? getSnapshot(first.id) : null,
+      });
+      setDocTitle(`${formatted.title} (${total}) · ${baseTitle}`);
       vibratePattern([80, 60, 80]);
       if (isDocHidden() || isNativeAndroidApp()) {
-        fireWebNotification('等待桌面端审批', `${approvals[0].title} 需要确认操作`, `agy-wait-${approvals[0].id}`, {
+        fireWebNotification(formatted.title, formatted.body, `agy-wait-${first.id}`, {
           category: 'approval',
-          cascadeId: approvals[0].id,
+          cascadeId: first.id,
         });
       }
     } else if (completed.length > 0) {
-      if (isDocHidden() || isNativeAndroidApp()) {
-        setDocTitle(`✓ 已完成 · ${baseTitle}`);
-        fireWebNotification('任务已完成', completed[0].title, `agy-done-${completed[0].id}`, {
-          category: 'completed',
-          cascadeId: completed[0].id,
-        });
+      const first = completed[0];
+      const stUpper = String(first.convo?.status || '').toUpperCase();
+      const isImmediateStatus = stUpper.includes('ERROR') || stUpper.includes('CANCEL');
+      if (completionSettleMs <= 0 || isImmediateStatus) {
+        cancelPendingCompletion(first.id);
+        emitCompletionAlert(first.convo);
+      } else if (!pendingCompletions.has(first.id)) {
+        const cid = first.id;
+        const timerId = setTimeout(() => {
+          pendingCompletions.delete(cid);
+          const curState = prevStateById.get(cid);
+          if (!curState || curState.running || curState.waitingCount > 0) return;
+          const latestConvo = latestConvoById.get(cid) || first.convo;
+          emitCompletionAlert(latestConvo);
+        }, completionSettleMs);
+        pendingCompletions.set(cid, timerId);
       }
-      vibratePattern([35, 50, 35]);
     }
     return { completed, approvals };
   }
@@ -273,6 +646,7 @@ export function createAlertManager({ baseTitle = 'AGY Studio Remote' } = {}) {
   function toggleAlerts() {
     enabled = !enabled;
     writeAlertsPref(enabled);
+    syncNativeWatcherConfig({ alertsEnabled: enabled, alertIncludeProject: includeProject });
     if (!enabled) {
       clearTitleBadge();
     } else {
@@ -286,20 +660,56 @@ export function createAlertManager({ baseTitle = 'AGY Studio Remote' } = {}) {
     return enabled;
   }
 
+  function toggleIncludeProject() {
+    includeProject = !includeProject;
+    writeAlertsProjectPref(includeProject);
+    syncNativeWatcherConfig({ alertsEnabled: enabled, alertIncludeProject: includeProject });
+    return includeProject;
+  }
+
   function getAlertLabel() {
     return enabled ? '完成与审批提醒：已开启' : '完成与审批提醒：已关闭';
   }
 
+  function getAlertProjectLabel() {
+    return includeProject ? '通知显示项目名：已开启' : '通知显示项目名：已关闭';
+  }
+
+  function markRead(cid) {
+    const id = String(cid || '').trim();
+    if (!id) return false;
+    markNativeConversationRead(id);
+    return unreadIds.delete(id);
+  }
+
+  function getUnreadIds() {
+    return Array.from(unreadIds);
+  }
+
+  function getUnreadCount() {
+    return unreadIds.size;
+  }
+
   function reset() {
     seeded = false;
+    for (const cid of Array.from(pendingCompletions.keys())) cancelPendingCompletion(cid);
     prevStateById.clear();
+    latestConvoById.clear();
+    lastCompletedNotifAt.clear();
+    unreadIds.clear();
     clearTitleBadge();
   }
 
   return {
     isEnabled: () => enabled,
+    isIncludeProjectEnabled: () => includeProject,
     getAlertLabel,
+    getAlertProjectLabel,
     toggleAlerts,
+    toggleIncludeProject,
+    markRead,
+    getUnreadIds,
+    getUnreadCount,
     observeConversations,
     clearTitleBadge,
     reset,
@@ -321,7 +731,7 @@ export function syncTurboConfirmBar(labelEl, checkboxEl, textEl, { writable = fa
   if (textEl) {
     textEl.textContent = confirmed
       ? 'TURBO 本会话已确认（点击可撤销）'
-      : 'TURBO 自动执行确认（远程发送将直接执行本机操作）';
+      : 'TURBO 自动执行确认（勾选后本会话记住，远程发送将直接执行本机操作）';
   }
 }
 
@@ -551,6 +961,8 @@ export function formatWriteError(err) {
   if (code === 'unsupported_media_mime') return '仅支持 PNG / JPEG / WebP / GIF 格式图片';
   if (code === 'media_payload_too_large' || code === 'image_too_large') return '图片附件体积过大，请减少张数或换小尺寸截图';
   if (code === 'too_many_media_items') return '单次最多附带 4 张图片';
+  if (code === 'annotate_not_supported') return '当前桌面宿主暂不支持远程修改会话属性，请重启桌面端后重试';
+  if (code === 'invalid_title') return '会话标题不能为空';
   return code;
 }
 
@@ -566,6 +978,7 @@ export function createNewChatController({
   selectConversation,
   refreshAllData,
   onRequestClose,
+  onCreatedWithTurbo = null,
 }) {
   function render() {
     const refs = getRefs();
@@ -626,17 +1039,19 @@ export function createNewChatController({
     state.newChatError = '';
     render();
     try {
+      const usedTurbo = Boolean(needTurbo && state.newChatTurboConfirmed);
       const res = await wsClient.createConversation({
         projectId: state.newChatProjectId || '',
         text,
         idempotencyKey: createIdempotencyKey(),
-        turboWriteConfirmed: Boolean(needTurbo && state.newChatTurboConfirmed),
+        turboWriteConfirmed: usedTurbo,
       });
       state.newChatOpen = false;
       state.newChatPrompt = '';
-      state.newChatTurboConfirmed = false;
+      state.newChatTurboConfirmed = Boolean(state.newChatTurboDefault);
       setActionNotice('新会话已启动');
       if (res?.cascadeId && uuidRe.test(res.cascadeId)) {
+        if (usedTurbo) onCreatedWithTurbo?.(res.cascadeId);
         selectConversation(res.cascadeId);
       }
       refreshAllData();
@@ -916,33 +1331,64 @@ export function triggerGuardedAuthReload({ hasUnsentDraft = false } = {}) {
   }
 }
 
-function buildKeepAliveStatusLine(state) {
-  if (!state) return '';
-  const list = Array.isArray(state.conversations) ? state.conversations : [];
-  let waitingTotal = 0;
-  for (const c of list) {
-    if (Array.isArray(c?.waitingSteps)) waitingTotal += c.waitingSteps.length;
-    if (Array.isArray(c?.waitingSubagents)) {
-      for (const s of c.waitingSubagents) {
-        if (Array.isArray(s?.waitingSteps)) waitingTotal += s.waitingSteps.length;
-      }
+function countConvoWaiting(c) {
+  let n = Array.isArray(c?.waitingSteps) ? c.waitingSteps.length : 0;
+  if (Array.isArray(c?.waitingSubagents)) {
+    for (const s of c.waitingSubagents) {
+      if (Array.isArray(s?.waitingSteps)) n += s.waitingSteps.length;
     }
   }
-  if (waitingTotal > 0) return `⏳ ${waitingTotal} 项待审批 · 点击立即查看`;
-  if (state.wsStatus === 'connected') {
-    const rtt = state.wsRttMs > 0 ? `${state.wsRttMs}ms` : '实时监听中';
-    return state.hostAttached ? `已连接 · ${rtt}` : `已连接 (只读历史) · ${rtt}`;
-  }
-  if (state.wsStatus === 'offline') return '网络已断开 · 等待恢复后重连';
-  if (state.wsStatus === 'auth_expired') return '登录态已过期 · 请打开 App 重新登录';
-  if (state.wsStatus === 'reconnecting') return `重连中 (${state.wsDetail || '自动恢复'})`;
-  if (state.wsStatus === 'revoked') return '设备已吊销 · 请重新配对';
-  return '等待连接网关…';
+  return n;
 }
 
-export function renderConnectionNoticeBar(noticeBar, { state, onRepair, onReconnect, onRelogin } = {}) {
+export function buildKeepAliveState(state, { unreadIds = [] } = {}) {
+  const list = Array.isArray(state?.conversations) ? state.conversations.filter((c) => c && c.id && !c.parentConversationId) : [];
+  const unreadSet = new Set(Array.isArray(unreadIds) ? unreadIds : []);
+  const sortNewest = (a, b) => {
+    const wa = countConvoWaiting(a) > 0 ? 1 : 0;
+    const wb = countConvoWaiting(b) > 0 ? 1 : 0;
+    if (wa !== wb) return wb - wa;
+    return String(b.lastModifiedTime || '').localeCompare(String(a.lastModifiedTime || ''));
+  };
+  const runningList = list
+    .filter((c) => isConversationTurnActive(c) || isRunningStatus(c.status) || hasBackgroundTasks(c))
+    .sort(sortNewest);
+  const unreadList = list.filter((c) => unreadSet.has(c.id) || countConvoWaiting(c) > 0).sort(sortNewest);
+  const defaultList = list.slice().sort(sortNewest);
+
+  const runningCount = runningList.length;
+  const unreadCount = unreadList.length;
+  let waitingCount = 0;
+  for (const c of list) waitingCount += countConvoWaiting(c);
+
+  const firstDefaultId = unreadList[0]?.id || runningList[0]?.id || defaultList[0]?.id || '';
+  const firstRunningId = runningList[0]?.id || firstDefaultId;
+  const firstUnreadId = unreadList[0]?.id || firstDefaultId;
+
+  let connHint = '';
+  const ws = state?.wsStatus || '';
+  if (ws === 'offline') connHint = '离线';
+  else if (ws === 'reconnecting') connHint = '重连中';
+  else if (ws === 'auth_expired') connHint = '需重登';
+  else if (ws === 'revoked') connHint = '需配对';
+  else if (ws && ws !== 'connected') connHint = '连接中';
+
+  const summary = `进行中 ${runningCount} · 未读 ${unreadCount}`;
+  return {
+    statusText: connHint ? `${summary} · ${connHint}` : summary,
+    connHint,
+    runningCount,
+    unreadCount,
+    waitingCount,
+    firstRunningId,
+    firstUnreadId,
+    firstDefaultId,
+  };
+}
+
+export function renderConnectionNoticeBar(noticeBar, { state, alertManager = null, onRepair, onReconnect, onRelogin } = {}) {
   if (state && isNativeAndroidApp()) {
-    updateNativeKeepAliveStatus(buildKeepAliveStatusLine(state));
+    updateNativeKeepAliveState(buildKeepAliveState(state, { unreadIds: alertManager?.getUnreadIds?.() || [] }));
   }
   if (!noticeBar || !state) return;
   clearNode(noticeBar);
@@ -1072,16 +1518,21 @@ export function createMoreMenuController({
   writeThemePref = null,
   getLayoutMode = null,
   onToggleDesktopOverview = null,
+  onToggleSidebarGroupBy = null,
+  onToggleNewChatTurboDefault = null,
   alertManager,
   setActionNotice,
   writeLayoutPref,
   applyLayoutAttrs,
   renderSidebarList,
   renderStudioPanels,
+  syncComposerControls = null,
   refreshAllData,
   handleUnpairDevice,
 }) {
+  let activeSection = '';
   function render() {
+    if (!state.moreMenuOpen) activeSection = '';
     const rttSuffix = state.wsStatus === 'connected' && state.wsRttMs > 0 ? ` · ${state.wsRttMs}ms` : '';
     const baseHostLine = state.hostAttached ? `CDP 在线 (${state.source || 'cdp'})` : '宿主离线 · 只读';
     const nativeMode = isNativeAndroidApp();
@@ -1091,10 +1542,38 @@ export function createMoreMenuController({
     const isDesktopMode = typeof getLayoutMode === 'function' && getLayoutMode() === 'desktop';
     renderMenu(getMenuEl(), {
       open: state.moreMenuOpen,
+      section: activeSection,
+      onSelectSection: (nextSection) => {
+        activeSection = nextSection || '';
+        render();
+      },
+      onClose: () => {
+        state.moreMenuOpen = false;
+        activeSection = '';
+        render();
+      },
       hostLine: `${baseHostLine}${rttSuffix}`,
+      hostOnline: Boolean(state.hostAttached && state.wsStatus === 'connected'),
       deviceLine: state.identity?.deviceName || '',
       role: state.identity?.role || 'observe',
       presetLabel: formatPresetBadge(state.globalPreset).label,
+      newChatTurboEnabled: Boolean(state.newChatTurboDefault),
+      alertsEnabled: typeof alertManager.isEnabled === 'function' ? alertManager.isEnabled() : true,
+      keepAliveEnabled: keepAliveOn,
+      listStyleLabel:
+        typeof onToggleSidebarGroupBy === 'function'
+          ? state.sidebarGroupBy === 'auto'
+            ? `列表风格: 跟随桌面 (${state.studioOverview?.studioPrefs?.desktopSidebarListStyle === 'flat' ? '平铺' : '按项目'})`
+            : state.sidebarGroupBy === 'project'
+              ? '列表风格: 按项目 (官方)'
+              : '列表风格: 平铺'
+          : '',
+      newChatTurboLabel:
+        typeof onToggleNewChatTurboDefault === 'function'
+          ? state.newChatTurboDefault
+            ? '新会话默认确认 TURBO: 开启'
+            : '新会话默认确认 TURBO: 关闭'
+          : '',
       themeLabel: canSwitchTheme ? themeButtonLabel(state.themePref || 'auto') : '',
       layoutLabel: layoutButtonLabel(state.layoutPref),
       overviewLabel: isDesktopMode
@@ -1103,12 +1582,43 @@ export function createMoreMenuController({
           : '收起概览面板'
         : '查看配额与概览',
       alertLabel: alertManager.getAlertLabel(),
+      alertProjectLabel: typeof alertManager.getAlertProjectLabel === 'function' ? alertManager.getAlertProjectLabel() : '',
+      alertProjectEnabled: typeof alertManager.isIncludeProjectEnabled === 'function' ? alertManager.isIncludeProjectEnabled() : true,
+      composerFooterVis: state.composerFooterVis || { context: true, speed: true, quota: true },
+      onToggleComposerFooterItem:
+        typeof syncComposerControls === 'function'
+          ? (key) => {
+              if (!key || !['context', 'speed', 'quota'].includes(key)) return;
+              const cur = state.composerFooterVis || { context: true, speed: true, quota: true };
+              const next = saveComposerFooterVis({ ...cur, [key]: cur[key] === false });
+              state.composerFooterVis = next;
+              syncComposerControls();
+              render();
+              const names = { context: '上下文占用', speed: 'Token 速度', quota: '剩余额度' };
+              setActionNotice(`${next[key] ? '已显示' : '已隐藏'}输入框底部：${names[key]}`);
+            }
+          : null,
+      nativeVersion: nativeVer,
       keepAliveLabel: nativeMode
         ? keepAliveOn
           ? '后台常驻监听：已开启'
           : '后台常驻监听：已关闭'
         : '',
       updateLabel: nativeMode ? (nativeVer ? `检查 App 更新 (v${nativeVer})` : '检查 App 更新') : '',
+      onToggleListStyle:
+        typeof onToggleSidebarGroupBy === 'function'
+          ? () => {
+              onToggleSidebarGroupBy();
+              render();
+            }
+          : null,
+      onToggleNewChatTurboDefault:
+        typeof onToggleNewChatTurboDefault === 'function'
+          ? () => {
+              onToggleNewChatTurboDefault();
+              render();
+            }
+          : null,
       onReconnectNow:
         state.wsStatus !== 'connected'
           ? () => {
@@ -1128,7 +1638,7 @@ export function createMoreMenuController({
             const want = !isNativeKeepAliveEnabled();
             const actual = setNativeKeepAliveEnabled(want);
             if (actual) {
-              updateNativeKeepAliveStatus(buildKeepAliveStatusLine(state));
+              updateNativeKeepAliveState(buildKeepAliveState(state, { unreadIds: alertManager?.getUnreadIds?.() || [] }));
             }
             render();
             if (want && !actual) {
@@ -1150,6 +1660,14 @@ export function createMoreMenuController({
         render();
         setActionNotice(next ? '已开启完成与审批提醒' : '已关闭完成与审批提醒');
       },
+      onToggleAlertProject:
+        typeof alertManager.toggleIncludeProject === 'function'
+          ? () => {
+              const next = alertManager.toggleIncludeProject();
+              render();
+              setActionNotice(next ? '通知已开启显示项目名' : '通知已关闭显示项目名');
+            }
+          : null,
       onCycleTheme: canSwitchTheme
         ? () => {
             const order = ['auto', 'light', 'dark'];

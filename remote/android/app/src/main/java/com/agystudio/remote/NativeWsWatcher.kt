@@ -1,0 +1,825 @@
+package com.agystudio.remote
+
+import android.content.Context
+import android.util.Base64
+import android.webkit.CookieManager
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.URL
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
+
+object NativeWsWatcher {
+    private const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    private const val MAX_FRAME_BYTES = 4 * 1024 * 1024
+    private const val SO_TIMEOUT_MS = 135_000
+    private const val COMPLETION_SETTLE_MS = 4_500L
+    private const val COMPLETION_COOLDOWN_MS = 20_000L
+
+    private data class ConvoRec(
+        val id: String,
+        val title: String,
+        val status: String,
+        val turnActive: Boolean,
+        val backgroundRunning: Boolean,
+        val stepCount: Int,
+        val lastModifiedTime: String,
+        val projectId: String,
+        val projectName: String,
+        val parentConversationId: String,
+        val waitingCount: Int,
+        val waitingSig: String,
+        val waitingIsQuestion: Boolean,
+        val waitingDetail: String,
+        val lastReplyPreview: String
+    )
+
+    private data class PrevState(
+        val running: Boolean,
+        val waitingCount: Int,
+        val waitingSig: String,
+        val stepCount: Int
+    )
+
+    private val runningFlag = AtomicBoolean(false)
+    private val random = SecureRandom()
+    private val writeLock = Any()
+    private val fgLock = Object()
+    private val scheduler = Executors.newSingleThreadScheduledExecutor()
+
+    @Volatile
+    private var appCtx: Context? = null
+    @Volatile
+    private var appInForeground: Boolean = MainActivity.isInForeground
+    @Volatile
+    private var workerThread: Thread? = null
+    @Volatile
+    private var activeSocket: Socket? = null
+    @Volatile
+    private var seeded = false
+    @Volatile
+    private var connHint: String = ""
+    @Volatile
+    private var authHalted: Boolean = false
+
+    private val conversations = ConcurrentHashMap<String, ConvoRec>()
+    private val projectsById = ConcurrentHashMap<String, String>()
+    private val prevStateById = ConcurrentHashMap<String, PrevState>()
+    private val pendingCompletions = ConcurrentHashMap<String, ScheduledFuture<*>>()
+    private val lastCompletedNotifAt = ConcurrentHashMap<String, Long>()
+    private val unreadIds = ConcurrentHashMap.newKeySet<String>()
+
+    fun start(context: Context) {
+        appCtx = context.applicationContext
+        appInForeground = MainActivity.isInForeground
+        authHalted = false
+        if (!runningFlag.compareAndSet(false, true)) {
+            wakeLoop()
+            return
+        }
+        val t = Thread({ runLoop() }, "AGY-NativeWsWatcher").apply {
+            isDaemon = true
+        }
+        workerThread = t
+        t.start()
+    }
+
+    fun stop() {
+        runningFlag.set(false)
+        cancelAllPendingCompletions()
+        closeActiveSocket()
+        wakeLoop()
+        workerThread?.interrupt()
+        workerThread = null
+        seeded = false
+        authHalted = false
+        conversations.clear()
+        prevStateById.clear()
+        lastCompletedNotifAt.clear()
+        unreadIds.clear()
+    }
+
+    fun setAppForeground(inForeground: Boolean) {
+        appInForeground = inForeground
+        if (inForeground) {
+            // Pause native watcher socket immediately while WebView owns the foreground connection
+            cancelAllPendingCompletions()
+            closeActiveSocket()
+            seeded = false
+        } else {
+            authHalted = false
+            wakeLoop()
+        }
+    }
+
+    fun kickReconnect() {
+        if (!runningFlag.get() || appInForeground) return
+        authHalted = false
+        if (activeSocket == null) {
+            wakeLoop()
+            workerThread?.interrupt()
+        }
+    }
+
+    fun markRead(cid: String) {
+        val clean = cid.trim()
+        if (clean.isEmpty()) return
+        unreadIds.remove(clean)
+    }
+
+    private fun wakeLoop() {
+        synchronized(fgLock) {
+            fgLock.notifyAll()
+        }
+    }
+
+    private fun cancelPendingCompletion(cid: String) {
+        val fut = pendingCompletions.remove(cid)
+        runCatching { fut?.cancel(false) }
+    }
+
+    private fun cancelAllPendingCompletions() {
+        for (cid in pendingCompletions.keys.toList()) {
+            cancelPendingCompletion(cid)
+        }
+    }
+
+    private fun closeActiveSocket() {
+        val sock = activeSocket
+        activeSocket = null
+        runCatching { sock?.close() }
+    }
+
+    private fun runLoop() {
+        var backoffMs = 2_000L
+        while (runningFlag.get()) {
+            if (appInForeground) {
+                synchronized(fgLock) {
+                    while (runningFlag.get() && appInForeground) {
+                        try {
+                            fgLock.wait(60_000L)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
+                }
+                backoffMs = 2_000L
+                continue
+            }
+
+            if (authHalted) {
+                synchronized(fgLock) {
+                    while (runningFlag.get() && !appInForeground && authHalted) {
+                        try {
+                            fgLock.wait(60_000L)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
+                }
+                backoffMs = 2_000L
+                continue
+            }
+
+            val ctx = appCtx ?: break
+            val deviceId = ServerPrefs.getDeviceId(ctx)
+            val serverUrl = ServerPrefs.getServerUrl(ctx).trimEnd('/')
+            if (deviceId.isEmpty() || serverUrl.isEmpty() || serverUrl.contains("example.invalid")) {
+                connHint = "待同步"
+                pushKeepAliveIfBackground(ctx)
+                sleepInterruptibly(8_000L)
+                continue
+            }
+
+            try {
+                seeded = false
+                connHint = "连接中"
+                pushKeepAliveIfBackground(ctx)
+                val connectedOk = connectAndReadSession(ctx, serverUrl, deviceId)
+                if (connectedOk) {
+                    backoffMs = 2_000L
+                }
+            } catch (_: InterruptedException) {
+                if (!runningFlag.get()) break
+            } catch (_: Exception) {
+                // Handled via backoff below
+            } finally {
+                closeActiveSocket()
+            }
+
+            if (!runningFlag.get() || appInForeground || authHalted) continue
+            connHint = "重连中"
+            pushKeepAliveIfBackground(ctx)
+            sleepInterruptibly(backoffMs)
+            backoffMs = (backoffMs * 2L).coerceAtMost(30_000L)
+        }
+    }
+
+    private fun sleepInterruptibly(ms: Long) {
+        synchronized(fgLock) {
+            if (!runningFlag.get() || appInForeground) return
+            try {
+                fgLock.wait(ms)
+            } catch (_: InterruptedException) {
+            }
+        }
+    }
+
+    private fun fetchChallengeNonce(serverUrl: String, cookie: String): String? {
+        val url = URL("$serverUrl/api/auth/challenge")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            instanceFollowRedirects = false
+            connectTimeout = 8_000
+            readTimeout = 10_000
+            setRequestProperty("Accept", "application/json")
+            if (BuildConfig.REMOTE_UA_TAG.isNotEmpty()) {
+                setRequestProperty("User-Agent", BuildConfig.REMOTE_UA_TAG)
+            }
+            if (cookie.isNotBlank()) {
+                setRequestProperty("Cookie", cookie)
+            }
+        }
+        return try {
+            if (conn.responseCode != HttpURLConnection.HTTP_OK) return null
+            val ct = conn.contentType.orEmpty().lowercase(Locale.US)
+            if (ct.contains("text/html")) return null
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val json = JSONObject(body)
+            if (!json.optBoolean("ok", false)) return null
+            json.optString("nonce", "").trim().takeIf { it.isNotEmpty() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun connectAndReadSession(ctx: Context, serverUrl: String, deviceId: String): Boolean {
+        val parsed = URL(serverUrl)
+        val isTls = parsed.protocol.equals("https", ignoreCase = true)
+        val host = parsed.host
+        val isLoopback = host.equals("127.0.0.1") ||
+            host.equals("localhost", ignoreCase = true) ||
+            host.equals("::1") ||
+            host.equals("[::1]")
+        if (!isTls && !isLoopback) {
+            return false
+        }
+        val port = if (parsed.port > 0) parsed.port else if (isTls) 443 else 80
+        val defaultPort = if (isTls) 443 else 80
+        val hostHeader = if (port == defaultPort) host else "$host:$port"
+        val canonicalOrigin = "${parsed.protocol.lowercase(Locale.US)}://$hostHeader"
+
+        val cookie = runCatching { CookieManager.getInstance().getCookie(serverUrl).orEmpty() }.getOrDefault("")
+        val nonce = fetchChallengeNonce(serverUrl, cookie) ?: return false
+        val signedText = "maga-remote/1:hello:$nonce:$deviceId:0:"
+        val sig = NativeCrypto.signP1363Base64Url(signedText) ?: return false
+
+        val socket: Socket = if (isTls) {
+            val raw = Socket()
+            raw.connect(InetSocketAddress(host, port), 10_000)
+            val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
+                .createSocket(raw, host, port, true) as SSLSocket
+            ssl.soTimeout = SO_TIMEOUT_MS
+            ssl.startHandshake()
+            if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, ssl.session)) {
+                runCatching { ssl.close() }
+                return false
+            }
+            ssl
+        } else {
+            Socket().apply {
+                connect(InetSocketAddress(host, port), 10_000)
+                soTimeout = SO_TIMEOUT_MS
+            }
+        }
+
+        if (!runningFlag.get() || appInForeground) {
+            runCatching { socket.close() }
+            return false
+        }
+
+        activeSocket = socket
+        val input = BufferedInputStream(socket.getInputStream(), 16384)
+        val output = socket.getOutputStream()
+
+        val keyBytes = ByteArray(16).also { random.nextBytes(it) }
+        val wsKey = Base64.encodeToString(keyBytes, Base64.NO_WRAP)
+        val expectedAccept = Base64.encodeToString(
+            MessageDigest.getInstance("SHA-1").digest((wsKey + WS_GUID).toByteArray(Charsets.US_ASCII)),
+            Base64.NO_WRAP
+        )
+
+        val req = StringBuilder()
+            .append("GET /ws HTTP/1.1\r\n")
+            .append("Host: ").append(hostHeader).append("\r\n")
+            .append("Upgrade: websocket\r\n")
+            .append("Connection: Upgrade\r\n")
+            .append("Sec-WebSocket-Key: ").append(wsKey).append("\r\n")
+            .append("Sec-WebSocket-Version: 13\r\n")
+            .append("Origin: ").append(canonicalOrigin).append("\r\n")
+        if (BuildConfig.REMOTE_UA_TAG.isNotEmpty()) {
+            req.append("User-Agent: ").append(BuildConfig.REMOTE_UA_TAG).append("\r\n")
+        }
+        if (cookie.isNotBlank()) {
+            req.append("Cookie: ").append(cookie).append("\r\n")
+        }
+        req.append("\r\n")
+        output.write(req.toString().toByteArray(Charsets.US_ASCII))
+        output.flush()
+
+        val statusLine = readAsciiLine(input) ?: return false
+        if (!statusLine.contains(" 101 ")) return false
+        var acceptHeader = ""
+        while (true) {
+            val line = readAsciiLine(input) ?: return false
+            if (line.isEmpty()) break
+            val colon = line.indexOf(':')
+            if (colon > 0) {
+                val name = line.substring(0, colon).trim()
+                if (name.equals("Sec-WebSocket-Accept", ignoreCase = true)) {
+                    acceptHeader = line.substring(colon + 1).trim()
+                }
+            }
+        }
+        if (acceptHeader != expectedAccept) return false
+
+        val hello = JSONObject().apply {
+            put("type", "hello")
+            put("protocol", "maga-remote/1")
+            put("deviceId", deviceId)
+            put("nonce", nonce)
+            put("signature", sig)
+            put("lastSeq", 0)
+            put("lastEpoch", "")
+            put("watcher", true)
+        }
+        sendTextFrame(output, hello.toString())
+
+        var gotWelcome = false
+        val dataIn = DataInputStream(input)
+        val fragBuf = ByteArrayOutputStream()
+        var fragOpcode = -1
+
+        while (runningFlag.get() && !appInForeground && !socket.isClosed) {
+            val b0 = dataIn.read()
+            if (b0 < 0) break
+            val b1 = dataIn.read()
+            if (b1 < 0) break
+
+            val fin = (b0 and 0x80) != 0
+            val opcode = b0 and 0x0F
+            val masked = (b1 and 0x80) != 0
+            var len = (b1 and 0x7F).toLong()
+            if (len == 126L) {
+                len = dataIn.readUnsignedShort().toLong()
+            } else if (len == 127L) {
+                len = dataIn.readLong()
+            }
+            if (len < 0L || len > MAX_FRAME_BYTES) break
+
+            val maskKey = if (masked) ByteArray(4).also { dataIn.readFully(it) } else null
+            val payload = ByteArray(len.toInt())
+            if (payload.isNotEmpty()) {
+                dataIn.readFully(payload)
+                if (maskKey != null) {
+                    for (i in payload.indices) {
+                        payload[i] = (payload[i].toInt() xor maskKey[i and 3].toInt()).toByte()
+                    }
+                }
+            }
+
+            when (opcode) {
+                0x8 -> break // Close
+                0x9 -> sendFrame(output, 0xA, payload) // Server 60s Ping -> lightweight Pong
+                0xA -> { /* Pong */ }
+                0x1, 0x0 -> {
+                    if (opcode == 0x1) {
+                        fragBuf.reset()
+                        fragOpcode = 0x1
+                    }
+                    if (fragOpcode == 0x1) {
+                        if (fragBuf.size() + payload.size > MAX_FRAME_BYTES) break
+                        fragBuf.write(payload)
+                        if (fin) {
+                            val text = fragBuf.toString(Charsets.UTF_8.name())
+                            fragBuf.reset()
+                            fragOpcode = -1
+                            if (handleServerMessage(ctx, output, text)) {
+                                gotWelcome = true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return gotWelcome
+    }
+
+    private fun readAsciiLine(input: InputStream): String? {
+        val sb = StringBuilder()
+        while (true) {
+            val ch = input.read()
+            if (ch < 0) return if (sb.isEmpty()) null else sb.toString()
+            if (ch == '\n'.code) {
+                if (sb.isNotEmpty() && sb[sb.length - 1] == '\r') {
+                    sb.setLength(sb.length - 1)
+                }
+                return sb.toString()
+            }
+            if (sb.length < 4096) sb.append(ch.toChar())
+        }
+    }
+
+    private fun sendTextFrame(output: OutputStream, text: String) {
+        sendFrame(output, 0x1, text.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun sendFrame(output: OutputStream, opcode: Int, payload: ByteArray) {
+        synchronized(writeLock) {
+            val len = payload.size
+            val header = ByteArrayOutputStream(14)
+            header.write(0x80 or (opcode and 0x0F))
+            when {
+                len < 126 -> header.write(0x80 or len)
+                len <= 0xFFFF -> {
+                    header.write(0x80 or 126)
+                    header.write((len ushr 8) and 0xFF)
+                    header.write(len and 0xFF)
+                }
+                else -> {
+                    header.write(0x80 or 127)
+                    val l = len.toLong()
+                    for (shift in 56 downTo 0 step 8) {
+                        header.write(((l ushr shift) and 0xFFL).toInt())
+                    }
+                }
+            }
+            val mask = ByteArray(4).also { random.nextBytes(it) }
+            header.write(mask)
+            val masked = ByteArray(len)
+            for (i in 0 until len) {
+                masked[i] = (payload[i].toInt() xor mask[i and 3].toInt()).toByte()
+            }
+            output.write(header.toByteArray())
+            if (masked.isNotEmpty()) output.write(masked)
+            output.flush()
+        }
+    }
+
+    private fun handleServerMessage(ctx: Context, output: OutputStream, text: String): Boolean {
+        val msg = runCatching { JSONObject(text) }.getOrNull() ?: return false
+        when (msg.optString("type", "")) {
+            "ping" -> {
+                val pong = JSONObject().apply {
+                    put("type", "pong")
+                    put("ts", msg.optLong("ts", System.currentTimeMillis()))
+                }
+                runCatching { sendTextFrame(output, pong.toString()) }
+                return false
+            }
+            "welcome" -> {
+                connHint = ""
+                ingestProjects(msg.optJSONArray("projects"))
+                conversations.clear()
+                val arr = msg.optJSONArray("conversations")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val rec = parseConvo(obj) ?: continue
+                        conversations[rec.id] = rec
+                    }
+                }
+                observeSnapshot(ctx, isInitialSeed = true)
+                seeded = true
+                pushKeepAliveIfBackground(ctx)
+                return true
+            }
+            "delta" -> {
+                handleSingleDelta(ctx, msg)
+                return false
+            }
+            "deltas" -> {
+                val arr = msg.optJSONArray("deltas") ?: return false
+                for (i in 0 until arr.length()) {
+                    val d = arr.optJSONObject(i) ?: continue
+                    handleSingleDelta(ctx, d)
+                }
+                return false
+            }
+            "error" -> {
+                val err = msg.optString("error", "")
+                if (err == "watcher_not_bound" || err == "device_revoked" || err == "unknown_device") {
+                    authHalted = true
+                    connHint = if (err == "watcher_not_bound") "待绑定" else "需配对"
+                    pushKeepAliveIfBackground(ctx)
+                    closeActiveSocket()
+                }
+                return false
+            }
+        }
+        return false
+    }
+
+    private fun handleSingleDelta(ctx: Context, frame: JSONObject) {
+        val payload = frame.optJSONObject("payload") ?: frame
+        val kind = payload.optString("kind", frame.optString("kind", ""))
+        if (kind != "summaries") return
+        val data = payload.optJSONObject("data") ?: frame.optJSONObject("data") ?: return
+
+        ingestProjects(data.optJSONArray("projects"))
+
+        val changed = data.optJSONArray("changed")
+        if (changed != null) {
+            for (i in 0 until changed.length()) {
+                val obj = changed.optJSONObject(i) ?: continue
+                val rec = parseConvo(obj) ?: continue
+                conversations[rec.id] = rec
+            }
+        }
+        val removed = data.optJSONArray("removed")
+        if (removed != null) {
+            for (i in 0 until removed.length()) {
+                val id = removed.optString(i, "").trim()
+                if (id.isNotEmpty()) {
+                    cancelPendingCompletion(id)
+                    conversations.remove(id)
+                    prevStateById.remove(id)
+                    unreadIds.remove(id)
+                }
+            }
+        }
+
+        val summariesObj = data.optJSONObject("summaries")
+        if (summariesObj != null) {
+            val keys = summariesObj.keys()
+            while (keys.hasNext()) {
+                val cid = keys.next()
+                val obj = summariesObj.optJSONObject(cid) ?: continue
+                if (!obj.has("id")) obj.put("id", cid)
+                val rec = parseConvo(obj) ?: continue
+                conversations[rec.id] = rec
+            }
+        }
+
+        observeSnapshot(ctx, isInitialSeed = !seeded)
+        seeded = true
+        pushKeepAliveIfBackground(ctx)
+    }
+
+    private fun ingestProjects(arr: JSONArray?) {
+        if (arr == null) return
+        for (i in 0 until arr.length()) {
+            val p = arr.optJSONObject(i) ?: continue
+            val id = p.optString("id", "").trim()
+            val name = p.optString("name", "").trim()
+            if (id.isNotEmpty() && name.isNotEmpty()) {
+                projectsById[id] = name
+            }
+        }
+    }
+
+    private fun parseConvo(obj: JSONObject): ConvoRec? {
+        val id = obj.optString("id", "").trim()
+        if (id.isEmpty()) return null
+        val prev = conversations[id]
+        val title = obj.optString("title", "").trim()
+            .ifEmpty { obj.optString("summary", "").trim() }
+            .ifEmpty { prev?.title.orEmpty() }
+            .ifEmpty { id.take(8) }
+        val status = obj.optString("status", prev?.status ?: "IDLE").trim().uppercase(Locale.US)
+        val turnActive = if (obj.has("turnActive")) obj.optBoolean("turnActive", false) else isRunningStatus(status)
+        val bgRunning = if (obj.has("backgroundRunning")) obj.optBoolean("backgroundRunning", false) else false
+        val stepCount = obj.optInt("stepCount", prev?.stepCount ?: 0)
+        val lastMod = obj.optString("lastModifiedTime", prev?.lastModifiedTime ?: "").trim()
+        val projectId = obj.optString("projectId", prev?.projectId ?: "").trim()
+        val projectName = obj.optString("projectName", "").trim()
+            .ifEmpty { projectsById[projectId].orEmpty() }
+            .ifEmpty { prev?.projectName.orEmpty() }
+        val parentId = obj.optString("parentConversationId", prev?.parentConversationId ?: "").trim()
+        val lastReplyPreview = obj.optString("lastReplyPreview", prev?.lastReplyPreview ?: "").trim()
+
+        val ownWait = obj.optJSONArray("waitingSteps")
+        val subWait = obj.optJSONArray("waitingSubagents")
+        var waitCount = ownWait?.length() ?: 0
+        val sigParts = mutableListOf<String>()
+        var firstWaitObj: JSONObject? = if (ownWait != null && ownWait.length() > 0) ownWait.optJSONObject(0) else null
+        if (ownWait != null) {
+            for (i in 0 until ownWait.length()) {
+                val w = ownWait.optJSONObject(i) ?: continue
+                sigParts.add("${w.optInt("stepIndex", i)}:${w.optString("interactionCase", "")}:${w.optString("toolName", "")}:${w.optString("commandLine", "")}")
+            }
+        }
+        if (subWait != null) {
+            for (i in 0 until subWait.length()) {
+                val sub = subWait.optJSONObject(i) ?: continue
+                val sw = sub.optJSONArray("waitingSteps") ?: continue
+                waitCount += sw.length()
+                for (j in 0 until sw.length()) {
+                    val w = sw.optJSONObject(j) ?: continue
+                    sigParts.add("s:${sub.optString("id", "")}:${w.optInt("stepIndex", j)}:${w.optString("interactionCase", "")}:${w.optString("commandLine", "")}")
+                    if (firstWaitObj == null) firstWaitObj = w
+                }
+            }
+        }
+        val waitIsQuestion = firstWaitObj?.optString("interactionCase", "") == "askQuestion"
+        val waitDetail = buildWaitingDetail(firstWaitObj, waitCount)
+        return ConvoRec(
+            id = id,
+            title = title,
+            status = status,
+            turnActive = turnActive,
+            backgroundRunning = bgRunning,
+            stepCount = stepCount,
+            lastModifiedTime = lastMod,
+            projectId = projectId,
+            projectName = projectName,
+            parentConversationId = parentId,
+            waitingCount = waitCount,
+            waitingSig = sigParts.joinToString("|"),
+            waitingIsQuestion = waitIsQuestion,
+            waitingDetail = waitDetail,
+            lastReplyPreview = lastReplyPreview
+        )
+    }
+
+    private fun buildWaitingDetail(first: JSONObject?, total: Int): String {
+        val base = when {
+            first == null -> "需要确认桌面端操作"
+            first.optString("interactionCase", "") == "askQuestion" -> {
+                val qs = first.optJSONArray("questions")
+                val qText = qs?.optJSONObject(0)?.optString("question", "").orEmpty().trim()
+                if (qText.isNotEmpty()) "等待回答：$qText" else "等待回答问题"
+            }
+            first.optString("commandLine", "").trim().isNotEmpty() -> {
+                "等待执行：${first.optString("commandLine", "").trim()}"
+            }
+            else -> {
+                val tool = first.optString("toolName", "").trim()
+                val act = first.optString("action", "").trim()
+                val joined = listOf(tool, act).filter { it.isNotEmpty() }.joinToString(" · ")
+                if (joined.isNotEmpty()) "等待确认：$joined" else "需要确认桌面端操作"
+            }
+        }
+        return if (total > 1) "$base（共 $total 项）" else base
+    }
+
+    private fun isRunningStatus(status: String): Boolean {
+        return status.contains("RUN") || status.contains("BUSY") || status.contains("WAIT") || status.contains("PEND")
+    }
+
+    private fun emitCompletionNotification(ctx: Context, rec: ConvoRec) {
+        if (appInForeground || !runningFlag.get() || !ServerPrefs.isAlertsEnabled(ctx)) return
+        val nowMs = System.currentTimeMillis()
+        val prevTs = lastCompletedNotifAt[rec.id] ?: 0L
+        if (nowMs - prevTs < COMPLETION_COOLDOWN_MS) return
+        lastCompletedNotifAt[rec.id] = nowMs
+
+        val includeProj = ServerPrefs.isAlertIncludeProject(ctx)
+        val proj = rec.projectName.ifEmpty { projectsById[rec.projectId].orEmpty() }
+        val title = when {
+            rec.status.contains("ERROR") -> "⚠ 执行出错"
+            rec.status.contains("CANCEL") -> "⏹ 任务已取消"
+            else -> "✓ 任务已完成"
+        }
+        val detail = when {
+            rec.lastReplyPreview.isNotEmpty() -> rec.lastReplyPreview
+            rec.status.contains("ERROR") ->
+                if (rec.stepCount > 0) "执行遇到错误（共 ${rec.stepCount} 步）" else "执行遇到错误，点击查看详情"
+            rec.status.contains("CANCEL") ->
+                if (rec.stepCount > 0) "任务已取消（共 ${rec.stepCount} 步）" else "任务已取消"
+            else ->
+                if (rec.stepCount > 0) "本轮处理已完成（共 ${rec.stepCount} 步）" else "本轮处理已完成"
+        }
+        val body = NotificationHelper.formatAlertBody(rec.title, proj, includeProj, detail)
+        NotificationHelper.showNotification(
+            ctx,
+            title,
+            body,
+            "agy-done-${rec.id}",
+            "completed",
+            rec.id
+        )
+        NotificationHelper.vibratePattern(ctx, longArrayOf(35, 50, 35))
+    }
+
+    private fun observeSnapshot(ctx: Context, isInitialSeed: Boolean) {
+        val inBg = !appInForeground
+        val alertsOn = ServerPrefs.isAlertsEnabled(ctx)
+        val includeProj = ServerPrefs.isAlertIncludeProject(ctx)
+
+        val approvalsToNotify = mutableListOf<ConvoRec>()
+        val completedToSchedule = mutableListOf<ConvoRec>()
+
+        for (rec in conversations.values) {
+            val isRunning = rec.turnActive
+            val isSubagent = rec.parentConversationId.isNotEmpty()
+            if (isRunning || rec.waitingCount > 0) {
+                cancelPendingCompletion(rec.id)
+            }
+            val prev = prevStateById[rec.id]
+            if (isInitialSeed) {
+                if (rec.waitingCount > 0 && !isSubagent) {
+                    unreadIds.add(rec.id)
+                }
+            } else if (prev != null) {
+                if (rec.waitingCount > 0 && (rec.waitingCount > prev.waitingCount || rec.waitingSig != prev.waitingSig)) {
+                    if (!isSubagent) unreadIds.add(rec.id)
+                    approvalsToNotify.add(rec)
+                } else if (!isSubagent && prev.running && !isRunning && rec.waitingCount == 0) {
+                    unreadIds.add(rec.id)
+                    completedToSchedule.add(rec)
+                } else if (!isSubagent && !isRunning && rec.stepCount > prev.stepCount) {
+                    unreadIds.add(rec.id)
+                }
+            }
+            prevStateById[rec.id] = PrevState(isRunning, rec.waitingCount, rec.waitingSig, rec.stepCount)
+        }
+
+        if (isInitialSeed || !inBg || !alertsOn) return
+
+        if (approvalsToNotify.isNotEmpty()) {
+            for (rec in approvalsToNotify) {
+                val proj = rec.projectName.ifEmpty { projectsById[rec.projectId].orEmpty() }
+                val notifTitle = if (rec.waitingIsQuestion) "❓ 等待你的回复" else "⏳ 等待桌面端审批"
+                val body = NotificationHelper.formatAlertBody(rec.title, proj, includeProj, rec.waitingDetail)
+                NotificationHelper.showNotification(
+                    ctx,
+                    notifTitle,
+                    body,
+                    "agy-wait-${rec.id}",
+                    "approval",
+                    rec.id
+                )
+            }
+            NotificationHelper.vibratePattern(ctx, longArrayOf(80, 60, 80))
+        }
+
+        for (rec in completedToSchedule) {
+            val isImmediate = rec.status.contains("ERROR") || rec.status.contains("CANCEL")
+            if (isImmediate) {
+                cancelPendingCompletion(rec.id)
+                emitCompletionNotification(ctx, rec)
+            } else if (!pendingCompletions.containsKey(rec.id)) {
+                val cid = rec.id
+                val fut = scheduler.schedule(
+                    {
+                        pendingCompletions.remove(cid)
+                        val cur = conversations[cid] ?: return@schedule
+                        if (cur.turnActive || cur.waitingCount > 0) return@schedule
+                        emitCompletionNotification(ctx, cur)
+                    },
+                    COMPLETION_SETTLE_MS,
+                    TimeUnit.MILLISECONDS
+                )
+                pendingCompletions[cid] = fut
+            }
+        }
+    }
+
+    private fun pushKeepAliveIfBackground(ctx: Context) {
+        if (appInForeground || !KeepAliveService.isRunning) return
+        val top = conversations.values.filter { it.parentConversationId.isEmpty() }
+        val cmp = compareByDescending<ConvoRec> { if (it.waitingCount > 0) 1 else 0 }
+            .thenByDescending { it.lastModifiedTime }
+
+        val runningList = top.filter { it.turnActive || isRunningStatus(it.status) || it.backgroundRunning }.sortedWith(cmp)
+        val unreadList = top.filter { unreadIds.contains(it.id) || it.waitingCount > 0 }.sortedWith(cmp)
+        val defaultList = top.sortedWith(cmp)
+
+        val firstDefault = unreadList.firstOrNull()?.id ?: runningList.firstOrNull()?.id ?: defaultList.firstOrNull()?.id.orEmpty()
+        val firstRunning = runningList.firstOrNull()?.id ?: firstDefault
+        val firstUnread = unreadList.firstOrNull()?.id ?: firstDefault
+        val waitingTotal = top.sumOf { it.waitingCount }
+        val summary = "进行中 ${runningList.size} · 未读 ${unreadList.size}"
+        val statusText = if (connHint.isNotEmpty()) "$summary · $connHint" else summary
+
+        val json = JSONObject().apply {
+            put("statusText", statusText)
+            put("connHint", connHint)
+            put("runningCount", runningList.size)
+            put("unreadCount", unreadList.size)
+            put("waitingCount", waitingTotal)
+            put("firstRunningId", firstRunning)
+            put("firstUnreadId", firstUnread)
+            put("firstDefaultId", firstDefault)
+        }.toString()
+        KeepAliveService.updateState(ctx, json)
+    }
+}

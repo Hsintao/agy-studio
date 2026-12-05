@@ -456,6 +456,182 @@ test('Gateway enforces 127.0.0.1 bind, >95B UDS path fallback, Host/Origin check
   }
 });
 
+test('Self-hosted proxy pairs and authenticates a WebSocket at an exact HTTPS domain and port', async (t) => {
+  const { saveRemoteControlConfig, createRemotePairing } = await import('../core/daemon/remote/settings-rpc.mjs');
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-proxy-'));
+  t.after(() => fs.rmSync(remoteDir, { recursive: true, force: true }));
+  const opts = { remoteDir, hostCount: 0, onConfigChanged() {} };
+  const publicUrl = 'https://agy.example.com:38443';
+  const proxyToken = crypto.randomBytes(32).toString('hex');
+  const settings = { transport: 'trusted-proxy', enabled: true, publicUrl, proxyToken };
+  for (const [invalid, error] of [
+    [{ publicUrl: 'http://agy.example.com:38443' }, 'invalid_proxy_origin'],
+    [{ proxyListenIp: '0.0.0.0' }, 'invalid_proxy_ip'],
+    [{ proxyPeerIp: 'any' }, 'invalid_proxy_ip'],
+    [{ proxyToken: '' }, 'invalid_proxy_token'],
+  ]) {
+    assert.equal((await saveRemoteControlConfig({ ...settings, ...invalid }, opts)).error, error);
+  }
+  const saved = await saveRemoteControlConfig(settings, opts);
+  assert.equal(saved.publicBaseUrl, publicUrl);
+  const diskConfig = configMod.loadRemoteConfig({ remoteDir });
+  const nas = configMod.validateAndNormalizeConfig(diskConfig, { proxy: { ...diskConfig.proxy, listenIp: 'fd00::20', peerIp: 'fd00::30' } });
+  assert.equal(nas.host, 'fd00::20');
+  assert.equal(nas.proxy.peerIp, 'fd00::30');
+  assert.deepEqual(configMod.validateAndNormalizeConfig(nas), nas);
+  assert.equal(saved.config.proxyTokenConfigured, true);
+  assert.ok(!fs.readFileSync(path.join(remoteDir, 'config.json'), 'utf8').includes(proxyToken));
+  assert.equal((await saveRemoteControlConfig({ proxyToken: '' }, opts)).saved, true);
+  const pair = await createRemotePairing({ role: 'observe' }, opts);
+  assert.equal(pair.pairingUrl, publicUrl + '/#pair=' + pair.code);
+  const gw = await serverMod.createGatewayServer({
+    remoteDir, port: 0,
+    udsClient: { request: async () => ({ globalPreset: 2, conversations: [] }) },
+  });
+  t.after(() => gw.close());
+  const headers = { Host: new URL(publicUrl).host, Origin: publicUrl, 'X-AGY-Proxy-Token': proxyToken, 'X-Forwarded-Proto': 'https', 'X-Real-IP': '192.0.2.5' };
+  for (const bad of [{ Host: 'agy.example.com' }, { Origin: 'https://agy.example.com:38444' }, { Origin: 'http://agy.example.com:38443' }, { 'X-AGY-Proxy-Token': '' }, { 'X-Forwarded-Proto': 'http' }]) {
+    assert.equal((await rawWsUpgrade(gw.port, { ...headers, ...bad })).status, 403);
+  }
+  const guard = transportMod.createTransportGuard({ config: gw.config });
+  const peerCheck = await guard.verifyEdgeTransport({ socket: { remoteAddress: 'fd00::99' }, headers: {} });
+  assert.equal(peerCheck.error, 'untrusted_proxy_peer');
+  function requestJson(url, body, reqHeaders = headers) {
+    return new Promise((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port: gw.port, path: url, method: body ? 'POST' : 'GET', headers: reqHeaders }, res => {
+        let data = '';
+        res.setEncoding('utf8');
+        res.on('data', chunk => { data += chunk; });
+        res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(data) }));
+      });
+      req.on('error', reject);
+      req.end(body ? JSON.stringify(body) : undefined);
+    });
+  }
+  assert.equal((await requestJson('/api/health', null, { ...headers, 'X-AGY-Proxy-Token': '' })).status, 403);
+  const keys = await crypto.webcrypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+  const device = { deviceName: 'Phone', publicKeyJwk: await crypto.webcrypto.subtle.exportKey('jwk', keys.publicKey) };
+  assert.equal((await requestJson('/api/pair/complete', { ...device, code: 'incorrect' })).status, 401);
+  const paired = await requestJson('/api/pair/complete', { ...device, code: pair.code });
+  assert.equal(paired.status, 200);
+  const { nonce } = (await requestJson('/api/auth/challenge')).json;
+  const { deviceId } = paired.json;
+  const ws = await rawWsUpgrade(gw.port, headers);
+  assert.equal(ws.status, 101);
+  const reader = readServerFrames(ws.socket, ws.head);
+  try {
+    const signature = await signHello(keys.privateKey, { nonce, deviceId });
+    ws.socket.write(makeMaskedClientFrame(1, Buffer.from(JSON.stringify({ type: 'hello', protocol: 'maga-remote/1', deviceId, nonce, signature, lastSeq: 0, lastEpoch: '' }))));
+    assert.equal(JSON.parse((await reader.nextFrame()).payload).type, 'welcome');
+  } finally {
+    ws.socket.destroy();
+  }
+});
+
+test('Gateway file transfer enforces observe-brain RBAC, single-use GET tickets, download CSP/MIME & upload non-overwrite, and ws-server stays sqlite-free', async (t) => {
+  const wsServerSrc = fs.readFileSync(path.join(GW_DIR, 'ws-server.mjs'), 'utf8');
+  assert.equal(wsServerSrc.includes('node:sqlite'), false, 'gateway ws-server must never import node:sqlite directly');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-files-gw-'));
+  t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+  const remoteDir = path.join(tmpRoot, 'remote');
+  const brainFile = path.join(tmpRoot, 'page.html');
+  const projFile = path.join(tmpRoot, 'secret-proj.txt');
+  const uploadDest = path.join(tmpRoot, 'upload.txt');
+  fs.writeFileSync(brainFile, '<script>alert(1)</script>', 'utf8');
+  fs.writeFileSync(projFile, 'project data', 'utf8');
+  fs.writeFileSync(uploadDest, 'original-content', 'utf8');
+
+  const gw = await serverMod.createGatewayServer({
+    remoteDir,
+    port: 0,
+    writePid: false,
+    udsClient: {
+      onTap: () => () => {},
+      onConnect: () => () => {},
+      request: async (method, params) => {
+        if (method === 'bridge.health') return { ok: true, hostAttached: true, globalPreset: 2, capabilities: {} };
+        if (method === 'convo.list') return { source: 'cdp', globalPreset: 2, conversations: [] };
+        if (method === 'file.resolveDownload') {
+          if (params.filePath === brainFile) {
+            return { ok: true, absPath: fs.realpathSync(brainFile), fileName: 'page.html', mimeType: 'text/html; charset=utf-8', bytes: 25, scope: 'brain' };
+          }
+          return { ok: true, absPath: fs.realpathSync(projFile), fileName: 'secret-proj.txt', mimeType: 'text/plain; charset=utf-8', bytes: 12, scope: 'project' };
+        }
+        if (method === 'file.prepareUpload') {
+          return { ok: true, destPath: uploadDest, fileName: 'upload.txt', mimeType: 'text/plain', maxBytes: 1024 };
+        }
+        return { ok: true };
+      },
+      close: () => {},
+    },
+  });
+  t.after(() => gw.close());
+
+  const pairAndConnect = async (role, code) => {
+    configMod.writePairing({ code, expiresAt: Date.now() + 60_000, role, gatewayFingerprint: gw.config ? gw.epoch : '' }, { remoteDir });
+    const kp = await crypto.webcrypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+    const pairRes = await (await fetch(`http://127.0.0.1:${gw.port}/api/pair/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code, deviceName: role, publicKeyJwk: await crypto.webcrypto.subtle.exportKey('jwk', kp.publicKey) }),
+    })).json();
+    const { nonce } = await (await fetch(`http://127.0.0.1:${gw.port}/api/auth/challenge`)).json();
+    const ws = await rawWsUpgrade(gw.port, { Host: `127.0.0.1:${gw.port}`, Origin: `http://127.0.0.1:${gw.port}` });
+    assert.equal(ws.status, 101);
+    const reader = readServerFrames(ws.socket, ws.head);
+    const sig = await signHello(kp.privateKey, { nonce, deviceId: pairRes.deviceId });
+    ws.socket.write(makeMaskedClientFrame(1, Buffer.from(JSON.stringify({ type: 'hello', protocol: 'maga-remote/1', deviceId: pairRes.deviceId, nonce, signature: sig, lastSeq: 0, lastEpoch: '' }))));
+    assert.equal(JSON.parse((await reader.nextFrame()).payload).type, 'welcome');
+    return {
+      ws,
+      rpc: async (reqId, method, params) => {
+        ws.socket.write(makeMaskedClientFrame(1, Buffer.from(JSON.stringify({ type: 'req', reqId, method, params }))));
+        while (true) {
+          const msg = JSON.parse((await reader.nextFrame()).payload);
+          if (msg.type === 'res' && msg.reqId === reqId) return msg;
+        }
+      },
+    };
+  };
+
+  const obs = await pairAndConnect('observe', 'OBSFILE1');
+  const steer = await pairAndConnect('steer', 'STRFILE1');
+  t.after(() => {
+    obs.ws.socket.destroy();
+    steer.ws.socket.destroy();
+  });
+
+  // 1. observe cannot download project-scoped files, but can download brain-scoped files
+  const projDeny = await obs.rpc('r1', 'file.downloadTicket', { filePath: projFile });
+  assert.equal(projDeny.ok, false);
+  assert.equal(projDeny.error, 'forbidden_role_observe');
+
+  const brainAllow = await obs.rpc('r2', 'file.downloadTicket', { cascadeId: '11111111-1111-4111-8111-111111111111', filePath: brainFile });
+  assert.equal(brainAllow.ok, true);
+  const dlUrl = `http://127.0.0.1:${gw.port}${brainAllow.result.url}`;
+
+  // 2. HEAD peeks without consuming; GET serves safe MIME + sandbox CSP and consumes ticket
+  const headRes = await fetch(dlUrl, { method: 'HEAD' });
+  assert.equal(headRes.status, 200);
+  const get1 = await fetch(dlUrl);
+  assert.equal(get1.status, 200);
+  assert.equal(get1.headers.get('content-type'), 'application/octet-stream');
+  assert.equal(get1.headers.get('content-security-policy'), "default-src 'none'; sandbox");
+  assert.equal(await get1.text(), '<script>alert(1)</script>');
+  const get2 = await fetch(dlUrl);
+  assert.equal(get2.status, 403, 'download ticket must be single-use on GET');
+
+  // 3. Upload never overwrites existing destination path when colliding concurrently
+  const upTicket = await steer.rpc('u1', 'file.uploadTicket', { cascadeId: '11111111-1111-4111-8111-111111111111', fileName: 'upload.txt', sizeBytes: 11 });
+  assert.equal(upTicket.ok, true);
+  const upRes = await (await fetch(`http://127.0.0.1:${gw.port}${upTicket.result.url}`, { method: 'POST', body: 'new-content' })).json();
+  assert.equal(upRes.ok, true);
+  assert.notEqual(upRes.hostPath, uploadDest);
+  assert.equal(fs.readFileSync(uploadDest, 'utf8'), 'original-content');
+  assert.equal(fs.readFileSync(upRes.hostPath, 'utf8'), 'new-content');
+});
+
 test('Gateway enforces fail-closed edge authentication and rejects cloudflare-mtls or unknown transports', async () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'maga-rem-edge-'));
   const servers = [];

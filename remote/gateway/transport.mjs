@@ -1,11 +1,13 @@
 /**
  * MAGA Remote Gateway — Transport Security, Host/Origin Guards, CSP & Edge Auth
- * Fail-closed verification for loopback, tailscale-serve, cloudflare-access.
+ * Verifies loopback, Cloudflare, Tailscale, and self-hosted reverse proxy transports.
  * Zero third-party dependencies (Node >= 22 built-ins only).
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { isIP } from 'node:net';
+import { normalizePrivateIp } from './config.mjs';
 
 export const STRICT_CSP =
   "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'";
@@ -199,6 +201,29 @@ function decodeBase64UrlJson(segment) {
   return parsed;
 }
 
+function verifyTrustedProxy(req, proxy) {
+  const peer = req.socket?.remoteAddress || '';
+  const headers = req.headers || {};
+  if (!proxy || normalizePrivateIp(peer) !== proxy.peerIp) return { ok: false, status: 403, error: 'untrusted_proxy_peer' };
+  const token = headers['x-agy-proxy-token'];
+  if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(token) ||
+      !crypto.timingSafeEqual(crypto.createHash('sha256').update(token).digest(), Buffer.from(proxy.tokenHash, 'hex'))) {
+    return { ok: false, status: 403, error: 'invalid_proxy_credentials' };
+  }
+  const publicUrl = new URL(proxy.origin);
+  const host = getHeaderSingle(headers, 'host')?.toLowerCase();
+  const authorityMatches = host === publicUrl.host || (!publicUrl.port && host === `${publicUrl.hostname}:443`);
+  if (headers['x-forwarded-proto'] !== 'https' || !authorityMatches) {
+    return { ok: false, status: 403, error: 'proxy_authority_mismatch' };
+  }
+  if (headers.origin !== undefined && headers.origin !== proxy.origin) {
+    return { ok: false, status: 403, error: 'origin_not_allowed' };
+  }
+  // X-Real-IP must be overwritten by the authenticated proxy. Never use a forwarded chain.
+  const clientIp = headers['x-real-ip'];
+  return { ok: true, method: 'trusted-proxy', user: typeof clientIp === 'string' && isIP(clientIp) ? clientIp : 'proxy' };
+}
+
 export function createTransportGuard({
   config,
   boundPort = null,
@@ -361,6 +386,7 @@ export function createTransportGuard({
   }
 
   async function verifyEdgeTransport(req) {
+    if (config?.transport === 'trusted-proxy') return verifyTrustedProxy(req, config.proxy);
     const remoteAddr = req?.socket?.remoteAddress || '';
     if (!isLoopbackAddress(remoteAddr)) {
       return { ok: false, status: 403, error: 'non_loopback_socket' };

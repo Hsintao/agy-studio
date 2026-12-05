@@ -327,12 +327,17 @@ export function createAuthManager({
 
     const seqVal = rawLastSeq ?? 0;
     const epochVal = typeof rawLastEpoch === 'string' ? rawLastEpoch : '';
+    const isWatcher = msg.watcher === true;
+    const targetJwk = isWatcher ? device.watcherPublicKeyJwk : device.publicKeyJwk;
+    if (isWatcher && !targetJwk) {
+      return { ok: false, error: 'watcher_not_bound' };
+    }
     const signedText = `maga-remote/1:hello:${nonce}:${deviceId}:${seqVal}:${epochVal}`;
     let sigValid = false;
     try {
       const sigBuf = Buffer.from(signature, 'base64url');
-      if (sigBuf.length === 64) {
-        const pubKey = crypto.createPublicKey({ key: device.publicKeyJwk, format: 'jwk' });
+      if (sigBuf.length === 64 && targetJwk) {
+        const pubKey = crypto.createPublicKey({ key: targetJwk, format: 'jwk' });
         sigValid = crypto.verify(
           'sha256',
           Buffer.from(signedText, 'utf8'),
@@ -355,9 +360,45 @@ export function createAuthManager({
     try {
       updateDeviceLastSeen(device.deviceId, ts, { remoteDir });
     } catch {}
-    audit?.append('ws_auth_success', { deviceId: device.deviceId, role: device.role, clientKey: normalizedKey });
+    audit?.append('ws_auth_success', { deviceId: device.deviceId, role: device.role, watcher: isWatcher, clientKey: normalizedKey });
 
-    return { ok: true, device, lastSeq: seqVal, lastEpoch: epochVal };
+    return { ok: true, device, lastSeq: seqVal, lastEpoch: epochVal, watcherOnly: isWatcher };
+  }
+
+  async function bindWatcherKey(deviceId, rawPublicKeyJwk) {
+    const cleanId = typeof deviceId === 'string' ? deviceId.trim() : '';
+    const cleanJwk = sanitizePublicKeyJwk(rawPublicKeyJwk);
+    if (!cleanId || !cleanJwk) {
+      return { ok: false, error: 'invalid_watcher_key' };
+    }
+    let result = { ok: false, error: 'unknown_device' };
+    await withDevicesLock(
+      () => {
+        const devices = readDevices({ remoteDir });
+        const idx = devices.findIndex((d) => d.deviceId === cleanId);
+        if (idx < 0) {
+          result = { ok: false, error: 'unknown_device' };
+          return;
+        }
+        if (devices[idx].revokedAt) {
+          result = { ok: false, error: 'device_revoked' };
+          return;
+        }
+        const prev = devices[idx].watcherPublicKeyJwk;
+        if (!prev || prev.x !== cleanJwk.x || prev.y !== cleanJwk.y) {
+          devices[idx] = {
+            ...devices[idx],
+            watcherPublicKeyJwk: cleanJwk,
+            watcherBoundAt: now(),
+          };
+          writeDevices(devices, { remoteDir });
+          audit?.append('watcher_key_bound', { deviceId: cleanId });
+        }
+        result = { ok: true, deviceId: cleanId };
+      },
+      { remoteDir }
+    );
+    return result;
   }
 
   function getActiveDevice(deviceId) {
@@ -387,6 +428,7 @@ export function createAuthManager({
     issueChallenge,
     completePairing,
     verifyHello,
+    bindWatcherKey,
     checkLockout,
     getActiveDevice,
     isDeviceActive,

@@ -36,33 +36,33 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --rc-bg: #212120;
-    --rc-chat-bg: #181817;
-    --rc-sidebar-bg: #1a1a19;
-    --rc-surface: #282826;
-    --rc-subtle: #2e2e2b;
-    --rc-hover: rgba(255, 255, 255, 0.07);
-    --rc-user-bubble: #3a2a23;
-    --rc-user-bubble-border: rgba(225, 132, 99, 0.30);
-    --rc-user-meta: rgba(242, 206, 190, 0.64);
-    --rc-assistant-bubble: #252629;
-    --rc-assistant-bubble-border: rgba(255, 255, 255, 0.08);
-    --rc-assistant-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
-    --rc-border: rgba(255, 255, 255, 0.09);
-    --rc-fg: #faf9f5;
-    --rc-muted: #9a9994;
+    --rc-bg: #0c0c0e;
+    --rc-chat-bg: #0c0c0e;
+    --rc-sidebar-bg: #0c0c0e;
+    --rc-surface: #16171b;
+    --rc-subtle: #1e2026;
+    --rc-hover: rgba(255, 255, 255, 0.06);
+    --rc-user-bubble: #23252d;
+    --rc-user-bubble-border: rgba(255, 255, 255, 0.085);
+    --rc-user-meta: rgba(243, 243, 245, 0.52);
+    --rc-assistant-bubble: transparent;
+    --rc-assistant-bubble-border: transparent;
+    --rc-assistant-shadow: none;
+    --rc-border: rgba(255, 255, 255, 0.08);
+    --rc-fg: #f2f2f5;
+    --rc-muted: #8b8d97;
     --rc-accent: #e18463;
-    --rc-accent-soft: rgba(225, 132, 99, 0.16);
+    --rc-accent-soft: rgba(225, 132, 99, 0.15);
     --rc-blue: #60a5fa;
     --rc-blue-soft: rgba(96, 165, 250, 0.16);
     --rc-green: #34d399;
-    --rc-green-soft: rgba(52, 211, 153, 0.16);
+    --rc-green-soft: rgba(52, 211, 153, 0.15);
     --rc-amber: #fbbf24;
-    --rc-amber-soft: rgba(251, 191, 36, 0.16);
+    --rc-amber-soft: rgba(251, 191, 36, 0.15);
     --rc-red: #f87171;
-    --rc-red-soft: rgba(248, 113, 113, 0.16);
-    --rc-code-bg: #161719;
-    --rc-shadow: 0 14px 36px rgba(0, 0, 0, 0.44);
+    --rc-red-soft: rgba(248, 113, 113, 0.15);
+    --rc-code-bg: #13141a;
+    --rc-shadow: 0 16px 40px rgba(0, 0, 0, 0.56);
     --rc-diff-add-fg: #34d399;
     --rc-diff-del-fg: #f87171;
     --rc-diff-hunk-fg: #60a5fa;
@@ -216,14 +216,15 @@ input {
   flex: 1 1 auto;
   overflow-y: auto;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
-  padding: max(20px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
+  padding: max(20px, var(--rc-inset-top, env(safe-area-inset-top, 0px))) 16px max(24px, var(--rc-inset-bottom, env(safe-area-inset-bottom, 0px)));
 }
 
 .rc-pair-card {
   width: 100%;
   max-width: 440px;
+  margin: auto 0;
   background: var(--rc-surface);
   border: 1px solid var(--rc-border);
   border-radius: 18px;
@@ -509,8 +510,8 @@ input {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 40px;
-  border-radius: 10px;
+  min-height: 44px;
+  border-radius: 11px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--rc-muted);

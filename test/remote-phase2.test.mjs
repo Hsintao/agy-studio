@@ -966,7 +966,12 @@ test('Phase 2 Dual-Form UI regressions: layout mode, Overview panel, code copy &
       onUnpair: () => menuActions.push('unpair'),
     });
     assert.equal(menuEl.classList.contains('rc-hidden'), false);
-    assert.match(menuEl.textContent, /CDP 在线 \(cdp\) · STEER/);
+    assert.match(menuEl.textContent, /CDP 在线 \(cdp\)/);
+    assert.match(menuEl.textContent, /STEER/);
+    menuEl.querySelector('[data-more-section="appearance"]')?.click();
+    for (const btn of menuEl.querySelectorAll('.rc-more-item')) btn.click();
+    menuEl.querySelector('.rc-more-back-btn')?.click();
+    menuEl.querySelector('[data-more-section="session"]')?.click();
     for (const btn of menuEl.querySelectorAll('.rc-more-item')) btn.click();
     assert.deepEqual(menuActions, ['layout', 'overview', 'refresh', 'unpair']);
     studioPanelMod.renderMobileMoreMenu(menuEl, { open: false });
@@ -1359,7 +1364,7 @@ test('Phase 2 Composer Footer V2: models.list/select, convo.send image attachmen
     assert.equal(refs.composerFooter.textContent.includes('null'), false);
     assert.equal(refs.modelPopover.textContent.includes('null'), false);
     assert.equal(refs.composerFooter.textContent.includes('/compact'), false, '/compact must be tucked inside context popover to prevent mobile misclicks');
-    assert.match(refs.composerFooter.textContent, /\+ 图片 \(1\/4\)/);
+    assert.match(refs.composerFooter.textContent, /\+\s*1\/4/);
     assert.match(refs.composerFooter.textContent, /Gemini 4 Carbon/);
     assert.match(refs.composerFooter.textContent, /78%/);
     assert.match(refs.composerFooter.textContent, /88 tok\/s · TTFT 1\.2s/);
@@ -2307,13 +2312,13 @@ test('Remote Mobile Polish V2: stale worktree branch cleanup, Markdown tables, a
     assert.ok(cssSrc.includes('height: var(--rc-app-h, 100%)'), 'styles.css must bind .rc-app height to --rc-app-h');
     assert.ok(cssSrc.includes('color-scheme: light dark'), 'styles.css must declare color-scheme: light dark for Android edge-to-edge gesture bar');
     assert.ok(bootHtml.includes('interactive-widget=resizes-content'), 'index.html must enable interactive-widget=resizes-content');
-    assert.ok(bootHtml.includes('name="color-scheme" content="light dark"'), 'index.html must declare color-scheme meta');
-    assert.equal(manifestJson.background_color, '#ffffff', 'manifest background_color should match light default to avoid black gesture bar');
-    assert.equal(manifestJson.theme_color, '#ffffff', 'manifest theme_color should match light default to avoid black gesture bar');
+    assert.ok(bootHtml.includes('name="color-scheme" content="dark light"'), 'index.html must declare color-scheme meta');
+    assert.equal(manifestJson.background_color, '#0c0c0e', 'manifest background_color should match dark OLED default');
+    assert.equal(manifestJson.theme_color, '#0c0c0e', 'manifest theme_color should match dark OLED default');
     const unbindVp = mobileEnhMod.bindViewportHeightSync();
     assert.match(doc.documentElement.style.getPropertyValue('--rc-app-h'), /^\d+px$/);
     const liveThemeMeta = doc.getElementById('rc-theme-color-live');
-    assert.ok(liveThemeMeta && /^#(ffffff|212120)$/i.test(liveThemeMeta.getAttribute('content') || ''), 'bindViewportHeightSync must sync live theme-color meta');
+    assert.ok(liveThemeMeta && /^#(ffffff|0c0c0e)$/i.test(liveThemeMeta.getAttribute('content') || ''), 'bindViewportHeightSync must sync live theme-color meta');
     unbindVp();
 
     // 9. Footer quota pill adapts to Claude model & Opus Gate banner includes both Review + Dismiss buttons
@@ -2355,7 +2360,7 @@ test('Remote Mobile Polish V2: stale worktree branch cleanup, Markdown tables, a
     const revBtn = opusHost.querySelector('.rc-opus-review-btn');
     const disBtn = opusHost.querySelector('.rc-opus-dismiss-btn');
     assert.ok(revBtn && disBtn, 'Opus Gate banner must expose both Review and Dismiss buttons');
-    assert.match(revBtn.textContent, /发起 Carbon 审查/);
+    assert.match(revBtn.textContent, /发起 Carbon High 审查/);
     revBtn.click();
     disBtn.click();
     assert.deepEqual(reviewTriggered, { id: 'p-risk-1', model: 'carbon' });
@@ -2748,7 +2753,7 @@ test('Android OTA Gateway Endpoints & Native Keep-Alive / Update Bridge', async 
     mobileEnhMod.renderConnectionNoticeBar(noticeHost, { state: connState });
     mobileEnhMod.renderConnectionNoticeBar(noticeHost, { state: connState });
     assert.equal(statusUpdates.length, 1, 'identical keep-alive status must be deduplicated while enabled');
-    assert.match(statusUpdates[0], /已连接.*28ms/);
+    assert.match(statusUpdates[0], /进行中 0 · 未读 0/);
 
     mobileEnhMod.renderConnectionNoticeBar(noticeHost, {
       state: {
@@ -2759,7 +2764,7 @@ test('Android OTA Gateway Endpoints & Native Keep-Alive / Update Bridge', async 
       },
     });
     assert.equal(statusUpdates.length, 2);
-    assert.match(statusUpdates[1], /2 项待审批/);
+    assert.match(statusUpdates[1], /进行中 0 · 未读 1/);
 
     const menuEl = dom.window.document.createElement('div');
     const notices = [];
@@ -2789,9 +2794,10 @@ test('Android OTA Gateway Endpoints & Native Keep-Alive / Update Bridge', async 
       handleUnpairDevice: () => {},
     });
     menuCtrl.render();
+    menuEl.querySelector('[data-more-section="native"]')?.click();
     let btns = Array.from(menuEl.querySelectorAll('button.rc-more-item'));
-    const kaBtn = btns.find((b) => /后台常驻监听：已开启/.test(b.textContent || ''));
-    const updBtn = btns.find((b) => /检查 App 更新 \(v1\.4\.0\)/.test(b.textContent || ''));
+    const kaBtn = btns.find((b) => /后台常驻监听/.test(b.textContent || '') && b.getAttribute('aria-checked') === 'true');
+    const updBtn = btns.find((b) => /检查 App 更新/.test(b.textContent || '') && /v1\.4\.0/.test(b.textContent || ''));
     assert.ok(kaBtn, 'more menu must show keep-alive toggle inside native APK');
     assert.ok(updBtn, 'more menu must show check-update button with current version');
     kaBtn.click();
@@ -2803,7 +2809,7 @@ test('Android OTA Gateway Endpoints & Native Keep-Alive / Update Bridge', async 
       return false;
     };
     btns = Array.from(menuEl.querySelectorAll('button.rc-more-item'));
-    const kaOffBtn = btns.find((b) => /后台常驻监听：已关闭/.test(b.textContent || ''));
+    const kaOffBtn = btns.find((b) => /后台常驻监听/.test(b.textContent || '') && b.getAttribute('aria-checked') === 'false');
     assert.ok(kaOffBtn);
     kaOffBtn.click();
     assert.match(notices[notices.length - 1], /系统当前限制开启后台常驻监听/);
@@ -2815,7 +2821,7 @@ test('Android OTA Gateway Endpoints & Native Keep-Alive / Update Bridge', async 
     };
     Array.from(menuEl.querySelectorAll('button.rc-more-item')).find((b) => /后台常驻监听/.test(b.textContent || '')).click();
     assert.equal(statusUpdates.length, 3);
-    assert.match(statusUpdates[2], /已连接.*28ms/);
+    assert.match(statusUpdates[2], /进行中 0 · 未读 0/);
 
     updBtn.click();
     assert.deepEqual(updateChecks, [false, false]);
@@ -3144,7 +3150,7 @@ test('Phase 2 v1.4.1 state-sync: resume/draft cleanup, per-cid approval locks, n
     assert.match(appSrc, /const isStreaming =[\s\S]*?renderResumeBanner\([\s\S]*?isStreaming \? null : getEffectiveResumeState/);
     assert.match(appSrc, /const activeOpusGate =\s*!isStreaming\s*&&/);
     assert.match(appSrc, /scheduleSelectedSnapshotRefresh\(\{\s*forceOverview:\s*isFinished\s*\}\)/);
-    assert.match(appSrc, /state\.resumeState\s*=\s*snap\.resumeState\s*\?\?\s*null;/);
+    assert.match(appSrc, /state\.resumeState\s*=\s*(?:nextSnap|snap)\.resumeState\s*\?\?\s*null;/);
     assert.match(appSrc, /onWelcome:\s*\(msg\)\s*=>\s*\{\s*state\.streams\.clear\(\);/);
     assert.match(appSrc, /onRoleChanged:\s*\(nextRole\)\s*=>/);
     assert.match(appSrc, /onEpochReset:\s*\(\)\s*=>\s*refreshAllData\(\)/);
@@ -3356,7 +3362,7 @@ test('Remote Desktop Workbench UI: CSS bundle/invariants, pane clamp, theme swit
     const doc = dom.window.document;
     mobileEnhMod.applyThemePref('dark');
     assert.equal(doc.documentElement.getAttribute('data-theme'), 'dark');
-    assert.equal(doc.getElementById('rc-theme-color-live')?.getAttribute('content'), '#212120');
+    assert.equal(doc.getElementById('rc-theme-color-live')?.getAttribute('content'), '#0c0c0e');
     mobileEnhMod.applyThemePref('light');
     assert.equal(doc.documentElement.getAttribute('data-theme'), 'light');
     assert.equal(doc.getElementById('rc-theme-color-live')?.getAttribute('content'), '#ffffff');
@@ -3565,7 +3571,7 @@ test('Remote Desktop Workbench UI: CSS bundle/invariants, pane clamp, theme swit
     }));
     const sbState = {
       filter: 'all',
-      sidebarGroupBy: 'project',
+      sidebarGroupBy: 'recent',
       includeSubagents: false,
       searchQuery: '',
       selectedProjectId: '',
@@ -3581,6 +3587,9 @@ test('Remote Desktop Workbench UI: CSS bundle/invariants, pane clamp, theme swit
     let toggledProjKey = '';
     sidebarMod.renderFilterChipsView({ state: sbState, refs: sbRefs });
     assert.equal(sbRefs.projFilterRow.querySelectorAll('select.rc-sidebar-proj-select option').length, 2);
+    sbState.sidebarGroupBy = 'project';
+    sidebarMod.renderFilterChipsView({ state: sbState, refs: sbRefs });
+    assert.equal(sbRefs.projFilterRow.classList.contains('rc-hidden'), true);
     sidebarMod.renderSidebarListView({
       state: sbState,
       refs: sbRefs,

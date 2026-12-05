@@ -7,10 +7,13 @@ import {
   CANONICAL_COMPACT_SLASH_INFO,
   MAX_FIELD_CHARS,
   buildMessageItemsWithSlashCommands,
+  buildProjectLookupFromState,
   buildSlashCommandItems,
   computeSummarySig,
   computeWaitingStepHashAsync,
   extractStepRecord,
+  isSummaryBackgroundRunning,
+  isSummaryTurnActive,
   isTurboLikePreset,
   normalizeByParent,
   normalizeGlobalPreset,
@@ -45,6 +48,7 @@ export function createRemoteTapModule(rt, modelApi = null) {
     'convo.approve',
     'convo.cancel',
     'convo.compact',
+    'convo.annotate',
     'models.list',
     'models.select',
   ]);
@@ -57,12 +61,20 @@ export function createRemoteTapModule(rt, modelApi = null) {
   let lastSummaryEmitTs = 0;
   let lastPresetSig = '';
   let lastIndexesSig = '';
+  let lastProjectsSig = '';
   const lastSummarySigs = new Map();
+
+  function readDesktopProjectOrder() {
+    if (typeof window === 'undefined') return null;
+    const ord = window.__agySidebarProjectOrder;
+    return ord && typeof ord === 'object' ? ord : null;
+  }
   const streams = new Map(); // cascadeId -> { refCount, ap, sub, timer, lastEmitTs, sentStepIdx, sentLen, lastText, lastThinkingLen, lastStatus, lastStepCount }
 
   let cachedStore = null;
   let cachedLsClient = null;
   let cachedPrefStore = null;
+  let cachedActionsCtx = null;
   let cachedSlashCommands = [];
 
   function safeCall(fn) {
@@ -94,13 +106,18 @@ export function createRemoteTapModule(rt, modelApi = null) {
     return Boolean(pst && typeof pst.getPrefValue === 'function');
   }
 
+  function isValidActionsCtx(cand) {
+    return Boolean(cand && typeof cand === 'object' && typeof cand.updateConversationAnnotations === 'function');
+  }
+
   function locateHandles(force = false) {
     if (!force && isValidStore(cachedStore) && isValidLsClient(cachedLsClient)) {
-      return { store: cachedStore, lsClient: cachedLsClient, prefStore: cachedPrefStore };
+      return { store: cachedStore, lsClient: cachedLsClient, prefStore: cachedPrefStore, actionsCtx: cachedActionsCtx };
     }
     let store = !force && isValidStore(cachedStore) ? cachedStore : null;
     let lsClient = !force && isValidLsClient(cachedLsClient) ? cachedLsClient : null;
     let prefStore = !force && isValidPrefStore(cachedPrefStore) ? cachedPrefStore : null;
+    let actionsCtx = !force && isValidActionsCtx(cachedActionsCtx) ? cachedActionsCtx : null;
 
     if (typeof document !== 'undefined') {
       const root = document.getElementById('root') || (document.body && document.body.firstElementChild);
@@ -119,6 +136,10 @@ export function createRemoteTapModule(rt, modelApi = null) {
             else if (isValidLsClient(cand.client)) lsClient = cand.client;
           }
           if (!prefStore && isValidPrefStore(cand)) prefStore = cand;
+          if (!actionsCtx) {
+            if (isValidActionsCtx(cand)) actionsCtx = cand;
+            else if (isValidActionsCtx(cand.sidebarActions)) actionsCtx = cand.sidebarActions;
+          }
         };
 
         while (queue.length && seen.size < MAX_BFS_NODES) {
@@ -140,7 +161,7 @@ export function createRemoteTapModule(rt, modelApi = null) {
               inspectCandidate(s.memoizedState);
             }
           }
-          if (store && lsClient && prefStore) break;
+          if (store && lsClient && prefStore && actionsCtx) break;
           if (f.child) queue.push(f.child);
           if (f.sibling) queue.push(f.sibling);
         }
@@ -150,7 +171,8 @@ export function createRemoteTapModule(rt, modelApi = null) {
     if (store) cachedStore = store;
     if (lsClient) cachedLsClient = lsClient;
     if (prefStore) cachedPrefStore = prefStore;
-    return { store, lsClient, prefStore };
+    if (actionsCtx) cachedActionsCtx = actionsCtx;
+    return { store, lsClient, prefStore, actionsCtx };
   }
 
   function readPresetInfo(st, prefStore) {
@@ -213,19 +235,23 @@ export function createRemoteTapModule(rt, modelApi = null) {
     const rawSummaries = ts.summaries || {};
     const { globalPreset, adminControls } = readPresetInfo(st, prefStore);
     const hasWaitingSteps = normalizeIndexKeys(ts.indexes?.hasWaitingSteps);
+    const pinnedKeys = normalizeIndexKeys(ts.indexes?.pinned);
+    const pinnedRankMap = new Map(pinnedKeys.map((id, idx) => [id, idx]));
+    const projectCtx = buildProjectLookupFromState(st, readDesktopProjectOrder());
     const byParent = normalizeByParent(ts.indexes?.byParent);
 
     const presetSig = `${globalPreset ?? ''}|${JSON.stringify(adminControls)}`;
-    const indexesSig = `${hasWaitingSteps.join(',')}|${JSON.stringify(byParent)}`;
+    const indexesSig = `${hasWaitingSteps.join(',')}|${pinnedKeys.join(',')}|${JSON.stringify(byParent)}`;
+    const projectsSig = `${projectCtx.projectSortMode || ''}|${projectCtx.projects.map((p) => `${p.id}:${p.name}`).join(',')}`;
     const changed = [];
     const removed = [];
     const seen = new Set();
 
     for (const cid of Object.keys(rawSummaries)) {
       const raw = rawSummaries[cid];
-      if (!raw) continue;
+      if (!raw || raw.annotations?.archived) continue;
       seen.add(cid);
-      const norm = normalizeSummaryItem(cid, raw);
+      const norm = normalizeSummaryItem(cid, raw, pinnedRankMap, projectCtx);
       const sig = computeSummarySig(norm);
       if (forceAll || lastSummarySigs.get(cid) !== sig) {
         lastSummarySigs.set(cid, sig);
@@ -241,9 +267,11 @@ export function createRemoteTapModule(rt, modelApi = null) {
 
     const presetChanged = presetSig !== lastPresetSig;
     const indexesChanged = indexesSig !== lastIndexesSig;
-    if (forceAll || changed.length > 0 || removed.length > 0 || presetChanged || indexesChanged) {
+    const projectsChanged = projectsSig !== lastProjectsSig;
+    if (forceAll || changed.length > 0 || removed.length > 0 || presetChanged || indexesChanged || projectsChanged) {
       lastPresetSig = presetSig;
       lastIndexesSig = indexesSig;
+      lastProjectsSig = projectsSig;
       lastSummaryEmitTs = Date.now();
       emitEvent('summaries', {
         globalPreset,
@@ -252,6 +280,12 @@ export function createRemoteTapModule(rt, modelApi = null) {
         removed,
         hasWaitingSteps,
         byParent,
+        ...(forceAll || projectsChanged
+          ? {
+              projects: projectCtx.projects,
+              ...(projectCtx.projectSortMode ? { projectSortMode: projectCtx.projectSortMode } : {}),
+            }
+          : {}),
       });
     }
   }
@@ -417,6 +451,7 @@ export function createRemoteTapModule(rt, modelApi = null) {
     lastSummarySigs.clear();
     lastPresetSig = '';
     lastIndexesSig = '';
+    lastProjectsSig = '';
     return { ok: true, active: false };
   }
 
@@ -548,11 +583,15 @@ export function createRemoteTapModule(rt, modelApi = null) {
     if (!st) return { ok: false, error: 'state_unavailable' };
     const { globalPreset, adminControls } = readPresetInfo(st, prefStore);
     const rawSummaries = st.trajectorySummaries?.summaries || {};
+    const pinnedKeys = normalizeIndexKeys(st.trajectorySummaries?.indexes?.pinned);
+    const pinnedRankMap = new Map(pinnedKeys.map((id, idx) => [id, idx]));
+    const projectCtx = buildProjectLookupFromState(st, readDesktopProjectOrder());
     const byParent = normalizeByParent(st.trajectorySummaries?.indexes?.byParent);
     const conversations = [];
 
-    const collectWaitingSubagents = (parentId) => {
-      const out = [];
+    const collectSubagentStates = (parentId) => {
+      const waitingOut = [];
+      const runningOut = [];
       const visited = new Set([parentId]);
       const queue = Array.isArray(byParent[parentId]) ? [...byParent[parentId]] : [];
       while (queue.length > 0) {
@@ -560,28 +599,41 @@ export function createRemoteTapModule(rt, modelApi = null) {
         if (!childId || visited.has(childId)) continue;
         visited.add(childId);
         const childSum = rawSummaries[childId];
-        if (childSum && Array.isArray(childSum.waitingSteps) && childSum.waitingSteps.length > 0) {
-          out.push({
-            id: childId,
-            title: String(childSum.annotations?.title || childSum.summary || childId).trim(),
-            waitingSteps: normalizeWaitingSteps(childId, childSum.waitingSteps),
-          });
+        if (childSum && !childSum.annotations?.archived) {
+          const childTitle = String(childSum.annotations?.title || childSum.summary || childId).trim();
+          const childStatus = normalizeSummaryStatus(childSum);
+          if (Array.isArray(childSum.waitingSteps) && childSum.waitingSteps.length > 0) {
+            waitingOut.push({
+              id: childId,
+              title: childTitle,
+              waitingSteps: normalizeWaitingSteps(childId, childSum.waitingSteps),
+            });
+          }
+          if (childStatus === 'RUNNING' || childStatus === 'WAITING' || isSummaryBackgroundRunning(childSum)) {
+            runningOut.push({
+              id: childId,
+              title: childTitle,
+              status: childStatus,
+              stepCount: Number(childSum.stepCount || 0),
+            });
+          }
         }
         const grand = byParent[childId];
         if (Array.isArray(grand)) {
           for (const g of grand) queue.push(g);
         }
       }
-      return out;
+      return { waitingSubagents: waitingOut, runningSubagents: runningOut };
     };
 
     for (const cid of Object.keys(rawSummaries)) {
       const sum = rawSummaries[cid];
-      if (!sum) continue;
+      if (!sum || sum.annotations?.archived) continue;
       if (!includeSubagents && sum.trajectoryMetadata?.parentConversationId) continue;
-      const item = normalizeSummaryItem(cid, sum);
-      const waitingSubagents = collectWaitingSubagents(cid);
+      const item = normalizeSummaryItem(cid, sum, pinnedRankMap, projectCtx);
+      const { waitingSubagents, runningSubagents } = collectSubagentStates(cid);
       if (waitingSubagents.length > 0) item.waitingSubagents = waitingSubagents;
+      if (runningSubagents.length > 0) item.runningSubagents = runningSubagents;
       conversations.push(item);
     }
 
@@ -589,6 +641,14 @@ export function createRemoteTapModule(rt, modelApi = null) {
       const wa = a.waitingSteps.length > 0 || (a.waitingSubagents && a.waitingSubagents.length > 0) ? 1 : 0;
       const wb = b.waitingSteps.length > 0 || (b.waitingSubagents && b.waitingSubagents.length > 0) ? 1 : 0;
       if (wa !== wb) return wb - wa;
+      const pa = a.pinned ? 1 : 0;
+      const pb = b.pinned ? 1 : 0;
+      if (pa !== pb) return pb - pa;
+      if (pa && pb) {
+        const oa = Number.isInteger(a.pinnedOrder) ? a.pinnedOrder : 9999;
+        const ob = Number.isInteger(b.pinnedOrder) ? b.pinnedOrder : 9999;
+        if (oa !== ob) return oa - ob;
+      }
       return String(b.lastModifiedTime || '').localeCompare(String(a.lastModifiedTime || ''));
     });
 
@@ -598,6 +658,8 @@ export function createRemoteTapModule(rt, modelApi = null) {
       globalPreset,
       adminControls,
       conversations,
+      projects: projectCtx.projects,
+      ...(projectCtx.projectSortMode ? { projectSortMode: projectCtx.projectSortMode } : {}),
       hasWaitingSteps: normalizeIndexKeys(st.trajectorySummaries?.indexes?.hasWaitingSteps),
       byParent,
     };
@@ -639,14 +701,57 @@ export function createRemoteTapModule(rt, modelApi = null) {
       steps.push(extractStepRecord(rawSteps[i], i));
     }
 
+    let latestStepPlan = null;
+    if (beforeIdx === null && total > 0) {
+      const MAX_PLAN_LOOKBACK_STEPS = 400; // ~4 pages backward from newest step; stop immediately on first match
+      const minScanIdx = Math.max(0, total - MAX_PLAN_LOOKBACK_STEPS);
+      let lastUserIdx = -1;
+      for (let i = total - 1; i >= minScanIdx; i--) {
+        const rec = i >= startIdx && i < endIdx ? steps[i - startIdx] : extractStepRecord(rawSteps[i], i);
+        if (!rec) continue;
+        if (lastUserIdx < 0 && (rec.type === 'USER_INPUT' || String(rec.type) === '14')) {
+          lastUserIdx = i;
+        }
+        const tcs = Array.isArray(rec.toolCalls) ? rec.toolCalls : [];
+        for (let j = tcs.length - 1; j >= 0; j--) {
+          const tc = tcs[j];
+          const name = String(tc?.name || '').trim();
+          if (!/^(?:.*:)?update_?steps$/i.test(name)) continue;
+          try {
+            const parsed = typeof tc.args === 'string' ? JSON.parse(tc.args) : tc.args;
+            let arr = parsed?.steps ?? parsed?.Steps;
+            if (typeof arr === 'string') arr = JSON.parse(arr);
+            if (Array.isArray(arr) && arr.length > 0) {
+              const items = arr
+                .slice(0, 24)
+                .map((x) => ({
+                  title: String(x?.title || x?.Title || x?.description || x?.text || '').trim().slice(0, 160),
+                  status: String(x?.status || x?.Status || 'pending').trim().toLowerCase().slice(0, 24) || 'pending',
+                }))
+                .filter((x) => x.title);
+              if (items.length > 0) {
+                latestStepPlan = { stepIdx: i, items, hasLaterUserTurn: lastUserIdx > i };
+                break;
+              }
+            }
+          } catch {}
+        }
+        if (latestStepPlan) break;
+      }
+    }
+
     const streamEntry = streams.get(cid);
     const status = sum
       ? normalizeSummaryStatus(sum)
       : waitingSteps.length > 0
         ? 'WAITING'
-        : traj?.status === 2
+        : traj?.status === 2 || traj?.status === 3 || traj?.status === 4
           ? 'RUNNING'
           : 'IDLE';
+    const turnActive = sum
+      ? isSummaryTurnActive(sum)
+      : waitingSteps.length > 0 || traj?.status === 2 || traj?.status === 3 || traj?.status === 4;
+    const backgroundRunning = sum ? isSummaryBackgroundRunning(sum) : false;
 
     let streamingText =
       status === 'RUNNING' && streamEntry?.lastText ? truncateStr(streamEntry.lastText, 64 * 1024) : '';
@@ -662,7 +767,10 @@ export function createRemoteTapModule(rt, modelApi = null) {
       cascadeId: cid,
       source: 'cdp',
       status,
+      turnActive,
+      backgroundRunning,
       steps,
+      ...(latestStepPlan ? { latestStepPlan } : {}),
       hasMore: startIdx > 0,
       nextBeforeIdx: startIdx > 0 ? startIdx : null,
       waitingSteps,
@@ -1437,6 +1545,45 @@ export function createRemoteTapModule(rt, modelApi = null) {
     };
   }
 
+  async function annotateConversation(payload) {
+    const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
+    if (!UUID_RE.test(cid)) return { ok: false, error: 'invalid_cascade_id' };
+    const rawPatch = payload?.patch && typeof payload.patch === 'object' && !Array.isArray(payload.patch) ? payload.patch : null;
+    if (!rawPatch) return { ok: false, error: 'invalid_annotation_patch' };
+    const cleanPatch = {};
+    if (typeof rawPatch.pinned === 'boolean') cleanPatch.pinned = rawPatch.pinned;
+    if (typeof rawPatch.archived === 'boolean') cleanPatch.archived = rawPatch.archived;
+    if (typeof rawPatch.title === 'string') {
+      const t = rawPatch.title.replace(/[\r\n]+/g, ' ').trim().slice(0, 160);
+      if (!t) return { ok: false, error: 'invalid_title' };
+      cleanPatch.title = t;
+    }
+    if (Object.keys(cleanPatch).length === 0) return { ok: false, error: 'invalid_annotation_patch' };
+
+    try {
+      if (typeof rt?.hooks?.mutateRecentConversationAnnotation === 'function') {
+        const bindings = safeCall(() => rt.hooks.findSidebarBindings?.()) || null;
+        const ok = await rt.hooks.mutateRecentConversationAnnotation(cid, cleanPatch, bindings);
+        if (ok) {
+          flushSummaries(true);
+          return { ok: true, cascadeId: cid, patch: cleanPatch };
+        }
+      }
+      let { actionsCtx } = locateHandles();
+      if (!isValidActionsCtx(actionsCtx)) {
+        ({ actionsCtx } = locateHandles(true));
+      }
+      if (!isValidActionsCtx(actionsCtx)) {
+        return { ok: false, error: 'annotate_not_supported' };
+      }
+      await actionsCtx.updateConversationAnnotations(cid, cleanPatch, true);
+      flushSummaries(true);
+      return { ok: true, cascadeId: cid, patch: cleanPatch };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err || 'annotate_failed') };
+    }
+  }
+
   async function invoke(method, payload) {
     if (rtState.disposed) return { ok: false, error: 'disposed' };
     if (typeof method !== 'string' || !INVOKE_METHODS.has(method)) {
@@ -1451,6 +1598,7 @@ export function createRemoteTapModule(rt, modelApi = null) {
     if (method === 'convo.approve') return approveInteraction(payload);
     if (method === 'convo.cancel') return cancelConversation(payload);
     if (method === 'convo.compact') return compactConversation(payload);
+    if (method === 'convo.annotate') return annotateConversation(payload);
     if (method === 'models.list') return listModels(payload);
     if (method === 'models.select') return selectModel(payload);
     return { ok: false, error: 'disallowed_invoke_method' };
@@ -1465,6 +1613,7 @@ export function createRemoteTapModule(rt, modelApi = null) {
     listSummaries,
     getSnapshot,
     invoke,
+    notifyProjectOrderChanged: () => scheduleSummaryFlush(),
   };
 
   if (typeof window !== 'undefined') {
@@ -1476,6 +1625,7 @@ export function createRemoteTapModule(rt, modelApi = null) {
     cachedStore = null;
     cachedLsClient = null;
     cachedPrefStore = null;
+    cachedActionsCtx = null;
     cachedSlashCommands = [];
     if (typeof window !== 'undefined' && window.__agRemoteTap === api) {
       window.__agRemoteTap = null;

@@ -2,6 +2,8 @@ package com.agystudio.remote
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.PendingIntent
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -13,15 +15,16 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -40,6 +43,8 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.FileProvider
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
@@ -49,9 +54,17 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
+    companion object {
+        @Volatile
+        var isInForeground: Boolean = false
+    }
+
     private lateinit var rootContainer: FrameLayout
     private lateinit var webView: WebView
     private lateinit var progressBar: ProgressBar
@@ -61,7 +74,6 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private var pendingCameraPhotoUri: Uri? = null
     private var lastBackPressedMs: Long = 0L
-    private var lastThreeFingerTriggerMs: Long = 0L
     private var lastResumeDispatchMs: Long = 0L
     private var pageLoadedOnce: Boolean = false
     private var webReady: Boolean = false
@@ -76,6 +88,8 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     private var networkCallbackRegistered: Boolean = false
     @Volatile
     private var currentMainFrameOrigin: String = ""
+    @Volatile
+    private var cachedUserAgent: String = ""
     private var authRedirectActive: Boolean = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -328,8 +342,10 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
             allowContentAccess = true
             setSupportMultipleWindows(false)
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            // Use clean Chrome Mobile UA (no `; wv)` or custom suffix) so Google/Cloudflare OAuth allows in-app sign-in
-            userAgentString = userAgentString.replace("; wv)", ")").replace("Version/4.0 ", "")
+            // Keep the Chrome base UA; private builds append their configured marker.
+            userAgentString = listOf(userAgentString.replace("; wv)", ")").replace("Version/4.0 ", ""), BuildConfig.REMOTE_UA_TAG)
+                .filter { it.isNotBlank() }.joinToString(" ")
+            cachedUserAgent = userAgentString
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
             WebSettingsCompat.setRequestedWithHeaderOriginAllowList(targetWebView.settings, emptySet())
@@ -357,20 +373,32 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                 fileUploadCallback = filePathCallback
                 return try {
                     val acceptTypes = fileChooserParams?.acceptTypes?.filter { it.isNotBlank() }.orEmpty()
-                    val galleryIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        type = if (acceptTypes.size == 1) acceptTypes[0] else "image/*"
-                        if (acceptTypes.size > 1) {
-                            putExtra(Intent.EXTRA_MIME_TYPES, acceptTypes.toTypedArray())
+                    val captureOnly = fileChooserParams?.isCaptureEnabled == true
+                    val imageOnly = acceptTypes.isNotEmpty() && acceptTypes.all { it.startsWith("image/", ignoreCase = true) }
+                    if (captureOnly) {
+                        val camIntent = createCameraCaptureIntent()
+                        if (camIntent != null) {
+                            filePickerLauncher.launch(camIntent)
+                            return true
                         }
-                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                     }
-                    val chooser = Intent.createChooser(galleryIntent, "选择图片或拍照")
-                    val camIntent = createCameraCaptureIntent()
-                    if (camIntent != null) {
-                        chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(camIntent))
+                    val targetIntent = if (imageOnly) {
+                        Intent(Intent.ACTION_GET_CONTENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = if (acceptTypes.size == 1) acceptTypes[0] else "image/*"
+                            if (acceptTypes.size > 1) {
+                                putExtra(Intent.EXTRA_MIME_TYPES, acceptTypes.toTypedArray())
+                            }
+                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                        }
+                    } else {
+                        Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                        }
                     }
-                    filePickerLauncher.launch(chooser)
+                    filePickerLauncher.launch(targetIntent)
                     true
                 } catch (_: Exception) {
                     fileUploadCallback = null
@@ -378,6 +406,12 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                     false
                 }
             }
+        }
+
+        targetWebView.setDownloadListener { url, _, contentDisposition, mimeType, _ ->
+            if (url.isNullOrBlank()) return@setDownloadListener
+            val guessed = URLUtil.guessFileName(url, contentDisposition, mimeType)
+            onDownloadFile(url, guessed, mimeType.orEmpty())
         }
 
         targetWebView.webViewClient = object : WebViewClient() {
@@ -696,18 +730,6 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         }
     }
 
-    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
-        if (ev != null && ev.actionMasked == MotionEvent.ACTION_POINTER_DOWN && ev.pointerCount == 3) {
-            val now = System.currentTimeMillis()
-            if (now - lastThreeFingerTriggerMs > 800L) {
-                lastThreeFingerTriggerMs = now
-                openNativeSettingsDialog()
-                return true
-            }
-        }
-        return super.dispatchTouchEvent(ev)
-    }
-
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -822,6 +844,9 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
 
     override fun onResume() {
         super.onResume()
+        isInForeground = true
+        webView.onResume()
+        NativeWsWatcher.setAppForeground(true)
         syncSystemBarIconAppearance()
         CookieManager.getInstance().flush()
         syncNetworkStateNow(pushToWeb = true)
@@ -840,6 +865,9 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     }
 
     override fun onPause() {
+        isInForeground = false
+        webView.onPause()
+        NativeWsWatcher.setAppForeground(false)
         super.onPause()
         CookieManager.getInstance().flush()
     }
@@ -970,11 +998,155 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         KeepAliveService.updateStatus(this, statusText)
     }
 
+    override fun onUpdateKeepAliveState(stateJson: String) {
+        if (!isTrustedServerOrigin()) return
+        KeepAliveService.updateState(this, stateJson)
+    }
+
+    override fun onGetWatcherPublicKeyJwk(): String {
+        if (!isTrustedServerOrigin()) return ""
+        return NativeCrypto.getOrCreatePublicKeyJwk().orEmpty()
+    }
+
+    override fun onSyncWatcherConfig(configJson: String) {
+        if (!isTrustedServerOrigin()) return
+        val raw = configJson.trim()
+        if (raw.isEmpty()) return
+        try {
+            val obj = JSONObject(raw)
+            if (obj.has("deviceId")) {
+                ServerPrefs.setDeviceId(this, obj.optString("deviceId", ""))
+            }
+            if (obj.has("alertsEnabled")) {
+                ServerPrefs.setAlertsEnabled(this, obj.optBoolean("alertsEnabled", true))
+            }
+            if (obj.has("alertIncludeProject")) {
+                ServerPrefs.setAlertIncludeProject(this, obj.optBoolean("alertIncludeProject", true))
+            }
+            if (obj.optBoolean("bound", false) && KeepAliveService.isRunning) {
+                NativeWsWatcher.kickReconnect()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onMarkConversationRead(cascadeId: String) {
+        if (!isTrustedServerOrigin()) return
+        NativeWsWatcher.markRead(cascadeId)
+    }
+
     override fun onCheckForUpdate(silent: Boolean) {
         if (!isTrustedServerOrigin()) return
         runOnUiThread {
             if (!isTrustedServerOrigin(extractOrigin(webView.url))) return@runOnUiThread
             AppUpdater.checkForUpdate(this, silent)
+        }
+    }
+
+    override fun onDownloadFile(url: String, fileName: String, mimeType: String): Boolean {
+        if (!isTrustedServerOrigin()) return false
+        val trimmedUrl = url.trim()
+        val parsed = runCatching { Uri.parse(trimmedUrl) }.getOrNull() ?: return false
+        val scheme = parsed.scheme?.lowercase() ?: return false
+        if (scheme != "http" && scheme != "https") return false
+        if (!isTrustedServerOrigin(extractOrigin(trimmedUrl))) return false
+
+        val safeName = fileName
+            .replace(Regex("[\\\\/:*?\"<>|\\r\\n\\u0000]+"), "_")
+            .trim()
+            .ifEmpty { "download.bin" }
+            .take(120)
+        val effectiveMime = mimeType.trim().ifEmpty { "application/octet-stream" }
+        val cookies = CookieManager.getInstance().getCookie(trimmedUrl).orEmpty()
+        val ua = cachedUserAgent.ifBlank {
+            listOf("AGYRemote-Android/${BuildConfig.VERSION_NAME}", BuildConfig.REMOTE_UA_TAG)
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+        }
+
+        ioExecutor.execute {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(trimmedUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 15_000
+                    readTimeout = 45_000
+                    instanceFollowRedirects = false
+                    setRequestProperty("User-Agent", ua)
+                    if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
+                }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    throw IllegalStateException("HTTP $code")
+                }
+                val resolvedMime = conn.contentType?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() } ?: effectiveMime
+                val savedUri: Uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                        put(MediaStore.Downloads.MIME_TYPE, resolvedMime)
+                        put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/AGYRemote")
+                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        ?: throw IllegalStateException("mediastore_insert_failed")
+                    try {
+                        contentResolver.openOutputStream(uri)?.use { out ->
+                            conn.inputStream.use { inp -> inp.copyTo(out, 16 * 1024) }
+                        } ?: throw IllegalStateException("output_stream_null")
+                        val doneValues = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                        contentResolver.update(uri, doneValues, null, null)
+                        uri
+                    } catch (e: Exception) {
+                        runCatching { contentResolver.delete(uri, null, null) }
+                        throw e
+                    }
+                } else {
+                    val dlDir = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: cacheDir, "AGYRemote").apply { mkdirs() }
+                    val outFile = File(dlDir, safeName)
+                    FileOutputStream(outFile).use { out ->
+                        conn.inputStream.use { inp -> inp.copyTo(out, 16 * 1024) }
+                    }
+                    FileProvider.getUriForFile(this, "${packageName}.fileprovider", outFile)
+                }
+
+                runOnUiThread {
+                    Toast.makeText(this, "已下载至 Download/AGYRemote/$safeName", Toast.LENGTH_LONG).show()
+                }
+                postDownloadCompleteNotification(safeName, savedUri, resolvedMime)
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "下载失败: ${e.message ?: "网络异常"}", Toast.LENGTH_LONG).show()
+                }
+            } finally {
+                conn?.disconnect()
+            }
+        }
+        return true
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun postDownloadCompleteNotification(fileName: String, fileUri: Uri, mimeType: String) {
+        if (!NotificationHelper.hasNotificationPermission(this)) return
+        NotificationHelper.ensureChannels(this)
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(fileUri, mimeType)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val pi = PendingIntent.getActivity(
+            this,
+            fileName.hashCode() and 0x7fffffff,
+            Intent.createChooser(viewIntent, "打开 $fileName"),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notif = NotificationCompat.Builder(this, NotificationHelper.CHANNEL_COMPLETED)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("文件下载完成")
+            .setContentText("已保存至 Download/AGYRemote/$fileName")
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        runCatching {
+            NotificationManagerCompat.from(this).notify(39000 + (fileName.hashCode() and 0x3fff), notif)
         }
     }
 }

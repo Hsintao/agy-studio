@@ -6,7 +6,19 @@ import net from 'node:net';
 import { resolveSockPath } from './config.mjs';
 
 const DEFAULT_MAX_LINE_BYTES = 8 * 1024 * 1024; // 8MB line guard
-const WRITE_METHODS = new Set(['convo.send', 'convo.approve', 'convo.cancel', 'convo.resume', 'convo.compact', 'opus.dismiss', 'models.select']);
+const WRITE_METHODS = new Set([
+  'convo.create',
+  'convo.send',
+  'convo.approve',
+  'convo.cancel',
+  'convo.resume',
+  'convo.compact',
+  'convo.annotate',
+  'opus.dismiss',
+  'models.select',
+  'project.create',
+  'file.prepareUpload',
+]);
 
 export function createUdsClient({
   sockPath = resolveSockPath(),

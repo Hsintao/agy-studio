@@ -79,6 +79,33 @@ const ICON_SHAPES = {
     ['line', { x1: '8', y1: '2.75', x2: '8', y2: '12.5' }],
     ['polyline', { points: '4.25 8.75 8 12.75 11.75 8.75' }],
   ],
+  folder: [
+    ['path', { d: 'M2.25 4.25a1.25 1.25 0 0 1 1.25-1.25h2.9l1.35 1.5h4.75a1.25 1.25 0 0 1 1.25 1.25v6a1.25 1.25 0 0 1-1.25 1.25h-9a1.25 1.25 0 0 1-1.25-1.25v-7.5z' }],
+  ],
+  pin: [
+    ['path', { d: 'M9.8 2.4l3.8 3.8-1.3 1.3-1-.3-2.5 2.5.4 1.8-1.1 1.1-2.5-2.5-2.8 2.8-.7-.7 2.8-2.8-2.5-2.5 1.1-1.1 1.8.4 2.5-2.5-.3-1 1.3-1.3z' }],
+  ],
+  terminal: [
+    ['polyline', { points: '3.25 4.75 6.75 8 3.25 11.25' }],
+    ['line', { x1: '8.25', y1: '11.25', x2: '12.75', y2: '11.25' }],
+  ],
+  layers: [
+    ['polygon', { points: '8 2.25 13.75 5.5 8 8.75 2.25 5.5 8 2.25' }],
+    ['polyline', { points: '2.25 8.5 8 11.75 13.75 8.5' }],
+    ['polyline', { points: '2.25 11.25 8 14.5 13.75 11.25' }],
+  ],
+  image: [
+    ['rect', { x: '2.25', y: '3', width: '11.5', height: '10', rx: '2' }],
+    ['circle', { cx: '6', cy: '6.25', r: '1.1', fill: 'currentColor', stroke: 'none' }],
+    ['path', { d: 'M3.25 11.5l2.75-2.75 2.25 2.25 2-2 2.5 2.5' }],
+  ],
+  paperclip: [
+    ['path', { d: 'M11.6 7.1l-4.5 4.5a2.4 2.4 0 0 1-3.4-3.4l5.2-5.2a1.6 1.6 0 0 1 2.25 2.25l-5.1 5.1a.8.8 0 0 1-1.15-1.15l4.4-4.4' }],
+  ],
+  camera: [
+    ['path', { d: 'M2.25 5.75A1.5 1.5 0 0 1 3.75 4.25h1.5l1-1.5h3.5l1 1.5h1.5a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-8.5a1.5 1.5 0 0 1-1.5-1.5v-6z' }],
+    ['circle', { cx: '8', cy: '8.75', r: '2.25' }],
+  ],
 };
 
 export function createSvgIcon(kind, { size = 15, className = 'rc-svg-icon' } = {}) {
@@ -319,6 +346,39 @@ export function isRunningStatus(status) {
   return s.includes('RUNNING') || s.includes('WAITING');
 }
 
+export function isConversationTurnActive(convo, snap = null, streamEntry = null) {
+  const streamActive = Boolean(
+    typeof streamEntry === 'object' && streamEntry && isRunningStatus(streamEntry.status)
+  );
+  if (streamActive) return true;
+  if (typeof snap?.turnActive === 'boolean') return snap.turnActive;
+  if (typeof convo?.turnActive === 'boolean') return convo.turnActive;
+  const authStatus = snap?.status ?? convo?.status;
+  if (!isRunningStatus(authStatus)) return false;
+  const waitingLen =
+    (Array.isArray(snap?.waitingSteps) ? snap.waitingSteps.length : 0) +
+    (Array.isArray(convo?.waitingSteps) ? convo.waitingSteps.length : 0);
+  if (waitingLen > 0) return true;
+  // Fallback for un-restarted legacy desktop tap where background-only tasks still report RUNNING:
+  // if the latest step is a completed final assistant response with no pending tool calls, the turn itself is idle.
+  const steps = Array.isArray(snap?.steps) ? snap.steps : null;
+  if (steps && steps.length > 0 && !snap?.streamingText) {
+    const last = steps[steps.length - 1];
+    const lastType = String(last?.type || '');
+    const lastStatus = String(last?.status || '').toUpperCase();
+    const hasToolCalls = Array.isArray(last?.toolCalls) && last.toolCalls.length > 0;
+    if ((lastType === 'PLANNER_RESPONSE' || lastType === '15') && lastStatus === 'DONE' && !hasToolCalls) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function hasBackgroundTasks(convo, snap = null) {
+  if (snap?.backgroundRunning || convo?.backgroundRunning) return true;
+  return Array.isArray(convo?.runningSubagents) && convo.runningSubagents.length > 0;
+}
+
 export function normalizeRunStatus(status) {
   if (status === 2) return { label: '运行中', tone: 'info' };
   if (status === 8) return { label: '待处理', tone: 'warn' };
@@ -495,7 +555,7 @@ export function filterConversations(state) {
         const cidPid = String(c.projectId || wtMeta?.projectId || '');
         if (cidPid !== state.selectedProjectId) return false;
       }
-      if (state.filter === 'running' && !isRunningStatus(c.status)) return false;
+      if (state.filter === 'running' && !isRunningStatus(c.status) && !hasBackgroundTasks(c)) return false;
       if (state.filter === 'waiting' && getEffectiveWaitingCount(state, c) === 0) return false;
       if (q) {
         const wtMeta = state.studioOverview?.worktreeByCid?.[c.id];
@@ -511,6 +571,14 @@ export function filterConversations(state) {
       const wa = getEffectiveWaitingCount(state, a) > 0 ? 1 : 0;
       const wb = getEffectiveWaitingCount(state, b) > 0 ? 1 : 0;
       if (wa !== wb) return wb - wa;
+      const pa = a.pinned ? 1 : 0;
+      const pb = b.pinned ? 1 : 0;
+      if (pa !== pb) return pb - pa;
+      if (pa && pb) {
+        const oa = Number.isInteger(a.pinnedOrder) ? a.pinnedOrder : 9999;
+        const ob = Number.isInteger(b.pinnedOrder) ? b.pinnedOrder : 9999;
+        if (oa !== ob) return oa - ob;
+      }
       const ta = Number(a.lastModifiedTime || 0) || Date.parse(a.lastModifiedTime || 0) || 0;
       const tb = Number(b.lastModifiedTime || 0) || Date.parse(b.lastModifiedTime || 0) || 0;
       return tb - ta;

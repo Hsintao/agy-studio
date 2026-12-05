@@ -1,4 +1,4 @@
-const CACHE_NAME = 'maga-remote-shell-v9';
+const CACHE_NAME = 'maga-remote-shell-v25';
 const PRECACHE_PATHS = ['/', '/index.html', '/app.js', '/styles.css', '/manifest.webmanifest'];
 const SHELL_PATHS = ['/', '/index.html', '/app.js', '/styles.css', '/manifest.webmanifest'];
 const SHELL_SET = new Set(SHELL_PATHS);

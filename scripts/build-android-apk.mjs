@@ -13,13 +13,83 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const onWindows = process.platform === 'win32';
+const javaTool = (home, name) => path.join(home, 'bin', onWindows ? name + '.exe' : name);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const ANDROID_DIR = path.join(REPO_ROOT, 'remote', 'android');
 const STATE_DIR = path.join(os.homedir(), '.gemini', 'antigravity', 'anti-claude', 'remote');
+const CONFIG_PATH = path.join(STATE_DIR, 'config.json');
 const KEYSTORE_PATH = path.join(STATE_DIR, 'android-release.jks');
 const KEYSTORE_META_PATH = path.join(STATE_DIR, 'android-release.json');
 const OUTPUT_APK_PATH = path.join(STATE_DIR, 'AGY-Studio-Remote.apk');
 const OUTPUT_META_PATH = path.join(STATE_DIR, 'android-latest.json');
+const ANDROID_UA_TAG_RE = /^[A-Za-z0-9._/-]{8,96}$/;
+
+function readSavedRemoteConfig(configPath = CONFIG_PATH) {
+  try {
+    if (!fs.existsSync(configPath)) return null;
+    const raw = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function readArgValue(argv, flag) {
+  const prefix = `${flag}=`;
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = String(argv[i] || '');
+    if (a.startsWith(prefix)) return a.slice(prefix.length).trim();
+    if (a === flag && i + 1 < argv.length) return String(argv[i + 1] || '').trim();
+  }
+  return '';
+}
+
+export function resolveAndroidBuildParams({ config = null, env = process.env, argv = process.argv.slice(2) } = {}) {
+  const cfg = config && typeof config === 'object' ? config : {};
+  const noUaFlag = argv.includes('--no-ua');
+  const withUaFlag = argv.includes('--with-ua');
+  const cliUaTag = readArgValue(argv, '--ua-tag');
+  const envEnableRaw = String(env.AGY_ENABLE_UA_TAG ?? '').trim().toLowerCase();
+  const envUaDisabled = envEnableRaw === '0' || envEnableRaw === 'false';
+  const envUaEnabled = envEnableRaw === '1' || envEnableRaw === 'true';
+  const envUaTag = String(env.AGY_REMOTE_UA_TAG ?? '').trim();
+
+  const cfgIncludeUa = Boolean(cfg.androidBuild?.includeUaTag);
+  const cfgUaTag = String(cfg.androidBuild?.uaTag ?? '').trim();
+
+  let uaTag = '';
+  if (!noUaFlag && !envUaDisabled) {
+    if (cliUaTag) {
+      uaTag = cliUaTag;
+    } else if (envUaTag) {
+      uaTag = envUaTag;
+    } else if (withUaFlag || envUaEnabled || cfgIncludeUa) {
+      uaTag = cfgUaTag;
+    }
+  }
+  if (uaTag && !ANDROID_UA_TAG_RE.test(uaTag)) {
+    throw new Error('invalid_android_ua_tag');
+  }
+  if ((withUaFlag || envUaEnabled) && !uaTag) {
+    throw new Error('missing_android_ua_tag');
+  }
+
+  let serverUrl = String(env.AGY_SERVER_URL ?? '').trim();
+  if (!serverUrl) {
+    const proxyOrigin = String(cfg.proxy?.origin ?? '').trim();
+    const firstAllowedOrigin = Array.isArray(cfg.allowedOrigins)
+      ? cfg.allowedOrigins.map((s) => String(s || '').trim()).find((s) => /^https:\/\//i.test(s)) || ''
+      : '';
+    serverUrl = proxyOrigin || firstAllowedOrigin;
+  }
+
+  return {
+    serverUrl,
+    includeUaTag: Boolean(uaTag),
+    uaTag,
+  };
+}
 
 function readGradleVersionInfo() {
   const gradlePath = path.join(ANDROID_DIR, 'app', 'build.gradle.kts');
@@ -40,7 +110,7 @@ function resolveJavaHome() {
     process.env.JAVA_HOME,
   ].filter(Boolean);
   for (const dir of candidates) {
-    if (fs.existsSync(path.join(dir, 'bin', 'java'))) return dir;
+    if (fs.existsSync(javaTool(dir, 'java'))) return dir;
   }
   throw new Error('JDK 17 not found. Install via: brew install openjdk@17');
 }
@@ -69,8 +139,8 @@ function ensureReleaseKeystore(javaHome) {
     }
   }
   const password = crypto.randomBytes(18).toString('base64url');
-  const keytool = path.join(javaHome, 'bin', 'keytool');
-  if (fs.existsSync(KEYSTORE_PATH)) fs.unlinkSync(KEYSTORE_PATH);
+  const keytool = javaTool(javaHome, 'keytool');
+  if (fs.existsSync(KEYSTORE_PATH) || fs.existsSync(KEYSTORE_META_PATH)) throw new Error('Incomplete signing identity: restore the existing keystore and its metadata before building.');
   execFileSync(
     keytool,
     [
@@ -108,7 +178,7 @@ function main() {
   const isDebug = process.argv.includes('--debug');
   const javaHome = resolveJavaHome();
   const androidHome = resolveAndroidSdk();
-  const gradlew = path.join(ANDROID_DIR, 'gradlew');
+  const gradlew = path.join(ANDROID_DIR, onWindows ? 'gradlew.bat' : 'gradlew');
   if (!fs.existsSync(gradlew)) {
     throw new Error(`Missing Gradle wrapper at ${gradlew}`);
   }
@@ -119,12 +189,21 @@ function main() {
     'utf8'
   );
 
+  const buildParams = resolveAndroidBuildParams({
+    config: readSavedRemoteConfig(),
+    env: process.env,
+    argv: process.argv.slice(2),
+  });
+
   const env = {
     ...process.env,
     JAVA_HOME: javaHome,
     ANDROID_HOME: androidHome,
     ANDROID_SDK_ROOT: androidHome,
-    PATH: `${path.join(javaHome, 'bin')}:${path.join(androidHome, 'platform-tools')}:${process.env.PATH || ''}`,
+    AGY_ENABLE_UA_TAG: buildParams.includeUaTag ? '1' : '0',
+    AGY_REMOTE_UA_TAG: buildParams.includeUaTag ? buildParams.uaTag : '',
+    ...(buildParams.serverUrl ? { AGY_SERVER_URL: buildParams.serverUrl } : {}),
+    PATH: [path.join(javaHome, 'bin'), path.join(androidHome, 'platform-tools'), process.env.PATH || ''].join(path.delimiter),
   };
 
   if (!isDebug) {
@@ -136,11 +215,15 @@ function main() {
   }
 
   const task = isDebug ? 'assembleDebug' : 'assembleRelease';
-  const res = spawnSync(gradlew, [task, '--no-daemon'], {
+  const command = onWindows ? (process.env.ComSpec || 'cmd.exe') : gradlew;
+  const args = onWindows ? ['/d', '/c', 'gradlew.bat', task, '--no-daemon'] : [task, '--no-daemon'];
+  const res = spawnSync(command, args, {
+    windowsHide: true,
     cwd: ANDROID_DIR,
     env,
     stdio: 'inherit',
   });
+  if (res.error) throw res.error;
   if (res.status !== 0) {
     process.exit(res.status || 1);
   }
@@ -190,6 +273,7 @@ function main() {
         variant: isDebug ? 'debug' : 'release',
         versionCode,
         versionName,
+        uaTagIncluded: buildParams.includeUaTag,
         apkPath: destPath,
         metaPath: isDebug ? null : OUTPUT_META_PATH,
         bytes: buf.length,
@@ -202,4 +286,24 @@ function main() {
   );
 }
 
-main();
+const isMainModule = (() => {
+  if (!process.argv[1]) return false;
+  const realpathNative = fs.realpathSync.native || fs.realpathSync;
+  const norm = (p) => (process.platform === 'win32' ? String(p).toLowerCase() : String(p));
+  const canon = (p) => {
+    try {
+      return norm(realpathNative(p));
+    } catch {
+      return norm(path.resolve(p));
+    }
+  };
+  try {
+    return canon(fileURLToPath(import.meta.url)) === canon(path.resolve(process.argv[1]));
+  } catch {
+    return false;
+  }
+})();
+
+if (isMainModule) {
+  main();
+}

@@ -80,7 +80,7 @@ export function renderL2Remote(state, { L }) {
   const draft = state?.remoteDraft || {};
   const transport = draft.transport || cfg.transport || 'loopback';
   const port = draft.port ?? (cfg.port || 18791);
-  const publicUrl = draft.publicUrl !== undefined ? draft.publicUrl : extractEditablePublicUrl(cfg);
+  const publicUrl = draft.publicUrl ?? (transport === 'trusted-proxy' ? cfg.proxyOrigin || '' : extractEditablePublicUrl(cfg));
   const cfTeam = draft.cfAccessTeamDomain !== undefined ? draft.cfAccessTeamDomain : (cfg.cfAccessTeamDomain || '');
   const cfAud = draft.cfAccessAud !== undefined ? draft.cfAccessAud : String(cfg.cfAccessAud || '');
   const tsUsers =
@@ -91,6 +91,14 @@ export function renderL2Remote(state, { L }) {
     draft.allowLocalPairingWithoutEdge !== undefined
       ? Boolean(draft.allowLocalPairingWithoutEdge)
       : cfg.allowLocalPairingWithoutEdge !== false;
+  const androidIncludeUaTag =
+    draft.androidIncludeUaTag !== undefined
+      ? Boolean(draft.androidIncludeUaTag)
+      : Boolean(cfg.androidIncludeUaTag);
+  const androidUaTag =
+    draft.androidUaTag !== undefined
+      ? String(draft.androidUaTag || '')
+      : String(cfg.androidUaTag || '');
 
   const gw = st?.gateway || {};
   let pillTone = 'muted';
@@ -151,6 +159,71 @@ export function renderL2Remote(state, { L }) {
           <span>${esc(L('cloudflared 本地源站地址', 'cloudflared origin'))}: <code>${esc(tunnelTarget)}</code></span>
           <button type="button" class="agy-ms-btn" data-ms-remote-action="copy-tunnel-target">${esc(L('复制', 'Copy'))}</button>
         </div>
+      </div>`;
+  } else if (transport === 'trusted-proxy') {
+    const detectedLanIps = Array.isArray(st?.detectedLanIps) ? st.detectedLanIps : [];
+    const primaryLanIp = detectedLanIps[0] || '';
+    const savedListen = String(cfg.proxyListenIp || '127.0.0.1').trim();
+    const savedPeer = String(cfg.proxyPeerIp || '127.0.0.1').trim();
+    const defaultProxyLoc = !isLoopbackHost(savedListen) || !isLoopbackHost(savedPeer) ? 'lan' : 'local';
+    const proxyLoc = draft.proxyLocation === 'lan' ? 'lan' : draft.proxyLocation === 'local' ? 'local' : defaultProxyLoc;
+    const listenVal = draft.proxyListenIp !== undefined ? draft.proxyListenIp : (proxyLoc === 'lan' && !isLoopbackHost(savedListen) ? savedListen : '');
+    const peerVal = draft.proxyPeerIp !== undefined ? draft.proxyPeerIp : (proxyLoc === 'lan' && !isLoopbackHost(savedPeer) ? savedPeer : '');
+    const previewTargetIp = proxyLoc === 'local' ? '127.0.0.1' : (listenVal || primaryLanIp || '127.0.0.1');
+    const formattedPreviewIp = previewTargetIp.includes(':') && !previewTargetIp.startsWith('[') ? `[${previewTargetIp}]` : previewTargetIp;
+    const proxyBackendPreview = `http://${formattedPreviewIp}:${port}`;
+    transportFieldsHtml = `
+      <div class="agy-ms-field">
+        <div class="agy-ms-row-title">${esc(L('公网 HTTPS 地址（手机访问的网址）', 'Public HTTPS URL'))}</div>
+        <div class="agy-ms-row-desc">${esc(L('填入你的域名；如果公网不是默认 443 端口，需带上端口号，例如 https://agy.example.com:8443', 'Domain your phone opens (include port if non-443, e.g. https://agy.example.com:8443)'))}</div>
+        <input type="url" class="agy-ms-input" data-ms-remote-input="publicUrl" value="${esc(publicUrl)}" placeholder="https://agy.example.com:8443" />
+      </div>
+      <div class="agy-ms-row is-stack">
+        <div class="agy-ms-row-text">
+          <div class="agy-ms-row-title">${esc(L('反向代理部署在哪里？', 'Where does your reverse proxy run?'))}</div>
+          <div class="agy-ms-row-desc">${esc(L('Nginx / Lucky / Caddy 装在这台电脑上选「就在本机」（免填 IP）；装在 NAS 或软路由上再选右侧', 'Pick "This computer" if Nginx/Caddy/Lucky runs locally (no IPs needed); pick "LAN device" for a NAS or router'))}</div>
+        </div>
+        <div class="agy-ms-seg is-wrap" role="radiogroup" aria-label="${esc(L('反向代理部署位置', 'Reverse Proxy Location'))}">
+          ${[
+            ['local', L('就在本机（推荐，免填 IP）', 'This computer (no IPs)')],
+            ['lan', L('局域网其他设备（NAS / 软路由）', 'LAN device (NAS / Router)')],
+          ]
+            .map(
+              ([val, lbl]) =>
+                `<button type="button" class="agy-ms-seg-btn" role="radio" data-ms-remote-proxy-loc="${esc(val)}" aria-checked="${proxyLoc === val ? 'true' : 'false'}">${esc(lbl)}</button>`
+            )
+            .join('')}
+        </div>
+      </div>
+      ${
+        proxyLoc === 'lan'
+          ? `<div class="agy-ms-field">
+              <div class="agy-ms-row-title">${esc(L('反代设备的局域网 IP（如 NAS / 软路由 IP）', 'Reverse proxy LAN IP (e.g. NAS / router)'))}</div>
+              <div class="agy-ms-row-desc">${esc(L('只允许这台反代设备连接本机网关，防止局域网内其他设备越权访问', 'Only this proxy IP can reach your gateway; blocks other LAN hosts'))}</div>
+              <input class="agy-ms-input" data-ms-remote-input="proxyPeerIp" value="${esc(peerVal)}" placeholder="${esc(L('填入运行 Lucky / Nginx 的设备内网 IP', 'LAN IP running Lucky / Nginx'))}" />
+            </div>
+            <div class="agy-ms-field">
+              <div class="agy-ms-row-title">${esc(L('本机局域网 IP（留空自动填当前电脑 IP）', 'This computer LAN IP (leave blank to auto-detect)'))}</div>
+              <div class="agy-ms-row-desc">${esc(
+                primaryLanIp
+                  ? L(`已检测到当前电脑内网 IP：${primaryLanIp}，留空保存将自动使用该地址`, `Detected this computer's LAN IP: ${primaryLanIp}. Leave blank to use it automatically`)
+                  : L('让局域网内的反代能连到这台电脑；留空将自动检测本机内网 IP', 'Allows the LAN proxy to reach this computer; leave blank to auto-detect')
+              )}</div>
+              <input class="agy-ms-input" data-ms-remote-input="proxyListenIp" value="${esc(listenVal)}" placeholder="${esc(primaryLanIp ? L(`留空自动使用 ${primaryLanIp}`, `Auto: ${primaryLanIp}`) : L('留空自动检测本机内网 IP', 'Auto-detect LAN IP'))}" />
+            </div>`
+          : ''
+      }
+      <div class="agy-ms-field">
+        <div class="agy-ms-remote-tunnel-hint">
+          <span>${esc(L('反代转发目标地址', 'Proxy backend target'))}: <code>${esc(proxyBackendPreview)}</code></span>
+          <button type="button" class="agy-ms-btn" data-ms-remote-action="copy-proxy-target" data-ms-copy-val="${esc(proxyBackendPreview)}">${esc(L('复制', 'Copy'))}</button>
+        </div>
+      </div>
+      <div class="agy-ms-field">
+        <div class="agy-ms-row-title">${esc(L('反代校验密钥（请求头 X-AGY-Proxy-Token）', 'Proxy auth token (header X-AGY-Proxy-Token)'))}</div>
+        <div class="agy-ms-row-desc">${esc(L('点下方生成后粘贴到反代的自定义请求头中；同时开启 WebSocket、保留 Host 并设置 X-Forwarded-Proto: https', 'Paste into your proxy custom headers; also enable WebSocket, preserve Host, and set X-Forwarded-Proto: https'))}</div>
+        <input type="password" autocomplete="new-password" class="agy-ms-input" data-ms-remote-input="proxyToken" placeholder="${esc(cfg.proxyTokenConfigured ? L('已保存，留空沿用', 'Saved; leave blank to reuse') : L('先点下方按钮生成密钥，再粘贴到反代请求头', 'Generate a key below and paste it into the proxy header'))}" />
+        <button type="button" class="agy-ms-btn" data-ms-remote-action="generate-proxy-token">${esc(L('生成并复制代理密钥', 'Generate and copy proxy key'))}</button>
       </div>`;
   } else if (transport === 'tailscale-serve') {
     transportFieldsHtml = `
@@ -258,7 +331,7 @@ export function renderL2Remote(state, { L }) {
         <div class="agy-ms-remote-hdr">
           <div class="agy-ms-row-text">
             <div class="agy-ms-row-title">${esc(L('启用远程控制网关', 'Enable Remote Gateway'))}</div>
-            <div class="agy-ms-row-desc">${esc(L('仅监听 127.0.0.1 回环地址，并受 ECDSA P-256 与外网边界双重保护', 'Binds strictly to 127.0.0.1 with ECDSA P-256 & zero-trust edge auth'))}</div>
+            <div class="agy-ms-row-desc">${esc(L('设备配对后使用签名验证，连接方式由下方访问通道决定', 'Uses device signatures and the selected access transport'))}</div>
           </div>
           <button type="button" class="agy-ms-switch" role="switch" data-ms-remote-toggle="enabled" aria-label="${esc(L('启用远程控制网关', 'Enable Remote Gateway'))}" aria-checked="${cfg.enabled ? 'true' : 'false'}"><span></span></button>
         </div>
@@ -284,6 +357,7 @@ export function renderL2Remote(state, { L }) {
           <div class="agy-ms-seg is-wrap" role="radiogroup" aria-label="${esc(L('访问通道', 'Access Transport'))}">
             ${[
               ['cloudflare-access', L('Cloudflare 域名', 'CF Access')],
+              ['trusted-proxy', L('自有域名反代', 'Own reverse proxy')],
               ['loopback', L('仅本机', 'Loopback')],
               ['tailscale-serve', 'Tailscale'],
             ]
@@ -295,13 +369,38 @@ export function renderL2Remote(state, { L }) {
           </div>
         </div>
         <div class="agy-ms-field">
-          <div class="agy-ms-row-title">${esc(L('本地网关端口 (127.0.0.1)', 'Loopback Port (127.0.0.1)'))}</div>
+          <div class="agy-ms-row-title">${esc(L('本地服务端口（默认 18791）', 'Local Gateway Port (default 18791)'))}</div>
+          <div class="agy-ms-row-desc">${esc(L('AGY 远程网关在这台电脑上运行的端口，通常保持默认 18791 即可', 'Port where the AGY remote gateway runs on this computer (keep 18791 unless occupied)'))}</div>
           <input type="number" class="agy-ms-input" data-ms-remote-input="port" min="1024" max="65535" value="${esc(port)}" />
         </div>
         ${transportFieldsHtml}
         <div class="agy-ms-tools" style="border-top:1px solid var(--ms-border)">
           <button type="button" class="agy-ms-btn" data-ms-remote-action="save-config">${esc(L('保存通道配置', 'Save Transport Config'))}</button>
         </div>
+      </div>
+
+      <div class="agy-ms-sec-hdr">${esc(L('Android APK 打包选项', 'Android APK Build Options'))}</div>
+      <div class="agy-ms-card">
+        ${renderLocalSwitchRow(
+          'androidIncludeUaTag',
+          'remote-android-ua',
+          L('打包时附加自定义 User-Agent 标记', 'Embed Custom User-Agent Tag in APK'),
+          L('默认不添加。仅当反代/WAF 按自定义 User-Agent 放行私有客户端时开启', 'Disabled by default. Enable only if your reverse proxy/WAF filters by a custom User-Agent tag'),
+          androidIncludeUaTag
+        )}
+        ${
+          androidIncludeUaTag
+            ? `<div class="agy-ms-field">
+                <div class="agy-ms-row-title">${esc(L('自定义 User-Agent 标记（8–96 位字母/数字/._/-）', 'Custom User-Agent Tag (8–96 chars: A-Z, 0-9, . _ / -)'))}</div>
+                <input type="text" class="agy-ms-input" data-ms-remote-input="androidUaTag" value="${esc(androidUaTag)}" spellcheck="false" placeholder="AGYRemote/your-private-tag" />
+                <div class="agy-ms-tools" style="padding:4px 0 0">
+                  <button type="button" class="agy-ms-btn" data-ms-remote-action="generate-android-ua">${esc(L('生成随机 UA 标记', 'Generate Random Tag'))}</button>
+                  <button type="button" class="agy-ms-btn" data-ms-remote-action="copy-android-ua">${esc(L('复制标记', 'Copy Tag'))}</button>
+                  <button type="button" class="agy-ms-btn" data-ms-remote-action="save-android-build">${esc(L('保存打包配置', 'Save Build Config'))}</button>
+                </div>
+              </div>`
+            : ''
+        }
       </div>
 
       <div class="agy-ms-sec-hdr">${esc(L('扫码与一次性配对', 'QR Pairing (Single-Use)'))}</div>

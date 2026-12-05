@@ -314,7 +314,34 @@ irm https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.ps1 | 
 <details>
 <summary><b>进阶扩展：自托管远程控制（面向自备域名与组网环境的用户）</b></summary>
 <br />
-内置一套默认关闭的本地回环远程网关（仅监听 <code>127.0.0.1:18791</code>）及桌面/移动端响应式 PWA 与 Android 客户端，支持在外查看对话、审批工具、查看 Git Diff，以及只读查看全局决策收件箱与交付回执（分支合入与 Fork &amp; Race 严格限定桌面端）。需自行配置 <b>Cloudflare Access</b> 或 <b>Tailscale 私有组网</b>进行边界认证，<b>严禁通过无认证内网穿透直接暴露公网</b>。
+内置一套默认关闭的本地回环远程网关（默认监听 <code>127.0.0.1:18791</code>）及桌面/移动端响应式 PWA 与 Android 客户端，支持在外查看对话、审批工具、查看 Git Diff，以及只读查看全局决策收件箱与交付回执（分支合入与 Fork &amp; Race 严格限定桌面端）。访问通道可选 Cloudflare Access、Tailscale 或自有 HTTPS 反向代理。
+
+<a id="self-hosted-proxy"></a>
+
+**使用已有 Lucky / Nginx 和带端口的公网域名**
+
+1. 在「AGY Studio 设置 → 远程控制」选择「自有域名反代」。公网地址填写手机实际访问的完整地址，例如 `https://agy.example.com:38443`。电脑上的网关端口可以使用默认的 `18791`。
+2. 反代和 AGY 在同一台电脑时，监听 IP 和反代来源 IP 都填 `127.0.0.1`。反代在 NAS 时，监听 IP 填 Windows 电脑的内网 IP，来源 IP 填反代连到电脑时实际使用的内网 IP。点击「生成并复制代理密钥」，保存通道配置并启用网关。
+3. 在已有的 HTTPS 站点将整个域名路径转到 `http://电脑监听IP:18791`。启用 WebSocket，保留包含外网端口的 Host，在发往后端的请求中覆盖 `X-Forwarded-Proto: https`、`X-AGY-Proxy-Token: 上一步复制的密钥` 和 `X-Real-IP: 客户端实际IP`。在反代入口使用自己的访问认证。代理密钥用于识别反代，手机使用一次性配对码和设备签名。防火墙只需允许反代访问后端端口，路由器的公网端口指向 HTTPS 反代。
+4. 在桌面生成配对二维码，用手机扫码。网页与 WebSocket 均使用配置的公网端口。
+5. 如需自建 Android APK，运行 `node scripts/build-android-apk.mjs` 即可自动读取已保存的公网地址打包；默认**不附加**自定义 User-Agent 标记，仅在「AGY Studio 设置 → 远程控制 → Android APK 打包选项」开启开关（或传入 `--ua-tag=...` / `AGY_REMOTE_UA_TAG`）时才会写入，亦可传入 `--no-ua` 强制关闭。
+
+Nginx 示例（放在已有 HTTPS 站点的 `server` 内，替换后端地址与密钥，沿用站点已有的证书和访问认证）：
+
+```nginx
+location / {
+    proxy_pass http://<LAN_HOST_IP>:18791;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-AGY-Proxy-Token "替换为桌面生成的密钥";
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 3600s;
+}
+```
+
 </details>
 
 <details>

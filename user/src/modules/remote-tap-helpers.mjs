@@ -93,6 +93,26 @@ export function normalizeGlobalPreset(raw) {
   return null;
 }
 
+export function isSummaryTurnActive(sum) {
+  if (!sum || sum.killed) return false;
+  if (Array.isArray(sum.waitingSteps) && sum.waitingSteps.length > 0) return true;
+  const s = sum.status;
+  if (typeof s === 'string') {
+    return /RUNNING|IN_PROGRESS|ACTIVE|WAIT/i.test(s);
+  }
+  return s === 2 || s === 3 || s === 4;
+}
+
+export function isSummaryBackgroundRunning(sum) {
+  if (!sum || sum.killed) return false;
+  return Boolean(
+    sum.notFullyIdle ||
+      sum.hasRunningSubagents ||
+      sum.hasActiveChildren ||
+      Number(sum.backgroundTaskCount || 0) > 0
+  );
+}
+
 export function normalizeSummaryStatus(sum) {
   if (!sum) return 'IDLE';
   if (sum.killed) return 'KILLED';
@@ -101,11 +121,14 @@ export function normalizeSummaryStatus(sum) {
   if (typeof s === 'string') {
     if (/RUNNING|IN_PROGRESS|ACTIVE/i.test(s)) return 'RUNNING';
     if (/CANCEL/i.test(s)) return 'CANCELED';
-    if (/ERROR/i.test(s)) return 'ERROR';
+    if (/ERROR|FAIL/i.test(s)) return 'ERROR';
     if (/WAIT/i.test(s)) return 'WAITING';
+    if (sum.error || sum.lastError || sum.errorMessage) return 'ERROR';
     return 'IDLE';
   }
-  if (s === 2 || s === 3 || s === 4 || sum.notFullyIdle || sum.hasRunningSubagents) return 'RUNNING';
+  if (s === 2 || s === 3 || s === 4) return 'RUNNING';
+  if (s === 5) return 'CANCELED';
+  if (s === 6 || s === 7 || sum.error || sum.lastError || sum.errorMessage) return 'ERROR';
   return 'IDLE';
 }
 
@@ -262,19 +285,137 @@ export function normalizeWaitingSteps(cid, rawList) {
   return out;
 }
 
-export function normalizeSummaryItem(cid, sum) {
+export function buildProjectLookupFromState(st, orderOverride = null) {
+  const projByCid = new Map();
+  const projectNameById = new Map();
+  const projects = [];
+  const rawProjects = Array.isArray(st?.sidebarProjects?.projects) ? st.sidebarProjects.projects : [];
+  const uriToProj = new Map();
+
+  for (const p of rawProjects) {
+    if (!p || !p.id || p.id === 'outside-of-project' || p.archived) continue;
+    const id = String(p.id);
+    const name = id === 'default-cli-project' ? 'CLI 项目' : String(p.name || '').trim() || id;
+    projectNameById.set(id, name);
+    projects.push({ id, name });
+    const uris = Array.isArray(p.folderUris) ? p.folderUris : [];
+    for (const u of uris) {
+      if (typeof u === 'string' && u.trim()) {
+        const key = u.trim().replace(/\/+$/, '').toLowerCase();
+        uriToProj.set(key, { id, name });
+      }
+    }
+  }
+
+  let orderedProjects = projects;
+  const projectSortMode = typeof orderOverride?.mode === 'string' ? orderOverride.mode.trim() : '';
+  const orderIds = Array.isArray(orderOverride?.orderIds) ? orderOverride.orderIds : [];
+  if (orderIds.length > 0 && projects.length > 1) {
+    const byId = new Map(projects.map((p) => [p.id, p]));
+    const placed = new Set();
+    const reordered = [];
+    for (const id of orderIds) {
+      const hit = byId.get(String(id || ''));
+      if (hit && !placed.has(hit.id)) {
+        placed.add(hit.id);
+        reordered.push(hit);
+      }
+    }
+    for (const p of projects) {
+      if (!placed.has(p.id)) reordered.push(p);
+    }
+    orderedProjects = reordered;
+  }
+
+  const byProject = st?.trajectorySummaries?.indexes?.byProject;
+  if (byProject && typeof byProject === 'object') {
+    for (const [pid, rawIds] of Object.entries(byProject)) {
+      if (!pid || pid === 'outside-of-project' || !rawIds) continue;
+      const ids =
+        rawIds instanceof Set
+          ? Array.from(rawIds)
+          : Array.isArray(rawIds)
+            ? rawIds
+            : typeof rawIds === 'object'
+              ? Object.keys(rawIds).filter((k) => Boolean(rawIds[k]))
+              : [];
+      for (const cid of ids) {
+        if (cid && !projByCid.has(cid)) projByCid.set(cid, pid);
+      }
+    }
+  }
+
+  return { projByCid, projectNameById, uriToProj, projects: orderedProjects, projectSortMode };
+}
+
+export function resolveSummaryProjectMeta(cid, sum, projectCtx = null) {
+  const meta = sum?.trajectoryMetadata || {};
+  let pid = String(meta.projectId || sum?.projectId || '').trim();
+  if (pid === 'outside-of-project') pid = '';
+  if (!pid && projectCtx?.projByCid?.has(cid)) {
+    pid = String(projectCtx.projByCid.get(cid) || '').trim();
+  }
+  const wsUris = [];
+  if (Array.isArray(meta.workspaceUris)) {
+    for (const u of meta.workspaceUris) if (typeof u === 'string' && u.trim()) wsUris.push(u.trim());
+  }
+  const rawWsList = (Array.isArray(sum?.workspaces) ? sum.workspaces : []).concat(
+    Array.isArray(meta.workspaces) ? meta.workspaces : []
+  );
+  for (const ws of rawWsList) {
+    const rawUri = typeof ws === 'string' ? ws : ws?.workspaceFolderAbsoluteUri || ws?.uri || '';
+    if (typeof rawUri === 'string' && rawUri.trim()) wsUris.push(rawUri.trim());
+  }
+  if (!pid && wsUris.length > 0 && projectCtx?.uriToProj) {
+    for (const u of wsUris) {
+      const key = String(u || '').trim().replace(/\/+$/, '').toLowerCase();
+      const hit = key ? projectCtx.uriToProj.get(key) : null;
+      if (hit) {
+        return { projectId: hit.id, projectName: hit.name };
+      }
+    }
+  }
+  let projectName = pid && projectCtx?.projectNameById?.has(pid) ? projectCtx.projectNameById.get(pid) : '';
+  if (!projectName && wsUris.length > 0) {
+    const firstUri = String(wsUris[0] || '').trim();
+    if (firstUri) {
+      try {
+        projectName = decodeURIComponent(firstUri.split('/').filter(Boolean).pop() || '');
+      } catch {
+        projectName = firstUri.split('/').filter(Boolean).pop() || '';
+      }
+    }
+  }
+  return { projectId: pid, projectName: String(projectName || '').trim() };
+}
+
+export function normalizeSummaryItem(cid, sum, pinnedRankMap = null, projectCtx = null) {
   const meta = sum.trajectoryMetadata || {};
-  const title = String(sum.annotations?.title || sum.summary || cid).trim();
+  const annotations = sum.annotations || {};
+  const title = String(annotations.title || sum.summary || cid).trim();
   const waitingSteps = normalizeWaitingSteps(cid, sum.waitingSteps);
+  const rankFromIdx = pinnedRankMap && typeof pinnedRankMap.get === 'function' ? pinnedRankMap.get(cid) : undefined;
+  const pinned = Boolean(annotations.pinned || rankFromIdx !== undefined);
+  const pinnedOrder = pinned ? (Number.isInteger(rankFromIdx) ? rankFromIdx : 9999) : null;
+  const archived = Boolean(annotations.archived);
+  const turnActive = isSummaryTurnActive(sum);
+  const backgroundRunning = isSummaryBackgroundRunning(sum);
+  const projMeta = resolveSummaryProjectMeta(cid, sum, projectCtx);
   return {
     id: cid,
     title,
     summary: String(sum.summary || '').trim(),
     status: normalizeSummaryStatus(sum),
+    turnActive,
+    backgroundRunning,
     stepCount: Number(sum.stepCount || 0),
     lastModifiedTime: toIsoTime(sum.lastModifiedTime),
-    projectId: String(meta.projectId || sum.projectId || ''),
+    projectId: projMeta.projectId,
+    ...(projMeta.projectName ? { projectName: projMeta.projectName } : {}),
     parentConversationId: String(meta.parentConversationId || ''),
+    pinned,
+    ...(pinnedOrder !== null ? { pinnedOrder } : {}),
+    ...(archived ? { archived: true } : {}),
     waitingSteps,
   };
 }
@@ -304,7 +445,7 @@ export function computeSummarySig(item) {
   const wSig = item.waitingSteps
     .map((w) => `${w.trajectoryId}:${w.stepIndex}:${w.interactionCase}:${w.toolName}:${w.commandLine}`)
     .join(',');
-  return `${item.status}|${item.stepCount}|${item.lastModifiedTime}|${item.title}|${item.parentConversationId}|${item.projectId}|${wSig}`;
+  return `${item.status}|${item.turnActive ? 1 : 0}|${item.backgroundRunning ? 1 : 0}|${item.stepCount}|${item.lastModifiedTime}|${item.title}|${item.parentConversationId}|${item.projectId}|${item.projectName || ''}|${item.pinned ? 1 : 0}|${item.pinnedOrder ?? ''}|${item.archived ? 1 : 0}|${wSig}`;
 }
 
 export function extractStepRecord(s, idx) {
@@ -393,10 +534,32 @@ export function extractStepRecord(s, idx) {
       outText = lines.join('\n\n');
     }
     if (name || tc.id || outText) {
+      const hasRealJson = (s) => {
+        if (typeof s !== 'string') return false;
+        const t = s.trim();
+        return Boolean(t && t !== '{}' && t !== 'null' && t !== '[]');
+      };
+      let fallbackArgs = '';
+      if (!hasRealJson(tc.argumentsJson)) {
+        const safeValArgs = val?.args && typeof val.args === 'object' ? toJsonSafe(val.args) : null;
+        if (safeValArgs && typeof safeValArgs === 'object' && Object.keys(safeValArgs).length > 0) {
+          fallbackArgs = JSON.stringify(safeValArgs);
+        } else if (Array.isArray(val?.steps) && val.steps.length > 0) {
+          fallbackArgs = JSON.stringify({ steps: toJsonSafe(val.steps) });
+        } else if (typeof val?.focus === 'string' && val.focus) {
+          fallbackArgs = JSON.stringify({ focus: val.focus });
+        } else if (typeof val?.commandLine === 'string' && val.commandLine) {
+          fallbackArgs = JSON.stringify({ CommandLine: val.commandLine });
+        } else if (val?.input && typeof val.input === 'object') {
+          const safeIn = toJsonSafe(val.input);
+          if (safeIn && Object.keys(safeIn).length > 0) fallbackArgs = JSON.stringify(safeIn);
+        }
+      }
+      const chosenArgs = hasRealJson(tc.argumentsJson) ? tc.argumentsJson : fallbackArgs;
       toolCalls.push({
         id: String(tc.id || ''),
         name: name || 'tool',
-        args: truncateStr(tc.argumentsJson || (val?.args ? JSON.stringify(toJsonSafe(val.args)) : ''), 4096),
+        args: truncateStr(chosenArgs, 4096),
         output: truncateStr(typeof outText === 'string' ? outText : JSON.stringify(toJsonSafe(outText)), 8192),
       });
     }

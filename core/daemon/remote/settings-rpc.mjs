@@ -5,13 +5,18 @@
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { REPO_ROOT, attachedTargets } from '../env.mjs';
 import {
+  ALLOWED_TRANSPORT_SET,
   DEFAULT_REMOTE_CONFIG,
   getRemotePaths,
   loadOrCreateGatewayIdentity,
   loadRemoteConfig,
+  normalizeAndroidBuildConfig,
+  normalizeProxyConfig,
+  proxyBackendUrl,
   readDeviceLastSeen,
   readDevices,
   readJsonSafe,
@@ -35,7 +40,6 @@ export const REMOTE_SETTINGS_RPC_ACTIONS = new Set([
   'runRemoteDiagnostics',
 ]);
 
-const VALID_TRANSPORTS = new Set(['loopback', 'cloudflare-access', 'tailscale-serve']);
 const VALID_PAIR_ROLES = new Set(['observe', 'steer']);
 const DEFAULT_PWA_DIST_DIR = path.join(REPO_ROOT, 'remote', 'pwa', 'dist');
 
@@ -76,7 +80,7 @@ async function probeGatewayHealth(port, cfg, gwInfo, opts = {}) {
     return opts.fetchHealth({ port, config: cfg, gwInfo });
   }
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/api/health`, {
+    const res = await fetch(`${proxyBackendUrl(cfg, port)}/api/health`, {
       method: 'GET',
       signal: AbortSignal.timeout(1200),
     });
@@ -101,9 +105,48 @@ function isLoopbackHost(host) {
   return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
 }
 
+export function detectLocalLanIps(ifacesOverride = null) {
+  const ifaces = ifacesOverride || os.networkInterfaces();
+  const ips = [];
+  const seen = new Set();
+  for (const [name, list] of Object.entries(ifaces || {})) {
+    if (/docker|veth|br-|wsl|hyper-v|vethernet|tailscale|utun|tun|tap|loopback/i.test(name)) continue;
+    for (const info of Array.isArray(list) ? list : []) {
+      if (!info || info.internal) continue;
+      const fam = info.family === 'IPv4' || info.family === 4;
+      if (!fam) continue;
+      const addr = String(info.address || '').trim();
+      const parts = addr.split('.').map(Number);
+      if (parts.length !== 4) continue;
+      const [a, b] = parts;
+      const isPrivate = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+      if (isPrivate && !seen.has(addr)) {
+        seen.add(addr);
+        ips.push(addr);
+      }
+    }
+  }
+  return ips;
+}
+
+function pickBestLanIpForPeer(peerIp, lanIps) {
+  if (!Array.isArray(lanIps) || lanIps.length === 0) return '';
+  const peerParts = String(peerIp || '').trim().split('.');
+  if (peerParts.length === 4) {
+    const prefix3 = `${peerParts[0]}.${peerParts[1]}.${peerParts[2]}.`;
+    const same24 = lanIps.find((ip) => ip.startsWith(prefix3));
+    if (same24) return same24;
+    const prefix2 = `${peerParts[0]}.${peerParts[1]}.`;
+    const same16 = lanIps.find((ip) => ip.startsWith(prefix2));
+    if (same16) return same16;
+  }
+  return lanIps[0];
+}
+
 export function derivePublicBaseUrl(cfg) {
   const config = cfg && typeof cfg === 'object' ? cfg : DEFAULT_REMOTE_CONFIG;
   const port = Number(config.port || 18791);
+  if (config.transport === 'trusted-proxy') return config.proxy.origin;
   if (config.transport === 'cloudflare-access' || config.transport === 'tailscale-serve') {
     const origins = Array.isArray(config.allowedOrigins) ? config.allowedOrigins : [];
     for (const orig of origins) {
@@ -285,11 +328,14 @@ export async function getRemoteControlStatus(opts = {}) {
   const activeDevices = devices.filter((d) => !d.revokedAt);
   const hostCount = readHostAttachmentCount(opts);
   const diag = inspectRemoteConfigAndPermissions(remoteDir, cfg, pwaDistDir, gwInfo, healthStatus);
+  const detectedLanIps = Array.isArray(opts.detectedLanIps) ? opts.detectedLanIps : detectLocalLanIps();
 
   return {
     ok: true,
     configured: fs.existsSync(paths.configFile),
+    detectedLanIps,
     config: {
+      ...(cfg.proxy ? { proxyListenIp: cfg.proxy.listenIp, proxyPeerIp: cfg.proxy.peerIp, proxyOrigin: cfg.proxy.origin, proxyTokenConfigured: Boolean(cfg.proxy.tokenHash) } : {}),
       enabled: Boolean(cfg.enabled),
       port: Number(cfg.port || 18791),
       transport: String(cfg.transport || 'loopback'),
@@ -299,6 +345,8 @@ export async function getRemoteControlStatus(opts = {}) {
       cfAccessAud: cfg.cfAccessAud ?? '',
       tailscaleAllowedUsers: Array.isArray(cfg.tailscaleAllowedUsers) ? cfg.tailscaleAllowedUsers : [],
       allowLocalPairingWithoutEdge: cfg.allowLocalPairingWithoutEdge !== false,
+      androidIncludeUaTag: Boolean(cfg.androidBuild?.includeUaTag),
+      androidUaTag: String(cfg.androidBuild?.uaTag || ''),
     },
     publicBaseUrl: derivePublicBaseUrl(cfg),
     gateway: {
@@ -323,6 +371,7 @@ export async function saveRemoteControlConfig(payload = {}, opts = {}) {
   const remoteDir = opts.remoteDir || null;
   const cur = loadSafeRemoteConfig(remoteDir);
   const next = {
+    ...(cur.proxy ? { proxy: cur.proxy } : {}),
     enabled: payload.enabled !== undefined ? Boolean(payload.enabled) : Boolean(cur.enabled),
     port: payload.port !== undefined ? Number(payload.port) : Number(cur.port || 18791),
     transport: payload.transport !== undefined ? String(payload.transport).trim() : String(cur.transport || 'loopback'),
@@ -341,12 +390,28 @@ export async function saveRemoteControlConfig(payload = {}, opts = {}) {
       payload.allowLocalPairingWithoutEdge !== undefined
         ? Boolean(payload.allowLocalPairingWithoutEdge)
         : cur.allowLocalPairingWithoutEdge !== false,
+    androidBuild: {
+      includeUaTag:
+        payload.androidIncludeUaTag !== undefined
+          ? Boolean(payload.androidIncludeUaTag)
+          : Boolean(cur.androidBuild?.includeUaTag),
+      uaTag:
+        payload.androidUaTag !== undefined
+          ? String(payload.androidUaTag || '').trim()
+          : String(cur.androidBuild?.uaTag || ''),
+    },
   };
+
+  try {
+    next.androidBuild = normalizeAndroidBuildConfig(next.androidBuild);
+  } catch (err) {
+    return { ok: false, error: err?.message || 'invalid_android_ua_tag' };
+  }
 
   if (!Number.isInteger(next.port) || next.port < 1024 || next.port > 65535) {
     return { ok: false, error: 'invalid_port' };
   }
-  if (!VALID_TRANSPORTS.has(next.transport)) {
+  if (!ALLOWED_TRANSPORT_SET.has(next.transport)) {
     return { ok: false, error: 'invalid_transport' };
   }
 
@@ -357,7 +422,38 @@ export async function saveRemoteControlConfig(payload = {}, opts = {}) {
     next.allowedOrigins = normalizeCsvOrArray(payload.allowedOrigins, false);
   }
 
-  if (Object.prototype.hasOwnProperty.call(payload, 'publicUrl')) {
+  if (next.transport === 'trusted-proxy') {
+    try {
+      const proxyLocation = payload.proxyLocation === 'lan' ? 'lan' : payload.proxyLocation === 'local' ? 'local' : '';
+      const rawListen = payload.proxyListenIp !== undefined ? String(payload.proxyListenIp || '').trim() : undefined;
+      const rawPeer = payload.proxyPeerIp !== undefined ? String(payload.proxyPeerIp || '').trim() : undefined;
+      const detectedLanIps = Array.isArray(opts.detectedLanIps) ? opts.detectedLanIps : detectLocalLanIps();
+
+      let effectiveListenIp = rawListen !== undefined ? rawListen : cur.proxy?.listenIp;
+      let effectivePeerIp = rawPeer !== undefined ? rawPeer : cur.proxy?.peerIp;
+
+      if (proxyLocation === 'local') {
+        effectiveListenIp = '127.0.0.1';
+        effectivePeerIp = '127.0.0.1';
+      } else {
+        if (!effectivePeerIp) effectivePeerIp = '127.0.0.1';
+        if (!effectiveListenIp) {
+          effectiveListenIp = isLoopbackHost(effectivePeerIp)
+            ? '127.0.0.1'
+            : pickBestLanIpForPeer(effectivePeerIp, detectedLanIps) || '127.0.0.1';
+        }
+      }
+
+      next.proxy = normalizeProxyConfig({
+        origin: payload.publicUrl ?? cur.proxy?.origin,
+        listenIp: effectiveListenIp,
+        peerIp: effectivePeerIp,
+        tokenHash: cur.proxy?.tokenHash,
+      }, payload.proxyToken);
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  } else if (Object.prototype.hasOwnProperty.call(payload, 'publicUrl')) {
     const parsed = parsePublicUrl(payload.publicUrl);
     if (!parsed.ok) return { ok: false, error: parsed.error };
     const extraHosts =
@@ -450,7 +546,7 @@ export async function createRemotePairing(payload = {}, opts = {}) {
     role,
     ttlSec: ttlRaw,
     expiresAt,
-    localUrl,
+    localUrl: cfg.transport === 'trusted-proxy' ? null : localUrl,
     pairingUrl,
     gatewayFingerprint: identity.gatewayFingerprint,
     gatewayRunning: gwInfo.running,

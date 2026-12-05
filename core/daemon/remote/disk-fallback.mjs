@@ -190,7 +190,7 @@ function normalizeDiskDatetime(raw) {
 function mapDiskSummaryStatus(row) {
   if (Number(row?.killed) === 1) return 'KILLED';
   const raw = String(row?.status || '');
-  if (Number(row?.not_fully_idle) === 1 || /RUNNING|IN_PROGRESS|ACTIVE/i.test(raw)) return 'RUNNING';
+  if (/RUNNING|IN_PROGRESS|ACTIVE/i.test(raw)) return 'RUNNING';
   if (/CANCEL/i.test(raw)) return 'CANCELED';
   if (/ERROR/i.test(raw)) return 'ERROR';
   return 'IDLE';
@@ -227,6 +227,45 @@ function mapDiskStepStatus(status, txStatus = '') {
   }
 }
 
+export function decodePinnedFromRawSummary(rawSummary) {
+  if (!(rawSummary instanceof Uint8Array) || rawSummary.length === 0) return false;
+  const topMap = parsePbMap(rawSummary);
+  const f15 = topMap.get(15)?.[0];
+  if (!(f15 instanceof Uint8Array) || f15.length === 0) return false;
+  const annMap = parsePbMap(f15);
+  return annMap.get(12)?.[0] === 1;
+}
+
+export function readPinnedConversationSetFromDisk({
+  antigravityDir = path.join(HOME, '.gemini', 'antigravity'),
+} = {}) {
+  const pinned = new Set();
+  const sumDbPath = path.join(antigravityDir, 'conversation_summaries.db');
+  if (!isPathInsideDir(antigravityDir, sumDbPath) || !fs.existsSync(sumDbPath) || !DatabaseSync) {
+    return pinned;
+  }
+  let db = null;
+  try {
+    db = openReadOnlySqlite(sumDbPath);
+    if (!db) return pinned;
+    const rows = db
+      .prepare('SELECT conversation_id, raw_summary FROM conversation_summaries WHERE raw_summary IS NOT NULL')
+      .all();
+    for (const row of rows) {
+      const id = String(row.conversation_id || '');
+      if (UUID_RE.test(id) && decodePinnedFromRawSummary(row.raw_summary)) {
+        pinned.add(id);
+      }
+    }
+  } catch {
+  } finally {
+    try {
+      db?.close();
+    } catch {}
+  }
+  return pinned;
+}
+
 export function readConversationListFromDisk({
   includeSubagents = false,
   antigravityDir = path.join(HOME, '.gemini', 'antigravity'),
@@ -245,14 +284,26 @@ export function readConversationListFromDisk({
   try {
     db = openReadOnlySqlite(sumDbPath);
     if (!db) return { source: 'disk', globalPreset, conversations: [], degraded: true };
-    const rows = db
-      .prepare(
-        `SELECT conversation_id, title, preview, step_count, last_modified_time, status, project_id, agent_name, parent_conversation_id, not_fully_idle, killed
-         FROM conversation_summaries
-         ORDER BY last_modified_time DESC
-         LIMIT 250`
-      )
-      .all();
+    let rows;
+    try {
+      rows = db
+        .prepare(
+          `SELECT conversation_id, title, preview, step_count, last_modified_time, status, project_id, agent_name, parent_conversation_id, not_fully_idle, killed, raw_summary
+           FROM conversation_summaries
+           ORDER BY last_modified_time DESC
+           LIMIT 250`
+        )
+        .all();
+    } catch {
+      rows = db
+        .prepare(
+          `SELECT conversation_id, title, preview, step_count, last_modified_time, status, project_id, agent_name, parent_conversation_id, not_fully_idle, killed
+           FROM conversation_summaries
+           ORDER BY last_modified_time DESC
+           LIMIT 250`
+        )
+        .all();
+    }
     const conversations = [];
     for (const row of rows) {
       const id = String(row.conversation_id || '');
@@ -260,15 +311,22 @@ export function readConversationListFromDisk({
       const parentConversationId = String(row.parent_conversation_id || '');
       if (!includeSubagents && parentConversationId) continue;
       const title = String(row.title || row.preview || id).trim();
+      const pinned = decodePinnedFromRawSummary(row.raw_summary);
+      const mappedStatus = mapDiskSummaryStatus(row);
+      const turnActive = mappedStatus === 'RUNNING' || mappedStatus === 'WAITING';
+      const backgroundRunning = Number(row?.killed) !== 1 && Number(row?.not_fully_idle) === 1;
       conversations.push({
         id,
         title,
         summary: String(row.preview || row.title || '').trim(),
-        status: mapDiskSummaryStatus(row),
+        status: mappedStatus,
+        turnActive,
+        backgroundRunning,
         stepCount: Number(row.step_count || 0),
         lastModifiedTime: normalizeDiskDatetime(row.last_modified_time),
         projectId: String(row.project_id || ''),
         parentConversationId,
+        pinned,
         waitingSteps: []
       });
     }
@@ -431,6 +489,10 @@ export function applySnapshotByteBudget(snapshot, maxBytes = MAX_SNAPSHOT_BYTES)
     ...snapshot,
     streamingText: snapshot.streamingText ? truncateText(snapshot.streamingText, 64 * 1024) : ''
   };
+  if (!out.latestStepPlan) {
+    const preserved = extractLatestStepPlanFromStepsList(snapshot.steps);
+    if (preserved) out.latestStepPlan = preserved;
+  }
   const steps = out.steps.map((s) => ({
     ...s,
     toolCalls: Array.isArray(s.toolCalls) ? s.toolCalls.map((tc) => ({ ...tc })) : []
@@ -559,14 +621,249 @@ export function readConversationSnapshotFromDisk(
     status = 'RUNNING';
   }
 
+  let latestStepPlan = extractLatestStepPlanFromStepsList(steps);
+  if (!hasBefore && !latestStepPlan && hasMore) {
+    latestStepPlan = extractLatestStepPlanFromDisk(cascadeId, { antigravityDir });
+  }
+
   return applySnapshotByteBudget({
     cascadeId,
     source: 'disk',
     status,
+    turnActive: status === 'RUNNING' || status === 'WAITING',
+    backgroundRunning: false,
     steps,
+    ...(latestStepPlan ? { latestStepPlan } : {}),
     hasMore,
     nextBeforeIdx: hasMore && steps.length > 0 ? steps[0].idx : null,
     waitingSteps: [],
     streamingText: ''
   });
+}
+
+function parseStepPlanItemsFromRawArgs(rawArgs) {
+  if (!rawArgs) return null;
+  let obj = null;
+  if (typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+    obj = rawArgs;
+  } else if (typeof rawArgs === 'string') {
+    const s = rawArgs.trim();
+    if (!s || s === '{}' || s === 'null' || s === '[]') return null;
+    try {
+      const parsed = JSON.parse(s);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) obj = parsed;
+    } catch {
+      return null;
+    }
+  }
+  if (!obj) return null;
+  let rawSteps = obj.steps ?? obj.Steps;
+  if (typeof rawSteps === 'string') {
+    try {
+      rawSteps = JSON.parse(rawSteps);
+    } catch {
+      rawSteps = null;
+    }
+  }
+  if (!Array.isArray(rawSteps) || rawSteps.length === 0) return null;
+  const items = [];
+  for (const s of rawSteps.slice(0, 24)) {
+    if (!s || typeof s !== 'object') continue;
+    const title = String(s.title || s.Title || s.description || s.text || '').trim().slice(0, 160);
+    const st = String(s.status || s.Status || 'pending').trim().toLowerCase().slice(0, 24);
+    if (title) items.push({ title, status: st || 'pending' });
+  }
+  return items.length > 0 ? items : null;
+}
+
+export function extractLatestStepPlanFromStepsList(steps) {
+  if (!Array.isArray(steps) || steps.length === 0) return null;
+  let lastUserIdx = -1;
+  let found = null;
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const s = steps[i];
+    if (!s) continue;
+    const idx = Number.isInteger(s.idx) ? s.idx : i;
+    const t = String(s.type || '');
+    if (lastUserIdx < 0 && (t === 'USER_INPUT' || t === '14')) {
+      lastUserIdx = idx;
+    }
+    const tcs = Array.isArray(s.toolCalls) ? s.toolCalls : [];
+    for (let j = tcs.length - 1; j >= 0; j -= 1) {
+      const tc = tcs[j];
+      const name = String(tc?.name || tc?.toolName || '').trim();
+      if (!/^(?:.*:)?update_?steps$/i.test(name)) continue;
+      const items = parseStepPlanItemsFromRawArgs(tc?.args);
+      if (!items) continue;
+      found = {
+        stepIdx: idx,
+        items,
+        hasLaterUserTurn: lastUserIdx > idx,
+      };
+      break;
+    }
+    if (found) break;
+  }
+  return found;
+}
+
+export const MAX_STEP_PLAN_LOOKBACK_STEPS = 400;
+
+export function extractLatestStepPlanFromDisk(
+  cascadeId,
+  {
+    antigravityDir = path.join(HOME, '.gemini', 'antigravity'),
+    maxLookbackSteps = MAX_STEP_PLAN_LOOKBACK_STEPS,
+  } = {}
+) {
+  if (!UUID_RE.test(String(cascadeId || ''))) return null;
+  const limit = Number.isInteger(maxLookbackSteps) && maxLookbackSteps > 0 ? maxLookbackSteps : MAX_STEP_PLAN_LOOKBACK_STEPS;
+  const convDir = path.join(antigravityDir, 'conversations');
+  const brainDir = path.join(antigravityDir, 'brain');
+  const dbPath = path.join(convDir, `${cascadeId}.db`);
+  const transcriptPath = path.join(brainDir, cascadeId, '.system_generated', 'logs', 'transcript.jsonl');
+
+  let bestFromDb = null;
+  if (DatabaseSync && isPathInsideDir(convDir, dbPath) && fs.existsSync(dbPath)) {
+    let db = null;
+    try {
+      db = openReadOnlySqlite(dbPath);
+      if (db) {
+        const rows = db
+          .prepare('SELECT idx, step_type, metadata, step_payload FROM steps ORDER BY idx DESC LIMIT ?')
+          .all(limit);
+        let lastUserIdx = -1;
+        for (const row of rows) {
+          const idx = Number(row.idx);
+          if (lastUserIdx < 0 && Number(row.step_type) === 14) {
+            lastUserIdx = idx;
+          }
+          // Check metadata tool call (field 4 -> name field 2, args field 3)
+          if (row.metadata instanceof Uint8Array) {
+            const metaMap = parsePbMap(row.metadata);
+            const tcBuf = metaMap.get(4)?.[0];
+            if (tcBuf instanceof Uint8Array) {
+              const tcMap = parsePbMap(tcBuf);
+              const name = asUtf8(tcMap.get(2)?.[0]);
+              if (/^(?:.*:)?update_?steps$/i.test(name.trim())) {
+                const items = parseStepPlanItemsFromRawArgs(asUtf8(tcMap.get(3)?.[0]));
+                if (items) {
+                  bestFromDb = { stepIdx: idx, items, hasLaterUserTurn: lastUserIdx > idx };
+                  break;
+                }
+              }
+            }
+          }
+          // Also check PLANNER_RESPONSE embedded toolCalls (step_type 15, field 20 -> field 7)
+          if (Number(row.step_type) === 15 && row.step_payload instanceof Uint8Array) {
+            const pb = decodeProtoStepFields(row);
+            for (let j = pb.toolCalls.length - 1; j >= 0; j -= 1) {
+              const tc = pb.toolCalls[j];
+              if (!/^(?:.*:)?update_?steps$/i.test(String(tc?.name || '').trim())) continue;
+              const items = parseStepPlanItemsFromRawArgs(tc?.args);
+              if (items) {
+                bestFromDb = { stepIdx: idx, items, hasLaterUserTurn: lastUserIdx > idx };
+                break;
+              }
+            }
+            if (bestFromDb) break;
+          }
+        }
+      }
+    } catch {
+    } finally {
+      try {
+        db?.close();
+      } catch {}
+    }
+  }
+  if (bestFromDb) return bestFromDb;
+
+  // Fallback: scan only the last `limit` transcript.jsonl entries backwards
+  if (isPathInsideDir(brainDir, transcriptPath) && fs.existsSync(transcriptPath)) {
+    const txMap = readTranscriptTailMap(transcriptPath, 1024 * 1024);
+    const entries = Array.from(txMap.values())
+      .sort((a, b) => a.step_index - b.step_index)
+      .slice(-limit);
+    const synth = entries.map((tx) => ({
+      idx: Number(tx.step_index),
+      type: String(tx.type || ''),
+      toolCalls: normalizeTranscriptToolCalls(tx.tool_calls),
+    }));
+    return extractLatestStepPlanFromStepsList(synth);
+  }
+  return null;
+}
+
+function isEmptyToolArgs(raw) {
+  if (typeof raw !== 'string') return true;
+  const s = raw.trim();
+  return !s || s === '{}' || s === 'null' || s === '[]';
+}
+
+export function enrichSnapshotToolArgsFromDisk(
+  cascadeId,
+  steps,
+  { antigravityDir = path.join(HOME, '.gemini', 'antigravity') } = {}
+) {
+  if (!UUID_RE.test(String(cascadeId || '')) || !Array.isArray(steps) || steps.length === 0 || !DatabaseSync) {
+    return steps;
+  }
+  const needIdxSet = new Set();
+  for (const s of steps) {
+    if (!s || !Number.isInteger(s.idx) || !Array.isArray(s.toolCalls)) continue;
+    for (const tc of s.toolCalls) {
+      if (tc && isEmptyToolArgs(tc.args)) {
+        needIdxSet.add(s.idx);
+        break;
+      }
+    }
+  }
+  if (needIdxSet.size === 0) return steps;
+
+  const convDir = path.join(antigravityDir, 'conversations');
+  const dbPath = path.join(convDir, `${cascadeId}.db`);
+  if (!isPathInsideDir(convDir, dbPath) || !fs.existsSync(dbPath)) return steps;
+
+  let db = null;
+  try {
+    db = openReadOnlySqlite(dbPath);
+    if (!db) return steps;
+    const idxList = Array.from(needIdxSet).slice(-80);
+    const placeholders = idxList.map(() => '?').join(',');
+    const rows = db
+      .prepare(`SELECT idx, metadata FROM steps WHERE idx IN (${placeholders}) AND metadata IS NOT NULL`)
+      .all(...idxList);
+    const argsByIdx = new Map();
+    for (const row of rows) {
+      const metaMap = parsePbMap(row.metadata);
+      const tcBuf = metaMap.get(4)?.[0];
+      if (!(tcBuf instanceof Uint8Array)) continue;
+      const tcMap = parsePbMap(tcBuf);
+      const argsStr = asUtf8(tcMap.get(3)?.[0]);
+      if (!isEmptyToolArgs(argsStr)) {
+        argsByIdx.set(Number(row.idx), truncateText(argsStr, 4096));
+      }
+    }
+    if (argsByIdx.size === 0) return steps;
+    return steps.map((s) => {
+      if (!s || !argsByIdx.has(s.idx) || !Array.isArray(s.toolCalls)) return s;
+      const hydrated = argsByIdx.get(s.idx);
+      let changed = false;
+      const nextTcs = s.toolCalls.map((tc) => {
+        if (tc && isEmptyToolArgs(tc.args)) {
+          changed = true;
+          return { ...tc, args: hydrated };
+        }
+        return tc;
+      });
+      return changed ? { ...s, toolCalls: nextTcs } : s;
+    });
+  } catch {
+    return steps;
+  } finally {
+    try {
+      db?.close();
+    } catch {}
+  }
 }

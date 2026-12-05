@@ -4,10 +4,14 @@
  */
 import {
   autoResizeTextarea,
+  extractLatestStepPlan,
   renderComposerFooterBar,
   renderMediaPreviewStrip,
+  renderStepPlanBar,
 } from './composer-bar.mjs';
-import { createConvoActionHandlers } from './convo-actions.mjs';
+import { createConvoActionHandlers, createConvoActionSheetController } from './convo-actions.mjs';
+import { downloadRemoteFile } from './file-transfer.mjs';
+import { openNewProjectModal } from './project-modal.mjs';
 import {
   clearDeviceIdentity,
   defaultDeviceName,
@@ -20,6 +24,7 @@ import { createPairViewController } from './pair-view.mjs';
 import {
   renderFilterChipsView,
   renderSidebarListView,
+  resolveConversationProjectInfo,
 } from './sidebar-view.mjs';
 import {
   buildOpusReviewPrompt,
@@ -38,13 +43,23 @@ import {
   createNewChatController,
   createOpusGateActions,
   defaultOverviewCollapsed,
+  layoutButtonLabel,
+  loadComposerFooterVis,
   loadConversationDraft,
+  loadNewChatTurboDefault,
+  loadTurboConfirmedCids,
+  mergeStepsByIdx,
   readStoredJsonSet,
   readStoredPref,
   renderConnectionNoticeBar,
   renderSlashCommandBar,
+  resolveKeepAliveFocusTarget,
   saveConversationDraft,
+  saveNewChatTurboDefault,
+  saveTurboConfirmedCid,
+  syncNativeWatcherBinding,
   syncTurboConfirmBar,
+  themeButtonLabel,
   triggerGuardedAuthReload,
   writeStoredJsonSet,
   writeStoredPref,
@@ -60,6 +75,7 @@ import {
   copyTextWithFeedback,
   formatPresetBadge,
   getDefaultPaneWidth,
+  isConversationTurnActive,
   isRunningStatus,
   isSafeNonTurboPreset,
   mergeSummariesDelta,
@@ -76,10 +92,10 @@ import { createIdempotencyKey, createRemoteWsClient } from './ws-client.mjs';
 const storedLayoutPref = readStoredPref(STORAGE_KEYS.layoutPref, 'auto');
 const initialLayoutPref =
   storedLayoutPref === 'desktop' || storedLayoutPref === 'mobile' ? storedLayoutPref : 'auto';
-const storedThemePref = readStoredPref(STORAGE_KEYS.themePref, 'auto');
+const storedThemePref = readStoredPref(STORAGE_KEYS.themePref, 'dark');
 const initialThemePref =
-  storedThemePref === 'light' || storedThemePref === 'dark' ? storedThemePref : 'auto';
-const storedGroupBy = readStoredPref(STORAGE_KEYS.sidebarGroupBy, 'recent');
+  storedThemePref === 'light' || storedThemePref === 'auto' ? storedThemePref : 'dark';
+const storedGroupBy = readStoredPref(STORAGE_KEYS.sidebarGroupBy, 'auto');
 const storedOverviewCol = readStoredPref(STORAGE_KEYS.overviewCollapsed, '');
 
 const state = {
@@ -116,13 +132,19 @@ const state = {
     storedOverviewCol === 'true' || storedOverviewCol === 'false'
       ? storedOverviewCol === 'true'
       : defaultOverviewCollapsed(),
-  sidebarGroupBy: storedGroupBy === 'project' ? 'project' : 'recent',
+  sidebarGroupBy: storedGroupBy === 'project' || storedGroupBy === 'recent' ? storedGroupBy : 'auto',
+  composerFooterVis: loadComposerFooterVis(),
+  pinnedCollapsed: false,
   collapsedProjects: readStoredJsonSet(STORAGE_KEYS.collapsedProjects),
   expandedProjectGroups: new Set(),
+  loadingOlderCid: '',
   draftText: '',
   draftMedia: [],
+  draftMediaByCid: new Map(),
   draftIdempotencyKey: createIdempotencyKey(),
   turboWriteConfirmed: false,
+  turboConfirmedCids: new Set(),
+  newChatTurboDefault: false,
   pendingApproveKeys: new Map(),
   pendingResumeKeys: new Map(),
   cancelConfirmArmedCid: '',
@@ -162,7 +184,11 @@ const state = {
   newChatError: '',
 };
 
-const alertManager = createAlertManager();
+const alertManager = createAlertManager({
+  resolveProjectName: (c) => resolveConversationProjectInfo(state, c)?.name || '',
+  getSnapshot: (cid) => state.snapshots.get(cid) || null,
+  getActiveViewedCid: () => (getResolvedLayoutMode() === 'desktop' || state.mobileView === 'detail' ? state.selectedId || '' : ''),
+});
 
 let wsClient = null;
 let snapshotRefreshTimer = null;
@@ -176,6 +202,7 @@ let actionNoticeTimer = null;
 let swReloading = false;
 let workspaceRefs = null;
 let globalListenersBound = false;
+let lastResolvedLayoutMode = '';
 const rootEl = document.getElementById('app');
 
 function setActionNotice(msg) {
@@ -207,18 +234,6 @@ function getResolvedLayoutMode() {
   return resolveLayoutMode(state.layoutPref, w);
 }
 
-function layoutButtonLabel(pref) {
-  if (pref === 'desktop') return '视图: 桌面';
-  if (pref === 'mobile') return '视图: 移动';
-  return '视图: 自动';
-}
-
-function themeButtonLabel(pref) {
-  if (pref === 'light') return '外观: 浅色';
-  if (pref === 'dark') return '外观: 深色';
-  return '外观: 跟随系统';
-}
-
 function syncPaneAriaValues(viewportWidth, sbRes, ovRes) {
   if (!workspaceRefs) return;
   if (workspaceRefs.sidebarResizer) {
@@ -237,6 +252,7 @@ function applyLayoutAttrs() {
   if (!rootEl) return;
   applyThemePref(state.themePref);
   const resolvedMode = getResolvedLayoutMode();
+  lastResolvedLayoutMode = resolvedMode;
   const vw = typeof window !== 'undefined' ? Number(window.innerWidth || DESKTOP_BREAKPOINT_PX) : DESKTOP_BREAKPOINT_PX;
   rootEl.setAttribute('data-layout-mode', resolvedMode);
   rootEl.setAttribute('data-mobile-view', state.mobileView);
@@ -303,7 +319,13 @@ function ensureGlobalUiListeners() {
     if (resizeRaf) return;
     resizeRaf = window.requestAnimationFrame(() => {
       resizeRaf = 0;
+      const prevMode = lastResolvedLayoutMode;
+      const nextMode = getResolvedLayoutMode();
       applyLayoutAttrs();
+      if (state.identity && prevMode && prevMode !== nextMode) {
+        renderSidebarList();
+        renderDecisionInbox();
+      }
     });
   });
   window.addEventListener('keydown', (ev) => {
@@ -393,7 +415,6 @@ function updateGlobalPreset(nextPreset) {
   if (nextPreset === undefined) return;
   if (nextPreset !== state.globalPreset) {
     state.globalPreset = nextPreset;
-    state.turboWriteConfirmed = false;
   }
 }
 
@@ -420,7 +441,13 @@ async function handleUnpairDevice() {
   state.mobileTab = 'chats';
   state.turboAcknowledged = false;
   state.turboWriteConfirmed = false;
+  state.turboConfirmedCids = new Set();
+  state.newChatTurboDefault = false;
+  saveTurboConfirmedCid(null, '', false);
+  saveNewChatTurboDefault(null, false);
   state.draftMedia = [];
+  state.draftMediaByCid.clear();
+  state.loadingOlderCid = '';
   state.draftIdempotencyKey = createIdempotencyKey();
   state.pendingApproveKeys.clear();
   state.pendingResumeKeys.clear();
@@ -469,12 +496,36 @@ const moreMenuCtrl = createMoreMenuController({
     writeStoredPref(STORAGE_KEYS.overviewCollapsed, state.overviewCollapsed ? 'true' : 'false');
     applyLayoutAttrs();
   },
+  onToggleSidebarGroupBy: () => {
+    const order = ['auto', 'project', 'recent'];
+    const cur = order.includes(state.sidebarGroupBy) ? state.sidebarGroupBy : 'auto';
+    const next = order[(order.indexOf(cur) + 1) % order.length];
+    state.sidebarGroupBy = next;
+    writeStoredPref(STORAGE_KEYS.sidebarGroupBy, next);
+    renderFilterChips();
+    renderSidebarList();
+    setActionNotice(
+      next === 'auto'
+        ? '列表风格已切换：跟随桌面端'
+        : next === 'project'
+          ? '列表风格已切换：按项目（官方）'
+          : '列表风格已切换：平铺'
+    );
+  },
+  onToggleNewChatTurboDefault: () => {
+    state.newChatTurboDefault = !state.newChatTurboDefault;
+    saveNewChatTurboDefault(state.identity, state.newChatTurboDefault);
+    setActionNotice(
+      state.newChatTurboDefault ? '已开启：新会话默认确认 TURBO' : '已关闭：新会话需手动确认 TURBO'
+    );
+  },
   alertManager,
   setActionNotice,
   writeLayoutPref: (v) => writeStoredPref(STORAGE_KEYS.layoutPref, v),
   applyLayoutAttrs,
   renderSidebarList,
   renderStudioPanels,
+  syncComposerControls: () => syncComposerControls(),
   refreshAllData,
   handleUnpairDevice,
 });
@@ -559,7 +610,7 @@ function ensureWorkspaceShell() {
         state.newChatOpen = true;
         state.newChatProjectId = state.selectedProjectId || '';
         state.newChatError = '';
-        state.newChatTurboConfirmed = false;
+        state.newChatTurboConfirmed = Boolean(state.newChatTurboDefault);
         mobileHistory.enterModal();
         renderNewChatOverlay();
       },
@@ -573,13 +624,21 @@ function ensureWorkspaceShell() {
           refreshStudioOverview(state.selectedId);
         }
       },
+      onOpenSelectedConvoActions: () => {
+        if (state.selectedId) convoActionSheet.open(state.selectedId);
+      },
       onDismissActionBanner: () => {
         state.actionError = '';
         setActionNotice('');
         syncComposerControls();
       },
       onToggleTurboWrite: (checked) => {
-        state.turboWriteConfirmed = checked;
+        state.turboWriteConfirmed = Boolean(checked);
+        if (state.selectedId) {
+          if (state.turboWriteConfirmed) state.turboConfirmedCids.add(state.selectedId);
+          else state.turboConfirmedCids.delete(state.selectedId);
+          saveTurboConfirmedCid(state.identity, state.selectedId, state.turboWriteConfirmed);
+        }
         syncComposerControls();
       },
       onDraftInput: (val, target) => {
@@ -619,19 +678,24 @@ function canSteer() {
   return role === 'steer' || role === 'admin';
 }
 
+const handleDownloadFile = (cid, filePath) =>
+  downloadRemoteFile({ wsClient, cascadeId: cid || state.selectedId || '', filePath, setActionNotice, setActionError: (msg) => { state.actionError = msg; syncComposerControls(); } });
+
+const openProjectCreator = () =>
+  openNewProjectModal({
+    wsClient,
+    canWrite: canSteer(),
+    onCreated: (proj) => { setActionNotice(proj?.name ? `已创建项目「${proj.name}」` : '项目已创建'); refreshAllData(); },
+  });
+
 const viewerCtrl = createViewerController({
   state,
   getHostEl: () => workspaceRefs?.viewerDrawer || null,
   getWsClient: () => wsClient,
   canSteer,
   onEnterModal: () => mobileHistory.enterModal(),
-  onLeaveModal: () => {
-    if (typeof window !== 'undefined' && window.history?.state?.rcView === 'modal') {
-      try {
-        window.history.back();
-      } catch {}
-    }
-  },
+  onLeaveModal: () => mobileHistory.leaveModal(),
+  onDownloadFile: handleDownloadFile,
   onInsertQuickReply: (text) => {
     if (!state.selectedId || !text) return;
     state.draftText = text;
@@ -652,6 +716,17 @@ const convoActions = createConvoActionHandlers({
   renderDetailTimeline: () => renderDetailTimeline(),
   fetchAndRenderSnapshot: (cid) => fetchAndRenderSnapshot(cid),
   refreshAllData: () => refreshAllData(),
+  renderSidebar: () => {
+    renderFilterChips();
+    renderSidebarList();
+  },
+  onArchivedSelected: () => {
+    state.selectedId = null;
+    if (getResolvedLayoutMode() === 'mobile') {
+      state.mobileView = 'list';
+      applyLayoutAttrs();
+    }
+  },
 });
 const {
   resetCancelConfirm,
@@ -662,7 +737,20 @@ const {
   handleCancelConvo,
   handleResumeConvo,
   handleCompactConvo,
+  handleAnnotateConvo,
+  handleCopyConvoId,
+  handleCopyConvoTranscript,
 } = convoActions;
+const convoActionSheet = createConvoActionSheetController({
+  state,
+  getRefs: () => workspaceRefs,
+  canSteer,
+  handleAnnotateConvo,
+  handleCopyConvoId,
+  handleCopyConvoTranscript,
+  onEnterModal: () => mobileHistory.enterModal(),
+  onLeaveModal: () => mobileHistory.leaveModal(),
+});
 
 const newChatCtrl = createNewChatController({
   state,
@@ -675,6 +763,11 @@ const newChatCtrl = createNewChatController({
   setActionNotice,
   selectConversation,
   refreshAllData,
+  onCreatedWithTurbo: (cid) => {
+    if (!cid) return;
+    state.turboConfirmedCids.add(cid);
+    saveTurboConfirmedCid(state.identity, cid, true);
+  },
   onRequestClose: () => mobileHistory.leaveModal(),
 });
 const renderNewChatOverlay = () => newChatCtrl.render();
@@ -697,6 +790,10 @@ const mobileHistory = createMobileHistoryController({
     syncComposerControls();
   },
   onCloseModal: () => {
+    if (convoActionSheet.isOpen()) {
+      convoActionSheet.close({ fromHistory: true });
+      return;
+    }
     if (state.viewer.open) {
       state.viewer.open = false;
       viewerCtrl.render();
@@ -799,7 +896,7 @@ function syncComposerControls() {
     refs.roleBannerPill.textContent = String(state.identity?.role || 'steer').toUpperCase();
     refs.composerRow.classList.remove('rc-hidden');
   } else {
-    refs.roleBannerText.textContent = '只读观察模式 (observe)：如需远程发送、停止或审批，请在 Mac 桌面端「AGY Studio 设置 → 远程控制」将此设备一键升为协作 (steer) 或重新配对。';
+    refs.roleBannerText.textContent = '只读观察模式 · 如需发送或审批，请在电脑端「设置 → 远程控制」升为协作 (steer)';
     refs.roleBannerPill.setAttribute('data-tone', 'info');
     refs.roleBannerPill.textContent = 'READ-ONLY';
     refs.composerRow.classList.add('rc-hidden');
@@ -833,11 +930,28 @@ function syncComposerControls() {
     streamEntry = null;
   }
   const streamText = typeof streamEntry === 'string' ? streamEntry : streamEntry?.text ?? '';
-  const isStreaming = Boolean(
-    hasSelection &&
-      (isRunningStatus(authStatus) ||
-        (typeof streamEntry === 'object' && streamEntry && isRunningStatus(streamEntry.status)))
-  );
+  const isStreaming = Boolean(hasSelection && isConversationTurnActive(activeConvo, activeSnap, streamEntry));
+  const rawStepPlan = hasSelection ? extractLatestStepPlan(activeSnap?.steps, activeSnap?.latestStepPlan) : null;
+  const dismissedPlanSig = state.selectedId && state.stepPlanDismissedByCid ? state.stepPlanDismissedByCid.get(state.selectedId) : '';
+  const stepPlan = rawStepPlan && !(rawStepPlan.allDone && dismissedPlanSig === rawStepPlan.signature) ? rawStepPlan : null;
+  const userPlanPref = state.selectedId && state.stepPlanToggleByCid ? state.stepPlanToggleByCid.get(state.selectedId) : undefined;
+  const stepPlanExpanded = userPlanPref !== undefined ? Boolean(userPlanPref) : Boolean(stepPlan && !stepPlan.allDone);
+  renderStepPlanBar(refs.stepPlanBar, {
+    plan: stepPlan,
+    expanded: stepPlanExpanded,
+    onToggle: (nextOpen) => {
+      if (!state.selectedId) return;
+      if (!state.stepPlanToggleByCid) state.stepPlanToggleByCid = new Map();
+      state.stepPlanToggleByCid.set(state.selectedId, Boolean(nextOpen));
+      syncComposerControls();
+    },
+    onDismiss: (planObj) => {
+      if (!state.selectedId || !planObj?.signature) return;
+      if (!state.stepPlanDismissedByCid) state.stepPlanDismissedByCid = new Map();
+      state.stepPlanDismissedByCid.set(state.selectedId, planObj.signature);
+      syncComposerControls();
+    },
+  });
 
   renderResumeBanner(refs.resumeBanner, {
     resumeState: isStreaming ? null : getEffectiveResumeState(state.selectedId),
@@ -858,7 +972,9 @@ function syncComposerControls() {
     canWrite: writable,
     online,
     busy: state.opusDismissBusy,
-    reviewerModel: state.studioOverview?.studioPrefs?.opusGateModel || 'carbon',
+    reviewerModel: state.studioOverview?.studioPrefs?.opusGateModel || 'opus',
+    studioPrefs: state.studioOverview?.studioPrefs || null,
+    quota: state.studioOverview?.quota || null,
     onReview: opusGateActions.triggerReview,
     onDismiss: opusGateActions.dismiss,
   });
@@ -928,6 +1044,7 @@ function syncComposerControls() {
     modelBusy: state.modelSelectBusy,
     metrics: activeMetrics,
     quota: state.studioOverview?.quota || null,
+    footerVis: state.composerFooterVis,
     canWrite: writable,
     online,
     hasSelection,
@@ -967,7 +1084,9 @@ function syncComposerControls() {
       syncComposerControls();
     },
     onCompact: handleCompactConvo,
-    onPickImages: () => refs.mediaFileInput?.click(),
+    onPickCamera: () => refs.mediaCameraInput?.click(),
+    onPickImages: () => refs.mediaImageInput?.click(),
+    onPickFiles: () => refs.mediaFileInput?.click(),
     onScrollBottom: (act) => {
       if (act === 'back') {
         state.mobileView = 'list';
@@ -1035,6 +1154,7 @@ function renderTopStatus() {
 
   renderConnectionNoticeBar(refs.noticeBar, {
     state,
+    alertManager,
     onRepair: () => handleUnpairDevice(),
     onReconnect: () => wsClient?.reconnectNow?.(),
     onRelogin: () => {
@@ -1213,6 +1333,10 @@ function renderSidebarList() {
     refs,
     resolvedLayoutMode: mode,
     onSelectConversation: selectConversation,
+    onToggleCollapsePinned: () => {
+      state.pinnedCollapsed = !state.pinnedCollapsed;
+      renderSidebarList();
+    },
     onToggleCollapseProject: (projKey) => {
       if (!projKey) return;
       if (state.collapsedProjects.has(projKey)) state.collapsedProjects.delete(projKey);
@@ -1232,14 +1356,16 @@ function renderSidebarList() {
       renderSidebarList();
     },
     onOpenProjectGit: ({ projectId }) => viewerCtrl.openGit({ projectId }),
+    onOpenNewProject: canSteer() ? openProjectCreator : null,
     onOpenNewChatInProject: (projectId) => {
       state.newChatOpen = true;
       state.newChatProjectId = projectId || '';
       state.newChatError = '';
-      state.newChatTurboConfirmed = false;
+      state.newChatTurboConfirmed = Boolean(state.newChatTurboDefault);
       mobileHistory.enterModal();
       renderNewChatOverlay();
     },
+    onOpenConvoActions: (convo) => convoActionSheet.open(convo),
   });
 }
 
@@ -1250,7 +1376,11 @@ function renderDetailTimeline() {
     onSelectConversation: selectConversation,
     onApprove: handleApproveStep,
     onOpenArtifact: (cid, fileName) => viewerCtrl.openArtifacts(cid, fileName),
+    onDownloadFile: (href) => handleDownloadFile(state.selectedId || '', href),
     onOpenGitDiff: ({ cascadeId, projectId }) => viewerCtrl.openGit({ cascadeId, projectId }),
+    onLoadOlder: handleLoadOlderMessages,
+    loadingOlder: Boolean(state.selectedId && state.loadingOlderCid === state.selectedId),
+    onTapConnStatus: toggleMoreMenu,
   });
 }
 
@@ -1275,9 +1405,20 @@ function applyConvoListResult(result) {
   if (!result || typeof result !== 'object') return;
   if (result.source) state.source = result.source;
   if (result.globalPreset !== undefined) updateGlobalPreset(result.globalPreset);
+  if (Array.isArray(result.projects) && result.projects.length > 0) {
+    state.tapProjects = result.projects;
+  }
+  if (typeof result.projectSortMode === 'string' && result.projectSortMode) {
+    state.tapProjectSortMode = result.projectSortMode;
+  }
   if (Array.isArray(result.conversations)) {
     state.conversations = result.conversations;
     alertManager.observeConversations(state.conversations);
+    if (state.pendingFocusTarget && result.conversations.length > 0) {
+      const target = state.pendingFocusTarget;
+      state.pendingFocusTarget = '';
+      if (focusConversationTarget(target)) return;
+    }
     if (!state.selectedId && result.conversations.length > 0 && getResolvedLayoutMode() === 'desktop') {
       const firstTop = result.conversations.find((c) => !c.parentConversationId) || result.conversations[0];
       if (firstTop && UUID_RE.test(firstTop.id)) {
@@ -1306,6 +1447,7 @@ function refreshStudioOverview(cascadeId = state.selectedId) {
         renderFilterChips();
         renderSidebarList();
         renderDetailTimeline();
+        renderMoreMenu();
         syncComposerControls();
       }
     })
@@ -1324,23 +1466,87 @@ function refreshStudioOverview(cascadeId = state.selectedId) {
 
 function applySnapshot(cascadeId, snap) {
   if (!cascadeId || !snap) return;
-  state.snapshots.set(cascadeId, snap);
-  if (state.selectedId === cascadeId) {
-    state.resumeState = snap.resumeState ?? null;
+  const prev = state.snapshots.get(cascadeId);
+  let nextSnap = snap;
+  if (
+    prev &&
+    Array.isArray(prev.steps) &&
+    prev.steps.length > 0 &&
+    Array.isArray(snap.steps) &&
+    snap.steps.length > 0
+  ) {
+    const prevMin = prev.steps[0]?.idx;
+    const nextMin = snap.steps[0]?.idx;
+    if (Number.isInteger(prevMin) && Number.isInteger(nextMin) && prevMin < nextMin) {
+      const mergedSteps = mergeStepsByIdx(
+        prev.steps.filter((s) => Number.isInteger(s?.idx) && s.idx < nextMin),
+        snap.steps
+      );
+      nextSnap = {
+        ...snap,
+        steps: mergedSteps,
+        hasMore: Boolean(prev.hasMore),
+        nextBeforeIdx: prev.hasMore ? prev.nextBeforeIdx : null,
+      };
+    }
   }
-  if (isRunningStatus(snap.status) && typeof snap.streamingText === 'string' && snap.streamingText) {
-    const steps = Array.isArray(snap.steps) ? snap.steps : [];
+  state.snapshots.set(cascadeId, nextSnap);
+  if (state.selectedId === cascadeId) {
+    state.resumeState = nextSnap.resumeState ?? null;
+  }
+  if (isRunningStatus(nextSnap.status) && typeof nextSnap.streamingText === 'string' && nextSnap.streamingText) {
+    const steps = Array.isArray(nextSnap.steps) ? nextSnap.steps : [];
     const lastIdx = steps.length > 0 ? steps[steps.length - 1].idx : 0;
     state.streams.set(cascadeId, {
       stepIdx: lastIdx,
-      text: snap.streamingText,
+      text: nextSnap.streamingText,
       thinkingText: '',
-      status: snap.status || '',
+      status: nextSnap.status || '',
       stepCount: steps.length,
       updatedAt: Date.now(),
     });
   } else {
     state.streams.delete(cascadeId);
+  }
+}
+
+async function handleLoadOlderMessages(cascadeId, beforeIdx) {
+  if (!wsClient || !cascadeId || !Number.isInteger(beforeIdx) || beforeIdx <= 0) return;
+  if (state.loadingOlderCid === cascadeId) return;
+  state.loadingOlderCid = cascadeId;
+  if (state.selectedId === cascadeId) renderDetailTimeline();
+  try {
+    const older = await wsClient.fetchSnapshot(cascadeId, { beforeIdx });
+    if (state.selectedId !== cascadeId) return;
+    const cur = state.snapshots.get(cascadeId);
+    const refs = workspaceRefs;
+    const prevScrollHeight = refs?.timeline?.scrollHeight || 0;
+    const prevScrollTop = refs?.timeline?.scrollTop || 0;
+    const mergedSteps = mergeStepsByIdx(older?.steps, cur?.steps);
+    state.snapshots.set(cascadeId, {
+      ...(cur || older),
+      steps: mergedSteps,
+      hasMore: Boolean(older?.hasMore),
+      nextBeforeIdx: older?.hasMore && Number.isInteger(older?.nextBeforeIdx) ? older.nextBeforeIdx : null,
+    });
+    state.loadingOlderCid = '';
+    renderDetailTimeline();
+    if (refs?.timeline) {
+      const delta = Math.max(0, refs.timeline.scrollHeight - prevScrollHeight);
+      refs.timeline.scrollTop = prevScrollTop + delta;
+    }
+  } catch (err) {
+    if (state.selectedId === cascadeId) {
+      state.loadingOlderCid = '';
+      state.actionError = `加载更早消息失败：${err?.message || '请稍后重试'}`;
+      renderDetailTimeline();
+      syncComposerControls();
+    }
+  } finally {
+    if (state.loadingOlderCid === cascadeId) {
+      state.loadingOlderCid = '';
+      if (state.selectedId === cascadeId) renderDetailTimeline();
+    }
   }
 }
 
@@ -1394,11 +1600,20 @@ function scheduleSelectedSnapshotRefresh({ forceOverview = false } = {}) {
 async function selectConversation(cascadeId, { skipHistoryPush = false } = {}) {
   if (!cascadeId || !UUID_RE.test(cascadeId)) return;
   if (state.selectedId !== cascadeId) {
-    if (state.selectedId) saveConversationDraft(state.selectedId, state.draftText);
+    if (state.selectedId) {
+      saveConversationDraft(state.selectedId, state.draftText);
+      if (Array.isArray(state.draftMedia) && state.draftMedia.length > 0) {
+        state.draftMediaByCid.set(state.selectedId, state.draftMedia.slice(0, 4));
+      } else {
+        state.draftMediaByCid.delete(state.selectedId);
+      }
+    }
     state.draftText = loadConversationDraft(cascadeId);
     state.draftIdempotencyKey = createIdempotencyKey();
-    state.draftMedia = [];
-    state.turboWriteConfirmed = false;
+    const restoredMedia = state.draftMediaByCid.get(cascadeId);
+    state.draftMedia = Array.isArray(restoredMedia) ? restoredMedia.slice(0, 4) : [];
+    state.loadingOlderCid = '';
+    state.turboWriteConfirmed = state.turboConfirmedCids.has(cascadeId);
     state.resumeState = null;
     state.modelPopoverOpen = false;
     state.contextPopoverOpen = false;
@@ -1409,6 +1624,7 @@ async function selectConversation(cascadeId, { skipHistoryPush = false } = {}) {
   }
   state.selectedId = cascadeId;
   state.mobileView = 'detail';
+  alertManager.markRead(cascadeId);
   if (!skipHistoryPush) mobileHistory.enterDetail(cascadeId);
   state.snapshotError = '';
   state.snapshotLoading = !state.snapshots.has(cascadeId);
@@ -1475,10 +1691,13 @@ function handleTapDelta(delta) {
   if (kind === 'summaries') {
     if (data.globalPreset !== undefined) updateGlobalPreset(data.globalPreset);
     if (data.source) state.source = data.source;
+    if (Array.isArray(data.projects) && data.projects.length > 0) state.tapProjects = data.projects;
+    if (typeof data.projectSortMode === 'string' && data.projectSortMode) state.tapProjectSortMode = data.projectSortMode;
     state.conversations = mergeSummariesDelta(state.conversations, data);
     alertManager.observeConversations(state.conversations);
     renderTopStatus();
     renderFilterChips();
+    renderSidebarProjectsBar();
     renderSidebarList();
     if (state.inboxOpen || (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals')) {
       refreshDecisionInbox({ force: false });
@@ -1486,7 +1705,17 @@ function handleTapDelta(delta) {
       renderDecisionInbox();
     }
     if (state.selectedId) {
-      scheduleSelectedSnapshotRefresh();
+      const sel = state.selectedId;
+      const changedArr = Array.isArray(data.changed) ? data.changed : [];
+      const removedArr = Array.isArray(data.removed) ? data.removed : [];
+      const summariesObj = data.summaries && typeof data.summaries === 'object' ? data.summaries : null;
+      const affectsSelected =
+        changedArr.some((c) => c && (c.id === sel || c.parentConversationId === sel)) ||
+        removedArr.includes(sel) ||
+        Boolean(summariesObj && (sel in summariesObj || Object.values(summariesObj).some((p) => p?.parentConversationId === sel)));
+      if (affectsSelected) {
+        scheduleSelectedSnapshotRefresh();
+      }
     }
     return;
   }
@@ -1562,6 +1791,9 @@ function startWorkspaceSession() {
   ensureGlobalUiListeners();
   mobileHistory.bind();
   clearStudioOverviewRetry();
+  state.turboConfirmedCids = loadTurboConfirmedCids(state.identity);
+  state.newChatTurboDefault = loadNewChatTurboDefault(state.identity);
+  state.turboWriteConfirmed = Boolean(state.selectedId && state.turboConfirmedCids.has(state.selectedId));
   if (wsClient) {
     wsClient.dispose();
     wsClient = null;
@@ -1619,6 +1851,8 @@ function startWorkspaceSession() {
       if (Array.isArray(msg.conversations)) {
         applyConvoListResult({
           conversations: msg.conversations,
+          projects: msg.projects,
+          projectSortMode: msg.projectSortMode,
           source: msg.health?.hostAttached ? 'cdp' : 'disk',
           globalPreset: msg.health?.globalPreset,
         });
@@ -1628,6 +1862,7 @@ function startWorkspaceSession() {
       refreshStudioOverview(state.selectedId);
       refreshDecisionInbox({ force: false });
       refreshModels(state.selectedId);
+      syncNativeWatcherBinding({ wsClient, identity: state.identity, alertsEnabled: alertManager.isEnabled(), alertIncludeProject: alertManager.isIncludeProjectEnabled() });
       renderTopStatus();
       if (roleUpdated) {
         renderDetailTimeline();
@@ -1657,6 +1892,19 @@ function startWorkspaceSession() {
   });
 }
 
+function focusConversationTarget(target) {
+  const cid = resolveKeepAliveFocusTarget(state, target, alertManager.getUnreadIds());
+  if (!cid) {
+    state.pendingFocusTarget = target;
+    return false;
+  }
+  if (UUID_RE.test(cid)) {
+    selectConversation(cid);
+    return true;
+  }
+  return false;
+}
+
 async function boot() {
   applyThemePref(state.themePref);
   bindViewportHeightSync();
@@ -1666,6 +1914,7 @@ async function boot() {
     createIdempotencyKey,
     uuidRe: UUID_RE,
     selectConversation,
+    onFocusTarget: focusConversationTarget,
     syncComposerControls,
     setActionNotice,
     onCloseOverlays: mobileHistory.closeOverlays,
@@ -1673,6 +1922,9 @@ async function boot() {
     onNavigateToList: mobileHistory.navigateToList,
     onNativeResume: () => {
       wsClient?.handleNativeResume?.();
+      if (state.selectedId && (getResolvedLayoutMode() === 'desktop' || state.mobileView === 'detail')) {
+        if (alertManager.markRead(state.selectedId) && state.identity) renderTopStatus();
+      }
       if (state.selectedId && state.wsStatus === 'connected') scheduleSelectedSnapshotRefresh();
     },
     onNativeNetworkChange: (info) => wsClient?.handleNetworkChange?.(info),

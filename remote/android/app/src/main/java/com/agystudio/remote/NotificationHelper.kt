@@ -14,12 +14,59 @@ import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import java.util.concurrent.ConcurrentHashMap
 
 object NotificationHelper {
     const val CHANNEL_APPROVALS = "agy_approvals"
     const val CHANNEL_COMPLETED = "agy_completed"
     const val CHANNEL_KEEPALIVE = "agy_keepalive"
     const val EXTRA_CASCADE_ID = "com.agystudio.remote.EXTRA_CASCADE_ID"
+    private const val DEDUP_TTL_MS = 15_000L
+    private val recentTags = ConcurrentHashMap<String, Long>()
+
+    fun truncateCodePoints(raw: String, maxCp: Int, suffix: String): String {
+        val clean = raw.replace(Regex("\\s+"), " ").trim()
+        if (clean.isEmpty()) return ""
+        val count = clean.codePointCount(0, clean.length)
+        if (count <= maxCp) return clean
+        val endIndex = clean.offsetByCodePoints(0, maxCp)
+        return clean.substring(0, endIndex) + suffix
+    }
+
+    fun formatAlertBody(
+        sessionTitle: String,
+        projectName: String,
+        includeProject: Boolean,
+        detail: String
+    ): String {
+        val shortSession = truncateCodePoints(sessionTitle.ifBlank { "会话" }, 5, "..")
+        val cleanProj = projectName.trim()
+        val useProj = includeProject && cleanProj.isNotEmpty() && cleanProj != "独立会话"
+        val target = if (useProj) {
+            "$shortSession(${truncateCodePoints(cleanProj, 5, ".")})"
+        } else {
+            shortSession
+        }
+        val cleanDetail = truncateCodePoints(detail, 88, "…")
+        return if (cleanDetail.isNotEmpty()) "$target · $cleanDetail" else target
+    }
+
+    private fun shouldSuppressDuplicate(tag: String): Boolean {
+        val key = tag.trim()
+        if (key.isEmpty()) return false
+        val now = System.currentTimeMillis()
+        val prev = recentTags[key]
+        if (prev != null && now - prev < DEDUP_TTL_MS) {
+            return true
+        }
+        recentTags[key] = now
+        if (recentTags.size > 64) {
+            for ((k, ts) in recentTags.entries) {
+                if (now - ts >= DEDUP_TTL_MS) recentTags.remove(k)
+            }
+        }
+        return false
+    }
 
     fun ensureChannels(context: Context) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -73,6 +120,7 @@ object NotificationHelper {
         cascadeId: String
     ) {
         if (!hasNotificationPermission(context)) return
+        if (shouldSuppressDuplicate(tag)) return
         ensureChannels(context)
         val isApproval = category.equals("approval", ignoreCase = true)
         val channelId = if (isApproval) CHANNEL_APPROVALS else CHANNEL_COMPLETED

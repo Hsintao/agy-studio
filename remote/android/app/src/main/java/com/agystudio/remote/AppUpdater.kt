@@ -94,6 +94,7 @@ object AppUpdater {
 
                 val conn = (URL(latestUrl).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
+                    if (BuildConfig.REMOTE_UA_TAG.isNotEmpty()) setRequestProperty("User-Agent", BuildConfig.REMOTE_UA_TAG)
                     instanceFollowRedirects = false
                     connectTimeout = 8000
                     readTimeout = 10000
@@ -265,6 +266,7 @@ object AppUpdater {
                     val updatesDir = File(appContext.cacheDir, "updates").apply { mkdirs() }
                     pendingInstallFile = null
                     pendingInstallSha256 = null
+                    ServerPrefs.clearPendingInstall(appContext)
                     updatesDir.listFiles()?.forEach { runCatching { it.delete() } }
                     val targetFile = File(updatesDir, "AGY-Studio-Remote-update.apk")
                     outFile = targetFile
@@ -272,6 +274,7 @@ object AppUpdater {
                     val cookie = CookieManager.getInstance().getCookie(serverUrl).orEmpty()
                     val conn = (URL(info.downloadUrl).openConnection() as HttpURLConnection).apply {
                         requestMethod = "GET"
+                        if (BuildConfig.REMOTE_UA_TAG.isNotEmpty()) setRequestProperty("User-Agent", BuildConfig.REMOTE_UA_TAG)
                         instanceFollowRedirects = false
                         connectTimeout = 10000
                         readTimeout = 30000
@@ -349,6 +352,7 @@ object AppUpdater {
 
                         pendingInstallFile = targetFile
                         pendingInstallSha256 = info.sha256
+                        ServerPrefs.savePendingInstall(appContext, targetFile.absolutePath, info.sha256)
                         activityRef.get()?.let { act ->
                             act.runOnUiThread {
                                 runCatching { if (dialog.isShowing) dialog.dismiss() }
@@ -390,28 +394,47 @@ object AppUpdater {
     }
 
     fun resumePendingInstall(activity: AppCompatActivity) {
-        val file = pendingInstallFile ?: return
-        val expectedSha = pendingInstallSha256 ?: return
+        val appContext = activity.applicationContext
+        var file = pendingInstallFile
+        var expectedSha = pendingInstallSha256
+        if (file == null || expectedSha == null) {
+            val saved = ServerPrefs.getPendingInstall(appContext) ?: return
+            val candidate = File(saved.first)
+            val updatesDir = File(appContext.cacheDir, "updates").canonicalFile
+            val canonicalFile = runCatching { candidate.canonicalFile }.getOrNull()
+            if (canonicalFile == null || !canonicalFile.path.startsWith(updatesDir.path + File.separator)) {
+                ServerPrefs.clearPendingInstall(appContext)
+                return
+            }
+            file = canonicalFile
+            expectedSha = saved.second
+            pendingInstallFile = file
+            pendingInstallSha256 = expectedSha
+        }
         if (!file.exists()) {
             pendingInstallFile = null
             pendingInstallSha256 = null
+            ServerPrefs.clearPendingInstall(appContext)
             return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.packageManager.canRequestPackageInstalls()) {
             return
         }
         if (!inFlight.compareAndSet(false, true)) return
+        val targetFile = file
+        val targetSha = expectedSha
         val activityRef = WeakReference(activity)
         executor.execute {
             try {
-                if (!file.exists()) {
+                if (!targetFile.exists()) {
                     pendingInstallFile = null
                     pendingInstallSha256 = null
+                    ServerPrefs.clearPendingInstall(appContext)
                     return@execute
                 }
                 val digest = MessageDigest.getInstance("SHA-256")
                 val buf = ByteArray(8192)
-                FileInputStream(file).use { input ->
+                FileInputStream(targetFile).use { input ->
                     while (true) {
                         val read = input.read(buf)
                         if (read <= 0) break
@@ -419,17 +442,18 @@ object AppUpdater {
                     }
                 }
                 val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-                if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                if (!actualSha.equals(targetSha, ignoreCase = true)) {
                     pendingInstallFile = null
                     pendingInstallSha256 = null
-                    runCatching { file.delete() }
+                    ServerPrefs.clearPendingInstall(appContext)
+                    runCatching { targetFile.delete() }
                     showToast(activityRef, "待安装更新包校验失效，请重新检查更新")
                     return@execute
                 }
                 activityRef.get()?.let { act ->
                     act.runOnUiThread {
                         if (!act.isFinishing && !act.isDestroyed) {
-                            installApk(act, file)
+                            installApk(act, targetFile)
                         }
                     }
                 }
@@ -457,16 +481,28 @@ object AppUpdater {
     }
 
     private fun installApk(activity: AppCompatActivity, apkFile: File) {
+        val appContext = activity.applicationContext
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.packageManager.canRequestPackageInstalls()) {
-            Toast.makeText(activity, "请允许 AGY Remote 安装应用更新，授权后返回将自动继续安装", Toast.LENGTH_LONG).show()
-            try {
-                val permIntent = Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:${activity.packageName}")
-                )
-                activity.startActivity(permIntent)
-            } catch (_: Exception) {
-            }
+            MaterialAlertDialogBuilder(activity)
+                .setTitle("需要「安装未知应用」权限")
+                .setMessage("当前系统未授予本应用安装更新权限（部分国产系统如 ColorOS / HyperOS 会在更新后自动重置权限或默认仅本次允许）。\n\n点击「去授权」开启允许后，返回应用将自动继续安装，无需重新下载。")
+                .setPositiveButton("去授权") { _, _ ->
+                    try {
+                        val permIntent = Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:${activity.packageName}")
+                        )
+                        activity.startActivity(permIntent)
+                    } catch (_: Exception) {
+                        Toast.makeText(activity, "无法打开系统授权页，请在系统设置中手动开启「安装未知应用」", Toast.LENGTH_LONG).show()
+                    }
+                }
+                .setNegativeButton("取消") { _, _ ->
+                    pendingInstallFile = null
+                    pendingInstallSha256 = null
+                    ServerPrefs.clearPendingInstall(appContext)
+                }
+                .show()
             return
         }
 
@@ -478,6 +514,7 @@ object AppUpdater {
             }
             pendingInstallFile = null
             pendingInstallSha256 = null
+            ServerPrefs.clearPendingInstall(appContext)
             activity.startActivity(installIntent)
         } catch (err: Exception) {
             Toast.makeText(activity, "无法拉起系统安装器：${err.message ?: "unknown"}", Toast.LENGTH_SHORT).show()
