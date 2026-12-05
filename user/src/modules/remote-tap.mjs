@@ -1297,6 +1297,14 @@ export function createRemoteTapModule(rt, modelApi = null) {
       return { ok: false, error: 'waiting_step_mismatch' };
     }
 
+    const formatApproveError = (err, stepIdx) => {
+      const msg = String(err?.message || err || 'approve_failed');
+      if (/input not registered for step/i.test(msg)) {
+        return { ok: false, error: 'orphaned_waiting_step', detail: msg, stepIndex: stepIdx };
+      }
+      return { ok: false, error: msg };
+    };
+
     const isAskStep = matched.interactionCase === 'askQuestion';
     if (isAskStep) {
       if (!isAskDecision) {
@@ -1354,7 +1362,7 @@ export function createRemoteTapModule(rt, modelApi = null) {
           decision,
         };
       } catch (err) {
-        return { ok: false, error: String(err?.message || err || 'approve_failed') };
+        return formatApproveError(err, matched.stepIndex);
       }
     }
 
@@ -1389,7 +1397,7 @@ export function createRemoteTapModule(rt, modelApi = null) {
         decision,
       };
     } catch (err) {
-      return { ok: false, error: String(err?.message || err || 'approve_failed') };
+      return formatApproveError(err, matched.stepIndex);
     }
   }
 

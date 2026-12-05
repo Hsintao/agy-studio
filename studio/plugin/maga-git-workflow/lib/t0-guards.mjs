@@ -93,6 +93,78 @@ const SAFE_SIGNAL_ZERO_RE = /^(?:0|SIGNULL|NULL)$/i;
 const BROADCAST_OR_PGID_TARGET_RE = /^(?:-1|0|1|-\d+|-\$.*)$/;
 const SHORT_FLAG_FRAGMENT_RE = /^-[A-Za-z0-9_?]{1,3}$/;
 const DEDICATED_FUSER_DEV_RE = /^\/dev\/(?:davinci|nvidia|dri\/|kfd)/i;
+const DEDICATED_FUSER_PORT_RE = /^\d{1,5}\/(?:tcp|udp)$/i;
+const DEDICATED_FUSER_PLAIN_PORT_RE = /^\d{1,5}$/;
+const RSYNC_VALUE_FLAGS = new Set([
+  '-e',
+  '--rsh',
+  '-f',
+  '--filter',
+  '-T',
+  '--temp-dir',
+  '--exclude',
+  '--include',
+  '--exclude-from',
+  '--include-from',
+  '--files-from',
+  '--log-file',
+  '--log-file-format',
+  '--out-format',
+  '--bwlimit',
+  '--chmod',
+  '--chown',
+  '--compare-dest',
+  '--copy-dest',
+  '--link-dest',
+  '--port',
+  '--timeout',
+  '--contimeout',
+  '--address',
+  '--iconv',
+  '--modify-window',
+  '--max-size',
+  '--min-size',
+  '--partial-dir',
+  '--backup-dir',
+  '--suffix',
+]);
+const DISPOSABLE_ANCESTOR_NAMES = new Set([
+  'node_modules',
+  '.venv',
+  'venv',
+  '__pycache__',
+  '.pytest_cache',
+  '.mypy_cache',
+  '.ruff_cache',
+  '.cache',
+  '.tox',
+  '.eggs',
+  '.ipynb_checkpoints',
+  'tmp',
+  '.tmp',
+  '_tmp',
+  'temp',
+  '.temp',
+  '_temp',
+  'scratch',
+  '.scratch',
+  '_scratch',
+]);
+const DISPOSABLE_EXACT_NAMES = new Set([
+  ...DISPOSABLE_ANCESTOR_NAMES,
+  'dist',
+  'build',
+  'target',
+  '.next',
+  '.nuxt',
+  '.turbo',
+  '.parcel-cache',
+  'coverage',
+  'htmlcov',
+]);
+const DISPOSABLE_TEMP_PREFIX_RE = /^[._]?(?:tmp|temp|scratch)[._-]/i;
+const DISPOSABLE_TEMP_SUFFIX_RE = /[._-](?:tmp|temp|scratch)$/i;
+const DISPOSABLE_BUILD_SUFFIX_RE = /\.egg-info$/i;
 const SYSTEM_DAEMON_FRAGMENT_RE =
   /^(?:(?:[A-Za-z0-9_.\/-]*\/)?s?bin\/)?(?:init|systemd(?:-[a-z0-9_-]+)?|sshd|ssh-agent|dockerd|containerd(?:-shim)?|kubelet|crond?|rsyslogd|dbus-daemon|bash|zsh|dash|fish|sh|tmux|screen|login)$/i;
 const GENERIC_RUNTIME_FRAGMENT_RE =
@@ -133,16 +205,30 @@ function resolveAgRoot(opts = {}) {
 function isDisposableBasename(base) {
   if (!base) return false;
   const low = base.toLowerCase();
-  if (['node_modules', '.venv', 'venv', 'dist', 'build', '__pycache__', '.pytest_cache', '.tmp'].includes(low)) {
-    return true;
-  }
-  return /^\.tmp[_.-]/i.test(base) || /\.tmp$/i.test(base);
+  if (DISPOSABLE_EXACT_NAMES.has(low)) return true;
+  return (
+    DISPOSABLE_TEMP_PREFIX_RE.test(base) ||
+    DISPOSABLE_TEMP_SUFFIX_RE.test(base) ||
+    DISPOSABLE_BUILD_SUFFIX_RE.test(base)
+  );
+}
+
+function isDisposableAncestorSegment(seg) {
+  if (!seg) return false;
+  const low = seg.toLowerCase();
+  if (DISPOSABLE_ANCESTOR_NAMES.has(low)) return true;
+  return DISPOSABLE_TEMP_PREFIX_RE.test(seg) || DISPOSABLE_TEMP_SUFFIX_RE.test(seg);
 }
 
 function isSafeDisposableRmPath(resolvedPath, { isRemote = false, ownBrainDir = '' } = {}) {
   const cmp = isRemote ? normPosixCmp(resolvedPath) : normPathCmp(resolvedPath);
   const low = cmp.toLowerCase();
-  if (low.startsWith('/tmp/') || low.startsWith('/private/tmp/') || low.startsWith('/var/tmp/')) {
+  if (
+    low.startsWith('/tmp/') ||
+    low.startsWith('/private/tmp/') ||
+    low.startsWith('/var/tmp/') ||
+    low.startsWith('/dev/shm/')
+  ) {
     return true;
   }
   if (!isRemote && ownBrainDir && isUnderDir(resolvedPath, path.join(ownBrainDir, 'scratch'))) {
@@ -151,19 +237,23 @@ function isSafeDisposableRmPath(resolvedPath, { isRemote = false, ownBrainDir = 
   const cleanTrimmed = cmp.replace(/\/+$/, '');
   const base = path.posix.basename(cleanTrimmed);
   if (isDisposableBasename(base)) return true;
+  const segs = cleanTrimmed.split('/').filter(Boolean);
+  if (segs.some(isDisposableAncestorSegment)) return true;
   if (!isRemote && /-wt\/[^/]+$/i.test(cleanTrimmed)) return true;
   return false;
 }
 
-function hasHighValuePathComponent(cleanPosixPath, rawTarget) {
+function hasHighValuePathComponent(cleanPosixPath, rawTarget, { allowWeightFiles = false } = {}) {
   const trimmed = String(cleanPosixPath || '').replace(/\/+$/, '');
   const segs = trimmed.split('/').filter(Boolean);
   if (segs.length === 0) return false;
   const lastSeg = segs[segs.length - 1];
   if (lastSeg === '.git' || segs.includes('.git')) return true;
-  if (segs.some((s) => HIGH_VALUE_COMPONENT_RE.test(s))) return true;
+  if (HIGH_VALUE_COMPONENT_RE.test(lastSeg)) return true;
   if (lastSeg.toLowerCase() === 'work_dirs') return true;
-  if (WEIGHT_EXT_RE.test(String(rawTarget || '').trim()) || WEIGHT_EXT_RE.test(lastSeg)) return true;
+  if (!allowWeightFiles && (WEIGHT_EXT_RE.test(String(rawTarget || '').trim()) || WEIGHT_EXT_RE.test(lastSeg))) {
+    return true;
+  }
   return false;
 }
 
@@ -176,7 +266,7 @@ function isCatastrophicClusterMount(absPosixLower) {
   return false;
 }
 
-function isHighValueLocalRmTarget(rawTarget, absPath) {
+function isHighValueLocalRmTarget(rawTarget, absPath, { allowWeightFiles = false } = {}) {
   const raw = String(rawTarget || '').trim();
   const cmp = normPathCmp(absPath).replace(/\/+$/, '') || '/';
   const cmpLow = cmp.toLowerCase();
@@ -208,11 +298,11 @@ function isHighValueLocalRmTarget(rawTarget, absPath) {
     if (segs.length === 2 && ['code', 'notes', 'writing', 'papers'].includes(segs[0])) return true;
   }
   if (isCatastrophicClusterMount(cmpLow)) return true;
-  if (hasHighValuePathComponent(cmp, raw)) return true;
+  if (hasHighValuePathComponent(cmp, raw, { allowWeightFiles })) return true;
   return false;
 }
 
-function isHighValueRemoteRmTarget(rawTarget, resolvedRemote) {
+function isHighValueRemoteRmTarget(rawTarget, resolvedRemote, { allowWeightFiles = false } = {}) {
   const raw = String(rawTarget || '').trim();
   const clean = normPosixCmp(resolvedRemote || raw).replace(/\/+$/, '') || (raw.startsWith('/') ? '/' : '');
   const low = clean.toLowerCase();
@@ -235,7 +325,7 @@ function isHighValueRemoteRmTarget(rawTarget, resolvedRemote) {
     if (segs[0] === 'home' && segs.length <= 2) return true;
     if (isCatastrophicClusterMount(low)) return true;
   }
-  if (hasHighValuePathComponent(clean, raw)) return true;
+  if (hasHighValuePathComponent(clean, raw, { allowWeightFiles })) return true;
   return false;
 }
 
@@ -767,6 +857,7 @@ function evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline, { remoteKillMod
       if (isDedicated) {
         const targets = [];
         let afterDD = false;
+        let namespace = '';
         for (let i = 1; i < cmdTokens.length; i += 1) {
           const tok = String(cmdTokens[i] || '');
           if (!tok) continue;
@@ -779,10 +870,30 @@ function evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline, { remoteKillMod
             afterDD = true;
             continue;
           }
-          if (!afterDD && tok.startsWith('-')) continue;
+          if (!afterDD) {
+            if ((tok === '-n' || tok === '--namespace') && i + 1 < cmdTokens.length) {
+              namespace = String(cmdTokens[i + 1] || '').toLowerCase();
+              i += 1;
+              continue;
+            }
+            if (tok.startsWith('--namespace=')) {
+              namespace = tok.slice('--namespace='.length).toLowerCase();
+              continue;
+            }
+            if (tok.startsWith('-')) continue;
+          }
           targets.push(tok);
         }
-        if (targets.length > 0 && targets.every((t) => DEDICATED_FUSER_DEV_RE.test(t))) {
+        const isNetNs = namespace === 'tcp' || namespace === 'udp';
+        if (
+          targets.length > 0 &&
+          targets.every(
+            (t) =>
+              DEDICATED_FUSER_DEV_RE.test(t) ||
+              DEDICATED_FUSER_PORT_RE.test(t) ||
+              (isNetNs && DEDICATED_FUSER_PLAIN_PORT_RE.test(t))
+          )
+        ) {
           return null;
         }
       }
@@ -794,6 +905,52 @@ function evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline, { remoteKillMod
     }
   }
   return null;
+}
+
+function extractRsyncDestTarget(cmdTokens, currentDir) {
+  const positionals = [];
+  let afterDD = false;
+  for (let i = 1; i < cmdTokens.length; i += 1) {
+    const tok = String(cmdTokens[i] || '');
+    if (!tok) continue;
+    if (STANDALONE_REDIR_OP_RE.test(tok)) {
+      i += 1;
+      continue;
+    }
+    if (INLINE_REDIR_TOKEN_RE.test(tok)) continue;
+    if (!afterDD) {
+      if (tok === '--') {
+        afterDD = true;
+        continue;
+      }
+      if (RSYNC_VALUE_FLAGS.has(tok) && i + 1 < cmdTokens.length) {
+        i += 1;
+        continue;
+      }
+      if (tok.startsWith('-')) continue;
+    }
+    positionals.push(tok);
+  }
+  if (positionals.length === 0) {
+    return { rawDest: '', destPath: '', resolvedDest: '', unresolvedToRoot: false };
+  }
+  const rawDest = positionals[positionals.length - 1];
+  const hostMatch = rawDest.match(/^[^/:\s]+:(.*)$/);
+  const destPath = hostMatch ? hostMatch[1] || '~' : rawDest;
+  let evalDest = destPath;
+  let unresolvedToRoot = false;
+  if (BARE_UNRESOLVED_VAR_RE.test(destPath) && destPath !== '$HOME' && destPath !== '${HOME}') {
+    unresolvedToRoot = true;
+  } else if (UNRESOLVED_VAR_REF_RE.test(destPath)) {
+    evalDest = destPath.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (full, b, bare) => {
+      const name = b || bare;
+      return name === 'HOME' ? full : '';
+    });
+    if (!evalDest || evalDest === '/') unresolvedToRoot = true;
+  }
+  const { normalizedRaw, useCwd } = stripTrailingGlob(evalDest, currentDir, true);
+  const resolvedDest = useCwd ? currentDir || '.' : resolveRemoteTargetPath(normalizedRaw, currentDir);
+  return { rawDest, destPath, resolvedDest, unresolvedToRoot };
 }
 
 function evaluateKubectlKill(cmdTokens) {
@@ -832,6 +989,8 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
   const ownCid = String(payload?.conversationId || '').trim();
   const ownBrainDir = ownCid ? path.join(brainDir, path.basename(ownCid)) : '';
 
+  const remoteKillMode = opts?.remoteKillMode === 'dedicated' ? 'dedicated' : 'guarded';
+  const isDedicated = remoteKillMode === 'dedicated';
   const segments = splitShellSegmentsWithOps(parsed.sanitizedCommand, platform);
   const shellVars = new Map();
   const mktempVars = new Set();
@@ -927,14 +1086,14 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
           if (t.disposable || t.bareUnresolved) continue;
           if (isSafeDisposableRmPath(t.resolved, { isRemote, ownBrainDir })) continue;
           if (isRemote) {
-            if (isHighValueRemoteRmTarget(t.raw, t.resolved)) {
+            if (isHighValueRemoteRmTarget(t.raw, t.resolved, { allowWeightFiles: isDedicated })) {
               return {
                 ruleId: 't0_cluster_kill',
                 decision: 'force_ask',
                 reason: `[AGY Studio T0 Safety Guard] Destructive remote recursive delete on high-value path '${t.raw}'. Verify host and target before approving.`,
               };
             }
-          } else if (isHighValueLocalRmTarget(t.raw, t.resolved)) {
+          } else if (isHighValueLocalRmTarget(t.raw, t.resolved, { allowWeightFiles: isDedicated })) {
             return {
               ruleId: 't0_destructive_rm',
               decision: 'force_ask',
@@ -960,19 +1119,29 @@ function evaluateScopedScript(commandLine, initialCwd, payload, opts, { isRemote
 
     // 4. Remote-only guards: broad kills, rsync --delete, destructive git reset/clean
     if (isRemote) {
-      const remoteKillMode = opts?.remoteKillMode === 'dedicated' ? 'dedicated' : 'guarded';
       const killHit = evaluateRemoteProcessKiller(bin, cmdTokens, inPipeline, { remoteKillMode });
       if (killHit) return killHit;
 
       if (bin === 'rsync' && cmdTokens.slice(1).some((t) => /^--delete(?:-[a-z-]+)?$/i.test(t))) {
-        return {
-          ruleId: 't0_cluster_kill',
-          decision: 'force_ask',
-          reason: `[AGY Studio T0 Safety Guard] Remote \`rsync --delete\` removes destination files not present in source. Verify target before approving.`,
-        };
+        const { destPath, resolvedDest, unresolvedToRoot } = extractRsyncDestTarget(cmdTokens, currentDir);
+        const disposableDest = Boolean(resolvedDest && isSafeDisposableRmPath(resolvedDest, { isRemote: true }));
+        if (!disposableDest) {
+          const isUnsafeDest =
+            !destPath ||
+            destPath === '.' ||
+            unresolvedToRoot ||
+            isHighValueRemoteRmTarget(destPath, resolvedDest, { allowWeightFiles: true });
+          if (!isDedicated || isUnsafeDest) {
+            return {
+              ruleId: 't0_cluster_kill',
+              decision: 'force_ask',
+              reason: `[AGY Studio T0 Safety Guard] Remote \`rsync --delete\` removes destination files not present in source. Verify target before approving.`,
+            };
+          }
+        }
       }
 
-      if (isGitBinary(cmdTokens[0], platform)) {
+      if (!isDedicated && isGitBinary(cmdTokens[0], platform)) {
         const { subcommand, subArgs } = extractGitSubcommandAndArgs(cmdTokens);
         if (subcommand === 'reset' && subArgs.includes('--hard')) {
           const refs = subArgs.filter((a) => !a.startsWith('-'));

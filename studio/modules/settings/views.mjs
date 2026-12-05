@@ -1128,15 +1128,15 @@ export function renderL3GitWorkflow(state, { L }) {
               </div>`;
           const remoteKillVal = proj.remoteKill === 'dedicated' ? 'dedicated' : 'guarded';
           const remoteKillTitle = L(
-            '共享护栏：放行带具体项目/脚本标识的清理，泛化 pkill 弹窗确认；独占宿主机：免除训练框架进程清理弹窗，仍拦截系统守护进程、危险 rm -rf 与广播 kill',
-            'Shared Guard: allows scoped cleanup and prompts on generic pkill; Dedicated Host: skips generic worker kill prompts while still gating system daemons, rm -rf, and broadcast kills'
+            '共享护栏：保护合租节点，拦截泛化 pkill、非临时目录 rsync --delete 及远端 git reset/clean；独占自主：仅在根目录/容器目录清空（/、~、/mnt/shared/<repo>、datasets/checkpoints、.git）、系统守护进程/广播 kill、调度器删任务与 DeleteConversation 时弹窗确认',
+            'Shared Guard: protects co-tenants and gates broad pkill, non-disposable rsync --delete, and remote git reset/clean; Dedicated Autonomous: only prompts on catastrophic root/container wipes (/, ~, /mnt/shared/<repo>, datasets/checkpoints, .git), system daemon/broadcast kills, scheduler deletes, and DeleteConversation'
           );
           const remoteKillHtml = `<div class="agy-ms-wf-proj-sub" title="${esc(remoteKillTitle)}">
-              <span class="agy-ms-wf-sub-lbl">${esc(L('远端进程清理', 'Remote Process Cleanup'))}</span>
-              <div class="agy-ms-seg" role="radiogroup" aria-label="${esc(`${proj.name} ${L('远端进程清理', 'Remote Process Cleanup')}`)}">
+              <span class="agy-ms-wf-sub-lbl">${esc(L('远端安全守卫', 'Remote Safety Guard'))}</span>
+              <div class="agy-ms-seg" role="radiogroup" aria-label="${esc(`${proj.name} ${L('远端安全守卫', 'Remote Safety Guard')}`)}">
                 ${[
                   ['guarded', L('共享护栏', 'Shared Guard')],
-                  ['dedicated', L('独占宿主机', 'Dedicated Host')],
+                  ['dedicated', L('独占自主', 'Dedicated Autonomous')],
                 ]
                   .map(([val, lbl]) => {
                     const active = remoteKillVal === val;

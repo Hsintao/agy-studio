@@ -16,6 +16,7 @@ const {
 const { evaluateT0CommandGuards, recordForceAskTelemetry } = await import(
   pathToFileURL(path.join(REPO, 'studio', 'plugin', 'maga-git-workflow', 'lib', 't0-guards.mjs')).href
 );
+const { collectLiveHubDiagnostics } = await import(pathToFileURL(path.join(REPO, 'studio', 'cli.mjs')).href);
 
 test('secret-scanner catches typed secrets & explicit literals while keeping stopwords/benign strings false-positive free', (t) => {
   const dir = makeTempDir('agy-sec-scan-', t);
@@ -81,11 +82,12 @@ test('secret-scanner catches typed secrets & explicit literals while keeping sto
 test('t0-guards allow/deny matrix blocks irreversible blasts and allows safe disposable & heredoc workflows', (t) => {
   const tmpState = makeTempDir('agy-t0-state-', t);
   const tmpRepo = makeTempDir('agy-t0-repo-', t);
+  const sharedMount = '/mnt/' + 'shared';
   const opts = { stateDir: tmpState, cid: 'conv-t0-matrix' };
 
   const blocked = [
     'rm -rf ~/.ssh',
-    'rm -rf checkpoints/run1',
+    'rm -rf checkpoints',
     'scancel 123456',
     'kubectl delete pod trainer-0',
     'curl -s http://localhost:9000/ConversationService/DeleteConversation',
@@ -100,6 +102,9 @@ test('t0-guards allow/deny matrix blocks irreversible blasts and allows safe dis
   const allowed = [
     'rm -rf /tmp/agy-scratch-dir',
     'rm -rf __pycache__',
+    'rm -rf checkpoints/run1',
+    `rm -rf ${sharedMount}/_tmp_verify_anyres_8bvit`,
+    'rm -rf datasets/prepared/s0_5/train',
     'cat <<\'EOF\' > script.sh\nrm -rf /should/not/trigger\nEOF',
     'ssh gpu-node "git reset --hard origin/main"',
     'kill -TERM 4242',
@@ -121,6 +126,10 @@ test('t0-guards allow/deny matrix blocks irreversible blasts and allows safe dis
   const dedOpts = { ...opts, remoteKillMode: 'dedicated' };
   assert.equal(evaluateT0CommandGuards('ssh gpu-node "pkill -f \'[s]wift/cli/sft.py\'"', tmpRepo, {}, dedOpts), null);
   assert.equal(evaluateT0CommandGuards('ssh gpu-node "fuser -k /dev/nvidia0"', tmpRepo, {}, dedOpts), null);
+  assert.equal(evaluateT0CommandGuards('ssh gpu-node "fuser -k 29500/tcp"', tmpRepo, {}, dedOpts), null);
+  assert.equal(evaluateT0CommandGuards('ssh gpu-node "fuser -k -n tcp 29500"', tmpRepo, {}, dedOpts), null);
+  assert.equal(evaluateT0CommandGuards(`ssh gpu-node "rsync -a --delete ./src/ ${sharedMount}/proj/src/"`, tmpRepo, {}, dedOpts), null);
+  assert.equal(evaluateT0CommandGuards(`ssh gpu-node "rsync -a --delete ./src/ ${sharedMount}/proj"`, tmpRepo, {}, dedOpts)?.decision, 'force_ask');
   assert.equal(evaluateT0CommandGuards('ssh gpu-node "pkill -f \'sshd\'"', tmpRepo, {}, dedOpts)?.decision, 'force_ask');
   assert.equal(evaluateT0CommandGuards('ssh gpu-node "kill -9 -1"', tmpRepo, {}, dedOpts)?.decision, 'force_ask');
   assert.equal(evaluateT0CommandGuards('ssh gpu-node "fuser -k /"', tmpRepo, {}, dedOpts)?.decision, 'force_ask');
@@ -131,4 +140,23 @@ test('t0-guards allow/deny matrix blocks irreversible blasts and allows safe dis
   assert.equal(r1.fatigueAlert, false);
   assert.equal(r2.count1h, 2);
   assert.equal(r2.fatigueAlert, true);
+});
+
+test('collectLiveHubDiagnostics flags dual live hubs sharing app_data_dir while ignoring stale hub files', (t) => {
+  const daemonDir = makeTempDir('agy-hub-diag-', t);
+  fs.writeFileSync(path.join(daemonDir, 'hub_51259.json'), JSON.stringify({ pid: 51259, httpPort: 51259, lsVersion: '2.31.0' }), 'utf8');
+  fs.writeFileSync(path.join(daemonDir, 'hub_65236.json'), JSON.stringify({ pid: 65236, httpPort: 65236, lsVersion: '2.38.0' }), 'utf8');
+  fs.writeFileSync(path.join(daemonDir, 'hub_99999.json'), JSON.stringify({ pid: 99999, httpPort: 55976, lsVersion: '2.35.1' }), 'utf8');
+
+  const twoLive = collectLiveHubDiagnostics(daemonDir, { isPidAliveFn: (pid) => pid === 51259 || pid === 65236 });
+  assert.equal(twoLive.dualHubConflict, true);
+  assert.equal(twoLive.liveHubs.length, 2);
+  assert.equal(twoLive.staleHubs.length, 1);
+  assert.match(twoLive.warning, /Multiple live language server hubs/);
+
+  const oneLive = collectLiveHubDiagnostics(daemonDir, { isPidAliveFn: (pid) => pid === 65236 });
+  assert.equal(oneLive.dualHubConflict, false);
+  assert.equal(oneLive.liveHubs.length, 1);
+  assert.equal(oneLive.staleHubs.length, 2);
+  assert.equal(oneLive.warning, null);
 });

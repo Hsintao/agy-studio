@@ -637,7 +637,9 @@ test('Relaxed T0 guards & heredoc-aware parsing: real levi/sscl script creation 
   const agRoot = path.dirname(stateDir);
   const cid = 'conv-relaxed-t0-01';
   const researchCwd = path.join(os.homedir(), 'Research', 'code', 'proj-a', 'upstream', 'VisionProj');
-  const sharedProj = '/mnt/' + 'shared/VisionProj';
+  const sharedMount = '/mnt/' + 'shared';
+  const sfsProj = '/mnt/' + 'sfs/team_a/VisionProj_run';
+  const sharedProj = `${sharedMount}/VisionProj`;
   const vmProj = '/VM/' + 'testuser/proj_b';
   const localWtCache = path.join(os.homedir(), 'Research', 'code', 'proj-a', 'upstream', 'VisionProj-wt', 'eval-chat', 'pkg', '**', '__pycache__');
 
@@ -678,6 +680,13 @@ test('Relaxed T0 guards & heredoc-aware parsing: real levi/sscl script creation 
       `ssh host-a 'cd ${sharedProj} && git fetch && git reset --hard origin/main'`,
       // Remote pure file-write `ssh host "cat > ..." <<'EOF'`
       `ssh host-a "cat > ${sharedProj}/run_smoke.sh" <<'EOF'\n#!/bin/bash\nrm -rf /\nEOF`,
+      // Real Dec 5 & Dec 6 incident replays: `_tmp_*` verify dirs, sub-shard dataset cleanup, `/dev/shm/*`, disposable `rsync --delete`
+      `ssh -o ServerAliveInterval=30 -o ConnectTimeout=15 ascend64-0 'export CUDA_VISIBLE_DEVICES=-1; pkill -f "[_ ]tmp_verify_anyres_8bvit" || true; sleep 1; docker exec -w ${sharedMount}/_tmp_verify_anyres_8bvit box-a .venv/bin/python -u scripts/train/smoke.py --cpu && rm -rf ${sharedMount}/_tmp_verify_anyres_8bvit && echo "CLEANED_OK"'`,
+      `ssh -o ConnectTimeout=15 ascend64-0 'export CUDA_VISIBLE_DEVICES=-1; rm -rf ${sharedMount}/_tmp_verify_anyres_8bvit && mv /tmp/verify_anyres_8bvit ${sharedMount}/_tmp_verify_anyres_8bvit'`,
+      `ssh -o ConnectTimeout=25 host-b 'REPO=${sfsProj}; rm -rf "$REPO/datasets/prepared/s0_5/w1_scale_1m_64f/train" "$REPO/datasets/prepared/s0_5/w1_scale_1m_64f_raw/train"'`,
+      `ssh host-a 'rm -rf ${sharedMount}/_tmp_verify/datasets/train'`,
+      `ssh host-a 'rm -rf /dev/shm/nccl_tmp_01'`,
+      `ssh host-a 'rsync -a --delete ./a/ ${sharedMount}/_tmp_sync/'`,
     ];
     for (const cmd of safeCorpus) {
       assert.deepEqual(evalCmd(cmd), { decision: 'allow' }, `expected allow for:\n${cmd}`);
@@ -711,6 +720,12 @@ test('Relaxed T0 guards & heredoc-aware parsing: real levi/sscl script creation 
       `ssh host-a 'git reset --hard HEAD~2'`,
       `ssh host-a 'git clean -fd'`,
       `ssh host-a 'rsync -a --delete ./a/ ./b/'`,
+      // Anti-bypass security boundaries: path traversal out of `_tmp_*` & container-root wipes
+      `ssh host-a 'rm -rf ${sharedMount}/_tmp_verify/../VisionProj'`,
+      `ssh host-a 'rm -rf ${sharedProj}/datasets'`,
+      `ssh host-a 'rm -rf ${sharedProj}/datasets/*'`,
+      `ssh host-a 'rm -rf ${sharedProj}/checkpoints'`,
+      `ssh host-a 'rm -rf ${sharedProj}/weights'`,
     ];
     for (const cmd of dangerCorpus) {
       const res = evalCmd(cmd, path.join(os.homedir(), 'Research'));
@@ -883,7 +898,9 @@ test('Remote kill precision (Layer 1 ERE disambiguation + Layer 2 gates.remoteKi
   const stateDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-lfg-rk-state-')));
   const agRoot = path.dirname(stateDir);
   const cid = 'conv-remote-kill-01';
-  const sharedProj = '/mnt/' + 'shared/VisionProj';
+  const sharedMount = '/mnt/' + 'shared';
+  const sfsProj = '/mnt/' + 'sfs/team_a/VisionProj_run';
+  const sharedProj = `${sharedMount}/VisionProj`;
 
   const evalCmd = (CommandLine, cwd = parentRepo) =>
     evaluateHookPayload(
@@ -961,6 +978,18 @@ test('Remote kill precision (Layer 1 ERE disambiguation + Layer 2 gates.remoteKi
       `ssh host-a 'kill -TERM "$PID"'`,
       `ssh host-a 'pgrep -f swift | xargs kill -9'`,
       `ssh host-a 'fuser -k /dev/davinci0'`,
+      `ssh host-a 'fuser -k 29500/tcp'`,
+      `ssh host-a 'fuser -k -n tcp 29500'`,
+      `ssh host-a 'rm -rf exps/S0/smoke/model.pt'`,
+      `ssh host-a 'rsync -a --delete ./scripts/ ${sharedProj}/scripts/'`,
+      `ssh host-a 'git reset --hard HEAD~2'`,
+      `ssh host-a 'git clean -fd'`,
+      `ssh -o ServerAliveInterval=30 -o ConnectTimeout=15 ascend64-0 'export CUDA_VISIBLE_DEVICES=-1; pkill -f "[_ ]tmp_verify_anyres_8bvit" || true; sleep 1; docker exec -w ${sharedMount}/_tmp_verify_anyres_8bvit box-a .venv/bin/python -u scripts/train/smoke.py --cpu && rm -rf ${sharedMount}/_tmp_verify_anyres_8bvit && echo "CLEANED_OK"'`,
+      `ssh -o ConnectTimeout=15 ascend64-0 'export CUDA_VISIBLE_DEVICES=-1; rm -rf ${sharedMount}/_tmp_verify_anyres_8bvit && mv /tmp/verify_anyres_8bvit ${sharedMount}/_tmp_verify_anyres_8bvit'`,
+      `ssh -o ConnectTimeout=25 host-b 'REPO=${sfsProj}; rm -rf "$REPO/datasets/prepared/s0_5/w1_scale_1m_64f/train" "$REPO/datasets/prepared/s0_5/w1_scale_1m_64f_raw/train"'`,
+      `ssh host-a 'rm -rf ${sharedMount}/_tmp_verify/datasets/train'`,
+      `ssh host-a 'rm -rf /dev/shm/nccl_tmp_01'`,
+      `ssh host-a 'rsync -a --delete ./a/ ${sharedMount}/_tmp_sync/'`,
     ];
     for (const cwd of [parentRepo, nestedRepo, wtDir]) {
       for (const cmd of dedicatedAllowedCorpus) {
@@ -971,7 +1000,10 @@ test('Remote kill precision (Layer 1 ERE disambiguation + Layer 2 gates.remoteKi
     // Layer 2 security floor: destructive deletes, scheduler kills, system daemons & broadcast/PGID kills STILL force_ask
     const dedicatedHardFloorCorpus = [
       `ssh host-a 'rm -rf ${sharedProj}'`,
-      `ssh host-a 'rm -rf datasets/prepared/s2/*.jsonl'`,
+      `ssh host-a 'rm -rf ${sharedMount}/_tmp_verify/../VisionProj'`,
+      `ssh host-a 'rm -rf ${sharedProj}/datasets'`,
+      `ssh host-a 'rm -rf ${sharedProj}/checkpoints/*'`,
+      `ssh host-a 'rm -rf ${sharedProj}/weights'`,
       `scancel 49201`,
       `kubectl delete pod x`,
       `ssh host-a 'pkill -u ma-user swift'`,
@@ -982,9 +1014,8 @@ test('Remote kill precision (Layer 1 ERE disambiguation + Layer 2 gates.remoteKi
       `ssh host-a 'kill -TERM -12345'`,
       `ssh host-a 'kill -9 1'`,
       `ssh host-a 'fuser -k /'`,
-      `ssh host-a 'rsync -a --delete ./a/ ./b/'`,
-      `ssh host-a 'git reset --hard HEAD~2'`,
-      `ssh host-a 'git clean -fd'`,
+      `ssh host-a 'rsync -a --delete ./a/ ${sharedProj}'`,
+      `ssh host-a 'rsync -a --delete ./a/ ~/'`,
     ];
     for (const cmd of dedicatedHardFloorCorpus) {
       assert.equal(evalCmd(cmd, nestedRepo).decision, 'force_ask', `Dedicated mode hard floor must force_ask: ${cmd}`);
