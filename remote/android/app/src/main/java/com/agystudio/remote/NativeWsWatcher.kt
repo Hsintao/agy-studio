@@ -76,6 +76,8 @@ object NativeWsWatcher {
     private var seeded = false
     @Volatile
     private var connHint: String = ""
+    @Volatile
+    private var authHalted: Boolean = false
 
     private val conversations = ConcurrentHashMap<String, ConvoRec>()
     private val projectsById = ConcurrentHashMap<String, String>()
@@ -87,6 +89,7 @@ object NativeWsWatcher {
     fun start(context: Context) {
         appCtx = context.applicationContext
         appInForeground = MainActivity.isInForeground
+        authHalted = false
         if (!runningFlag.compareAndSet(false, true)) {
             wakeLoop()
             return
@@ -106,6 +109,7 @@ object NativeWsWatcher {
         workerThread?.interrupt()
         workerThread = null
         seeded = false
+        authHalted = false
         conversations.clear()
         prevStateById.clear()
         lastCompletedNotifAt.clear()
@@ -120,12 +124,14 @@ object NativeWsWatcher {
             closeActiveSocket()
             seeded = false
         } else {
+            authHalted = false
             wakeLoop()
         }
     }
 
     fun kickReconnect() {
         if (!runningFlag.get() || appInForeground) return
+        authHalted = false
         if (activeSocket == null) {
             wakeLoop()
             workerThread?.interrupt()
@@ -178,6 +184,20 @@ object NativeWsWatcher {
                 continue
             }
 
+            if (authHalted) {
+                synchronized(fgLock) {
+                    while (runningFlag.get() && !appInForeground && authHalted) {
+                        try {
+                            fgLock.wait(60_000L)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
+                }
+                backoffMs = 2_000L
+                continue
+            }
+
             val ctx = appCtx ?: break
             val deviceId = ServerPrefs.getDeviceId(ctx)
             val serverUrl = ServerPrefs.getServerUrl(ctx).trimEnd('/')
@@ -204,7 +224,7 @@ object NativeWsWatcher {
                 closeActiveSocket()
             }
 
-            if (!runningFlag.get() || appInForeground) continue
+            if (!runningFlag.get() || appInForeground || authHalted) continue
             connHint = "重连中"
             pushKeepAliveIfBackground(ctx)
             sleepInterruptibly(backoffMs)
@@ -251,17 +271,25 @@ object NativeWsWatcher {
     }
 
     private fun connectAndReadSession(ctx: Context, serverUrl: String, deviceId: String): Boolean {
+        val parsed = URL(serverUrl)
+        val isTls = parsed.protocol.equals("https", ignoreCase = true)
+        val host = parsed.host
+        val isLoopback = host.equals("127.0.0.1") ||
+            host.equals("localhost", ignoreCase = true) ||
+            host.equals("::1") ||
+            host.equals("[::1]")
+        if (!isTls && !isLoopback) {
+            return false
+        }
+        val port = if (parsed.port > 0) parsed.port else if (isTls) 443 else 80
+        val defaultPort = if (isTls) 443 else 80
+        val hostHeader = if (port == defaultPort) host else "$host:$port"
+        val canonicalOrigin = "${parsed.protocol.lowercase(Locale.US)}://$hostHeader"
+
         val cookie = runCatching { CookieManager.getInstance().getCookie(serverUrl).orEmpty() }.getOrDefault("")
         val nonce = fetchChallengeNonce(serverUrl, cookie) ?: return false
         val signedText = "maga-remote/1:hello:$nonce:$deviceId:0:"
         val sig = NativeCrypto.signP1363Base64Url(signedText) ?: return false
-
-        val parsed = URL(serverUrl)
-        val isTls = parsed.protocol.equals("https", ignoreCase = true)
-        val host = parsed.host
-        val port = if (parsed.port > 0) parsed.port else if (isTls) 443 else 80
-        val defaultPort = if (isTls) 443 else 80
-        val hostHeader = if (port == defaultPort) host else "$host:$port"
 
         val socket: Socket = if (isTls) {
             val raw = Socket()
@@ -305,7 +333,7 @@ object NativeWsWatcher {
             .append("Connection: Upgrade\r\n")
             .append("Sec-WebSocket-Key: ").append(wsKey).append("\r\n")
             .append("Sec-WebSocket-Version: 13\r\n")
-            .append("Origin: ").append(serverUrl).append("\r\n")
+            .append("Origin: ").append(canonicalOrigin).append("\r\n")
         if (BuildConfig.REMOTE_UA_TAG.isNotEmpty()) {
             req.append("User-Agent: ").append(BuildConfig.REMOTE_UA_TAG).append("\r\n")
         }
@@ -498,6 +526,7 @@ object NativeWsWatcher {
             "error" -> {
                 val err = msg.optString("error", "")
                 if (err == "watcher_not_bound" || err == "device_revoked" || err == "unknown_device") {
+                    authHalted = true
                     connHint = if (err == "watcher_not_bound") "待绑定" else "需配对"
                     pushKeepAliveIfBackground(ctx)
                     closeActiveSocket()
@@ -726,18 +755,19 @@ object NativeWsWatcher {
         if (isInitialSeed || !inBg || !alertsOn) return
 
         if (approvalsToNotify.isNotEmpty()) {
-            val first = approvalsToNotify.first()
-            val proj = first.projectName.ifEmpty { projectsById[first.projectId].orEmpty() }
-            val notifTitle = if (first.waitingIsQuestion) "❓ 等待你的回复" else "⏳ 等待桌面端审批"
-            val body = NotificationHelper.formatAlertBody(first.title, proj, includeProj, first.waitingDetail)
-            NotificationHelper.showNotification(
-                ctx,
-                notifTitle,
-                body,
-                "agy-wait-${first.id}",
-                "approval",
-                first.id
-            )
+            for (rec in approvalsToNotify) {
+                val proj = rec.projectName.ifEmpty { projectsById[rec.projectId].orEmpty() }
+                val notifTitle = if (rec.waitingIsQuestion) "❓ 等待你的回复" else "⏳ 等待桌面端审批"
+                val body = NotificationHelper.formatAlertBody(rec.title, proj, includeProj, rec.waitingDetail)
+                NotificationHelper.showNotification(
+                    ctx,
+                    notifTitle,
+                    body,
+                    "agy-wait-${rec.id}",
+                    "approval",
+                    rec.id
+                )
+            }
             NotificationHelper.vibratePattern(ctx, longArrayOf(80, 60, 80))
         }
 

@@ -33,7 +33,10 @@ const MAX_JSON_BODY_BYTES = 16 * 1024;
 const ANDROID_APK_FILENAME = 'AGY-Studio-Remote.apk';
 const ANDROID_META_FILENAME = 'android-latest.json';
 const MAX_FILE_TICKETS = 128;
-const DEFAULT_FILE_TICKET_TTL_MS = 5 * 60 * 1000;
+const MAX_TICKETS_PER_DEVICE = 24;
+const DEFAULT_FILE_TICKET_TTL_MS = 60 * 1000;
+const ACTIVE_DOWNLOAD_MIME_RE = /^(?:text\/html|image\/svg\+xml|(?:text|application)\/(?:javascript|ecmascript|xml)|application\/xhtml\+xml)/i;
+const ACTIVE_DOWNLOAD_EXT_RE = /\.(?:html?|svg|m?js|xml|xhtml)$/i;
 
 function createFileTicketStore(now = Date.now) {
   const map = new Map();
@@ -44,8 +47,24 @@ function createFileTicketStore(now = Date.now) {
     }
   };
   return {
+    countForDevice(deviceId) {
+      prune();
+      if (!deviceId) return 0;
+      let count = 0;
+      for (const v of map.values()) {
+        if (v.deviceId === deviceId) count += 1;
+      }
+      return count;
+    },
     issue(kind, payload, ttlMs = DEFAULT_FILE_TICKET_TTL_MS) {
       prune();
+      if (payload?.deviceId) {
+        let devCount = 0;
+        for (const v of map.values()) {
+          if (v.deviceId === payload.deviceId) devCount += 1;
+        }
+        if (devCount >= MAX_TICKETS_PER_DEVICE) return '';
+      }
       while (map.size >= MAX_FILE_TICKETS) {
         const oldest = map.keys().next().value;
         if (!oldest) break;
@@ -79,6 +98,34 @@ function formatContentDisposition(fileName) {
   const ascii = raw.replace(/[^\x20-\x7e]/g, '_') || 'download.bin';
   const encoded = encodeURIComponent(raw).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+}
+
+function publishUniqueUploadFile(tmpPath, destPath) {
+  const dir = path.dirname(destPath);
+  const ext = path.extname(destPath);
+  const stem = path.basename(destPath, ext);
+  for (let i = 0; i < 8; i += 1) {
+    const candidateName = i === 0 ? path.basename(destPath) : `${stem.slice(0, Math.max(1, 108 - ext.length))}_${crypto.randomBytes(3).toString('hex')}${ext}`;
+    const candidatePath = path.join(dir, candidateName);
+    try {
+      fs.linkSync(tmpPath, candidatePath);
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {}
+      return { destPath: candidatePath, fileName: candidateName };
+    } catch (err) {
+      if (err?.code === 'EEXIST') continue;
+      if (err?.code === 'EXDEV' || err?.code === 'EPERM' || err?.code === 'ENOSYS') {
+        if (!fs.existsSync(candidatePath)) {
+          fs.renameSync(tmpPath, candidatePath);
+          return { destPath: candidatePath, fileName: candidateName };
+        }
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw Object.assign(new Error('upload_name_conflict'), { status: 409 });
 }
 
 function streamRequestToFile(req, destPath, maxBytes) {
@@ -132,9 +179,9 @@ function streamRequestToFile(req, destPath, maxBytes) {
     ws.once('finish', () => {
       if (settled) return;
       try {
-        fs.renameSync(tmpPath, destPath);
+        const published = publishUniqueUploadFile(tmpPath, destPath);
         settled = true;
-        resolve(bytes);
+        resolve({ bytes, destPath: published.destPath, fileName: published.fileName });
       } catch (err) {
         fail(err);
       }
@@ -476,7 +523,9 @@ export async function createGatewayServer(options = {}) {
           return;
         }
         const ticket = url.searchParams.get('ticket') || '';
-        const entry = fileTickets.peek(ticket, 'download');
+        const entry = method === 'HEAD'
+          ? fileTickets.peek(ticket, 'download')
+          : fileTickets.consume(ticket, 'download');
         if (!entry) {
           sendJson(res, 403, { ok: false, error: 'invalid_or_expired_ticket' });
           return;
@@ -487,19 +536,38 @@ export async function createGatewayServer(options = {}) {
           return;
         }
         let st;
+        let realTarget = '';
         try {
           st = fs.lstatSync(entry.absPath);
-        } catch {
-          sendJson(res, 404, { ok: false, error: 'file_not_found' });
-          return;
-        }
-        if (st.isSymbolicLink() || !st.isFile()) {
+          if (!st.isSymbolicLink() && st.isFile()) {
+            realTarget = fs.realpathSync(entry.absPath);
+          }
+        } catch (err) {
+          if (err?.code === 'ENOENT') {
+            sendJson(res, 404, { ok: false, error: 'file_not_found' });
+            return;
+          }
           sendJson(res, 403, { ok: false, error: 'file_path_forbidden' });
           return;
         }
+        if (st.isSymbolicLink() || !st.isFile() || !realTarget || realTarget !== entry.absPath) {
+          sendJson(res, 403, { ok: false, error: 'file_path_forbidden' });
+          return;
+        }
+        const maxDownloadBytes = Number.isInteger(entry.maxBytes) && entry.maxBytes > 0 ? entry.maxBytes : 30 * 1024 * 1024;
+        if (st.size > maxDownloadBytes) {
+          sendJson(res, 413, { ok: false, error: 'file_too_large' });
+          return;
+        }
+        const rawMime = String(entry.mimeType || 'application/octet-stream').split(';')[0].trim();
+        const safeMime =
+          ACTIVE_DOWNLOAD_MIME_RE.test(rawMime) || ACTIVE_DOWNLOAD_EXT_RE.test(String(entry.fileName || ''))
+            ? 'application/octet-stream'
+            : (entry.mimeType || 'application/octet-stream');
         applySecurityHeaders(res);
+        res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
         res.statusCode = 200;
-        res.setHeader('Content-Type', entry.mimeType || 'application/octet-stream');
+        res.setHeader('Content-Type', safeMime);
         res.setHeader('Content-Disposition', formatContentDisposition(entry.fileName));
         res.setHeader('Content-Length', st.size);
         res.setHeader('Cache-Control', 'no-store');
@@ -508,7 +576,7 @@ export async function createGatewayServer(options = {}) {
           return;
         }
         audit.append('file_download', { deviceId: entry.deviceId, fileName: entry.fileName, bytes: st.size });
-        const dlStream = fs.createReadStream(entry.absPath);
+        const dlStream = fs.createReadStream(realTarget);
         pipeline(dlStream, res, (err) => {
           if (err && !res.headersSent) {
             sendJson(res, 500, { ok: false, error: 'file_read_error' });
@@ -534,13 +602,13 @@ export async function createGatewayServer(options = {}) {
           return;
         }
         try {
-          const bytes = await streamRequestToFile(req, entry.destPath, entry.maxBytes);
-          audit.append('file_upload', { deviceId: entry.deviceId, fileName: entry.fileName, bytes });
+          const uploaded = await streamRequestToFile(req, entry.destPath, entry.maxBytes);
+          audit.append('file_upload', { deviceId: entry.deviceId, fileName: uploaded.fileName, bytes: uploaded.bytes });
           sendJson(res, 200, {
             ok: true,
-            hostPath: entry.destPath,
-            fileName: entry.fileName,
-            bytes,
+            hostPath: uploaded.destPath,
+            fileName: uploaded.fileName,
+            bytes: uploaded.bytes,
             mimeType: entry.mimeType,
           });
         } catch (err) {

@@ -164,14 +164,104 @@ function detectGitDefaultBranch(absDir) {
   return 'main';
 }
 
-function isDirBlockedForBrowse(absDir) {
+const EXTRA_BLOCKED_SYSTEM_PREFIXES = [
+  '/proc',
+  '/sys',
+  '/dev',
+  '/boot',
+  '/root',
+  '/var/log',
+  '/private/var/log',
+  '/var/root',
+  '/private/var/root',
+  '/var/db',
+  '/private/var/db',
+  '/var/run',
+  '/private/var/run',
+  '/var/spool',
+  '/private/var/spool',
+  'C:\\ProgramData',
+];
+
+function normCmpPath(p) {
+  const resolved = path.resolve(String(p || ''));
+  return process.platform === 'darwin' || process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function bestEffortRealPath(absPath) {
+  const resolved = path.resolve(String(absPath || ''));
+  try {
+    return fs.realpathSync(resolved);
+  } catch {}
+  const suffix = [];
+  let cur = resolved;
+  while (cur && cur !== path.dirname(cur)) {
+    try {
+      const realBase = fs.realpathSync(cur);
+      return suffix.length ? path.join(realBase, ...suffix.reverse()) : realBase;
+    } catch {}
+    suffix.push(path.basename(cur));
+    cur = path.dirname(cur);
+  }
+  return resolved;
+}
+
+export function isBlockedRemoteDir(absDir, opts = {}) {
+  if (!absDir || !path.isAbsolute(absDir)) return true;
+  const resolved = path.resolve(absDir);
+  const realResolved = bestEffortRealPath(resolved);
+  if (isSensitiveSourcePath(resolved) || isSensitiveSourcePath(realResolved)) {
+    return true;
+  }
+
+  const homeDir = path.resolve(opts.homeDir || HOME || os.homedir());
+  const realHome = bestEffortRealPath(homeDir);
+  const homeCandidates = homeDir === realHome ? [homeDir] : [homeDir, realHome];
+
+  const blockedExactOrSubtree = [
+    ...EXTRA_BLOCKED_SYSTEM_PREFIXES,
+    opts.brainDir || ANTIGRAVITY_BRAIN_DIR,
+    opts.nativeProjectsDir || NATIVE_PROJECTS_DIR,
+  ];
+  for (const h of homeCandidates) {
+    blockedExactOrSubtree.push(
+      path.join(h, '.gemini'),
+      path.join(h, 'Library'),
+      path.join(h, 'AppData')
+    );
+  }
+
+  for (const cand of [resolved, realResolved]) {
+    const normCand = normCmpPath(cand);
+    for (const blocked of blockedExactOrSubtree) {
+      if (!blocked) continue;
+      const normBlocked = normCmpPath(blocked);
+      if (normCand === normBlocked || isPathInsideDir(normBlocked, normCand)) {
+        return true;
+      }
+    }
+    // Block any hidden dot-directory inside user HOME (e.g. ~/.config, ~/.docker, ~/.local)
+    for (const h of homeCandidates) {
+      if (isPathInsideDir(h, cand)) {
+        const rel = path.relative(h, cand);
+        const segs = rel.split(/[\\/]/).filter(Boolean);
+        if (segs.some((seg) => seg.startsWith('.'))) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function isDirBlockedForBrowse(absDir, opts = {}) {
   if (!absDir || !path.isAbsolute(absDir)) return true;
   const resolved = path.resolve(absDir);
   if (path.dirname(resolved) === resolved) {
     // Allow drive roots like C:\ or / for browsing top-level folders
     return false;
   }
-  return isSensitiveSourcePath(resolved);
+  return isBlockedRemoteDir(resolved, opts);
 }
 
 function collectBrowseRoots(opts = {}) {
@@ -199,7 +289,7 @@ function collectBrowseRoots(opts = {}) {
   // Add unique parent directories of existing projects first (most convenient!)
   for (const pd of projectDirs) {
     const parent = path.dirname(pd);
-    if (parent && parent !== pd && !isDirBlockedForBrowse(parent)) {
+    if (parent && parent !== pd && !isDirBlockedForBrowse(parent, opts)) {
       addRoot(path.basename(parent) || parent, parent);
     }
   }
@@ -229,7 +319,7 @@ export function listHostDirectories(params = {}, opts = {}) {
     throw Object.assign(new Error('invalid_dir_path'), { code: 'invalid_dir_path' });
   }
   const absDir = path.resolve(targetRaw);
-  if (isDirBlockedForBrowse(absDir)) {
+  if (isDirBlockedForBrowse(absDir, opts)) {
     throw Object.assign(new Error('dir_path_forbidden'), { code: 'dir_path_forbidden' });
   }
 
@@ -247,7 +337,7 @@ export function listHostDirectories(params = {}, opts = {}) {
   }
 
   const realDir = fs.realpathSync(absDir);
-  if (isDirBlockedForBrowse(realDir)) {
+  if (isDirBlockedForBrowse(realDir, opts)) {
     throw Object.assign(new Error('dir_path_forbidden'), { code: 'dir_path_forbidden' });
   }
 
@@ -269,7 +359,7 @@ export function listHostDirectories(params = {}, opts = {}) {
     try {
       const childLst = fs.lstatSync(childPath);
       if (childLst.isSymbolicLink() || !childLst.isDirectory()) continue;
-      if (isSensitiveSourcePath(childPath)) continue;
+      if (isBlockedRemoteDir(childPath, opts)) continue;
       let isGitRepo = false;
       try {
         isGitRepo = fs.existsSync(path.join(childPath, '.git'));
@@ -290,11 +380,14 @@ export function listHostDirectories(params = {}, opts = {}) {
   const parentDir = path.dirname(realDir);
   const parentPath = parentDir && parentDir !== realDir ? parentDir : '';
 
+  const homeReal = bestEffortRealPath(opts.homeDir || HOME || os.homedir());
+  const isCustomHomeRoot = normCmpPath(realDir) === normCmpPath(homeReal);
+
   return {
     ok: true,
     currentPath: realDir,
     parentPath,
-    canCreateHere: isSafeProjectDir(realDir),
+    canCreateHere: isSafeProjectDir(realDir) && !isBlockedRemoteDir(realDir, opts) && !isCustomHomeRoot,
     roots,
     entries,
   };
@@ -313,7 +406,7 @@ export function createHostProject(params = {}, opts = {}) {
   }
 
   const baseAbs = path.resolve(rawFolder);
-  if (isDirBlockedForBrowse(baseAbs)) {
+  if (isDirBlockedForBrowse(baseAbs, opts)) {
     throw Object.assign(new Error('folder_path_forbidden'), { code: 'folder_path_forbidden' });
   }
 
@@ -327,6 +420,9 @@ export function createHostProject(params = {}, opts = {}) {
     throw Object.assign(new Error('folder_not_found'), { code: 'folder_not_found' });
   }
   const baseReal = fs.realpathSync(baseAbs);
+  if (isDirBlockedForBrowse(baseReal, opts)) {
+    throw Object.assign(new Error('folder_path_forbidden'), { code: 'folder_path_forbidden' });
+  }
 
   let targetDir = baseReal;
   if (rawSubdir) {
@@ -334,12 +430,13 @@ export function createHostProject(params = {}, opts = {}) {
       rawSubdir.length > 80 ||
       rawSubdir === '.' ||
       rawSubdir === '..' ||
+      rawSubdir.startsWith('.') ||
       /[<>:"/\\|?*\x00-\x1f]/.test(rawSubdir)
     ) {
       throw Object.assign(new Error('invalid_subdir_name'), { code: 'invalid_subdir_name' });
     }
     const candidate = path.join(baseReal, rawSubdir);
-    if (!isPathInsideDir(baseReal, candidate) || !isSafeProjectDir(candidate)) {
+    if (!isPathInsideDir(baseReal, candidate) || !isSafeProjectDir(candidate) || isBlockedRemoteDir(candidate, opts)) {
       throw Object.assign(new Error('folder_path_forbidden'), { code: 'folder_path_forbidden' });
     }
     try {
@@ -357,7 +454,8 @@ export function createHostProject(params = {}, opts = {}) {
     targetDir = fs.realpathSync(candidate);
   }
 
-  if (!isSafeProjectDir(targetDir)) {
+  const homeReal = bestEffortRealPath(opts.homeDir || HOME || os.homedir());
+  if (!isSafeProjectDir(targetDir) || isBlockedRemoteDir(targetDir, opts) || normCmpPath(targetDir) === normCmpPath(homeReal)) {
     throw Object.assign(new Error('folder_path_forbidden'), { code: 'folder_path_forbidden' });
   }
 
@@ -409,7 +507,7 @@ export function readNativeProjectsList(opts = {}) {
   try {
     const entries = fs.readdirSync(nativeProjectsDir, { withFileTypes: true });
     for (const ent of entries) {
-      if ((!ent.isFile() && !ent.isSymbolicLink()) || !ent.name.endsWith('.json')) continue;
+      if (!ent.isFile() || ent.isSymbolicLink() || !ent.name.endsWith('.json')) continue;
       const rec = readJsonOrFallback(path.join(nativeProjectsDir, ent.name), null);
       if (!rec || typeof rec !== 'object' || rec.archived) continue;
       const id = String(rec.id || ent.name.slice(0, -'.json'.length)).trim();
@@ -582,9 +680,16 @@ export function prepareUploadTarget(params = {}, opts = {}) {
   if (fs.existsSync(destPath)) {
     const ext = path.extname(safeName);
     const stem = ext ? safeName.slice(0, -ext.length) : safeName;
-    const tag = String(Date.now()).slice(-5);
-    safeName = `${stem.slice(0, Math.max(1, 110 - ext.length))}_${tag}${ext}`;
-    destPath = path.join(uploadsReal, safeName);
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const tag = crypto.randomBytes(4).toString('hex');
+      const candName = `${stem.slice(0, Math.max(1, 108 - ext.length))}_${tag}${ext}`;
+      const candPath = path.join(uploadsReal, candName);
+      if (!fs.existsSync(candPath)) {
+        safeName = candName;
+        destPath = candPath;
+        break;
+      }
+    }
   }
   if (!isPathInsideDir(uploadsReal, destPath)) {
     throw Object.assign(new Error('upload_dir_forbidden'), { code: 'upload_dir_forbidden' });

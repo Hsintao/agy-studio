@@ -1121,7 +1121,7 @@ test('Remote PWA Inbox View: Pure DOM, desktop overlay + mobile inline, offline 
     assert.equal(host.querySelectorAll('.rc-inbox-card').length, 2);
     assert.equal(host.querySelector('[style]'), null, 'PWA inbox view must contain zero inline style="" attributes');
     assert.equal(host.querySelector('[data-rc-inbox-action="land"]'), null, 'Remote PWA must never render a land button');
-    assert.match(host.textContent, /仅桌面端 ⌘J 可执行合入/);
+    assert.match(host.textContent, /仅 Antigravity 桌面客户端 \(Ctrl\+J \/ ⌘J\) 可执行合入/);
 
     host.querySelector('[data-rc-inbox-action="jump"]').click();
     host.querySelector('[data-rc-inbox-action="receipt"]').click();

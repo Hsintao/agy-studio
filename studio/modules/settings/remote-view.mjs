@@ -170,7 +170,8 @@ export function renderL2Remote(state, { L }) {
     const listenVal = draft.proxyListenIp !== undefined ? draft.proxyListenIp : (proxyLoc === 'lan' && !isLoopbackHost(savedListen) ? savedListen : '');
     const peerVal = draft.proxyPeerIp !== undefined ? draft.proxyPeerIp : (proxyLoc === 'lan' && !isLoopbackHost(savedPeer) ? savedPeer : '');
     const previewTargetIp = proxyLoc === 'local' ? '127.0.0.1' : (listenVal || primaryLanIp || '127.0.0.1');
-    const proxyBackendPreview = `http://${previewTargetIp}:${port}`;
+    const formattedPreviewIp = previewTargetIp.includes(':') && !previewTargetIp.startsWith('[') ? `[${previewTargetIp}]` : previewTargetIp;
+    const proxyBackendPreview = `http://${formattedPreviewIp}:${port}`;
     transportFieldsHtml = `
       <div class="agy-ms-field">
         <div class="agy-ms-row-title">${esc(L('公网 HTTPS 地址（手机访问的网址）', 'Public HTTPS URL'))}</div>

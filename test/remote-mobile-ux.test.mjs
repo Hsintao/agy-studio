@@ -1520,6 +1520,35 @@ test('files-bridge: host dir browsing, native project creation, sandboxed downlo
         ),
       /invalid_upload_size/
     );
+
+    // 5. Sandbox hardening blocks HOME dotfiles (.gemini, .config), Library, AppData & dot-subdirs
+    const fakeHome = path.join(tmpRoot, 'fake-home');
+    fs.mkdirSync(path.join(fakeHome, '.gemini'), { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, '.config', 'gh'), { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, 'Library', 'Keychains'), { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, 'AppData', 'Roaming'), { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, 'Workspace'), { recursive: true });
+    const homeList = filesBridge.listHostDirectories({ dirPath: fakeHome }, { homeDir: fakeHome, nativeProjectsDir: projectsDir });
+    assert.equal(homeList.canCreateHere, false, 'HOME root itself must not allow project creation');
+    assert.deepEqual(homeList.entries.map((e) => e.name), ['Workspace'], 'blocked Library/AppData/dotfiles stay hidden');
+    for (const badDir of [
+      path.join(fakeHome, '.gemini'),
+      path.join(fakeHome, '.config'),
+      path.join(fakeHome, '.config', 'gh'),
+      path.join(fakeHome, 'Library'),
+      path.join(fakeHome, 'AppData'),
+    ]) {
+      assert.throws(() => filesBridge.listHostDirectories({ dirPath: badDir }, { homeDir: fakeHome }), /dir_path_forbidden/);
+      assert.throws(() => filesBridge.createHostProject({ name: 'Evil', folderPath: badDir }, { homeDir: fakeHome, nativeProjectsDir: projectsDir }), /folder_path_forbidden/);
+    }
+    assert.throws(
+      () => filesBridge.createHostProject({ name: 'EvilRoot', folderPath: fakeHome }, { homeDir: fakeHome, nativeProjectsDir: projectsDir }),
+      /folder_path_forbidden/
+    );
+    assert.throws(
+      () => filesBridge.createHostProject({ name: 'EvilDot', folderPath: fakeHome, createSubdir: '.hidden' }, { homeDir: fakeHome, nativeProjectsDir: projectsDir }),
+      /invalid_subdir_name/
+    );
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

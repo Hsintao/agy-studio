@@ -88,6 +88,8 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     private var networkCallbackRegistered: Boolean = false
     @Volatile
     private var currentMainFrameOrigin: String = ""
+    @Volatile
+    private var cachedUserAgent: String = ""
     private var authRedirectActive: Boolean = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -343,6 +345,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
             // Keep the Chrome base UA; private builds append their configured marker.
             userAgentString = listOf(userAgentString.replace("; wv)", ")").replace("Version/4.0 ", ""), BuildConfig.REMOTE_UA_TAG)
                 .filter { it.isNotBlank() }.joinToString(" ")
+            cachedUserAgent = userAgentString
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
             WebSettingsCompat.setRequestedWithHeaderOriginAllowList(targetWebView.settings, emptySet())
@@ -1055,10 +1058,11 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
             .take(120)
         val effectiveMime = mimeType.trim().ifEmpty { "application/octet-stream" }
         val cookies = CookieManager.getInstance().getCookie(trimmedUrl).orEmpty()
-        val ua = runCatching { webView.settings.userAgentString }.getOrNull()
-            ?: listOf("AGYRemote-Android/${BuildConfig.VERSION_NAME}", BuildConfig.REMOTE_UA_TAG)
+        val ua = cachedUserAgent.ifBlank {
+            listOf("AGYRemote-Android/${BuildConfig.VERSION_NAME}", BuildConfig.REMOTE_UA_TAG)
                 .filter { it.isNotBlank() }
                 .joinToString(" ")
+        }
 
         ioExecutor.execute {
             var conn: HttpURLConnection? = null

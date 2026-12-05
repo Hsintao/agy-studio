@@ -7,94 +7,10 @@
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { pathToFileURL } from 'node:url';
 import { ensureRemoteDir, getRemotePaths, readDevices, readJsonSafe, writeJsonAtomic } from './config.mjs';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
-
-let pinnedCache = { ts: 0, ids: new Set() };
-function readDiskPinnedSetCached() {
-  const nowTs = Date.now();
-  if (nowTs - pinnedCache.ts < 2000) return pinnedCache.ids;
-  const ids = new Set();
-  const sumDbPath = path.join(os.homedir(), '.gemini', 'antigravity', 'conversation_summaries.db');
-  if (!fs.existsSync(sumDbPath)) {
-    pinnedCache = { ts: nowTs, ids };
-    return ids;
-  }
-  let db = null;
-  try {
-    const walSt = fs.statSync(`${sumDbPath}-wal`, { throwIfNoEntry: false });
-    const shmSt = fs.statSync(`${sumDbPath}-shm`, { throwIfNoEntry: false });
-    const hasWal = Boolean((walSt && walSt.size > 0) || (shmSt && shmSt.size > 0));
-    const loc = hasWal ? sumDbPath : Object.assign(pathToFileURL(sumDbPath), {});
-    if (!hasWal) loc.searchParams.set('immutable', '1');
-    db = new DatabaseSync(loc, { readOnly: true, timeout: 120 });
-    const rows = db
-      .prepare('SELECT conversation_id, raw_summary FROM conversation_summaries WHERE raw_summary IS NOT NULL')
-      .all();
-    const parsePb = (buf) => {
-      const bytes = Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength);
-      const map = new Map();
-      let i = 0;
-      const rv = () => {
-        let v = 0n;
-        let s = 0n;
-        const st = i;
-        while (i < bytes.length && i - st < 10) {
-          const b = bytes[i++];
-          v |= BigInt(b & 0x7f) << s;
-          if ((b & 0x80) === 0) return Number(v);
-          s += 7n;
-        }
-        return 0;
-      };
-      while (i < bytes.length) {
-        const tag = rv();
-        if (!tag) break;
-        const fn = tag >>> 3;
-        const wt = tag & 7;
-        if (!map.has(fn)) map.set(fn, []);
-        if (wt === 0) map.get(fn).push(rv());
-        else if (wt === 2) {
-          const len = rv();
-          if (len < 0 || i + len > bytes.length) break;
-          map.get(fn).push(bytes.subarray(i, i + len));
-          i += len;
-        } else if (wt === 5) i += 4;
-        else if (wt === 1) i += 8;
-        else break;
-      }
-      return map;
-    };
-    for (const row of rows) {
-      const cid = String(row.conversation_id || '');
-      if (!UUID_RE.test(cid) || !(row.raw_summary instanceof Uint8Array)) continue;
-      const f15 = parsePb(row.raw_summary).get(15)?.[0];
-      if (f15 instanceof Uint8Array && parsePb(f15).get(12)?.[0] === 1) {
-        ids.add(cid);
-      }
-    }
-  } catch {
-  } finally {
-    try {
-      db?.close();
-    } catch {}
-  }
-  pinnedCache = { ts: nowTs, ids };
-  return ids;
-}
-
-function enrichConversationsPinned(conversations) {
-  if (!Array.isArray(conversations) || conversations.length === 0) return conversations;
-  if (conversations.some((c) => typeof c?.pinned === 'boolean')) return conversations;
-  const pinnedSet = readDiskPinnedSetCached();
-  if (pinnedSet.size === 0) return conversations;
-  return conversations.map((c) => (c && c.id && pinnedSet.has(c.id) ? { ...c, pinned: true } : c));
-}
 const PRE_AUTH_MAX_FRAME_BYTES = 32 * 1024;
 const MAX_FRAME_BYTES = 2 * 1024 * 1024;
 const MAX_MEDIA_ITEMS = 4;
@@ -654,9 +570,7 @@ export function createWsServer({
           : {}),
       };
     }
-    const conversations = enrichConversationsPinned(
-      Array.isArray(listPayload?.conversations) ? listPayload.conversations : []
-    );
+    const conversations = Array.isArray(listPayload?.conversations) ? listPayload.conversations : [];
 
     client.sendJson({
       type: 'welcome',
@@ -1327,6 +1241,10 @@ export function createWsServer({
           return;
         }
       }
+      if (typeof fileTickets.countForDevice === 'function' && fileTickets.countForDevice(liveDevice.deviceId) >= 24) {
+        client.sendJson({ type: 'res', reqId, ok: false, error: 'too_many_file_tickets' });
+        return;
+      }
       const cid = typeof params.cascadeId === 'string' ? params.cascadeId.trim() : '';
       if ((isUpload && !UUID_RE.test(cid)) || (cid && !UUID_RE.test(cid))) {
         client.sendJson({ type: 'res', reqId, ok: false, error: 'invalid_cascade_id' });
@@ -1342,7 +1260,11 @@ export function createWsServer({
             { cascadeId: cid, fileName, mimeType, sizeBytes },
             { timeoutMs: 6500, write: true }
           );
-          const ticket = fileTickets.issue('upload', { ...prep, deviceId: liveDevice.deviceId });
+          const ticket = fileTickets.issue('upload', { ...prep, deviceId: liveDevice.deviceId }, 120_000);
+          if (!ticket) {
+            if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: 'too_many_file_tickets' });
+            return;
+          }
           if (!client.closed) {
             client.sendJson({
               type: 'res',
@@ -1358,7 +1280,15 @@ export function createWsServer({
             return;
           }
           const resolved = await udsClient.request('file.resolveDownload', { ...(cid ? { cascadeId: cid } : {}), filePath }, { timeoutMs: 6500 });
-          const ticket = fileTickets.issue('download', { ...resolved, deviceId: liveDevice.deviceId });
+          if ((ROLE_RANK[liveDevice.role] ?? 0) < ROLE_RANK.steer && resolved?.scope !== 'brain') {
+            if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: 'forbidden_role_observe' });
+            return;
+          }
+          const ticket = fileTickets.issue('download', { ...resolved, maxBytes: 30 * 1024 * 1024, deviceId: liveDevice.deviceId }, 60_000);
+          if (!ticket) {
+            if (!client.closed) client.sendJson({ type: 'res', reqId, ok: false, error: 'too_many_file_tickets' });
+            return;
+          }
           if (!client.closed) {
             client.sendJson({
               type: 'res',
@@ -1381,9 +1311,6 @@ export function createWsServer({
         const result = await udsClient.request('convo.list', {
           includeSubagents: Boolean(params.includeSubagents),
         });
-        if (result && Array.isArray(result.conversations)) {
-          result.conversations = enrichConversationsPinned(result.conversations);
-        }
         if (!client.closed) client.sendJson({ type: 'res', reqId, ok: true, result });
       } catch (err) {
         if (!client.closed) {
