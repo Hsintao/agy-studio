@@ -755,6 +755,13 @@ test('PreToolUse(run_command) Subagent Cluster Guard asks on destructive/job-con
       "ssh host 'kubectl delete pod p1'",
       "ssh host 'docker restart levi-npu'",
       "ssh host 'scancel 123456'",
+      "timeout 120 ssh h 'pkill -f train'",
+      "timeout -s KILL -k 5 60s ssh h 'rm -rf /mnt/shared/x'",
+      "setsid -f stdbuf -oL nice -n 10 ssh h 'scancel 123'",
+      "ssh h 'pgrep python | xargs kill -9'",
+      "ssh h \"pgrep python | xargs -I {} sh -c 'kill -9 {}'\"",
+      "ssh ascend64-0 <<'EOF'\nexport X=1\npkill -f train\nEOF",
+      'ssh h <<< "pkill -f train"',
     ]) {
       const guarded = evaluateHookEvent(
         {
@@ -792,6 +799,10 @@ test('PreToolUse(run_command) Subagent Cluster Guard asks on destructive/job-con
       'srun --kill-on-bad-exit python train.py',
       "ssh h 'rm -rf /tmp/verify_anyres_8bvit'",
       "ssh h 'kill -0 12345'",
+      "timeout 120 ssh h 'docker exec c python smoke.py'",
+      "ssh h <<'EOF'\npython smoke.py\nEOF",
+      "cat <<'EOF'\nssh h pkill -f train\nEOF",
+      "ssh h \"grep '<<< kill' log\"",
     ]) {
       assert.deepEqual(
         evaluateHookEvent(
@@ -837,6 +848,8 @@ test('Unwrapped SSH/Docker/srun command families preserve remote read-only patro
   assert.equal(extractCmdFamily("ssh -o ConnectTimeout=15 ascend64-0 'export CUDA_VISIBLE_DEVICES=-1; ls -la /tmp'"), 'ssh:ls');
   assert.equal(extractCmdFamily("ssh ascend64-0 'npu-smi info'"), 'ssh:npu-smi');
   assert.equal(extractCmdFamily('srun -p gpu -N 1 --gres=gpu:1 python train.py'), 'srun:python:train.py');
+  assert.equal(extractCmdFamily("timeout -k 5 120 ssh h 'docker exec c python smoke.py'"), 'ssh:docker:python:smoke.py');
+  assert.equal(extractCmdFamily('stdbuf -oL nice -n 5 python train.py'), 'python:train.py');
   assert.equal(isBenignReadOnlyCommand("ssh ascend64-0 'export CUDA_VISIBLE_DEVICES=-1; npu-smi info'"), true);
   assert.equal(isBenignReadOnlyCommand("ssh ascend64-0 'ls -la | head -n 5'"), true);
   assert.equal(isBenignReadOnlyCommand("ssh ascend64-0 'docker exec levi-npu python smoke.py'"), false);
@@ -888,6 +901,24 @@ test('Unwrapped SSH/Docker/srun command families preserve remote read-only patro
     evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidEdit, cwd: researchRepo, toolCall: { name: 'run_command', args: { CommandLine: 'python scripts/smoke.py --try 4' } }, error: '' }, opts);
     const savedEdit = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cidEdit}.json`), 'utf8'));
     assert.equal(savedEdit.escalation.editRunFail.count, 0);
+
+    // Edit(X) -> py_compile (ok) -> scp (ok) -> ssh(fail) x3 preserves editRunFail across scp until ssh succeeds
+    const cidScpEdit = 'conv_edit_scp_loop_3';
+    for (let i = 1; i <= 3; i += 1) {
+      evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidScpEdit, cwd: researchRepo, toolCall: { name: 'edit_file', args: { Path: smokeFile } } }, opts);
+      evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidScpEdit, cwd: researchRepo, toolCall: { name: 'run_command', args: { CommandLine: 'python3 -m py_compile scripts/smoke.py' } }, error: '' }, opts);
+      evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidScpEdit, cwd: researchRepo, toolCall: { name: 'run_command', args: { CommandLine: 'scp scripts/smoke.py h:/tmp/' } }, error: '' }, opts);
+      evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidScpEdit, cwd: researchRepo, toolCall: { name: 'run_command', args: { CommandLine: "ssh h 'docker exec c python smoke.py'" } }, error: `ERR_SCP_${i}` }, opts);
+    }
+    const savedBeforeHint = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cidScpEdit}.json`), 'utf8'));
+    assert.equal(savedBeforeHint.escalation.editRunFail.count, 3);
+    assert.equal(savedBeforeHint.escalation.pendingHintKind, 'edit_loop');
+    const scpRung1 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidScpEdit, cwd: researchRepo }, opts);
+    assert.match(scpRung1.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Escalation · Rung 1\] Iterative edit-run-fail loop \(3x.*smoke\.py/);
+
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidScpEdit, cwd: researchRepo, toolCall: { name: 'run_command', args: { CommandLine: "ssh h 'docker exec c python smoke.py'" } }, error: '' }, opts);
+    const savedAfterPass = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cidScpEdit}.json`), 'utf8'));
+    assert.equal(savedAfterPass.escalation.editRunFail.count, 0);
   } finally {
     fs.rmSync(researchRepo, { recursive: true, force: true });
     dirs.cleanup();
@@ -996,22 +1027,56 @@ test('PreInvocation single-channel nudges handle cache_read_tokens+input_tokens 
     const savedDedup = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cidDedup}.json`), 'utf8'));
     assert.equal(savedDedup.consecutiveErrors, 1, 'must not double-count step 4 already synced from transcript');
 
-    // 4. P2-2: Background command timeout SYSTEM_MESSAGE records failure for unwrapped family
+    // 4. P2-2 / Round-2 P2: Background command timeout SYSTEM_MESSAGE uses episodeOnly for <=300s (no Rung 2/errorCounts) and ignores >300s long jobs
     const tpTimeout = path.join(dirs.root, 'timeout-transcript.jsonl');
-    fs.writeFileSync(
+    const timeoutLines = [];
+    for (let i = 1; i <= 3; i += 1) {
+      timeoutLines.push(
+        JSON.stringify({
+          step_index: 10 + i,
+          type: 'SYSTEM_MESSAGE',
+          content: `<SYSTEM_MESSAGE>\nBackground command is still running after 300s: ssh h 'docker exec c python smoke.py'\n</SYSTEM_MESSAGE>`,
+        })
+      );
+    }
+    fs.writeFileSync(tpTimeout, `${timeoutLines.join('\n')}\n`, 'utf8');
+    const convTimeout = { consecutiveErrors: 0, lastErrorSig: '' };
+    const tSync = syncEscalationFromTranscript(convTimeout, tpTimeout);
+    assert.equal(tSync.processed, 3);
+    assert.equal(tSync.rung2Events.length, 0);
+    assert.equal(convTimeout.consecutiveErrors, 0);
+    assert.deepEqual(convTimeout.escalation.errorCounts, {});
+    assert.equal(convTimeout.escalation.familyEpisodes['ssh:docker:python:smoke.py']?.count, 3);
+    assert.equal(convTimeout.escalation.pendingHintKind, 'episode');
+
+    // Even 5x 300s timeouts never trigger Rung 2, and >300s (600s) long job advances cursor without counting as failure
+    for (let i = 4; i <= 5; i += 1) {
+      fs.appendFileSync(
+        tpTimeout,
+        JSON.stringify({
+          step_index: 10 + i,
+          type: 'SYSTEM_MESSAGE',
+          content: `<SYSTEM_MESSAGE>\nBackground command is still running after 300s: ssh h 'docker exec c python smoke.py'\n</SYSTEM_MESSAGE>`,
+        }) + '\n',
+        'utf8'
+      );
+    }
+    fs.appendFileSync(
       tpTimeout,
       JSON.stringify({
-        step_index: 10,
+        step_index: 20,
         type: 'SYSTEM_MESSAGE',
-        content: "<SYSTEM_MESSAGE>\nBackground command is still running after 300s: ssh h 'docker exec c python smoke.py'\n</SYSTEM_MESSAGE>",
+        content: `<SYSTEM_MESSAGE>\nBackground command is still running after 600s: ssh h 'docker exec c python smoke.py'\n</SYSTEM_MESSAGE>`,
       }) + '\n',
       'utf8'
     );
-    const convTimeout = { consecutiveErrors: 0, lastErrorSig: '' };
-    const tSync = syncEscalationFromTranscript(convTimeout, tpTimeout);
-    assert.equal(tSync.processed, 1);
-    assert.equal(convTimeout.consecutiveErrors, 1);
-    assert.equal(convTimeout.escalation.familyEpisodes['ssh:docker:python:smoke.py']?.count, 1);
+    const tSync2 = syncEscalationFromTranscript(convTimeout, tpTimeout);
+    assert.equal(tSync2.processed, 2, 'only the 2 new <=300s timeouts count; 600s job must be ignored');
+    assert.equal(tSync2.rung2Events.length, 0);
+    assert.equal(convTimeout.escalation.lastTranscriptStepIdx, 20);
+    assert.equal(convTimeout.escalation.familyEpisodes['ssh:docker:python:smoke.py']?.count, 5);
+    assert.equal(convTimeout.consecutiveErrors, 0);
+    assert.deepEqual(convTimeout.escalation.errorCounts, {});
   } finally {
     dirs.cleanup();
   }
