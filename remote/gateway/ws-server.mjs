@@ -233,6 +233,7 @@ export function createWsServer({
   udsClient,
   audit = null,
   fileTickets = null,
+  companionBridge = null,
   helloTimeoutMs = 5000,
   tapDeactivateDelayMs = 30_000,
   pingIntervalMs = DEFAULT_PING_INTERVAL_MS,
@@ -1148,6 +1149,11 @@ export function createWsServer({
       return;
     }
 
+    if (msg.type === 'companion.res' && companionBridge && client.companionCapable) {
+      companionBridge.handleClientResponse(client, msg);
+      return;
+    }
+
     if (msg.type !== 'req') {
       client.sendJson({ type: 'error', error: 'unsupported_message_type' });
       return;
@@ -1485,6 +1491,7 @@ export function createWsServer({
       activeWriteDispatches: 0,
       device: null,
       clientKey,
+      companionCapable: false,
       watchedCids: new Set(),
       socketDestroyed: () => socket.destroyed,
       markAlive() {
@@ -1567,6 +1574,9 @@ export function createWsServer({
         releaseClientWatches(client);
         scheduleTapDeactivateIfIdle();
       }
+      if (companionBridge && client.companionCapable) {
+        companionBridge.handleClientDisconnect(client);
+      }
     }
 
     function sendPong(payload) {
@@ -1607,6 +1617,8 @@ export function createWsServer({
         client.authenticated = true;
         client.device = res.device;
         client.watcherOnly = Boolean(res.watcherOnly);
+        client.companionCapable =
+          Array.isArray(parsed.capabilities) && parsed.capabilities.includes('companion_rpc');
         await sendInitialSync(client, { lastSeq: res.lastSeq, lastEpoch: res.lastEpoch });
         return;
       }
@@ -1888,6 +1900,8 @@ export function createWsServer({
     handleUpgrade,
     kickRevokedClients,
     close,
+    getCompanionClients: () =>
+      Array.from(authenticatedClients).filter((c) => c.companionCapable && !c.closed),
     getStats: () => ({
       epoch,
       seq,

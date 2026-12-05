@@ -756,9 +756,6 @@ export function probeProjectNeighborhood(targetDir, opts = {}) {
   const sshAliases = sshPath ? detectSshHostAliases(sshPath) : [];
   if (sshAliases.length > 0) {
     signalList.push(`${sshAliases.length} SSH host alias(es) available (${sshAliases.slice(0, 3).join(', ')})`);
-    if (archetype === 'infra' || archetype === 'exploration') {
-      traits.remoteBlast = true;
-    }
   }
 
   if (archetype === 'exploration' && !suggestedLocksHint.includes('configs/ & locked hyperparameters')) {

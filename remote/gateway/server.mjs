@@ -10,6 +10,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
+import { createCompanionRpcBridge } from './companion-rpc.mjs';
 import { createAuditLogger } from './audit.mjs';
 import { createAuthManager } from './auth.mjs';
 import {
@@ -304,6 +305,7 @@ export async function createGatewayServer(options = {}) {
     idempotencyTtlMs = undefined,
     now = Date.now,
     writePid = true,
+    enableCompanionSocket = true,
   } = options;
 
   const mergedOverrides = { ...(configOverrides || {}) };
@@ -354,14 +356,24 @@ export async function createGatewayServer(options = {}) {
   });
 
   const fileTickets = createFileTicketStore(now);
+  let wsServer = null;
+  const companionBridge = enableCompanionSocket
+    ? createCompanionRpcBridge({
+        sockPath: paths.companionSockPath,
+        getClients: () => wsServer?.getCompanionClients?.() || [],
+        audit,
+        now,
+      })
+    : null;
 
-  const wsServer = createWsServer({
+  wsServer = createWsServer({
     remoteDir: paths.remoteDir,
     transportGuard,
     auth,
     udsClient,
     audit,
     fileTickets,
+    companionBridge,
     helloTimeoutMs,
     tapDeactivateDelayMs,
     pingIntervalMs,
@@ -702,6 +714,10 @@ export async function createGatewayServer(options = {}) {
   const addr = server.address();
   boundPort = addr && typeof addr === 'object' ? addr.port : config.port;
 
+  if (companionBridge) {
+    await companionBridge.start();
+  }
+
   if (writePid) {
     writeGatewayPid({ remoteDir: paths.remoteDir, port: boundPort, startedAt: now() });
   }
@@ -712,6 +728,9 @@ export async function createGatewayServer(options = {}) {
     if (closed) return;
     closed = true;
     fileTickets.clear();
+    if (companionBridge) {
+      await companionBridge.close();
+    }
     wsServer.close();
     if (ownsUdsClient) {
       udsClient.close();
@@ -738,6 +757,8 @@ export async function createGatewayServer(options = {}) {
     audit,
     udsClient,
     wsServer,
+    companionBridge,
+    companionSockPath: companionBridge ? paths.companionSockPath : null,
     close,
   };
 }
