@@ -1122,7 +1122,6 @@
   }
 
   .rc-app[data-layout-mode="desktop"] .rc-topbar-title,
-  .rc-app[data-layout-mode="desktop"] .rc-topbar-ws,
   .rc-app[data-layout-mode="desktop"] .rc-topbar-host,
   .rc-app[data-layout-mode="desktop"] .rc-topbar-preset {
     display: none !important;

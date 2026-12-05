@@ -101,55 +101,7 @@ export function normalizeWaitingStepsWithSha(cascadeId, list) {
   });
 }
 
-function parsePbMap(buf) {
-  const bytes = buf instanceof Uint8Array ? Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength) : Buffer.alloc(0);
-  const fields = new Map();
-  let i = 0;
-  const readVarint = () => {
-    let val = 0n;
-    let shift = 0n;
-    const start = i;
-    while (i < bytes.length && i - start < 10) {
-      const b = bytes[i++];
-      val |= BigInt(b & 0x7f) << shift;
-      if ((b & 0x80) === 0) return Number(val);
-      shift += 7n;
-    }
-    return 0;
-  };
-  while (i < bytes.length) {
-    const tag = readVarint();
-    if (!tag) break;
-    const fn = tag >>> 3;
-    const wt = tag & 7;
-    if (fn === 0) break;
-    if (!fields.has(fn)) fields.set(fn, []);
-    if (wt === 0) {
-      fields.get(fn).push(readVarint());
-    } else if (wt === 2) {
-      const len = readVarint();
-      if (len < 0 || i + len > bytes.length) break;
-      fields.get(fn).push(bytes.subarray(i, i + len));
-      i += len;
-    } else if (wt === 5) {
-      if (i + 4 > bytes.length) break;
-      fields.get(fn).push(bytes.subarray(i, i + 4));
-      i += 4;
-    } else if (wt === 1) {
-      if (i + 8 > bytes.length) break;
-      fields.get(fn).push(bytes.subarray(i, i + 8));
-      i += 8;
-    } else {
-      break;
-    }
-  }
-  return fields;
-}
-
-function asUtf8(val) {
-  if (!(val instanceof Uint8Array)) return '';
-  return Buffer.from(val.buffer, val.byteOffset, val.byteLength).toString('utf8');
-}
+import { parsePbMap, readUtf8 as asUtf8 } from '../../shared/proto-wire.mjs';
 
 function decodeProtoTimestamp(buf) {
   if (!(buf instanceof Uint8Array)) return '';

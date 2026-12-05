@@ -141,11 +141,6 @@
   white-space: nowrap;
 }
 
-.rc-step-role-spacer {
-  display: inline-block;
-  width: 1px;
-}
-
 /* Mobile Icon Buttons, Overflow Menu & Native-Grade Mobile Console Polish */
 .rc-icon-btn {
   display: inline-flex;
@@ -883,10 +878,8 @@
 
 .rc-app[data-layout-mode="mobile"] .rc-model-name-full,
 .rc-app[data-layout-mode="mobile"] .rc-effort-full,
-.rc-app[data-layout-mode="mobile"] .rc-attach-label,
 .rc-app[data-layout-mode="mobile"] .rc-metrics-ttft,
-.rc-app[data-layout-mode="mobile"] .rc-quota-weekly,
-.rc-app[data-layout-mode="mobile"] .rc-stream-chars {
+.rc-app[data-layout-mode="mobile"] .rc-quota-weekly {
   display: none;
 }
 

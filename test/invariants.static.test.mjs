@@ -151,6 +151,7 @@ test('L0 Static: user bundle stays untracked, all user/src modules are reachable
   assert.deepEqual(unreachable, [], `Orphaned user/src module(s) not reachable from user/src/entry.mjs: ${unreachable.join(', ')}`);
 
   // Remote gateway & shared must use Node built-ins or relative imports only
+  // Remote gateway & shared must use Node built-ins or relative imports only
   for (const rel of gitLsFiles(['remote/gateway', 'remote/shared']).filter((f) => f.endsWith('.mjs'))) {
     const src = readSrc(rel);
     importRe.lastIndex = 0;
@@ -167,6 +168,27 @@ test('L0 Static: user bundle stays untracked, all user/src modules are reachable
         spec.startsWith('node:') || spec.startsWith('./') || spec === '../shared/fs-paths.mjs',
         `Third-party import '${spec}' forbidden in ${rel}`
       );
+    }
+  }
+});
+
+test('L0 Static: bundle-size budget ratchet prevents silent desktop/PWA bloat', async () => {
+  const studioStylesBytes = gitLsFiles(['studio/styles/*.css']).reduce(
+    (sum, rel) => sum + fs.statSync(path.join(REPO, rel)).size,
+    0
+  );
+  assert.ok(studioStylesBytes <= 590_000, `studio/styles/*.css total exceeded 590KB budget: ${studioStylesBytes}`);
+
+  const builtCaps = [
+    { rel: 'user/custom.js', maxBytes: 1_160_000 },
+    { rel: 'remote/pwa/dist/app.js', maxBytes: 465_000 },
+    { rel: 'remote/pwa/dist/styles.css', maxBytes: 132_000 },
+  ];
+  for (const { rel, maxBytes } of builtCaps) {
+    const abs = path.join(REPO, rel);
+    if (fs.existsSync(abs)) {
+      const sz = fs.statSync(abs).size;
+      assert.ok(sz <= maxBytes, `Built bundle ${rel} (${sz} B) exceeds budget (${maxBytes} B)`);
     }
   }
 });

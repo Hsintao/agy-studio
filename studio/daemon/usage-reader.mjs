@@ -5,60 +5,10 @@
 import { DatabaseSync } from 'node:sqlite';
 import { statSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { parsePbMap, readVarintAt as readVarint } from './lib/proto-wire.mjs';
 
 const MIN_USAGE_EPOCH_S = 1577836800; // 2020-01-01T00:00:00Z
 const isValidEpochSec = (v) => Number.isSafeInteger(v) && v >= MIN_USAGE_EPOCH_S && v < 4e9;
-
-function readVarint(buf, offset) {
-  let val = 0n;
-  let shift = 0n;
-  let i = offset;
-  while (i < buf.length && i - offset < 10) {
-    const b = buf[i++];
-    if (i - offset === 10 && b > 1) throw new RangeError('Invalid 64-bit protobuf varint');
-    val |= BigInt(b & 0x7f) << shift;
-    if ((b & 0x80) === 0) return [Number(val), i];
-    shift += 7n;
-  }
-  throw new RangeError('Truncated protobuf varint');
-}
-
-function parsePbMap(buf) {
-  const fields = new Map();
-  let i = 0;
-  while (i < buf.length) {
-    try {
-      const [tag, nextI] = readVarint(buf, i);
-      i = nextI;
-      const fn = tag >>> 3;
-      const wt = tag & 7;
-      if (fn === 0) break;
-      if (!fields.has(fn)) fields.set(fn, []);
-      if (wt === 0) {
-        const [val, nI] = readVarint(buf, i);
-        i = nI;
-        fields.get(fn).push(val);
-      } else if (wt === 2) {
-        const [len, nI] = readVarint(buf, i);
-        i = nI;
-        if (len < 0 || i + len > buf.length) break;
-        fields.get(fn).push(buf.subarray(i, i + len));
-        i += len;
-      } else if (wt === 5) {
-        fields.get(fn).push(buf.subarray(i, i + 4));
-        i += 4;
-      } else if (wt === 1) {
-        fields.get(fn).push(buf.subarray(i, i + 8));
-        i += 8;
-      } else {
-        break;
-      }
-    } catch {
-      break;
-    }
-  }
-  return fields;
-}
 
 function asBytes(value) {
   return value instanceof Uint8Array

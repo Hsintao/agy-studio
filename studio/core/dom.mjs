@@ -155,3 +155,37 @@ export function isVisibleFast(el) {
   }
   return el.offsetParent !== null;
 }
+
+let rowFlexCache = new WeakMap();
+let rowFlexResizeBound = false;
+
+/**
+ * Checks whether `el` is a row-oriented flex container, memoizing `getComputedStyle`
+ * results per element and clearing on `window` resize to prevent Phase-2 forced reflows.
+ */
+export function isRowFlexParent(el) {
+  if (!el || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return false;
+  if (!rowFlexResizeBound && typeof window.addEventListener === 'function') {
+    rowFlexResizeBound = true;
+    window.addEventListener(
+      'resize',
+      () => {
+        rowFlexCache = new WeakMap();
+      },
+      { passive: true }
+    );
+  }
+  if (rowFlexCache.has(el)) return rowFlexCache.get(el);
+  let res = false;
+  try {
+    const cs = window.getComputedStyle(el);
+    const disp = String(cs.display || '').toLowerCase();
+    if (disp === 'flex' || disp === 'inline-flex') {
+      res = String(cs.flexDirection || '').toLowerCase().startsWith('row');
+    }
+  } catch {
+    res = false;
+  }
+  rowFlexCache.set(el, res);
+  return res;
+}

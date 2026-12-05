@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 let DatabaseSync = null;
 try {
@@ -538,7 +538,13 @@ export function readConversationContextSnapshot(cid, opts = {}) {
 
   let db = null;
   try {
-    db = new DatabaseSync(dbPath, { readOnly: true, timeout: 30 });
+    const hasWalOrShm = fs.existsSync(`${dbPath}-wal`) || fs.existsSync(`${dbPath}-shm`);
+    let location = dbPath;
+    if (!hasWalOrShm) {
+      location = pathToFileURL(dbPath);
+      location.searchParams.set('immutable', '1');
+    }
+    db = new DatabaseSync(location, { readOnly: true, timeout: 30 });
 
     // 1. Child / subagent conversation exclusion (matches metrics-db.mjs:247-253)
     try {

@@ -5,7 +5,7 @@
  *   Live Lineage Charter), and `charter` (Hop-0 user-edited charter) modes above main composer.
  * - Uses leaf-text updates and signature gating for zero DOM churn.
  */
-import { markOwn, setAttr, setLeafText } from '../core/dom.mjs';
+import { isRowFlexParent, markOwn, setAttr, setLeafText } from '../core/dom.mjs';
 import { getActiveRouteCid, isZhUi, L } from '../core/env.mjs';
 import { createAutonomyIconSvg, renderAutonomyIconInto } from '../shared/autonomy-icons.mjs';
 import { createLineageCharterCardView } from './lineage-charter-card.mjs';
@@ -21,17 +21,6 @@ function getMainBox() {
   );
 }
 
-function isRowFlexParent(el) {
-  if (!el || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return false;
-  try {
-    const cs = window.getComputedStyle(el);
-    const disp = String(cs.display || '').toLowerCase();
-    if (disp !== 'flex' && disp !== 'inline-flex') return false;
-    return String(cs.flexDirection || '').toLowerCase().startsWith('row');
-  } catch {
-    return false;
-  }
-}
 
 function isMotionReduced() {
   if (typeof document !== 'undefined' && document.documentElement?.getAttribute?.('data-agy-motion') === 'off') {

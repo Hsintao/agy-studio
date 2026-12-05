@@ -5,31 +5,18 @@
  *   set-based `risk` dedup & delta-based `stop` dedup with `GIT_OPTIONAL_LOCKS=0`.
  * - Writes isolated per-conversation proposals (`opus-gate-proposals/<cid>.json`), eliminating shared-file RMW races.
  */
-import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-
-let DatabaseSync = null;
-try {
-  const req = createRequire(import.meta.url);
-  ({ DatabaseSync } = req('node:sqlite'));
-} catch {}
 import {
   HIGH_RISK_PATH_RE,
-  clampInt,
   detectLandingAction,
   findGitRootSync,
-  getGitCommonDirNoSpawn,
   inspectGitSummary,
   isComplexPlanText,
-  normFsPathKey,
   normalizeRelPath,
   pruneDirFiles,
   readJsonSafe,
-  realpathSafe,
   resolveAbsPath,
   resolveEffectiveGateMode,
   resolveEffectiveGitRoot,
@@ -40,7 +27,6 @@ import {
 } from './lib/git-landing.mjs';
 
 import {
-  clearEscalationState,
   consumePreInvocationEscalationHint,
   ensureEscalationState,
   getActiveRung2Escalation,
@@ -49,7 +35,39 @@ import {
   syncEscalationFromTranscript,
 } from './lib/escalation.mjs';
 
-export { detectLandingAction, isComplexPlanText, resolveEffectiveGateMode };
+import {
+  GATE_DEFAULT_PREFS,
+  evaluateQuotaPolicy,
+  isSelfOrHigherModel,
+  loadPrefs,
+  resolvePaths,
+  resolveQuotaSnapshot,
+  resolveReviewerSpec,
+  withReadOnlySqliteImmutable,
+} from './lib/quota-probe.mjs';
+
+import {
+  applyAuditBaselineSnapshot,
+  buildProposalRecord,
+  computeAttribution,
+  computeAttributionHash,
+  dismissProposalIfActive,
+  getProposalPath,
+  persistConvState,
+  publishProposal,
+  removeProposalFile,
+  writeProposalFile,
+} from './lib/proposal-builder.mjs';
+
+export {
+  GATE_DEFAULT_PREFS,
+  computeAttributionHash,
+  detectLandingAction,
+  isComplexPlanText,
+  isSelfOrHigherModel,
+  resolveEffectiveGateMode,
+  resolveReviewerSpec,
+};
 
 const PLAN_PATH_RE =
   /(?:^|[\\/])(?:implementation_plan|plan|design|architecture|rfc|spec)(?:[._-][^\\/]*)?\.md$/i;
@@ -62,207 +80,6 @@ const FILE_EDIT_TOOLS = new Set([
   'replace_file_content',
   'multi_replace_file_content',
 ]);
-
-export const GATE_DEFAULT_PREFS = Object.freeze({
-  opusGateMode: 'semi',
-  opusGateModel: 'opus',
-  opusGateCarbonFallback: false,
-  opusGateMinQuota5hPct: 20,
-  opusGateMinQuotaWeeklyPct: 15,
-  opusGateMaxAutoPerSession: 2,
-  opusGateCheckpoints: Object.freeze({ plan: true, risk: true, debug: true, stop: true }),
-});
-const DEFAULT_PREFS = GATE_DEFAULT_PREFS;
-
-const REVIEWER_MODELS = Object.freeze({
-  opus: Object.freeze({
-    key: 'opus',
-    modelId: 'claude-opus-5-5-high',
-    workerName: 'review-opus',
-    label: 'Claude Opus 5.5 (High)',
-    pool: 'claude',
-  }),
-  carbon: Object.freeze({
-    key: 'carbon',
-    modelId: 'gemini-4-carbon-high',
-    workerName: 'review-carbon',
-    label: 'Gemini 4 Carbon (High)',
-    pool: 'gemini',
-  }),
-});
-
-export function resolveReviewerSpec(rawModel) {
-  const s = typeof rawModel === 'string' ? rawModel.trim().toLowerCase() : '';
-  return s === 'carbon' ? REVIEWER_MODELS.carbon : REVIEWER_MODELS.opus;
-}
-
-export function isSelfOrHigherModel(reviewerKey, currentModelName) {
-  const m = String(currentModelName || '').trim();
-  if (!m) return false;
-  if (resolveReviewerSpec(reviewerKey).key === 'carbon') {
-    return /carbon|opus/i.test(m);
-  }
-  return /opus/i.test(m);
-}
-
-const GATE_RETRY_SLEEP_BUF =
-  typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
-
-function writeAtomicJson(filePath, obj) {
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true });
-  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
-  try {
-    fs.writeFileSync(tmp, `${JSON.stringify(obj, null, 2)}\n`, 'utf8');
-    if (process.platform === 'win32') {
-      for (let attempt = 0; attempt < 6; attempt += 1) {
-        try {
-          fs.renameSync(tmp, filePath);
-          break;
-        } catch (err) {
-          const code = err?.code;
-          if ((code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') || attempt === 5) throw err;
-          if (GATE_RETRY_SLEEP_BUF) {
-            try {
-              Atomics.wait(GATE_RETRY_SLEEP_BUF, 0, 0, 20);
-            } catch {}
-          }
-        }
-      }
-    } else {
-      fs.renameSync(tmp, filePath);
-    }
-  } catch (err) {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {}
-    throw err;
-  }
-}
-
-function loadPrefs(prefsPath) {
-  const raw = readJsonSafe(prefsPath, {}) || {};
-  const cpRaw = raw.opusGateCheckpoints && typeof raw.opusGateCheckpoints === 'object' ? raw.opusGateCheckpoints : {};
-  let opusGateMode = ['off', 'semi', 'auto'].includes(raw.opusGateMode) ? raw.opusGateMode : DEFAULT_PREFS.opusGateMode;
-  if (Number(raw.schema || 1) < 2 && raw.autonomyProfile === 'fleet' && opusGateMode === 'auto') {
-    opusGateMode = 'semi';
-  }
-  return {
-    opusGateMode,
-    opusGateModel: ['carbon', 'opus'].includes(raw.opusGateModel)
-      ? raw.opusGateModel
-      : DEFAULT_PREFS.opusGateModel,
-    opusGateCarbonFallback:
-      typeof raw.opusGateCarbonFallback === 'boolean'
-        ? raw.opusGateCarbonFallback
-        : Boolean(DEFAULT_PREFS.opusGateCarbonFallback),
-    opusGateMinQuota5hPct: clampInt(raw.opusGateMinQuota5hPct, 5, 80, DEFAULT_PREFS.opusGateMinQuota5hPct),
-    opusGateMinQuotaWeeklyPct: clampInt(raw.opusGateMinQuotaWeeklyPct, 5, 60, DEFAULT_PREFS.opusGateMinQuotaWeeklyPct),
-    opusGateMaxAutoPerSession: clampInt(raw.opusGateMaxAutoPerSession, 1, 5, DEFAULT_PREFS.opusGateMaxAutoPerSession),
-    opusGateCheckpoints: {
-      plan: typeof cpRaw.plan === 'boolean' ? cpRaw.plan : true,
-      risk: typeof cpRaw.risk === 'boolean' ? cpRaw.risk : true,
-      debug: typeof cpRaw.debug === 'boolean' ? cpRaw.debug : true,
-      stop: typeof cpRaw.stop === 'boolean' ? cpRaw.stop : true,
-    },
-  };
-}
-
-function resolveQuotaSnapshot(quotaPath) {
-  const raw = readJsonSafe(quotaPath, null);
-  const claude = raw && typeof raw.claude === 'object' ? raw.claude : {};
-  const gemini = raw && typeof raw.gemini === 'object' ? raw.gemini : {};
-  const toPct = (v) => {
-    if (v === null || v === undefined || v === '') return null;
-    const n = Number(v);
-    return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : null;
-  };
-  return {
-    claude5hPct: toPct(claude.fiveHourRemainingPct),
-    claudeWeeklyPct: toPct(claude.weeklyRemainingPct),
-    gemini5hPct: toPct(gemini.fiveHourRemainingPct),
-    geminiWeeklyPct: toPct(gemini.weeklyRemainingPct),
-  };
-}
-
-function evaluateQuotaPolicy(prefs, quota, evalOpts = {}) {
-  const spec = resolveReviewerSpec(prefs.opusGateModel);
-  const isPoolHealthy = (poolKey) => {
-    const p5h = poolKey === 'gemini' ? quota.gemini5hPct : quota.claude5hPct;
-    const pWk = poolKey === 'gemini' ? quota.geminiWeeklyPct : quota.claudeWeeklyPct;
-    return (
-      (p5h === null || p5h >= prefs.opusGateMinQuota5hPct) &&
-      (pWk === null || pWk >= prefs.opusGateMinQuotaWeeklyPct)
-    );
-  };
-  const pool5hPct = spec.pool === 'gemini' ? quota.gemini5hPct : quota.claude5hPct;
-  const poolWeeklyPct = spec.pool === 'gemini' ? quota.geminiWeeklyPct : quota.claudeWeeklyPct;
-  const primaryHealthy = isPoolHealthy(spec.pool);
-  const geminiHealthy = isPoolHealthy('gemini');
-  const currentModelName = typeof evalOpts === 'object' && evalOpts ? String(evalOpts.currentModelName || '') : '';
-  const carbonSelfBlocked = isSelfOrHigherModel('carbon', currentModelName);
-  const fallbackAvailable = spec.key === 'opus' && !primaryHealthy && geminiHealthy && !carbonSelfBlocked;
-  const shouldAutoFallback = Boolean(prefs.opusGateCarbonFallback) && fallbackAvailable;
-
-  if (shouldAutoFallback) {
-    const cSpec = REVIEWER_MODELS.carbon;
-    return {
-      healthy: true,
-      recommendedTier: 'high',
-      reviewerModel: cSpec.key,
-      recommendedModelId: cSpec.modelId,
-      workerName: cSpec.workerName,
-      label: cSpec.label,
-      quotaPool: cSpec.pool,
-      pool5hPct: quota.gemini5hPct,
-      poolWeeklyPct: quota.geminiWeeklyPct,
-      carbonSelfBlocked,
-      fallbackAvailable: true,
-      fallbackFrom: 'opus',
-      fallbackReason: 'claude_quota_floor',
-      fallbackModel: cSpec.key,
-      fallbackModelId: cSpec.modelId,
-      fallbackWorkerName: cSpec.workerName,
-    };
-  }
-  return {
-    healthy: primaryHealthy,
-    recommendedTier: 'high',
-    reviewerModel: spec.key,
-    recommendedModelId: spec.modelId,
-    workerName: spec.workerName,
-    label: spec.label,
-    quotaPool: spec.pool,
-    pool5hPct,
-    poolWeeklyPct,
-    carbonSelfBlocked,
-    fallbackAvailable,
-    fallbackFrom: '',
-    fallbackReason: '',
-    fallbackModel: fallbackAvailable ? REVIEWER_MODELS.carbon.key : '',
-    fallbackModelId: fallbackAvailable ? REVIEWER_MODELS.carbon.modelId : '',
-    fallbackWorkerName: fallbackAvailable ? REVIEWER_MODELS.carbon.workerName : '',
-  };
-}
-
-function resolvePaths(opts = {}) {
-  const stateDir =
-    opts.stateDir ||
-    process.env.ANTI_CLAUDE_STATE_DIR ||
-    path.join(os.homedir(), '.gemini', 'antigravity', 'anti-claude');
-  const conversationsDir =
-    opts.conversationsDir ||
-    process.env.ANTI_CLAUDE_CONVERSATIONS_DIR ||
-    path.join(os.homedir(), '.gemini', 'antigravity', 'conversations');
-  return {
-    stateDir,
-    conversationsDir,
-    prefsFile: opts.studioPrefsFile || path.join(stateDir, 'studio-prefs.json'),
-    quotaFile: opts.quotaStateFile || path.join(stateDir, 'quota-state.json'),
-    proposalsDir: opts.proposalsDir || path.join(stateDir, 'opus-gate-proposals'),
-    pluginDataDir: opts.pluginDataDir || process.env.PLUGIN_DATA || path.join(stateDir, 'opus-gate-data'),
-  };
-}
 
 function getSafeCid(raw) {
   const cid = typeof raw === 'string' ? raw.trim() : '';
@@ -323,27 +140,24 @@ export function isChildConversation(cid, payload = null, opts = {}) {
     const rawParent = String(payload.parentConversationId || payload.parent_conversation_id || '').trim();
     if (rawParent && rawParent !== safeCid) return true;
   }
-  if (!DatabaseSync) return false;
   const { conversationsDir } = resolvePaths(opts);
   const dbPath = path.join(conversationsDir, `${safeCid}.db`);
   if (!fs.existsSync(dbPath)) return false;
-  let db = null;
   try {
-    db = new DatabaseSync(dbPath, { readOnly: true, timeout: 30 });
-    const row = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
-    if (!row?.data) return false;
-    const meta = parseProtoFields(row.data);
-    const parentVal = meta.get(5);
-    const rootVal = meta.get(6);
-    const parentId = parentVal instanceof Uint8Array ? Buffer.from(parentVal).toString('utf8').trim() : '';
-    const rootId = rootVal instanceof Uint8Array ? Buffer.from(rootVal).toString('utf8').trim() : '';
-    return Boolean(parentId || (rootId && rootId !== safeCid));
+    return Boolean(
+      withReadOnlySqliteImmutable(dbPath, (db) => {
+        const row = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
+        if (!row?.data) return false;
+        const meta = parseProtoFields(row.data);
+        const parentVal = meta.get(5);
+        const rootVal = meta.get(6);
+        const parentId = parentVal instanceof Uint8Array ? Buffer.from(parentVal).toString('utf8').trim() : '';
+        const rootId = rootVal instanceof Uint8Array ? Buffer.from(rootVal).toString('utf8').trim() : '';
+        return Boolean(parentId || (rootId && rootId !== safeCid));
+      })
+    );
   } catch {
     return false;
-  } finally {
-    try {
-      db?.close();
-    } catch {}
   }
 }
 
@@ -439,232 +253,6 @@ function foldTouchLog(conv, touchLogFile) {
     conv.touchedAbsFiles = conv.touchedAbsFiles.slice(-120);
   }
   return dirty;
-}
-
-function clearTouchLog(touchLogFile) {
-  if (!touchLogFile) return;
-  try {
-    fs.rmSync(touchLogFile, { force: true });
-  } catch {}
-}
-
-function getProposalPath(proposalsDir, cid) {
-  return path.join(proposalsDir, `${path.basename(cid)}.json`);
-}
-
-function writeProposalFile(proposalsDir, cid, proposalObj, pruneOpts = {}) {
-  if (!cid || !proposalsDir) return;
-  writeAtomicJson(getProposalPath(proposalsDir, cid), proposalObj);
-  pruneDirFiles(proposalsDir, pruneOpts);
-}
-
-function removeProposalFile(proposalsDir, cid) {
-  if (!cid || !proposalsDir) return;
-  try {
-    fs.rmSync(getProposalPath(proposalsDir, cid), { force: true });
-  } catch {}
-}
-
-function publishProposal(proposalsDir, cid, opts) {
-  writeProposalFile(proposalsDir, cid, buildProposalRecord(opts));
-}
-
-function dismissProposalIfActive(proposalsDir, cid, predicate) {
-  if (!cid || !proposalsDir) return false;
-  const cur = readJsonSafe(getProposalPath(proposalsDir, cid), null);
-  if (!cur || cur.dismissed === true) return false;
-  if (typeof predicate === 'function' && !predicate(cur)) return false;
-  writeProposalFile(proposalsDir, cid, {
-    ...cur,
-    dismissed: true,
-    dismissedDiffHash: cur.diffHash || cur.dismissedDiffHash || '',
-  });
-  return true;
-}
-
-function persistConvState(convFile, conv, touchLogFile, pluginDataDir, pruneOpts = {}) {
-  if (!convFile) return;
-  writeAtomicJson(convFile, conv);
-  clearTouchLog(touchLogFile);
-  pruneDirFiles(pluginDataDir, pruneOpts);
-}
-
-export function computeAttributionHash(attr) {
-  return sha1Short(
-    JSON.stringify({
-      files: Array.isArray(attr?.attributedRel) ? attr.attributedRel.slice().sort() : [],
-      lines: Number(attr?.stopLines || 0),
-      risk: Array.isArray(attr?.highRiskRel) ? attr.highRiskRel.slice().sort() : [],
-    })
-  );
-}
-
-function computeAttribution(conv, git, { injectedSummary = false } = {}) {
-  const root = git.gitRoot || '';
-  if (Array.isArray(git.changedAbsFiles)) {
-    const gitMap = new Map(
-      git.changedAbsFiles.map((p) => {
-        const r = realpathSafe(p);
-        return [normFsPathKey(r), r];
-      })
-    );
-    const gitCommonDir = normFsPathKey(root ? getGitCommonDirNoSpawn(root) : '');
-    const changedRelMap = new Map();
-    for (const abs of git.changedAbsFiles) {
-      const rAbs = realpathSafe(abs);
-      const rawRel =
-        (git.changedRelByAbs && (git.changedRelByAbs[abs] || git.changedRelByAbs[rAbs])) ||
-        normalizeRelPath(rAbs, root);
-      if (rawRel) changedRelMap.set(rawRel.split(path.sep).join('/'), rAbs);
-    }
-
-    const attributedAbs = [];
-    const attributedRel = [];
-    const highRiskRel = [];
-    const seenRel = new Set();
-    let stopLines = 0;
-
-    for (const rawAbs of conv.touchedAbsFiles) {
-      const abs = realpathSafe(rawAbs);
-      let matchedAbs = gitMap.get(normFsPathKey(abs)) || '';
-      let rel = '';
-      if (matchedAbs) {
-        rel = sanitizePathDisplay(
-          (git.changedRelByAbs && (git.changedRelByAbs[rawAbs] || git.changedRelByAbs[matchedAbs])) ||
-            normalizeRelPath(matchedAbs, root) ||
-            matchedAbs
-        );
-      } else {
-        const touchedRoot = findGitRootSync(abs) || root;
-        const touchedRel = normalizeRelPath(abs, touchedRoot);
-        if (touchedRel && changedRelMap.has(touchedRel)) {
-          const touchedCommon = normFsPathKey(getGitCommonDirNoSpawn(touchedRoot));
-          if (!gitCommonDir || !touchedCommon || gitCommonDir === touchedCommon) {
-            matchedAbs = changedRelMap.get(touchedRel);
-            rel = sanitizePathDisplay(touchedRel);
-          }
-        }
-      }
-      if (!matchedAbs) continue;
-      if (rel && seenRel.has(rel)) continue;
-      if (rel) seenRel.add(rel);
-      attributedAbs.push(matchedAbs);
-      attributedRel.push(rel);
-      stopLines += Number(git.perFileLines?.[matchedAbs] || git.perFileLines?.[abs] || 0);
-      if (HIGH_RISK_PATH_RE.test(rel) && !highRiskRel.includes(rel)) {
-        highRiskRel.push(rel);
-      }
-    }
-    return {
-      stopFiles: attributedAbs.length,
-      stopLines,
-      highRiskRel,
-      attributedRel,
-    };
-  }
-
-  // Legacy injected unit-test summary fallback without changedAbsFiles:
-  // still enforce strict conversation attribution (0 touched files -> never fires risk/stop).
-  if (!injectedSummary || conv.touchedAbsFiles.length === 0) {
-    return { stopFiles: 0, stopLines: 0, highRiskRel: [], attributedRel: [] };
-  }
-  const touchedRel = conv.touchedAbsFiles.map((abs) =>
-    sanitizePathDisplay(normalizeRelPath(abs, root) || path.basename(abs))
-  );
-  const gitHigh = Array.isArray(git.gitHighRisk) ? git.gitHighRisk.map((p) => sanitizePathDisplay(p)) : [];
-  const highRiskSet = new Set([...touchedRel.filter((p) => HIGH_RISK_PATH_RE.test(p)), ...gitHigh]);
-  return {
-    stopFiles: Number(git.changedFiles || 0),
-    stopLines: Number(git.changedLines || 0),
-    highRiskRel: Array.from(highRiskSet).slice(0, 12),
-    attributedRel: touchedRel,
-  };
-}
-
-function buildProposalRecord({
-  kind,
-  source = 'hook',
-  reason,
-  diffHash = '',
-  changedFiles = 0,
-  changedLines = 0,
-  highRiskFiles = [],
-  planFiles = [],
-  worktreeRoot = '',
-  escalationRung = 0,
-  recommendBoost = false,
-  errorSig = '',
-  errorSigCount = 0,
-  conv,
-  quota,
-  quotaPolicy,
-  now,
-}) {
-  return {
-    kind,
-    source,
-    reason: sanitizePromptText(reason, 220),
-    diffHash,
-    changedFiles,
-    changedLines,
-    highRiskFiles: highRiskFiles.map((f) => sanitizePathDisplay(f)).filter(Boolean),
-    planFiles: planFiles.map((f) => sanitizePathDisplay(f)).filter(Boolean),
-    worktreeRoot: worktreeRoot ? sanitizePathDisplay(worktreeRoot) : '',
-    consecutiveErrors: conv.consecutiveErrors,
-    lastErrorSig: sanitizePromptText(errorSig || conv.lastErrorSig, 160),
-    ...(escalationRung > 0 ? { escalationRung, recommendBoost: Boolean(recommendBoost), errorSig: sanitizePromptText(errorSig || conv.lastErrorSig, 160), errorSigCount: Number(errorSigCount) || 0 } : {}),
-    reviewerModel: quotaPolicy.reviewerModel,
-    recommendedModelId: quotaPolicy.recommendedModelId,
-    workerName: quotaPolicy.workerName,
-    quotaPool: quotaPolicy.quotaPool,
-    pool5hPct: quotaPolicy.pool5hPct,
-    poolWeeklyPct: quotaPolicy.poolWeeklyPct,
-    recommendedTier: 'high',
-    quotaBlocked: !quotaPolicy.healthy,
-    carbonSelfBlocked: Boolean(quotaPolicy.carbonSelfBlocked),
-    fallbackAvailable: Boolean(quotaPolicy.fallbackAvailable),
-    fallbackModel: quotaPolicy.fallbackModel || '',
-    fallbackModelId: quotaPolicy.fallbackModelId || '',
-    fallbackWorkerName: quotaPolicy.fallbackWorkerName || '',
-    fallbackFrom: quotaPolicy.fallbackFrom || '',
-    fallbackReason: quotaPolicy.fallbackReason || '',
-    claude5hPct: quota.claude5hPct,
-    claudeWeeklyPct: quota.claudeWeeklyPct,
-    gemini5hPct: quota.gemini5hPct,
-    geminiWeeklyPct: quota.geminiWeeklyPct,
-    ts: now,
-    dismissed: false,
-  };
-}
-
-function applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginDataDir, proposalsDir, cid, effectiveGitRoot, git, attr) {
-  removeProposalFile(proposalsDir, cid);
-  if (conv.pendingPlanHash) {
-    conv.lastAuditedPlanHash = conv.pendingPlanHash;
-    conv.lastSuggestedPlanHash = conv.pendingPlanHash;
-    conv.acknowledgedPlanHash = conv.pendingPlanHash;
-    conv.pendingPlanHash = '';
-    conv.pendingPlanReason = '';
-  }
-  conv.blockingPlanHash = '';
-  conv.blockingLandingHash = '';
-  conv.planGateDeniedEpoch = conv.execEpoch;
-  clearEscalationState(conv);
-  if (git && attr) {
-    if (attr.highRiskRel.length > 0) {
-      const riskHash = sha1Short(attr.highRiskRel.slice().sort().join('\n'));
-      conv.lastAuditedRiskHash = riskHash;
-      conv.lastSuggestedRiskHash = riskHash;
-    }
-    conv.lastAuditedStopFiles = Math.max(conv.lastAuditedStopFiles, attr.stopFiles);
-    conv.lastAuditedStopLines = Math.max(conv.lastAuditedStopLines, attr.stopLines);
-    conv.lastSuggestedStopFiles = Math.max(conv.lastSuggestedStopFiles, attr.stopFiles);
-    conv.lastSuggestedStopLines = Math.max(conv.lastSuggestedStopLines, attr.stopLines);
-    if (attr.stopFiles > 0) {
-      conv.lastAuditedLandingHash = computeAttributionHash(attr);
-    }
-  }
-  persistConvState(convFile, conv, touchLogFile, pluginDataDir);
 }
 
 function detectDiscussPendingMarker(stateDir, cid, conv) {

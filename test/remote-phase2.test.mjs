@@ -939,7 +939,10 @@ test('Phase 2 Dual-Form UI regressions: layout mode, Overview panel, code copy &
     assert.equal(toolCard.getAttribute('data-role'), 'tool');
 
     // 5. Dual-UI polish regressions: Overview sync on host_status/onStatus, auto-refresh & read-only dock CSS
-    const appSrc = fs.readFileSync(path.join(PWA_DIR, 'src', 'app.mjs'), 'utf8');
+    const appSrc =
+      fs.readFileSync(path.join(PWA_DIR, 'src', 'app.mjs'), 'utf8') +
+      '\n' +
+      fs.readFileSync(path.join(PWA_DIR, 'src', 'tap-session.mjs'), 'utf8');
     const cssSrc = readAllPwaCss();
     assert.match(appSrc, /if\s*\(kind\s*===\s*'host_status'\)[\s\S]*?renderStudioPanels\(\)/);
     assert.match(appSrc, /if\s*\(!wasAttached\s*&&\s*state\.hostAttached\)\s*\{\s*refreshAllData\(\);/);
@@ -3145,8 +3148,11 @@ test('Phase 2 v1.4.1 state-sync: resume/draft cleanup, per-cid approval locks, n
     cleanupNative();
     delete dom.window.__agyNative;
 
-    // 5. app.mjs streaming banner suppression, finish overview force, applySnapshot clearing, role/epoch hooks
-    const appSrc = fs.readFileSync(path.join(PWA_DIR, 'src', 'app.mjs'), 'utf8');
+    // 5. app.mjs + tap-session.mjs streaming banner suppression, finish overview force, applySnapshot clearing, role/epoch hooks
+    const appSrc =
+      fs.readFileSync(path.join(PWA_DIR, 'src', 'app.mjs'), 'utf8') +
+      '\n' +
+      fs.readFileSync(path.join(PWA_DIR, 'src', 'tap-session.mjs'), 'utf8');
     assert.match(appSrc, /const isStreaming =[\s\S]*?renderResumeBanner\([\s\S]*?isStreaming \? null : getEffectiveResumeState/);
     assert.match(appSrc, /const activeOpusGate =\s*!isStreaming\s*&&/);
     assert.match(appSrc, /scheduleSelectedSnapshotRefresh\(\{\s*forceOverview:\s*isFinished\s*\}\)/);
@@ -3337,7 +3343,8 @@ test('Remote Desktop Workbench UI: CSS bundle/invariants, pane clamp, theme swit
     const bundledCss = fs.readFileSync(path.join(distOut, 'styles.css'), 'utf8');
     assert.ok(bundledCss.includes('--rc-sidebar-w') && bundledCss.includes('.rc-pane-resizer'));
     assert.ok(bundledCss.includes(':root[data-theme=light]') && bundledCss.includes(':root[data-theme=dark]'));
-    assert.ok(bundledCss.includes('height: var(--rc-app-h, 100%)') && bundledCss.includes('color-scheme: light dark'));
+    assert.match(bundledCss, /height:\s*var\(--rc-app-h,\s*100%\)/);
+    assert.match(bundledCss, /color-scheme:\s*light dark/);
 
     // 2. Joint pane width clamp respects viewportWidth - otherPaneWidth - 480
     const uiHelpersMod = await import(pathToFileURL(path.join(PWA_DIR, 'src', 'ui-helpers.mjs')).href);

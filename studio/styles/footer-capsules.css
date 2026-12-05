@@ -790,12 +790,12 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-claude-quota-popov
   background-color: var(--agy-spd-color) !important;
   color: var(--agy-spd-color) !important;
   opacity: 0.78 !important;
-  will-change: transform, opacity !important;
   transition: background-color 220ms ease, opacity 220ms ease, transform 220ms ease !important;
 }
 
 #ag-live-metrics-pill#ag-live-metrics-pill[data-agy-motion="active"] .agy-speed-dot {
   opacity: 1 !important;
+  will-change: transform, opacity !important;
   animation: agySpeedBreathe 1.2s ease-in-out infinite !important;
 }
 
@@ -1109,9 +1109,9 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-claude-quota-popov
   background-color: var(--agy-spd-color) !important;
   color: var(--agy-spd-color) !important;
   flex-shrink: 0 !important;
-  will-change: transform, opacity !important;
 }
 .agy-sub-pill.agy-sub-speed[data-agy-motion="active"] .agy-sub-sdot {
+  will-change: transform, opacity !important;
   animation: agySpeedBreathe 1.2s ease-in-out infinite !important;
 }
 .agy-sub-pill.agy-sub-speed .agy-sub-stxt {

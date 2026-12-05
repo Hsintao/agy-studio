@@ -19,6 +19,7 @@ import {
   writeAtomicUtf8,
 } from '../../core/daemon/env.mjs';
 import { extractToolCallFromStep } from './bg-task-status.mjs';
+import { parseProtoFieldsLast as parseProtoMap, readUtf8 } from './lib/proto-wire.mjs';
 import { estimateCronIntervalSec } from '../plugin/maga-auto-compact/hooks/compact-check.mjs';
 import {
   buildPinnedHooksJsonForPlugin,
@@ -221,13 +222,18 @@ function resolveConversationsDir(opts = {}) {
   );
 }
 
+function statStampPart(st) {
+  return st && st.isFile() ? `${st.mtimeMs}:${st.size}` : 'missing';
+}
+
 function inspectSqliteFiles(dbPath) {
   const st = fs.statSync(dbPath, { throwIfNoEntry: false });
   if (!st || !st.isFile()) return null;
   const walSt = fs.statSync(`${dbPath}-wal`, { throwIfNoEntry: false });
   const shmSt = fs.statSync(`${dbPath}-shm`, { throwIfNoEntry: false });
   const hasActiveWal = Boolean((walSt && walSt.size > 0) || (shmSt && shmSt.size > 0));
-  return { hasActiveWal };
+  const stamp = `${statStampPart(st)}|${statStampPart(walSt)}|${statStampPart(shmSt)}`;
+  return { hasActiveWal, stamp };
 }
 
 function withReadOnlySqlite(dbPath, meta, fn) {
@@ -321,6 +327,17 @@ export function readValidCheckpointCount(cid, opts = {}) {
 }
 
 const SUBAGENT_BLOCK_TOOLS = new Set(['invoke_subagent', 'run_workflow', 'swarm_wait', 'swarm']);
+const QUIET_BOUNDARY_CACHE_MAX = 120;
+const quietBoundaryCache = new Map(); // cacheKey -> { stamp, result }
+
+function setQuietBoundaryCache(cacheKey, stamp, result) {
+  if (quietBoundaryCache.has(cacheKey)) quietBoundaryCache.delete(cacheKey);
+  if (quietBoundaryCache.size >= QUIET_BOUNDARY_CACHE_MAX) {
+    const oldest = quietBoundaryCache.keys().next().value;
+    if (oldest !== undefined) quietBoundaryCache.delete(oldest);
+  }
+  quietBoundaryCache.set(cacheKey, { stamp, result });
+}
 
 /**
  * Strict fail-closed quiet-boundary classifier for Auto-Compact.
@@ -335,7 +352,7 @@ export function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
     return { quiet: false, reason: 'invalid_cid', activeCount: 0, checkpointCount: 0 };
   }
   const conversationsDir = resolveConversationsDir(opts);
-  const dbPath = path.join(conversationsDir, `${path.basename(safeCid)}.db`);
+  const dbPath = path.resolve(conversationsDir, `${path.basename(safeCid)}.db`);
   const meta = inspectSqliteFiles(dbPath);
   if (!meta) {
     if (opts.requireDb) {
@@ -351,6 +368,18 @@ export function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
   }
 
   const minWaitSec = clampInt(prefs?.autoCompactMinWaitSec, 60, 3600, 300);
+  const sumDbPath = path.resolve(opts.summariesDbPath || path.join(path.dirname(conversationsDir), 'conversation_summaries.db'));
+  const sumMeta = inspectSqliteFiles(sumDbPath);
+  const cacheKey = `${dbPath}|${sumDbPath}|${opts.requireDb ? 1 : 0}|${minWaitSec}`;
+  const stamp = `${meta.stamp}||${sumMeta ? sumMeta.stamp : 'missing|missing|missing'}`;
+
+  const cached = quietBoundaryCache.get(cacheKey);
+  if (cached && cached.stamp === stamp) {
+    quietBoundaryCache.delete(cacheKey);
+    quietBoundaryCache.set(cacheKey, cached);
+    return { ...cached.result };
+  }
+
   let checkpointCount = 0;
   let activeCount = 0;
 
@@ -445,13 +474,16 @@ export function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
       return null;
     });
 
-    if (dbOutcome) return dbOutcome;
+    if (dbOutcome) {
+      if (dbOutcome.reason !== 'db_unreadable') {
+        setQuietBoundaryCache(cacheKey, stamp, dbOutcome);
+      }
+      return { ...dbOutcome };
+    }
   } catch {
     return { quiet: false, reason: 'db_unreadable', activeCount: 0, checkpointCount: 0 };
   }
 
-  const sumDbPath = opts.summariesDbPath || path.join(path.dirname(conversationsDir), 'conversation_summaries.db');
-  const sumMeta = inspectSqliteFiles(sumDbPath);
   if (sumMeta) {
     try {
       const sumOutcome = withReadOnlySqlite(sumDbPath, sumMeta, (db) => {
@@ -499,13 +531,18 @@ export function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
         }
         return null;
       });
-      if (sumOutcome) return sumOutcome;
+      if (sumOutcome) {
+        setQuietBoundaryCache(cacheKey, stamp, sumOutcome);
+        return { ...sumOutcome };
+      }
     } catch {
       return { quiet: false, reason: 'summaries_db_unreadable', activeCount, checkpointCount };
     }
   }
 
-  return { quiet: true, reason: 'quiet', activeCount, checkpointCount };
+  const quietRes = { quiet: true, reason: 'quiet', activeCount, checkpointCount };
+  setQuietBoundaryCache(cacheKey, stamp, quietRes);
+  return { ...quietRes };
 }
 
 export function getAutoCompactStatus(payload = {}, opts = {}) {
@@ -759,44 +796,6 @@ export function dismissAutoCompactRequest(payload = {}, opts = {}) {
   }, { now });
 }
 
-function parseProtoMap(buf) {
-  const bytes = buf instanceof Uint8Array ? buf : Buffer.from(buf || []);
-  const out = new Map();
-  let pos = 0;
-  const len = bytes.length;
-  const readVarint = () => {
-    let result = 0;
-    let shift = 0;
-    while (pos < len) {
-      const b = bytes[pos++];
-      result += (b & 0x7f) * Math.pow(2, shift);
-      if ((b & 0x80) === 0) return result;
-      shift += 7;
-      if (shift > 53) {
-        while (pos < len && (bytes[pos++] & 0x80) !== 0) {}
-        return result;
-      }
-    }
-    return result;
-  };
-  while (pos < len) {
-    const tag = readVarint();
-    if (!tag) break;
-    const fieldNo = Math.floor(tag / 8);
-    const wireType = tag & 7;
-    if (wireType === 0) out.set(fieldNo, readVarint());
-    else if (wireType === 1) pos += 8;
-    else if (wireType === 2) {
-      const subLen = readVarint();
-      if (subLen < 0 || pos + subLen > len) break;
-      out.set(fieldNo, bytes.subarray(pos, pos + subLen));
-      pos += subLen;
-    } else if (wireType === 5) pos += 4;
-    else break;
-  }
-  return out;
-}
-
 function decodeToolNameFromStepPayload(buf) {
   try {
     const top = parseProtoMap(buf);
@@ -806,9 +805,7 @@ function decodeToolNameFromStepPayload(buf) {
     const tool = f5.get(4);
     if (!(tool instanceof Uint8Array)) return '';
     const f4 = parseProtoMap(tool);
-    const rawName = f4.get(2);
-    if (!(rawName instanceof Uint8Array)) return '';
-    return Buffer.from(rawName.buffer, rawName.byteOffset, rawName.byteLength).toString('utf8').trim();
+    return readUtf8(f4.get(2)).trim();
   } catch {
     return '';
   }
