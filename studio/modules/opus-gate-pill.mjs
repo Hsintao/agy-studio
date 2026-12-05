@@ -527,11 +527,6 @@ export function createOpusGatePillRuntime({
       openSubagent(liveRev.id, liveRev.label);
       return true;
     }
-    const subPill = document.getElementById('agy-main-subagent-pill');
-    if (subPill) {
-      subPill.click();
-      return true;
-    }
     return false;
   }
 

@@ -925,7 +925,7 @@ export function renderL2Workspace(p, base, { state, L }) {
               ], p.overviewUsageDefaultPeriod)
             : ''
         }
-        ${renderSwitchRow('subagentFooterEnabled', 'studio', L('底部子代理胶囊与侧栏联动', 'Bottom Subagent Capsule'), L('在输入区底栏显示子代理状态胶囊并一键切入双栏分屏视图', 'Shows live subagent capsule & split-pane switcher in footer'), p.subagentFooterEnabled)}
+        ${renderSwitchRow('subagentFooterEnabled', 'studio', L('子代理侧栏胶囊与分屏联动', 'Subagent Side-Panel Metrics'), L('在右侧子代理分屏底栏显示模型、上下文与速度胶囊，并协调概览与侧栏切换', 'Shows model, context & speed capsules in the subagent side panel and coordinates split-pane handoff'), p.subagentFooterEnabled)}
         ${renderSwitchRow('claudeUxContextRing', 'base', L('上下文圆环与限额浮层', 'Context Ring & Quota Popover'), L('在模型胶囊旁显示实时上下文占用与账号 5h/周限额、一键压缩', 'Shows context ring beside model picker with quotas & Compact'), base.modules?.claudeUxContextRing !== false)}
       </div>
 

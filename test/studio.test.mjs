@@ -486,8 +486,8 @@ test('footer-capsules.css hides subagent sidebar without nested :has() and defin
   assert.ok(css.includes('.agy-sub-spd-sep'));
   assert.ok(css.includes('.agy-sub-spd-ttft'));
   assert.ok(css.includes('[data-agy-sub-state="ended"]'));
-  assert.ok(css.includes('.agy-sub-menu-sep'));
-  assert.ok(css.includes('max-height: min(280px, 55vh)'));
+  assert.equal(css.includes('#agy-main-subagent-pill'), false);
+  assert.equal(css.includes('#agy-subagent-menu'), false);
 });
 
 test('footer-unified maintains pure CSS context spans and caches layout signature in WeakMap', async () => {
@@ -534,7 +534,7 @@ test('footer-unified maintains pure CSS context spans and caches layout signatur
   });
 });
 
-test('subagent-footer isolates routes, shows ended historical pill + sectioned menu, and emits tier-agnostic pills', async () => {
+test('subagent-footer never mounts main pill, cleans stale legacy DOM, and emits tier-agnostic side-panel pills', async () => {
   const env = makeMockDomEnv({ pathname: '/c/conv-a', width: 520 });
   await withGlobals(env, async () => {
     const convView = env.createEl('div');
@@ -549,6 +549,13 @@ test('subagent-footer isolates routes, shows ended historical pill + sectioned m
     mainBox.append(mainFooter);
     convView.append(mainBox);
 
+    // Pre-existing legacy main-footer pill & floating menu from an older hot-reload must be removed
+    const stalePill = env.createEl('button');
+    stalePill.id = 'agy-main-subagent-pill';
+    mainLeft.append(stalePill);
+    const staleMenu = env.createEl('div');
+    staleMenu.id = 'agy-subagent-menu';
+
     const subComp = env.createEl('div');
     subComp.setAttribute('data-testid', 'subagent-tab-composer');
     const subFooter = env.createEl('div');
@@ -558,35 +565,21 @@ test('subagent-footer isolates routes, shows ended historical pill + sectioned m
     subLeft.append(env.createEl('button'));
     subFooter.append(subLeft);
     subComp.append(subFooter);
-    env.doc.body.append(convView, subComp);
+    env.doc.body.append(convView, subComp, staleMenu);
 
-    // Route isolation: stale metrics from another chat must not render a pill
-    env.win.__ag_last_metrics = {
-      cascadeId: 'conv-other',
-      stats: { children: [{ id: 'sub-1', agentName: 'Explorer', running: true }] },
-    };
-    const rt = createSubagentFooterRuntime({ motionThemes, shortenModelName, shortenEffortBadge });
-    rt.sync();
-    assert.equal(env.doc.getElementById('agy-main-subagent-pill'), null);
-
-    // Matching route with only ended/killed children -> neutral ended capsule + sectioned menu
     env.win.__ag_last_metrics = {
       cascadeId: 'conv-a',
       stats: {
         children: [
-          { id: 'sub-1', agentName: 'Explorer', running: false, killed: true },
+          { id: 'sub-1', agentName: 'Explorer', running: true },
           { id: 'sub-2', agentName: 'Reviewer', running: false, killed: true },
         ],
       },
     };
+    const rt = createSubagentFooterRuntime({ motionThemes, shortenModelName, shortenEffortBadge });
     rt.sync();
-    const pill = env.doc.getElementById('agy-main-subagent-pill');
-    assert.ok(pill, 'Expected neutral historical subagent pill when all sessions ended');
-    assert.equal(pill.getAttribute('data-agy-sub-state'), 'ended');
-    pill.click();
-    const menu = env.doc.getElementById('agy-subagent-menu');
-    assert.ok(menu && menu.getAttribute('data-open') === '1');
-    assert.ok(menu.innerHTML.includes('agy-sub-menu-sep'), 'Expected History group separator');
+    assert.equal(env.doc.getElementById('agy-main-subagent-pill'), null, 'Main pill must not mount and stale pill must be removed');
+    assert.equal(env.doc.getElementById('agy-subagent-menu'), null, 'Stale subagent menu must be removed');
 
     // Side-panel 3 capsules emit tier-agnostic spans without data-agy-icon-only
     env.loc.search = '?tab=subagent_convo__sub-1';
@@ -1008,10 +1001,9 @@ test('subagent-footer choreographs Overview <-> Aux transitions and pre-arms 50/
       assert.equal(resizeCalls.length, 0);
       assert.equal(dragEndCalls, 0);
 
-      // Scenario A: Open subagent from footer pill while Overview is open -> staggered 2-phase handoff
-      const pill = env.doc.getElementById('agy-main-subagent-pill');
-      assert.ok(pill);
-      pill.click();
+      // Scenario A: Open subagent via openSubagent() while Overview is open -> staggered 2-phase handoff
+      assert.equal(env.doc.getElementById('agy-main-subagent-pill'), null);
+      rt.openSubagent('sub-1', 'Explorer');
 
       assert.equal(env.doc.documentElement.getAttribute('data-agy-panel-handoff'), 'ov-to-aux-closing');
       assert.equal(env.doc.documentElement.style.getPropertyValue('--agy-hold-ov-reserve'), '336px');
@@ -1186,16 +1178,14 @@ test('subagent-footer opens Overview by default and restores previous Overview s
       await new Promise((r) => setTimeout(r, 20));
       assert.equal(ovBtn.getAttribute('aria-pressed'), 'true');
 
-      const pill = env.doc.getElementById('agy-main-subagent-pill');
-      assert.ok(pill);
-      pill.click();
+      rt.openSubagent('sub-1', 'Explorer');
       await new Promise((r) => setTimeout(r, 150));
       assert.equal(auxBtn.getAttribute('aria-expanded'), 'true');
       assert.equal(ovBtn.getAttribute('aria-pressed'), 'false');
 
       // Clear full handoff timer window before toggling closed
       await new Promise((r) => setTimeout(r, 520));
-      pill.click(); // Toggle closed
+      rt.openSubagent('sub-1', 'Explorer'); // Toggle closed
       assert.equal(auxBtn.getAttribute('aria-expanded'), 'false');
       await new Promise((r) => setTimeout(r, 290));
       assert.equal(ovBtn.getAttribute('aria-pressed'), 'true', 'Closing Aux should restore previously open Overview');
@@ -1206,10 +1196,10 @@ test('subagent-footer opens Overview by default and restores previous Overview s
       await new Promise((r) => setTimeout(r, 20));
       assert.equal(ovBtn.getAttribute('aria-pressed'), 'false');
 
-      pill.click();
+      rt.openSubagent('sub-1', 'Explorer');
       await new Promise((r) => setTimeout(r, 40));
       assert.equal(auxBtn.getAttribute('aria-expanded'), 'true');
-      pill.click();
+      rt.openSubagent('sub-1', 'Explorer');
       await new Promise((r) => setTimeout(r, 320));
       assert.equal(ovBtn.getAttribute('aria-pressed'), 'false', 'Closing Aux must not re-open previously closed Overview');
 
@@ -1620,9 +1610,9 @@ test('subagent-footer, resume-banner and footer-unified recognize data-ag-ux-lan
   const prevExtra = new Map();
   for (const k of extraKeys) prevExtra.set(k, Object.getOwnPropertyDescriptor(globalThis, k));
 
-  await withGlobals(env, () => {
+  await withGlobals(env, async () => {
     try {
-      // Subagent-footer Chinese check under data-ag-ux-lang="zh"
+      // Main footer leftGroup for footer-unified + side-panel subagent composer for Chinese 3-capsule i18n
       const mainBox = env.createEl('div');
       mainBox.id = 'antigravity.agentSidePanelInputBox';
       const footer = env.createEl('div');
@@ -1632,17 +1622,27 @@ test('subagent-footer, resume-banner and footer-unified recognize data-ag-ux-lan
       leftGroup.append(addBtn);
       footer.append(leftGroup);
       mainBox.append(footer);
-      env.doc.body.append(mainBox);
 
-      env.win.__ag_last_metrics = {
-        cascadeId: 'conv-zh',
-        stats: {
-          children: [
-            { id: 'c1', agentName: '', running: true, calls: 1, outTok: 10 },
-            { id: 'c2', agentName: 'Tester', running: false, calls: 2, outTok: 20 },
-          ],
-        },
-      };
+      const subComp = env.createEl('div');
+      subComp.setAttribute('data-testid', 'subagent-tab-composer');
+      const subFooter = env.createEl('div');
+      subFooter.className = 'agy-composer-footer';
+      const subLeft = env.createEl('div');
+      subLeft.append(env.createEl('button'));
+      subFooter.append(subLeft);
+      subComp.append(subFooter);
+      env.doc.body.append(mainBox, subComp);
+
+      env.loc.search = '?tab=subagent_convo__c1';
+      env.win.__agProjectCall = async () => ({
+        ok: true,
+        hasData: true,
+        modelName: 'Gemini 4 Neon',
+        contextTokens: 10000,
+        maxContextTokens: 512000,
+        pct: 2,
+        running: true,
+      });
 
       const subRt = createSubagentFooterRuntime({
         motionThemes,
@@ -1650,10 +1650,13 @@ test('subagent-footer, resume-banner and footer-unified recognize data-ag-ux-lan
         shortenEffortBadge,
       });
       subRt.sync();
-      const pill = env.doc.getElementById('agy-main-subagent-pill');
-      assert.ok(pill, 'subagent pill mounts');
-      assert.match(pill.innerHTML, /子代理/, 'subagent pill switches to Chinese on data-ag-ux-lang="zh"');
-      assert.match(pill.title, /工作中/, 'tooltip switches to Chinese');
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(env.doc.getElementById('agy-main-subagent-pill'), null, 'main subagent pill remains removed');
+      const cPill = subLeft.querySelector('[data-agy-sub-pill="ctx"]');
+      const sPill = subLeft.querySelector('[data-agy-sub-pill="speed"]');
+      assert.ok(cPill && sPill, 'side-panel subagent pills mount');
+      assert.match(cPill.title, /子代理上下文/, 'side-panel ctx tooltip switches to Chinese');
+      assert.match(sPill.innerHTML, /生成中…/, 'side-panel speed label switches to Chinese');
       subRt.dispose();
 
       // Footer-unified Chinese Compacting check
@@ -3878,7 +3881,7 @@ test('core/runtime.js never detaches #ag-live-metrics-pill or resurrects __ag_me
               <button type="button">+</button>
               <div id="opus-chip">Opus Review</div>
               <button id="ag-claude-ctx-ring" type="button">410.2k / 512k</button>
-              <button id="agy-main-subagent-pill" type="button">opus-gate</button>
+              <div id="agy-autonomy-pill">Auto</div>
             </div>
             <div class="right-group">
               <button data-testid="send-button" type="button">Send</button>
@@ -4914,8 +4917,8 @@ test('OWN_FOOTER_PILL_IDS stays aligned with CSS exclusions and allows auto-comp
     });
     try {
       subRt.sync();
-      const subPill = env.doc.getElementById('agy-main-subagent-pill');
-      assert.ok(subPill, 'subagent pill must remain mounted when auto-compact, opus-gate & resume pills are visible');
+      assert.equal(env.doc.getElementById('agy-main-subagent-pill'), null, 'main subagent pill must stay removed');
+      assert.ok(env.doc.getElementById('agy-autonomy-pill'), 'autonomy pill must remain mounted');
     } finally {
       subRt.dispose();
     }

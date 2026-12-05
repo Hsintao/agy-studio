@@ -194,7 +194,6 @@ html[data-agy-motion="reduced"] [data-testid="conversation-view"] [data-autoscro
 
 html[data-agy-motion="off"] [data-testid="aux-pane-split"][data-split-transition="opening"] > div:last-child > div:first-child,
 html[data-agy-motion="off"] [data-testid="subagent-tab-conversation"][data-agy-sub-switching="1"],
-html[data-agy-motion="off"] #agy-main-subagent-pill .agy-sub-live-dot,
 html[data-agy-motion="off"] #agy-ov-usage-card *,
 html[data-agy-motion="off"] .agy-composer-footer *,
 html[data-agy-motion="off"] [data-testid="conversation-view"] [data-autoscroll-overlay-host] > [data-testid="overlay-scrollbar"][data-orientation="vertical"] {
@@ -203,8 +202,7 @@ html[data-agy-motion="off"] [data-testid="conversation-view"] [data-autoscroll-o
 }
 
 /* Remove redundant inner subagent list sidebar + divider + header toggle inside aux split pane
-   (the main bottom-dock Subagent capsule menu already handles subagent status & switching).
-   Note: Uses O(1) data-maga-sub-* markers set by dom-flags.mjs cleanly without global relational selectors! */
+   to maximize conversation width (uses O(1) data-maga-sub-* markers set by dom-flags.mjs without global relational selectors). */
 [data-testid="aux-pane-split"] > div:last-child [data-testid="subagent-tab-sidebar"],
 [data-testid="aux-pane-split"] > div:last-child div[data-maga-sub-sidebar-wrap="1"],
 [data-testid="aux-pane-split"] > div:last-child div[data-maga-sub-conv-outer="1"] + div:not([data-testid]) {
@@ -414,7 +412,7 @@ button[data-testid="subagent-tab-open-full-view"] + button[data-testid="sidebar-
 }
 
 /* Order 7: Any unknown extra native chip (excludes our styled subagent & unified autonomy capsules) */
-.agy-composer-footer > div:first-child > *:not(button:first-of-type):not(input):not([data-agy-picker-host]):not([data-agy-sub-pill]):not(#ag-claude-ctx-ring):not(#ag-live-metrics-pill):not(#agy-main-subagent-pill):not(#agy-autonomy-pill):not([data-agy-native-sub-chip="1"]):not([data-agy-model-wrap="1"]):not([data-deck-model-bubble="hidden"]) {
+.agy-composer-footer > div:first-child > *:not(button:first-of-type):not(input):not([data-agy-picker-host]):not([data-agy-sub-pill]):not(#ag-claude-ctx-ring):not(#ag-live-metrics-pill):not(#agy-autonomy-pill):not([data-agy-native-sub-chip="1"]):not([data-agy-model-wrap="1"]):not([data-deck-model-bubble="hidden"]) {
   order: 7 !important;
   display: inline-flex !important;
   align-items: center !important;
@@ -434,7 +432,7 @@ button[data-testid="subagent-tab-open-full-view"] + button[data-testid="sidebar-
   white-space: nowrap !important;
   transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms ease !important;
 }
-.agy-composer-footer > div:first-child > *:not(button:first-of-type):not(input):not([data-agy-picker-host]):not([data-agy-sub-pill]):not(#ag-claude-ctx-ring):not(#ag-live-metrics-pill):not(#agy-main-subagent-pill):not(#agy-autonomy-pill):not([data-agy-native-sub-chip="1"]):not([data-agy-model-wrap="1"]):not([data-deck-model-bubble="hidden"]):hover {
+.agy-composer-footer > div:first-child > *:not(button:first-of-type):not(input):not([data-agy-picker-host]):not([data-agy-sub-pill]):not(#ag-claude-ctx-ring):not(#ag-live-metrics-pill):not(#agy-autonomy-pill):not([data-agy-native-sub-chip="1"]):not([data-agy-model-wrap="1"]):not([data-deck-model-bubble="hidden"]):hover {
   background-color: var(--agy-pill-bg-hover) !important;
   box-shadow: inset 0 0 0 1px var(--agy-pill-border-hover) !important;
 }
@@ -802,8 +800,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-claude-quota-popov
 }
 
 #ag-live-metrics-pill#ag-live-metrics-pill[data-agy-motion="active"] .agy-speed-dot::after,
-.agy-sub-pill.agy-sub-speed[data-agy-motion="active"] .agy-sub-sdot::after,
-#agy-main-subagent-pill .agy-sub-live-dot::after {
+.agy-sub-pill.agy-sub-speed[data-agy-motion="active"] .agy-sub-sdot::after {
   content: "" !important;
   position: absolute !important;
   inset: 0 !important;
@@ -944,14 +941,11 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-claude-quota-popov
 
 @media (prefers-reduced-motion: reduce) {
   #ag-live-metrics-pill#ag-live-metrics-pill[data-agy-motion="active"] .agy-speed-dot,
-  [data-agy-sub-pill="speed"][data-agy-motion="active"] .agy-sub-sdot,
-  #agy-main-subagent-pill .agy-sub-live-dot,
-  #agy-subagent-menu#agy-subagent-menu[data-open="1"] {
+  [data-agy-sub-pill="speed"][data-agy-motion="active"] .agy-sub-sdot {
     animation: none !important;
   }
   #ag-live-metrics-pill#ag-live-metrics-pill[data-agy-motion="active"] .agy-speed-dot::after,
   .agy-sub-pill.agy-sub-speed[data-agy-motion="active"] .agy-sub-sdot::after,
-  #agy-main-subagent-pill .agy-sub-live-dot::after,
   #antigravity\.agentSidePanelInputBox #ag-claude-ctx-ring#ag-claude-ctx-ring[data-agy-ctx-tier="crit"]::after,
   .agy-composer-footer #ag-claude-ctx-ring#ag-claude-ctx-ring[data-agy-ctx-tier="crit"]::after {
     animation: none !important;
@@ -963,14 +957,13 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-claude-quota-popov
   #antigravity\.agentSidePanelInputBox #ag-claude-ctx-ring#ag-claude-ctx-ring,
   .agy-composer-footer #ag-claude-ctx-ring#ag-claude-ctx-ring,
   #antigravity\.agentSidePanelInputBox #ag-live-metrics-pill#ag-live-metrics-pill,
-  .agy-composer-footer #ag-live-metrics-pill#ag-live-metrics-pill,
-  .agy-composer-footer > div:first-child > #agy-main-subagent-pill {
+  .agy-composer-footer #ag-live-metrics-pill#ag-live-metrics-pill {
     transition: none !important;
   }
 }
 
 /* ==========================================================================
- * Side-Panel Subagent 3 Capsules + Pill 4 Main Subagent Entry & Semantic Colors
+ * Side-Panel Subagent 3 Capsules & Semantic Colors
  * ========================================================================== */
 
 .agy-sub-pill {
@@ -994,7 +987,6 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-claude-quota-popov
 
 .agy-sub-pill[hidden],
 .agy-composer-footer > div:first-child > .agy-sub-pill[hidden],
-#agy-main-subagent-pill#agy-main-subagent-pill[hidden],
 #ag-claude-ctx-ring#ag-claude-ctx-ring[hidden] {
   display: none !important;
 }
@@ -1240,49 +1232,25 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-claude-quota-popov
 }
 
 /* ==========================================================================
- * Pill 4: Subagent Entry Capsule (#agy-main-subagent-pill) & Native Side-Panel Chip
+ * Native Side-Panel Subagent Chip
  * Semantic tinting matching the other 3 capsules:
  *   running -> blue/indigo tint + breathing live dot
  *   done    -> emerald green tint (completed / ready)
  * ========================================================================== */
 
-#agy-main-subagent-pill,
 .agy-composer-footer [data-agy-native-sub-chip="1"] {
   --agy-sub-color: var(--agy-sub-done);
 }
-#agy-main-subagent-pill[data-agy-sub-state="running"],
 .agy-composer-footer [data-agy-native-sub-chip="1"][data-agy-sub-state="running"] {
   --agy-sub-color: var(--agy-sub-run);
 }
-#agy-main-subagent-pill[data-agy-sub-state="done"],
 .agy-composer-footer [data-agy-native-sub-chip="1"][data-agy-sub-state="done"] {
   --agy-sub-color: var(--agy-sub-done);
 }
-#agy-main-subagent-pill[data-agy-sub-state="ended"],
 .agy-composer-footer [data-agy-native-sub-chip="1"][data-agy-sub-state="ended"] {
   --agy-sub-color: var(--muted-foreground, #787774);
 }
-.agy-composer-footer > div:first-child > #agy-main-subagent-pill[data-agy-sub-state="ended"] {
-  color: var(--secondary-foreground, var(--muted-foreground, #787774)) !important;
-  background-color: var(--agy-pill-bg) !important;
-  box-shadow: inset 0 0 0 1px var(--agy-pill-border) !important;
-}
-.agy-composer-footer > div:first-child > #agy-main-subagent-pill[data-agy-sub-state="ended"]:hover {
-  color: var(--foreground, #1C1C1A) !important;
-  background-color: var(--agy-pill-bg-hover) !important;
-  box-shadow: inset 0 0 0 1px var(--agy-pill-border-hover) !important;
-}
-.agy-composer-footer > div:first-child > #agy-main-subagent-pill[data-agy-sub-state="ended"][data-active="true"] {
-  color: var(--foreground, #1C1C1A) !important;
-  background-color: var(--agy-pill-bg-hover) !important;
-  box-shadow: inset 0 0 0 1.25px color-mix(in srgb, var(--muted-foreground, #787774) 48%, var(--agy-pill-border-hover)) !important;
-}
-.agy-composer-footer > div:first-child > #agy-main-subagent-pill[data-agy-sub-state="ended"] .agy-sub-count {
-  background-color: color-mix(in srgb, var(--foreground, #787774) 8%, transparent) !important;
-  color: var(--muted-foreground, #787774) !important;
-}
 
-.agy-composer-footer > div:first-child > #agy-main-subagent-pill,
 .agy-composer-footer > div:first-child > [data-agy-native-sub-chip="1"] {
   order: 7 !important;
   display: inline-flex !important;
@@ -1306,7 +1274,6 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-claude-quota-popov
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agy-sub-color) 22%, var(--agy-pill-border)) !important;
   transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms ease, transform 110ms cubic-bezier(0.22, 1, 0.36, 1) !important;
 }
-.agy-composer-footer > div:first-child > #agy-main-subagent-pill:active,
 .agy-composer-footer > div:first-child > [data-agy-native-sub-chip="1"]:active {
   transform: scale(0.97) !important;
 }
@@ -1344,78 +1311,14 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-claude-quota-popov
   flex-shrink: 0 !important;
   display: block !important;
 }
-.agy-composer-footer > div:first-child > #agy-main-subagent-pill:hover,
 .agy-composer-footer > div:first-child > [data-agy-native-sub-chip="1"]:hover {
   background-color: color-mix(in srgb, var(--agy-sub-color) 14%, var(--agy-pill-bg-hover)) !important;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agy-sub-color) 38%, var(--agy-pill-border-hover)) !important;
 }
-.agy-composer-footer > div:first-child > #agy-main-subagent-pill[data-active="true"] {
-  background-color: color-mix(in srgb, var(--agy-sub-color) 15%, var(--agy-pill-bg-hover)) !important;
-  box-shadow: inset 0 0 0 1.25px color-mix(in srgb, var(--agy-sub-color) 52%, var(--agy-pill-border-hover)) !important;
-}
 
-#agy-main-subagent-pill .agy-sub-ico {
-  display: block !important;
-  flex-shrink: 0 !important;
-  color: var(--agy-sub-color) !important;
-}
-#agy-main-subagent-pill .agy-sub-name {
-  overflow: hidden !important;
-  text-overflow: ellipsis !important;
-  white-space: nowrap !important;
-  font-weight: 450 !important;
-}
-#agy-main-subagent-pill .agy-sub-count {
-  display: inline-flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  min-width: 16px !important;
-  height: 16px !important;
-  padding: 0 4px !important;
-  border-radius: 999px !important;
-  font-size: 10.5px !important;
-  font-weight: 500 !important;
-  background-color: color-mix(in srgb, var(--agy-sub-color) 16%, transparent) !important;
-  color: var(--agy-sub-color) !important;
-}
-#agy-main-subagent-pill .agy-sub-live-dot {
-  position: relative !important;
-  width: 6px !important;
-  height: 6px !important;
-  border-radius: 50% !important;
-  flex-shrink: 0 !important;
-  background-color: var(--agy-sub-run) !important;
-  color: var(--agy-sub-run) !important;
-  will-change: transform, opacity !important;
-  animation: agySpeedBreathe 1.2s ease-in-out infinite !important;
-}
-
-/* 4-Tier Progressive Compression for Subagent Capsule */
-.agy-composer-footer[data-agy-dock-tier="compact"] > div:first-child > #agy-main-subagent-pill .agy-sub-name,
+/* 4-Tier Progressive Compression for Native Side-Panel Chip */
 .agy-composer-footer[data-agy-dock-tier="compact"] > div:first-child > [data-agy-native-sub-chip="1"] {
   max-width: 7.5em !important;
-}
-
-.agy-composer-footer[data-agy-dock-tier="tight"] > div:first-child > #agy-main-subagent-pill {
-  min-width: 26px !important;
-  justify-content: center !important;
-  padding: 0 6.5px !important;
-  gap: 4px !important;
-}
-.agy-composer-footer[data-agy-dock-tier="tight"] > div:first-child > #agy-main-subagent-pill .agy-sub-name {
-  display: none !important;
-}
-
-.agy-composer-footer[data-agy-dock-tier="icon"] > div:first-child > #agy-main-subagent-pill {
-  width: 26px !important;
-  padding: 0 !important;
-  justify-content: center !important;
-  gap: 0 !important;
-}
-.agy-composer-footer[data-agy-dock-tier="icon"] > div:first-child > #agy-main-subagent-pill .agy-sub-name,
-.agy-composer-footer[data-agy-dock-tier="icon"] > div:first-child > #agy-main-subagent-pill .agy-sub-count,
-.agy-composer-footer[data-agy-dock-tier="icon"] > div:first-child > #agy-main-subagent-pill .agy-sub-live-dot {
-  display: none !important;
 }
 
 /* Native subagent chip inside side-panel subagent composer: condense to centered robot icon in tight/icon tiers */
@@ -1435,119 +1338,6 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-claude-quota-popov
 .agy-composer-footer[data-agy-dock-tier="tight"] > div:first-child > [data-agy-native-sub-chip="1"] span,
 .agy-composer-footer[data-agy-dock-tier="icon"] > div:first-child > [data-agy-native-sub-chip="1"] span {
   display: none !important;
-}
-
-@keyframes agyMenuIn {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 5px, 0) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-}
-
-/* Compact Floating Subagent Selector Menu (#agy-subagent-menu) */
-#agy-subagent-menu#agy-subagent-menu {
-  position: fixed !important;
-  z-index: 2147483646 !important;
-  contain: layout style !important;
-  min-width: 216px !important;
-  max-width: 280px !important;
-  padding: 6px !important;
-  border-radius: 12px !important;
-  border: 1px solid rgba(28, 28, 26, 0.14) !important;
-  background: #FFFFFF !important;
-  color: #1C1C1A !important;
-  box-shadow: 0 14px 36px -8px rgba(0, 0, 0, 0.22), 0 2px 8px rgba(0, 0, 0, 0.08) !important;
-  font-family: var(--font-sans) !important;
-  display: none !important;
-}
-:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-subagent-menu#agy-subagent-menu {
-  border-color: rgba(255, 255, 255, 0.14) !important;
-  background: #242422 !important;
-  color: #EFEFED !important;
-  box-shadow: 0 18px 42px -6px rgba(0, 0, 0, 0.65), 0 4px 12px rgba(0, 0, 0, 0.42) !important;
-}
-#agy-subagent-menu#agy-subagent-menu[data-open="1"] {
-  display: block !important;
-  animation: agyMenuIn 135ms cubic-bezier(0.22, 1, 0.36, 1) both !important;
-}
-#agy-subagent-menu .agy-sub-menu-hdr {
-  padding: 4px 8px 6px !important;
-  font-size: 11px !important;
-  font-weight: 500 !important;
-  color: var(--muted-foreground, #8E8D88) !important;
-}
-#agy-subagent-menu .agy-sub-menu-list {
-  display: flex !important;
-  flex-direction: column !important;
-  gap: 2px !important;
-  max-height: min(280px, 55vh) !important;
-  overflow-y: auto !important;
-}
-#agy-subagent-menu .agy-sub-menu-sep {
-  margin: 5px 4px 2px !important;
-  padding: 5px 4px 2px !important;
-  border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent) !important;
-  font-size: 10.5px !important;
-  font-weight: 500 !important;
-  letter-spacing: 0.02em !important;
-  color: var(--muted-foreground, #8E8D88) !important;
-}
-#agy-subagent-menu .agy-sub-menu-list > .agy-sub-menu-sep:first-child {
-  margin-top: 0 !important;
-  padding-top: 2px !important;
-  border-top: none !important;
-}
-#agy-subagent-menu .agy-sub-menu-row {
-  display: flex !important;
-  align-items: center !important;
-  justify-content: space-between !important;
-  gap: 10px !important;
-  width: 100% !important;
-  padding: 6px 8px !important;
-  border: none !important;
-  border-radius: 7px !important;
-  background: transparent !important;
-  color: inherit !important;
-  font-family: inherit !important;
-  font-size: 12.5px !important;
-  cursor: pointer !important;
-  text-align: left !important;
-}
-#agy-subagent-menu .agy-sub-menu-row:hover,
-#agy-subagent-menu .agy-sub-menu-row.is-active {
-  background: color-mix(in srgb, currentColor 8%, transparent) !important;
-}
-#agy-subagent-menu .agy-sub-menu-left {
-  display: inline-flex !important;
-  align-items: center !important;
-  gap: 7px !important;
-  min-width: 0 !important;
-  overflow: hidden !important;
-}
-#agy-subagent-menu .agy-sub-menu-name {
-  overflow: hidden !important;
-  text-overflow: ellipsis !important;
-  white-space: nowrap !important;
-  font-weight: 450 !important;
-}
-#agy-subagent-menu .agy-sub-menu-dot {
-  width: 6px !important;
-  height: 6px !important;
-  border-radius: 50% !important;
-  flex-shrink: 0 !important;
-}
-#agy-subagent-menu .agy-sub-menu-dot.is-run { background: #3B82F6 !important; }
-#agy-subagent-menu .agy-sub-menu-dot.is-ready { background: #22C55E !important; }
-#agy-subagent-menu .agy-sub-menu-dot.is-killed { background: #8E8D88 !important; opacity: 0.6 !important; }
-#agy-subagent-menu .agy-sub-menu-meta {
-  font-size: 11px !important;
-  color: var(--muted-foreground, #8E8D88) !important;
-  white-space: nowrap !important;
-  flex-shrink: 0 !important;
 }
 
 /* Style B: Subtle Centered Timeline Divider replacing synthetic Resume user bubbles */
@@ -1595,8 +1385,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-claude-quota-popov
 html[data-agy-perf="lite"] #antigravity\.agentSidePanelInputBox #ag-claude-ctx-ring#ag-claude-ctx-ring[data-agy-ctx-tier="crit"]::after,
 html[data-agy-perf="lite"] .agy-composer-footer #ag-claude-ctx-ring#ag-claude-ctx-ring[data-agy-ctx-tier="crit"]::after,
 html[data-agy-perf="lite"] #ag-live-metrics-pill#ag-live-metrics-pill[data-agy-motion="active"] .agy-speed-dot::after,
-html[data-agy-perf="lite"] .agy-sub-pill.agy-sub-speed[data-agy-motion="active"] .agy-sub-sdot::after,
-html[data-agy-perf="lite"] #agy-main-subagent-pill .agy-sub-live-dot::after {
+html[data-agy-perf="lite"] .agy-sub-pill.agy-sub-speed[data-agy-motion="active"] .agy-sub-sdot::after {
   animation: none !important;
   opacity: 0 !important;
   will-change: auto !important;
