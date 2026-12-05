@@ -57,12 +57,6 @@ const STEP_SVG_SPECS = Object.freeze({
       Object.freeze(['path', Object.freeze({ d: 'M4.5 6.25L8 9.75l3.5-3.5' })]),
     ]),
   }),
-  close: Object.freeze({
-    strokeWidth: '1.6',
-    shapes: Object.freeze([
-      Object.freeze(['path', Object.freeze({ d: 'M4.5 4.5l7 7M11.5 4.5l-7 7' })]),
-    ]),
-  }),
 });
 
 function setBounded(map, key, val, maxEntries = MAX_TRACKED_CIDS) {
@@ -232,14 +226,10 @@ export function createStepPlanBarRuntime({ studioPrefs } = {}) {
   let headlineEl = null;
   let countEl = null;
   let chevEl = null;
-  let dismissBtn = null;
   let progressFillEl = null;
   let bodyEl = null;
   let currentCid = '';
-  let currentStateKey = '';
-  let currentPlanSig = '';
-  const expandedByStateKey = new Map();
-  const dismissedSigByCid = new Map();
+  const expandedByCid = new Map();
   const lastDomSigByCid = new Map();
   const lastRefreshAtByCid = new Map();
 
@@ -262,11 +252,11 @@ export function createStepPlanBarRuntime({ studioPrefs } = {}) {
       headlineEl = existing.querySelector('.agy-spb-headline');
       countEl = existing.querySelector('.agy-spb-count');
       chevEl = existing.querySelector('.agy-spb-chev');
-      dismissBtn = existing.querySelector('.agy-spb-dismiss');
       progressFillEl = existing.querySelector('.agy-spb-progress-fill');
       bodyEl = existing.querySelector('.agy-spb-body');
       const chevHasSvg = chevEl?.firstElementChild?.tagName?.toLowerCase() === 'svg';
-      if (headEl && statusEl && headlineEl && countEl && chevEl && chevHasSvg && dismissBtn && progressFillEl && bodyEl) {
+      const hasLegacyDismiss = Boolean(existing.querySelector('.agy-spb-dismiss'));
+      if (headEl && statusEl && headlineEl && countEl && chevEl && chevHasSvg && !hasLegacyDismiss && progressFillEl && bodyEl) {
         return barEl;
       }
     }
@@ -286,9 +276,9 @@ export function createStepPlanBarRuntime({ studioPrefs } = {}) {
     headEl.setAttribute('aria-expanded', 'false');
 
     const toggleExpanded = () => {
-      if (disposed || !currentCid || !currentStateKey) return;
+      if (disposed || !currentCid) return;
       const curExpanded = headEl?.getAttribute('aria-expanded') === 'true';
-      setBounded(expandedByStateKey, currentStateKey, !curExpanded);
+      setBounded(expandedByCid, currentCid, !curExpanded);
       write(null, read(null));
     };
 
@@ -316,25 +306,7 @@ export function createStepPlanBarRuntime({ studioPrefs } = {}) {
       doc: barEl.ownerDocument,
     });
     if (chevSvg) chevEl.appendChild(chevSvg);
-
-    dismissBtn = makeEl('button', 'agy-spb-dismiss');
-    dismissBtn.type = 'button';
-    dismissBtn.hidden = true;
-    const closeSvg = createStepSvg('close', {
-      size: 12,
-      className: 'agy-spb-close-svg',
-      doc: barEl.ownerDocument,
-    });
-    if (closeSvg) dismissBtn.appendChild(closeSvg);
-    else setLeafText(dismissBtn, '×');
-    dismissBtn.addEventListener('click', (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      if (disposed || !currentCid || !currentPlanSig) return;
-      setBounded(dismissedSigByCid, currentCid, currentPlanSig);
-      write(null, read(null));
-    });
-    rightEl.append(countEl, chevEl, dismissBtn);
+    rightEl.append(countEl, chevEl);
 
     const progressEl = makeEl('span', 'agy-spb-progress');
     progressEl.setAttribute('aria-hidden', 'true');
@@ -412,27 +384,25 @@ export function createStepPlanBarRuntime({ studioPrefs } = {}) {
     const shouldHideNative = Boolean(enabled && mainBox && summary);
     setNativePlanDocked(shouldHideNative);
 
-    const dismissedSig = cid ? dismissedSigByCid.get(cid) || '' : '';
-    const visible = Boolean(summary && !(summary.allDone && dismissedSig === summary.signature));
+    if (cid && (!summary || summary.allDone)) {
+      expandedByCid.delete(cid);
+    }
+
+    const visible = Boolean(summary && !summary.allDone);
 
     if (!visible) {
       const existing = barEl || document.getElementById(STEP_PLAN_BAR_ID);
       if (existing && !existing.hidden) existing.hidden = true;
       currentCid = cid || '';
-      currentStateKey = '';
-      currentPlanSig = '';
       return false;
     }
 
-    const stateKey = `${cid}|${summary.allDone ? 'done' : 'active'}`;
     currentCid = cid;
-    currentStateKey = stateKey;
-    currentPlanSig = summary.signature;
 
-    const userPref = expandedByStateKey.get(stateKey);
+    const userPref = expandedByCid.get(cid);
     const expanded = userPref !== undefined ? Boolean(userPref) : false;
     const langTag = isZh ? 'zh' : 'en';
-    const nextSig = `${cid}|${langTag}|${expanded ? 1 : 0}|${summary.allDone ? 1 : 0}|${summary.signature}`;
+    const nextSig = `${cid}|${langTag}|${expanded ? 1 : 0}|${summary.signature}`;
 
     const bar = ensureBarEl();
     mountBarNearBox(bar, mainBox);
@@ -447,30 +417,19 @@ export function createStepPlanBarRuntime({ studioPrefs } = {}) {
     setAttr(bar, 'aria-label', isZh ? '步骤进度' : 'Steps');
 
     const pct = Math.max(0, Math.min(100, Math.round(((summary.done + summary.skipped) / Math.max(1, summary.total)) * 100)));
-    const tone = summary.failed > 0 ? 'danger' : summary.allDone ? 'ok' : summary.inProgress > 0 ? 'info' : 'neutral';
-    const headKind =
-      summary.inProgress > 0
-        ? 'in_progress'
-        : summary.failed > 0
-          ? 'failed'
-          : summary.allDone
-            ? 'done'
-            : 'pending';
+    const tone = summary.failed > 0 ? 'danger' : summary.inProgress > 0 ? 'info' : 'neutral';
+    const headKind = summary.inProgress > 0 ? 'in_progress' : summary.failed > 0 ? 'failed' : 'pending';
 
-    let headline;
-    if (expanded) {
-      if (summary.failed > 0) headline = isZh ? '步骤执行异常' : 'Step failed';
-      else if (summary.allDone) headline = isZh ? '已完成全部步骤' : 'All steps completed';
-      else headline = isZh ? '步骤进度' : 'Steps';
-    } else if (summary.allDone) {
-      headline = isZh ? '已完成全部步骤' : 'All steps completed';
-    } else if (summary.activeTitle) {
-      headline = summary.activeTitle;
-    } else if (summary.failed > 0) {
-      headline = isZh ? '步骤执行异常' : 'Step failed';
-    } else {
-      headline = isZh ? '步骤进度' : 'Steps';
-    }
+    const headline = expanded
+      ? summary.failed > 0
+        ? isZh
+          ? '步骤执行异常'
+          : 'Step failed'
+        : isZh
+          ? '步骤进度'
+          : 'Steps'
+      : summary.activeTitle ||
+        (summary.failed > 0 ? (isZh ? '步骤执行异常' : 'Step failed') : isZh ? '步骤进度' : 'Steps');
 
     setAttr(headEl, 'aria-expanded', expanded ? 'true' : 'false');
     setAttr(bar, 'data-tone', tone);
@@ -486,14 +445,6 @@ export function createStepPlanBarRuntime({ studioPrefs } = {}) {
 
     setAttr(countEl, 'data-tone', tone);
     setLeafText(countEl, `${summary.done}/${summary.total}`);
-
-    const canDismiss = Boolean(summary.allDone);
-    dismissBtn.hidden = !canDismiss;
-    if (canDismiss) {
-      const dismissLabel = isZh ? '收起已完成进度' : 'Dismiss completed steps';
-      if (dismissBtn.title !== dismissLabel) dismissBtn.title = dismissLabel;
-      setAttr(dismissBtn, 'aria-label', dismissLabel);
-    }
 
     setAttr(progressFillEl, 'data-tone', tone);
     progressFillEl.style.width = `${pct}%`;
@@ -533,8 +484,7 @@ export function createStepPlanBarRuntime({ studioPrefs } = {}) {
     if (disposed) return;
     disposed = true;
     setNativePlanDocked(false);
-    expandedByStateKey.clear();
-    dismissedSigByCid.clear();
+    expandedByCid.clear();
     lastDomSigByCid.clear();
     lastRefreshAtByCid.clear();
     if (typeof document !== 'undefined') {
@@ -546,12 +496,9 @@ export function createStepPlanBarRuntime({ studioPrefs } = {}) {
     headlineEl = null;
     countEl = null;
     chevEl = null;
-    dismissBtn = null;
     progressFillEl = null;
     bodyEl = null;
     currentCid = '';
-    currentStateKey = '';
-    currentPlanSig = '';
   }
 
   return {

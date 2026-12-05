@@ -76,8 +76,7 @@ html[data-agy-step-plan-docked="1"] [data-testid="conversation-view"] [data-test
 }
 
 #agy-step-plan-bar#agy-step-plan-bar[hidden],
-#agy-step-plan-bar .agy-spb-body[hidden],
-#agy-step-plan-bar .agy-spb-dismiss[hidden] {
+#agy-step-plan-bar .agy-spb-body[hidden] {
   display: none !important;
 }
 
@@ -247,35 +246,6 @@ html[data-agy-step-plan-docked="1"] [data-testid="conversation-view"] [data-test
   transform: rotate(180deg) !important;
 }
 
-#agy-step-plan-bar .agy-spb-dismiss {
-  width: 18px !important;
-  height: 18px !important;
-  border: 0 !important;
-  border-radius: 5px !important;
-  background: transparent !important;
-  color: var(--muted-foreground, #6E6D68) !important;
-  display: inline-flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  cursor: pointer !important;
-  padding: 0 !important;
-  transition: background-color 120ms ease, color 120ms ease !important;
-}
-
-:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-step-plan-bar .agy-spb-dismiss {
-  color: var(--muted-foreground, #9A9994) !important;
-}
-
-#agy-step-plan-bar .agy-spb-dismiss:hover {
-  background-color: rgba(0, 0, 0, 0.05) !important;
-  color: var(--foreground, #1C1C1A) !important;
-}
-
-:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-step-plan-bar .agy-spb-dismiss:hover {
-  background-color: rgba(255, 255, 255, 0.08) !important;
-  color: var(--foreground, #EFEFED) !important;
-}
-
 #agy-step-plan-bar .agy-spb-progress {
   position: absolute !important;
   left: 0 !important;
@@ -429,8 +399,7 @@ html[data-agy-step-plan-docked="1"] [data-testid="conversation-view"] [data-test
   #agy-step-plan-bar .agy-spb-dot-4,
   #agy-step-plan-bar .agy-spb-chev,
   #agy-step-plan-bar .agy-spb-progress-fill,
-  #agy-step-plan-bar .agy-spb-head,
-  #agy-step-plan-bar .agy-spb-dismiss {
+  #agy-step-plan-bar .agy-spb-head {
     animation: none !important;
     transition: none !important;
   }
@@ -444,7 +413,6 @@ html[data-agy-motion="off"] #agy-step-plan-bar .agy-spb-dot-4,
 html[data-agy-motion="off"] #agy-step-plan-bar .agy-spb-chev,
 html[data-agy-motion="off"] #agy-step-plan-bar .agy-spb-progress-fill,
 html[data-agy-motion="off"] #agy-step-plan-bar .agy-spb-head,
-html[data-agy-motion="off"] #agy-step-plan-bar .agy-spb-dismiss,
 html[data-agy-perf="lite"] #agy-step-plan-bar .agy-spb-dot-1,
 html[data-agy-perf="lite"] #agy-step-plan-bar .agy-spb-dot-2,
 html[data-agy-perf="lite"] #agy-step-plan-bar .agy-spb-dot-3,
