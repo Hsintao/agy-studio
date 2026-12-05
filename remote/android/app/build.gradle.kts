@@ -41,8 +41,8 @@ android {
         applicationId = "com.agystudio.remote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10803
-        versionName = "1.8.3"
+        versionCode = 10814
+        versionName = "1.8.14"
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"${defaultServerUrlProp.replace("\"", "\\\"")}\"")
         manifestPlaceholders["agyServerHost"] = defaultServerHost
     }

@@ -487,6 +487,10 @@ export function renderMobileMoreMenu(container, opts = {}) {
     newChatTurboLabel = '',
     newChatTurboEnabled = null,
     themeLabel = '',
+    paletteId = 'default',
+    paletteLabel = '',
+    palettePresets = [],
+    isDarkTheme = true,
     layoutLabel = '',
     overviewLabel = '查看配额与概览',
     alertLabel = '',
@@ -507,6 +511,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
     onToggleListStyle = null,
     onToggleNewChatTurboDefault = null,
     onCycleTheme = null,
+    onSelectPalette = null,
     onCycleLayout = null,
     onOpenOverview = null,
     onRefreshAll = null,
@@ -540,6 +545,9 @@ export function renderMobileMoreMenu(container, opts = {}) {
     newChatTurboLabel || '',
     newChatTurboEnabled === null ? '' : newChatTurboEnabled ? 1 : 0,
     themeLabel || '',
+    paletteId || '',
+    paletteLabel || '',
+    isDarkTheme ? 1 : 0,
     layoutLabel || '',
     overviewLabel || '',
     alertLabel || '',
@@ -703,8 +711,47 @@ export function renderMobileMoreMenu(container, opts = {}) {
   const appearancePrimary = [
     listStyleLabel && onToggleListStyle ? mkSelectRow(listStyleKv.label, listStyleKv.value, onToggleListStyle) : null,
     themeLabel && onCycleTheme ? mkSelectRow(themeKv.label, themeKv.value, onCycleTheme) : null,
+    paletteLabel && onSelectPalette && Array.isArray(palettePresets) && palettePresets.length > 0
+      ? mkSelectRow('配色主题', paletteLabel, () => navigateSection('palette'))
+      : null,
     layoutLabel && onCycleLayout ? mkSelectRow(layoutKv.label, layoutKv.value, onCycleLayout) : null,
   ].filter(Boolean);
+
+  const paletteItems =
+    onSelectPalette && Array.isArray(palettePresets) && palettePresets.length > 0
+      ? palettePresets.map((preset) => {
+          const active = preset.id === paletteId;
+          const sw = isDarkTheme ? preset.swatches?.dark : preset.swatches?.light;
+          return el(
+            'button',
+            {
+              type: 'button',
+              className: 'rc-more-item rc-more-row',
+              'aria-pressed': active ? 'true' : 'false',
+              onClick: (ev) => {
+                ev?.stopPropagation?.();
+                onSelectPalette(preset.id);
+              },
+            },
+            sw
+              ? el(
+                  'span',
+                  { className: 'rc-palette-swatches', 'aria-hidden': 'true' },
+                  el('span', { className: 'rc-palette-dot', style: { backgroundColor: sw.bg } }),
+                  el('span', { className: 'rc-palette-dot', style: { backgroundColor: sw.surface } }),
+                  el('span', { className: 'rc-palette-dot', style: { backgroundColor: sw.accent } })
+                )
+              : null,
+            el(
+              'span',
+              { className: 'rc-more-row-main' },
+              el('span', { className: 'rc-more-row-title', text: preset.name }),
+              preset.tagline ? el('span', { className: 'rc-more-row-desc', text: preset.tagline }) : null
+            ),
+            active ? el('span', { className: 'rc-palette-check', text: '✓', 'aria-hidden': 'true' }) : null
+          );
+        })
+      : [];
 
   const appearanceSecondary = [
     onToggleComposerFooterItem
@@ -771,7 +818,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
       : null,
   ].filter(Boolean);
 
-  const appearanceSub = [themeKv.value, layoutKv.value].filter(Boolean).join(' · ') || '列表、外观与视图';
+  const appearanceSub = [themeKv.value, paletteLabel, layoutKv.value].filter(Boolean).join(' · ') || '列表、外观与视图';
   const notificationSub = alertLabel
     ? alertOn
       ? projOn
@@ -835,9 +882,17 @@ export function renderMobileMoreMenu(container, opts = {}) {
           groups: [composerFooterItems],
           hint: '模型切换胶囊固定显示，以上三项可按需自由开关。',
         }
-      : section
-        ? categories.find((c) => c.id === section) || null
-        : null;
+      : section === 'palette' && paletteItems.length > 0
+        ? {
+            id: 'palette',
+            parentId: 'appearance',
+            title: '配色主题',
+            groups: [paletteItems],
+            hint: '每套配色均支持浅色、深色与跟随系统自动适配，不改变功能与布局。',
+          }
+        : section
+          ? categories.find((c) => c.id === section) || null
+          : null;
 
   const sheet = el('div', {
     className: 'rc-more-sheet',
