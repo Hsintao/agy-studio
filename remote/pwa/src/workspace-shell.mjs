@@ -90,23 +90,29 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
     onClick: () => handlers.onUnpair?.(),
   });
 
-  const mobileRefreshBtn = el('button', {
-    type: 'button',
-    className: 'rc-icon-btn rc-mobile-only',
-    'aria-label': '刷新',
-    title: '刷新',
-    text: '↻',
-    onClick: () => handlers.onRefreshAll?.(),
-  });
+  const mobileRefreshBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'rc-icon-btn rc-mobile-only',
+      'aria-label': '刷新',
+      title: '刷新',
+      onClick: () => handlers.onRefreshAll?.(),
+    },
+    createSvgIcon('refresh', { size: 16 })
+  );
 
-  const mobileMoreBtn = el('button', {
-    type: 'button',
-    className: 'rc-icon-btn rc-mobile-only',
-    'aria-label': '更多选项',
-    title: '更多选项',
-    text: '⋯',
-    onClick: (ev) => handlers.onToggleMoreMenu?.(ev),
-  });
+  const mobileMoreBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'rc-icon-btn rc-mobile-only',
+      'aria-label': '更多选项',
+      title: '更多选项',
+      onClick: (ev) => handlers.onToggleMoreMenu?.(ev),
+    },
+    createSvgIcon('more', { size: 16 })
+  );
 
   const moreMenu = el('div', { className: 'rc-more-menu rc-hidden', role: 'menu' });
 
@@ -350,30 +356,52 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
         createSvgIcon('refresh', { size: 13 }),
         el('span', { text: '刷新' })
       ),
-      el('button', {
-        type: 'button',
-        className: 'rc-icon-btn rc-mobile-only',
-        'aria-label': '文档与代码变更',
-        title: '文档与 Git Diff',
-        text: '📄',
-        onClick: () => handlers.onOpenArtifacts?.(),
-      }),
-      el('button', {
-        type: 'button',
-        className: 'rc-icon-btn rc-mobile-only',
-        'aria-label': '刷新快照',
-        title: '刷新快照',
-        text: '↻',
-        onClick: () => handlers.onRefreshSelectedSnapshot?.(),
-      }),
-      el('button', {
-        type: 'button',
-        className: 'rc-icon-btn rc-mobile-only',
-        'aria-label': '更多选项',
-        title: '更多选项',
-        text: '⋯',
-        onClick: (ev) => handlers.onToggleMoreMenu?.(ev),
-      })
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'rc-btn is-sm rc-btn-with-icon rc-desktop-only rc-detail-convo-act-btn',
+          title: '会话操作（置顶、重命名、复制、归档）',
+          onClick: () => handlers.onOpenSelectedConvoActions?.(),
+        },
+        createSvgIcon('more', { size: 13 }),
+        el('span', { text: '操作' })
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'rc-mobile-pill-btn rc-mobile-only',
+          'aria-label': '查看文档、Git 变更与交付回执',
+          title: '文档、Git 与回执',
+          onClick: () => handlers.onOpenArtifacts?.(),
+        },
+        createSvgIcon('doc', { size: 14 }),
+        el('span', { text: '资料' })
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'rc-mobile-pill-btn rc-mobile-only rc-detail-convo-act-btn',
+          'aria-label': '会话操作（置顶、重命名、复制、归档）',
+          title: '会话操作',
+          onClick: () => handlers.onOpenSelectedConvoActions?.(),
+        },
+        createSvgIcon('pin', { size: 13 }),
+        el('span', { text: '操作' })
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'rc-icon-btn rc-mobile-only',
+          'aria-label': '更多选项',
+          title: '更多选项',
+          onClick: (ev) => handlers.onToggleMoreMenu?.(ev),
+        },
+        createSvgIcon('more', { size: 16 })
+      )
     )
   );
 
@@ -408,6 +436,7 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
   });
   const timelineWrap = el('div', { className: 'rc-timeline-wrap' }, timeline, scrollFab);
 
+  const stepPlanBar = el('div', { className: 'rc-step-plan-bar rc-hidden' });
   const resumeBanner = el('div', { className: 'rc-resume-card rc-hidden' });
   const opusBanner = el('div', { className: 'rc-opus-card rc-hidden' });
   const actionBanner = el('div', {
@@ -447,7 +476,7 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
     if (!items || !items.length) return;
     const files = [];
     for (const item of items) {
-      if (item.kind === 'file' && String(item.type || '').startsWith('image/')) {
+      if (item.kind === 'file') {
         const f = item.getAsFile?.();
         if (f) files.push(f);
       }
@@ -458,9 +487,33 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
     }
   });
 
-  const mediaFileInput = el('input', {
+  const mediaCameraInput = el('input', {
+    type: 'file',
+    accept: 'image/*',
+    capture: 'environment',
+    className: 'rc-hidden',
+    onChange: (ev) => {
+      const files = ev.target?.files ? Array.from(ev.target.files) : [];
+      if (files.length > 0) handlers.onAttachImageFiles?.(files);
+      if (ev.target) ev.target.value = '';
+    },
+  });
+
+  const mediaImageInput = el('input', {
     type: 'file',
     accept: 'image/png,image/jpeg,image/webp,image/gif',
+    multiple: 'true',
+    className: 'rc-hidden',
+    onChange: (ev) => {
+      const files = ev.target?.files ? Array.from(ev.target.files) : [];
+      if (files.length > 0) handlers.onAttachImageFiles?.(files);
+      if (ev.target) ev.target.value = '';
+    },
+  });
+
+  const mediaFileInput = el('input', {
+    type: 'file',
+    accept: '*/*',
     multiple: 'true',
     className: 'rc-hidden',
     onChange: (ev) => {
@@ -487,6 +540,7 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
   const mediaStrip = el('div', { className: 'rc-media-strip rc-hidden' });
   const modelPopover = el('div', { className: 'rc-model-popover rc-hidden' });
   const contextPopover = el('div', { className: 'rc-ctx-popover rc-hidden' });
+  const attachPopover = el('div', { className: 'rc-attach-popover rc-hidden' });
   const composerFooter = el('div', { className: 'rc-composer-footer' });
 
   const composerCard = el(
@@ -494,11 +548,14 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
     { className: 'rc-composer-card' },
     modelPopover,
     contextPopover,
+    attachPopover,
     mediaStrip,
     slashBar,
     turboWriteLabel,
     composerRow,
     composerFooter,
+    mediaCameraInput,
+    mediaImageInput,
     mediaFileInput
   );
   const bottomDock = el(
@@ -507,6 +564,7 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
     el(
       'div',
       { className: 'rc-composer-shell' },
+      stepPlanBar,
       resumeBanner,
       opusBanner,
       actionBanner,
@@ -553,7 +611,7 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
       className: 'rc-mobile-nav-btn',
       onClick: () => handlers.onSwitchMobileTab?.('approvals'),
     },
-    el('span', { text: '待审批' }),
+    el('span', { text: '收件箱' }),
     navApprovalsBadge
   );
   const navOverviewBtn = el('button', {
@@ -571,10 +629,11 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
   );
 
   const newChatModal = el('div', { className: 'rc-new-chat-host rc-hidden' });
+  const convoActionModal = el('div', { className: 'rc-modal-backdrop rc-convo-sheet-backdrop rc-hidden' });
   const viewerDrawer = el('div', { className: 'rc-viewer-host rc-hidden' });
   const inboxHost = el('div', { className: 'rc-inbox-host rc-hidden' });
   const main = el('main', { className: 'rc-main' }, sidebar, detail, overviewPane);
-  rootEl.append(topbar, moreMenu, noticeBar, studioStrip, projectsDrawer, main, mobileNav, newChatModal, viewerDrawer, inboxHost);
+  rootEl.append(topbar, moreMenu, noticeBar, studioStrip, projectsDrawer, main, mobileNav, newChatModal, convoActionModal, viewerDrawer, inboxHost);
 
   return {
     topbar,
@@ -596,13 +655,17 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
     roleBanner,
     roleBannerText,
     roleBannerPill,
+    stepPlanBar,
     resumeBanner,
     opusBanner,
     actionBanner,
     composerCard,
     modelPopover,
     contextPopover,
+    attachPopover,
     mediaStrip,
+    mediaCameraInput,
+    mediaImageInput,
     mediaFileInput,
     composerFooter,
     turboWriteLabel,
@@ -616,6 +679,7 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
     searchInput,
     newChatBtn,
     newChatModal,
+    convoActionModal,
     viewerDrawer,
     inboxHost,
     filterRow,

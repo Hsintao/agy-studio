@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { REMOTE_PWA_DIST } from './build.mjs';
+import { ALLOWED_TRANSPORT_SET, normalizeProxyConfig, proxyBackendUrl } from '../remote/gateway/config.mjs';
 import { PID_FILE as DAEMON_PID_FILE, STATE_DIR } from '../core/daemon/env.mjs';
 import { WIN_TASK_NAME, getWinStartupVbsPath, inspectWinCoreDaemon } from '../core/daemon/win-service.mjs';
 import {
@@ -28,7 +29,6 @@ const REMOTE_LAST_SEEN_FILE = REMOTE_PATHS.deviceLastSeenFile;
 const REMOTE_IDENTITY_FILE = REMOTE_PATHS.identityFile;
 const REMOTE_PID_FILE = REMOTE_PATHS.pidFile;
 
-const VALID_TRANSPORTS = new Set(['loopback', 'tailscale-serve', 'cloudflare-access']);
 const VALID_ROLES = new Set(['observe', 'steer', 'admin']);
 const DEFAULT_REMOTE_CONFIG = {
   enabled: false,
@@ -177,7 +177,7 @@ export function collectRemoteControlDiagnostics() {
   }
 
   const transport = String(cfg.transport || 'loopback');
-  if (!VALID_TRANSPORTS.has(transport)) {
+  if (!ALLOWED_TRANSPORT_SET.has(transport)) {
     dangerousIssues.push({
       level: 'error',
       code: 'invalid_transport',
@@ -207,6 +207,13 @@ export function collectRemoteControlDiagnostics() {
       code: 'missing_tailscale_allowlist',
       message: 'tailscale-serve transport has empty tailscaleAllowedUsers allowlist (fail-closed will deny requests)',
     });
+  }
+  if (transport === 'trusted-proxy') {
+    try {
+      normalizeProxyConfig(cfg.proxy);
+    } catch (err) {
+      dangerousIssues.push({ level: 'error', code: err.message, message: 'Invalid self-hosted reverse proxy settings' });
+    }
   }
   if (transport === 'cloudflare-access' && (!String(cfg.cfAccessTeamDomain || '').trim() || !String(cfg.cfAccessAud || '').trim())) {
     dangerousIssues.push({
@@ -268,7 +275,8 @@ export async function handleRemoteCommand(subArgs) {
     return {
       ok: true,
       usage: [
-        'node studio/cli.mjs remote on [--port <p>] [--transport <loopback|tailscale-serve|cloudflare-access>] [--allow-hosts <h1,h2>] [--allow-origins <o1,o2>] [--tailscale-users <u1,u2>] [--cf-team-domain <domain>] [--cf-aud <aud>]',
+        'node studio/cli.mjs remote on [--port <p>] [--transport <loopback|tailscale-serve|cloudflare-access|trusted-proxy>] [--allow-hosts <h1,h2>] [--allow-origins <o1,o2>] [--tailscale-users <u1,u2>] [--cf-team-domain <domain>] [--cf-aud <aud>]',
+        'trusted-proxy: --public-url <https://domain:port> --proxy-listen-ip <local-ip> --proxy-peer-ip <proxy-ip> (set AGY_REMOTE_PROXY_TOKEN on first use)',
         'node studio/cli.mjs remote off',
         'node studio/cli.mjs remote status',
         'node studio/cli.mjs remote pair [--role <observe|steer|admin>] [--ttl <sec>]',
@@ -297,8 +305,8 @@ export async function handleRemoteCommand(subArgs) {
       nextCfg.port = portNum;
     }
     if (transportRaw !== null) {
-      if (!VALID_TRANSPORTS.has(transportRaw)) {
-        throw new Error(`Invalid --transport "${transportRaw}" (expected: ${Array.from(VALID_TRANSPORTS).join(' | ')})`);
+      if (!ALLOWED_TRANSPORT_SET.has(transportRaw)) {
+        throw new Error(`Invalid --transport "${transportRaw}" (expected: ${Array.from(ALLOWED_TRANSPORT_SET).join(' | ')})`);
       }
       nextCfg.transport = transportRaw;
     }
@@ -331,6 +339,16 @@ export async function handleRemoteCommand(subArgs) {
       throw new Error('cloudflare-access transport requires --cf-team-domain <domain> and --cf-aud <aud> (fail-closed)');
     }
 
+    if (nextCfg.transport === 'trusted-proxy') {
+      nextCfg.proxy = normalizeProxyConfig({
+        ...nextCfg.proxy,
+        origin: parseFlagValue(rest, '--public-url') ?? nextCfg.proxy?.origin,
+        listenIp: parseFlagValue(rest, '--proxy-listen-ip') ?? nextCfg.proxy?.listenIp,
+        peerIp: parseFlagValue(rest, '--proxy-peer-ip') ?? nextCfg.proxy?.peerIp,
+      }, process.env.AGY_REMOTE_PROXY_TOKEN);
+      nextCfg.allowedHosts = [new URL(nextCfg.proxy.origin).host];
+      nextCfg.allowedOrigins = [nextCfg.proxy.origin];
+    }
     nextCfg.enabled = true;
     writeSecretJson(REMOTE_CONFIG_FILE, nextCfg);
 
@@ -427,7 +445,7 @@ export async function handleRemoteCommand(subArgs) {
 
     if (pidInfo.alive) {
       try {
-        const res = await fetch(`http://127.0.0.1:${port}/api/health`, {
+        const res = await fetch(`${proxyBackendUrl(cfg, port)}/api/health`, {
           method: 'GET',
           signal: AbortSignal.timeout(2000),
         });
@@ -436,7 +454,7 @@ export async function handleRemoteCommand(subArgs) {
           healthStatus = 'ok';
         } else if (res.status === 401 || res.status === 403) {
           healthStatus = 'edge_auth_required';
-          note = `Gateway is running on 127.0.0.1:${port}, protected by fail-closed edge transport (${cfg.transport}).`;
+          note = `Gateway is running on ${proxyBackendUrl(cfg, port)}, protected by edge transport (${cfg.transport}).`;
         } else {
           healthStatus = `http_${res.status}`;
         }
@@ -506,11 +524,12 @@ export async function handleRemoteCommand(subArgs) {
       ttlSec,
       expiresAt: pairing.expiresAt,
       gatewayFingerprint: identity.gatewayFingerprint,
-      localUrl: `http://127.0.0.1:${port}/#pair=${encodeURIComponent(code)}`,
+      localUrl: cfg.transport === 'trusted-proxy' ? null : `http://127.0.0.1:${port}/#pair=${encodeURIComponent(code)}`,
+      ...(cfg.transport === 'trusted-proxy' ? { pairingUrl: `${cfg.proxy.origin}/#pair=${encodeURIComponent(code)}` } : {}),
       pairingFile: REMOTE_PAIRING_FILE,
       gatewayRunning: pidInfo.alive,
       hint: pidInfo.alive
-        ? `Open localUrl (or enter code ${code} manually) within ${ttlSec}s.`
+        ? `Open ${cfg.transport === 'trusted-proxy' ? 'pairingUrl' : 'localUrl'} (or enter code ${code} manually) within ${ttlSec}s.`
         : `Code saved (valid ${ttlSec}s). Gateway is not running; run "node studio/cli.mjs remote on" and ensure daemon is active.`,
     };
   }

@@ -30,8 +30,38 @@ export function hasInProgressGitOp(gitDir) {
   return '';
 }
 
+export function createConcurrencyLimiter(maxConcurrent = 4) {
+  const limit = Math.max(1, Math.floor(Number(maxConcurrent) || 4));
+  let active = 0;
+  const queue = [];
+
+  const pump = () => {
+    while (active < limit && queue.length > 0) {
+      const next = queue.shift();
+      active += 1;
+      Promise.resolve()
+        .then(next.fn)
+        .then(next.resolve, next.reject)
+        .finally(() => {
+          active -= 1;
+          pump();
+        });
+    }
+  };
+
+  return function runLimited(fn) {
+    return new Promise((resolve, reject) => {
+      queue.push({ fn, resolve, reject });
+      pump();
+    });
+  };
+}
+
+// All overview callers share a budget, including concurrent requests from different desktop windows.
+const limitOverviewGit = createConcurrencyLimiter(4);
+
 export function execGitAsync(absDir, args, timeoutMs = 1200) {
-  return new Promise((resolve) => {
+  return limitOverviewGit(() => new Promise((resolve) => {
     execFile(
       'git',
       ['-C', absDir, ...args],
@@ -47,7 +77,7 @@ export function execGitAsync(absDir, args, timeoutMs = 1200) {
         else resolve(String(stdout || ''));
       }
     );
-  });
+  }));
 }
 
 export function normalizeNumstatPath(rawPath) {

@@ -250,6 +250,7 @@ export function createSidebarProjectsModule(rt) {
   let seededNativeCollapsed = false;
   let sortSnapshot = null;
   let forceSortRefresh = false;
+  let lastPublishedOrderSig = '';
   let sortMenuOpen = false;
   let sortMenuDocBound = false;
   let sidebarUsageMap = Object.create(null);
@@ -870,6 +871,17 @@ export function createSidebarProjectsModule(rt) {
     });
     sortSnapshot = orderRes.nextSnapshot;
     forceSortRefresh = false;
+    const liveOrderIds = orderRes.orderedProjects.map((p) => p.id);
+    const liveOrderSig = `${sortMode}|${liveOrderIds.join(',')}`;
+    if (typeof window !== 'undefined') {
+      window.__agySidebarProjectOrder = { mode: sortMode, orderIds: liveOrderIds, updatedAt: Date.now() };
+    }
+    if (liveOrderSig !== lastPublishedOrderSig) {
+      lastPublishedOrderSig = liveOrderSig;
+      try {
+        window.__agRemoteTap?.notifyProjectOrderChanged?.();
+      } catch {}
+    }
 
     const allocated = computeSidebarProjectAllocation(orderRes.orderedProjects, {
       maxPerProject,

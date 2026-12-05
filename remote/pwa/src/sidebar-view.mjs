@@ -5,62 +5,218 @@
 import {
   clearNode,
   collectPendingApprovals,
+  createSvgIcon,
   el,
   filterConversations,
   formatRelativeTime,
   getEffectiveWaitingCount,
+  hasBackgroundTasks,
   isRunningStatus,
   normalizeRunStatus,
 } from './ui-helpers.mjs';
 
-function resolveConversationProjectInfo(state, c) {
-  const wtMeta = state.studioOverview?.worktreeByCid?.[c.id] || null;
-  const projects = Array.isArray(state.studioOverview?.projects) ? state.studioOverview.projects : [];
-  const pid = String(c.projectId || wtMeta?.projectId || '');
+export function getEffectiveSidebarProjects(state) {
+  const tapList = Array.isArray(state?.tapProjects) ? state.tapProjects : [];
+  const ovList = Array.isArray(state?.studioOverview?.projects) ? state.studioOverview.projects : [];
+  const ovById = new Map(ovList.filter((p) => p && p.id).map((p) => [p.id, p]));
+  const ovByName = new Map(ovList.filter((p) => p && p.name).map((p) => [p.name, p]));
+  const out = [];
+  const seenIds = new Set();
+  for (const tp of tapList) {
+    if (!tp || !tp.id || seenIds.has(tp.id)) continue;
+    seenIds.add(tp.id);
+    const ov = ovById.get(tp.id) || ovByName.get(tp.name) || null;
+    out.push({ ...(ov || {}), id: tp.id, name: tp.name || ov?.name || 'Project' });
+  }
+  for (const op of ovList) {
+    if (!op || !op.id || seenIds.has(op.id)) continue;
+    seenIds.add(op.id);
+    out.push(op);
+  }
+  return out;
+}
+
+const VALID_PROJECT_SORT_MODES = new Set(['recent', 'fixed', 'name', 'usage']);
+const PROJECT_SORT_LABELS = {
+  recent: '最近活跃',
+  fixed: '固定顺序',
+  name: '按名称',
+  usage: '按用量',
+};
+
+export function resolveEffectiveProjectSortMode(state) {
+  const tapMode = String(state?.tapProjectSortMode || '').trim();
+  if (VALID_PROJECT_SORT_MODES.has(tapMode)) return tapMode;
+  const prefMode = String(state?.studioOverview?.studioPrefs?.sidebarProjectSortMode || '').trim();
+  if (VALID_PROJECT_SORT_MODES.has(prefMode)) return prefMode;
+  return 'fixed';
+}
+
+function getLatestGroupTimestampMs(grp) {
+  let maxMs = 0;
+  for (const item of Array.isArray(grp?.items) ? grp.items : []) {
+    const raw = item?.lastModifiedTime;
+    if (!raw) continue;
+    const ms = typeof raw === 'number' ? raw : Date.parse(String(raw));
+    if (Number.isFinite(ms) && ms > maxMs) maxMs = ms;
+  }
+  return maxMs;
+}
+
+export function sortSidebarProjectGroups(groups, state) {
+  const list = Array.isArray(groups) ? groups.map((g, idx) => ({ ...g, _origIdx: idx })) : [];
+  const standalone = [];
+  const named = [];
+  for (const g of list) {
+    if (g.key === 'standalone') standalone.push(g);
+    else named.push(g);
+  }
+  const sortMode = resolveEffectiveProjectSortMode(state);
+  const tapSynced =
+    Boolean(state?.tapProjectSortMode) &&
+    state.tapProjectSortMode === sortMode &&
+    Array.isArray(state?.tapProjects) &&
+    state.tapProjects.length > 0;
+
+  if (!tapSynced) {
+    if (sortMode === 'name') {
+      named.sort(
+        (a, b) =>
+          String(a.name || '').localeCompare(String(b.name || ''), 'zh-Hans-CN') ||
+          a._origIdx - b._origIdx
+      );
+    } else if (sortMode === 'recent') {
+      named.sort((a, b) => {
+        const tb = getLatestGroupTimestampMs(b);
+        const ta = getLatestGroupTimestampMs(a);
+        if (tb !== ta) return tb - ta;
+        return a._origIdx - b._origIdx;
+      });
+    } else {
+      named.sort((a, b) => a._origIdx - b._origIdx);
+    }
+  }
+  return named.concat(standalone);
+}
+
+export function resolveEffectiveSidebarGroupBy(state) {
+  const pref = state?.sidebarGroupBy;
+  if (pref === 'project') return 'project';
+  if (pref === 'recent' || pref === 'flat') return 'recent';
+  const desk = state?.studioOverview?.studioPrefs?.desktopSidebarListStyle;
+  return desk === 'flat' ? 'recent' : 'project';
+}
+
+export function resolveConversationProjectInfo(state, c) {
+  const wtMeta = state?.studioOverview?.worktreeByCid?.[c.id] || null;
+  const projects = getEffectiveSidebarProjects(state);
+  const rawPid = String(c.projectId || wtMeta?.projectId || '').trim();
+  const pid = rawPid === 'outside-of-project' ? '' : rawPid;
   const matchedById = pid ? projects.find((p) => p && p.id === pid) || null : null;
   if (matchedById) {
-    return { key: matchedById.id, projectId: matchedById.id, name: matchedById.name || wtMeta?.repoName || 'Project', project: matchedById };
+    return {
+      key: matchedById.id,
+      projectId: matchedById.id,
+      name: matchedById.name || c.projectName || wtMeta?.repoName || 'Project',
+      project: matchedById,
+    };
   }
-  if (wtMeta?.repoName) {
-    const byName = projects.filter((p) => p && p.name === wtMeta.repoName);
+  const directName = String(c.projectName || wtMeta?.repoName || '').trim();
+  if (directName) {
+    const byName = projects.filter((p) => p && p.name === directName);
     const uniqueProj = byName.length === 1 ? byName[0] : null;
-    return { key: uniqueProj?.id || `name:${wtMeta.repoName}`, projectId: uniqueProj?.id || '', name: wtMeta.repoName, project: uniqueProj };
+    return {
+      key: uniqueProj?.id || pid || `name:${directName}`,
+      projectId: uniqueProj?.id || pid || '',
+      name: directName,
+      project: uniqueProj,
+    };
+  }
+  if (pid) {
+    return { key: pid, projectId: pid, name: pid, project: null };
   }
   return { key: 'standalone', projectId: '', name: '独立会话', project: null };
 }
 
-function buildConversationRow(state, c, onSelectConversation) {
+function buildConversationRow(state, c, onSelectConversation, { showProjectSub = false, onOpenConvoActions = null } = {}) {
   const waitCount = getEffectiveWaitingCount(state, c);
   const statusInfo = normalizeRunStatus(c.status);
+  const bgActive = !isRunningStatus(c.status) && hasBackgroundTasks(c);
   const isSelected = state.selectedId === c.id;
   const wtMeta = state.studioOverview?.worktreeByCid?.[c.id] || null;
+  const projInfo = showProjectSub ? resolveConversationProjectInfo(state, c) : null;
+  const subRunningCount = Array.isArray(c.runningSubagents) ? c.runningSubagents.length : 0;
+  const hasRichMeta = Boolean(
+    (showProjectSub && projInfo && projInfo.key !== 'standalone') || c.parentConversationId || wtMeta?.branch
+  );
   return el(
-    'button',
+    'div',
     {
-      type: 'button',
-      className: 'rc-convo-item',
+      role: 'button',
+      tabindex: '0',
+      className: `rc-convo-item${c.pinned ? ' is-pinned' : ''}`,
       'data-selected': isSelected ? 'true' : 'false',
       'data-waiting': waitCount > 0 ? 'true' : 'false',
+      'data-pinned': c.pinned ? 'true' : 'false',
       onClick: () => onSelectConversation?.(c.id),
+      onKeydown: (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          if (ev.target && ev.target.closest?.('.rc-convo-act-btn')) return;
+          ev.preventDefault();
+          onSelectConversation?.(c.id);
+        }
+      },
     },
     el(
       'div',
       { className: 'rc-convo-top' },
-      el('span', { className: 'rc-convo-dot', 'data-tone': waitCount > 0 ? 'warn' : statusInfo.tone }),
+      el('span', { className: 'rc-convo-dot', 'data-tone': waitCount > 0 ? 'warn' : bgActive ? 'info' : statusInfo.tone }),
       el('span', { className: 'rc-convo-title', text: c.title || c.summary || c.id.slice(0, 8) }),
       waitCount > 0
         ? el('span', { className: 'rc-pill rc-convo-status', 'data-tone': 'warn', text: `待审批 ${waitCount}` })
-        : el('span', { className: 'rc-pill rc-convo-status', 'data-tone': statusInfo.tone, text: statusInfo.label }),
+        : isRunningStatus(c.status) && subRunningCount > 0
+          ? el('span', { className: 'rc-pill rc-convo-status', 'data-tone': 'info', text: `${subRunningCount + 1} 任务` })
+          : bgActive
+            ? el('span', {
+                className: 'rc-pill rc-convo-status',
+                'data-tone': 'neutral',
+                text: subRunningCount > 0 ? `${subRunningCount} 后台` : '后台',
+              })
+            : null,
       c.lastModifiedTime
         ? el('span', { className: 'rc-convo-time', text: formatRelativeTime(c.lastModifiedTime) })
+        : null,
+      onOpenConvoActions
+        ? el(
+            'button',
+            {
+              type: 'button',
+              className: 'rc-convo-act-btn',
+              title: '会话操作（置顶、重命名、复制、归档）',
+              'aria-label': '会话操作',
+              onClick: (ev) => {
+                ev?.stopPropagation?.();
+                onOpenConvoActions(c, ev);
+              },
+            },
+            createSvgIcon('more', { size: 13 })
+          )
         : null
     ),
     el(
       'div',
-      { className: 'rc-convo-meta' },
+      { className: `rc-convo-meta${hasRichMeta ? '' : ' is-steps-only'}` },
+      showProjectSub && projInfo && projInfo.key !== 'standalone'
+        ? el(
+            'span',
+            { className: 'rc-convo-proj-sub' },
+            createSvgIcon('folder', { size: 12, className: 'rc-svg-icon rc-convo-proj-icon' }),
+            el('span', { text: projInfo.name })
+          )
+        : null,
       c.parentConversationId ? el('span', { className: 'rc-pill', text: '子代理' }) : null,
       wtMeta?.branch ? el('span', { className: 'rc-pill rc-convo-branch', 'data-tone': 'info', text: `⎇ ${wtMeta.branch}` }) : null,
-      el('span', { text: `${c.stepCount ?? 0} 步` }),
+      el('span', { className: 'rc-convo-steps', text: `${c.stepCount ?? 0} 步` }),
       c.lastModifiedTime
         ? el('span', { className: 'rc-convo-meta-time', text: `· ${formatRelativeTime(c.lastModifiedTime)}` })
         : null
@@ -82,7 +238,7 @@ export function renderFilterChipsView({
 
   const pendingCount = collectPendingApprovals(state).length;
   const runningCount = state.conversations.filter(
-    (c) => (state.includeSubagents || !c.parentConversationId) && isRunningStatus(c.status)
+    (c) => (state.includeSubagents || !c.parentConversationId) && (isRunningStatus(c.status) || hasBackgroundTasks(c))
   ).length;
 
   refs.navApprovalsBadge.textContent = String(pendingCount);
@@ -109,11 +265,20 @@ export function renderFilterChipsView({
       })
     );
   }
+  refs.filterRow.appendChild(
+    el('button', {
+      type: 'button',
+      className: 'rc-chip rc-mobile-only',
+      'aria-pressed': state.includeSubagents ? 'true' : 'false',
+      text: '含子代理',
+      onClick: () => onToggleSubagents?.(),
+    })
+  );
 
-  refs.groupRow.appendChild(el('span', { className: 'rc-group-label', text: '排列' }));
+  refs.groupRow.appendChild(el('span', { className: 'rc-group-label', text: '视图' }));
   for (const grp of [
-    { id: 'recent', label: '时间流' },
     { id: 'project', label: '按项目' },
+    { id: 'recent', label: '时间流' },
   ]) {
     refs.groupRow.appendChild(
       el('button', {
@@ -138,8 +303,27 @@ export function renderFilterChipsView({
 
   if (refs.projFilterRow) {
     const projects = Array.isArray(state.studioOverview?.projects) ? state.studioOverview.projects : [];
-    if (projects.length === 0) {
+    const hideRedundantSelect = state.sidebarGroupBy === 'project' && !state.selectedProjectId;
+    if (projects.length === 0 || hideRedundantSelect) {
       refs.projFilterRow.classList.add('rc-hidden');
+    } else if (state.sidebarGroupBy === 'project' && state.selectedProjectId) {
+      refs.projFilterRow.classList.remove('rc-hidden');
+      const activeProj = projects.find((p) => p && p.id === state.selectedProjectId);
+      refs.projFilterRow.appendChild(
+        el(
+          'div',
+          { className: 'rc-active-proj-chip' },
+          createSvgIcon('folder', { size: 12 }),
+          el('span', { text: `仅看项目：${activeProj?.name || state.selectedProjectId}` }),
+          el('button', {
+            type: 'button',
+            className: 'rc-active-proj-clear',
+            'aria-label': '清除项目筛选',
+            text: '✕',
+            onClick: () => onSelectProject?.(''),
+          })
+        )
+      );
     } else {
       refs.projFilterRow.classList.remove('rc-hidden');
       const countByProj = new Map();
@@ -195,10 +379,13 @@ export function renderSidebarListView({
   resolvedLayoutMode,
   onSelectConversation,
   onToggleCollapseProject = null,
+  onToggleCollapsePinned = null,
   onExpandProjectGroup = null,
   onSelectProject = null,
   onOpenProjectGit = null,
   onOpenNewChatInProject = null,
+  onOpenNewProject = null,
+  onOpenConvoActions = null,
 }) {
   clearNode(refs.sidebarList);
 
@@ -254,9 +441,61 @@ export function renderSidebarListView({
     return;
   }
 
-  if (state.sidebarGroupBy === 'project') {
+  const pinnedItems = list.filter((c) => Boolean(c.pinned));
+  const regularItems = list.filter((c) => !c.pinned);
+
+  if (pinnedItems.length > 0) {
+    const isPinnedCollapsed = Boolean(state.pinnedCollapsed) && !String(state.searchQuery || '').trim();
+    const pinnedSec = el(
+      'div',
+      { className: 'rc-pinned-section', 'data-collapsed': isPinnedCollapsed ? 'true' : 'false' },
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'rc-pinned-head',
+          'aria-expanded': isPinnedCollapsed ? 'false' : 'true',
+          onClick: () => onToggleCollapsePinned?.(),
+        },
+        el('span', { className: 'rc-pinned-head-label', text: '置顶对话' }),
+        el('span', { className: 'rc-proj-group-count', text: String(pinnedItems.length) }),
+        el('span', { className: 'rc-proj-chevron', text: isPinnedCollapsed ? '▸' : '▾' })
+      )
+    );
+    if (!isPinnedCollapsed) {
+      const pinnedWrap = el('div', { className: 'rc-pinned-items' });
+      for (const c of pinnedItems) {
+        pinnedWrap.appendChild(buildConversationRow(state, c, onSelectConversation, { showProjectSub: true, onOpenConvoActions }));
+      }
+      pinnedSec.appendChild(pinnedWrap);
+    }
+    refs.sidebarList.appendChild(pinnedSec);
+  }
+
+  if (regularItems.length === 0) {
+    return;
+  }
+
+  if (resolveEffectiveSidebarGroupBy(state) === 'project') {
+    const projects = getEffectiveSidebarProjects(state);
+    const hasFilter = Boolean(String(state.searchQuery || '').trim() || state.filter !== 'all' || state.selectedProjectId);
     const groups = new Map();
-    for (const c of list) {
+
+    // Seed groups in exact desktop project order so directory hierarchy & project names match desktop
+    for (const p of projects) {
+      if (!p || !p.id) continue;
+      if (state.selectedProjectId && p.id !== state.selectedProjectId) continue;
+      groups.set(p.id, {
+        key: p.id,
+        projectId: p.id,
+        name: p.name || 'Project',
+        project: p,
+        items: [],
+        hasRunning: false,
+      });
+    }
+
+    for (const c of regularItems) {
       const info = resolveConversationProjectInfo(state, c);
       if (!groups.has(info.key)) {
         groups.set(info.key, { ...info, items: [], hasRunning: false });
@@ -266,10 +505,39 @@ export function renderSidebarListView({
       if (isRunningStatus(c.status)) g.hasRunning = true;
     }
 
+    const rawVisibleGroups = Array.from(groups.values()).filter((g) => (hasFilter ? g.items.length > 0 : true));
+    if (rawVisibleGroups.length === 0) {
+      return;
+    }
+    for (const g of rawVisibleGroups) {
+      g.items.sort((a, b) => String(b.lastModifiedTime || '').localeCompare(String(a.lastModifiedTime || '')));
+    }
+    const visibleGroups = sortSidebarProjectGroups(rawVisibleGroups, state);
+    const activeSortMode = resolveEffectiveProjectSortMode(state);
+    const hasDesktopSort = Boolean(state?.tapProjectSortMode || state?.studioOverview?.studioPrefs?.sidebarProjectSortMode);
+    const sortBadge = hasDesktopSort && PROJECT_SORT_LABELS[activeSortMode] ? ` · ${PROJECT_SORT_LABELS[activeSortMode]}` : '';
+
+    refs.sidebarList.appendChild(
+      el(
+        'div',
+        { className: 'rc-sec-label rc-projects-sec-label' },
+        el('span', { text: `项目 (${visibleGroups.length})${sortBadge}` }),
+        onOpenNewProject
+          ? el('button', {
+              type: 'button',
+              className: 'rc-sec-action-btn',
+              title: '选择电脑目录新建项目',
+              text: '+ 新建项目',
+              onClick: () => onOpenNewProject(),
+            })
+          : null
+      )
+    );
+
     const forceShowAll = Boolean(String(state.searchQuery || '').trim() || state.selectedProjectId);
     const DEFAULT_GROUP_LIMIT = 5;
 
-    for (const grp of groups.values()) {
+    for (const grp of visibleGroups) {
       const isCollapsed = !forceShowAll && Boolean(state.collapsedProjects?.has?.(grp.key));
       const isExpanded = forceShowAll || Boolean(state.expandedProjectGroups?.has?.(grp.key));
       const visibleItems = isCollapsed
@@ -284,7 +552,7 @@ export function renderSidebarListView({
         actionChildren.push(
           el('button', {
             type: 'button',
-            className: 'rc-proj-act-btn',
+            className: 'rc-proj-act-btn rc-desktop-only',
             title: filtered ? '取消仅看此项目' : '仅看此项目对话',
             text: filtered ? '全部' : '仅看',
             onClick: (ev) => {
@@ -298,7 +566,7 @@ export function renderSidebarListView({
         actionChildren.push(
           el('button', {
             type: 'button',
-            className: 'rc-proj-act-btn',
+            className: 'rc-proj-act-btn rc-desktop-only',
             title: '查看该项目 Git 状态与 Diff',
             text: 'Git',
             onClick: (ev) => {
@@ -312,8 +580,9 @@ export function renderSidebarListView({
         actionChildren.push(
           el('button', {
             type: 'button',
-            className: 'rc-proj-act-btn',
+            className: 'rc-proj-act-btn rc-proj-add-btn',
             title: `在 ${grp.name} 下新建会话`,
+            'aria-label': `在 ${grp.name} 下新建会话`,
             text: '+',
             onClick: (ev) => {
               ev?.stopPropagation?.();
@@ -341,18 +610,18 @@ export function renderSidebarListView({
               }
             },
           },
-          el('span', { className: 'rc-proj-chevron', text: isCollapsed ? '▸' : '▾' }),
+          createSvgIcon('folder', { size: 14, className: 'rc-svg-icon rc-proj-folder-icon' }),
           el('span', { className: 'rc-proj-group-name', text: grp.name }),
-          el('span', { className: 'rc-proj-group-count', text: String(grp.items.length) }),
+          grp.items.length > 0 ? el('span', { className: 'rc-proj-group-count', text: String(grp.items.length) }) : null,
           grp.hasRunning ? el('span', { className: 'rc-proj-run-dot', title: '包含运行中会话' }) : null,
           actionChildren.length > 0 ? el('div', { className: 'rc-proj-group-actions' }, ...actionChildren) : null
         )
       );
 
-      if (!isCollapsed) {
+      if (!isCollapsed && grp.items.length > 0) {
         const itemsWrap = el('div', { className: 'rc-proj-group-items' });
         for (const c of visibleItems) {
-          itemsWrap.appendChild(buildConversationRow(state, c, onSelectConversation));
+          itemsWrap.appendChild(buildConversationRow(state, c, onSelectConversation, { showProjectSub: false, onOpenConvoActions }));
         }
         if (grp.items.length > visibleItems.length) {
           const restCount = grp.items.length - visibleItems.length;
@@ -373,9 +642,9 @@ export function renderSidebarListView({
   }
 
   refs.sidebarList.appendChild(
-    el('div', { className: 'rc-sec-label', text: `会话列表 (${list.length})` })
+    el('div', { className: 'rc-sec-label', text: `会话列表 (${regularItems.length})` })
   );
-  for (const c of list) {
-    refs.sidebarList.appendChild(buildConversationRow(state, c, onSelectConversation));
+  for (const c of regularItems) {
+    refs.sidebarList.appendChild(buildConversationRow(state, c, onSelectConversation, { showProjectSub: true, onOpenConvoActions }));
   }
 }

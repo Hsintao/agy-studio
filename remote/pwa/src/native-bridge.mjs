@@ -88,6 +88,7 @@ export function isNativeKeepAliveEnabled() {
 export function setNativeKeepAliveEnabled(enabled) {
   const b = getNativeBridge();
   lastKeepAliveStatusText = '';
+  lastKeepAliveStateJson = '';
   if (!b || typeof b.setKeepAliveEnabled !== 'function') return false;
   try {
     return Boolean(b.setKeepAliveEnabled(Boolean(enabled)));
@@ -98,6 +99,7 @@ export function setNativeKeepAliveEnabled(enabled) {
 
 let lastKeepAliveBridgeRef = null;
 let lastKeepAliveStatusText = '';
+let lastKeepAliveStateJson = '';
 
 export function updateNativeKeepAliveStatus(text) {
   const b = getNativeBridge();
@@ -116,11 +118,108 @@ export function updateNativeKeepAliveStatus(text) {
   }
 }
 
+export function updateNativeKeepAliveState(payload) {
+  const b = getNativeBridge();
+  if (!b || !payload || typeof payload !== 'object') return false;
+  if (!isNativeKeepAliveEnabled()) return false;
+  const json = JSON.stringify(payload);
+  if (b === lastKeepAliveBridgeRef && json === lastKeepAliveStateJson) return false;
+  lastKeepAliveBridgeRef = b;
+  lastKeepAliveStateJson = json;
+  try {
+    if (typeof b.updateKeepAliveState === 'function') {
+      b.updateKeepAliveState(json);
+      return true;
+    }
+    if (typeof b.updateKeepAliveStatus === 'function' && payload.statusText) {
+      lastKeepAliveStatusText = String(payload.statusText).trim().slice(0, 120);
+      b.updateKeepAliveStatus(lastKeepAliveStatusText);
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
 export function checkNativeAppUpdate(silent = false) {
   const b = getNativeBridge();
   if (!b || typeof b.checkForUpdate !== 'function') return false;
   try {
     b.checkForUpdate(Boolean(silent));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function downloadNativeFile(url, fileName = '', mimeType = 'application/octet-stream') {
+  const b = getNativeBridge();
+  if (!b || typeof b.downloadFile !== 'function') return false;
+  const cleanUrl = String(url || '').trim();
+  if (!cleanUrl) return false;
+  try {
+    return Boolean(b.downloadFile(cleanUrl, String(fileName || ''), String(mimeType || 'application/octet-stream')));
+  } catch {
+    return false;
+  }
+}
+
+export function getNativeWatcherPublicKeyJwk() {
+  const b = getNativeBridge();
+  if (!b || typeof b.getWatcherPublicKeyJwk !== 'function') return null;
+  try {
+    const raw = String(b.getWatcherPublicKeyJwk() || '').trim();
+    if (!raw) return null;
+    const jwk = JSON.parse(raw);
+    return jwk && jwk.kty === 'EC' && jwk.crv === 'P-256' && jwk.x && jwk.y ? jwk : null;
+  } catch {
+    return null;
+  }
+}
+
+export function syncNativeWatcherConfig(cfg = {}) {
+  const b = getNativeBridge();
+  if (!b || typeof b.syncWatcherConfig !== 'function') return false;
+  try {
+    b.syncWatcherConfig(JSON.stringify(cfg));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function markNativeConversationRead(cid) {
+  const b = getNativeBridge();
+  const id = String(cid || '').trim();
+  if (!id || !b || typeof b.markConversationRead !== 'function') return false;
+  try {
+    b.markConversationRead(id);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+let boundWatcherDeviceId = '';
+export async function syncNativeWatcherBinding({ wsClient, identity, alertsEnabled = true, alertIncludeProject = true } = {}) {
+  if (!isNativeAndroidApp() || !identity?.deviceId) return false;
+  syncNativeWatcherConfig({
+    deviceId: String(identity.deviceId),
+    alertsEnabled: Boolean(alertsEnabled),
+    alertIncludeProject: Boolean(alertIncludeProject),
+  });
+  if (!wsClient || typeof wsClient.bindNativeWatcher !== 'function') return false;
+  if (boundWatcherDeviceId === identity.deviceId) return true;
+  const jwk = getNativeWatcherPublicKeyJwk();
+  if (!jwk) return false;
+  try {
+    await wsClient.bindNativeWatcher(jwk);
+    boundWatcherDeviceId = identity.deviceId;
+    syncNativeWatcherConfig({
+      deviceId: String(identity.deviceId),
+      alertsEnabled: Boolean(alertsEnabled),
+      alertIncludeProject: Boolean(alertIncludeProject),
+      bound: true,
+    });
     return true;
   } catch {
     return false;
@@ -144,6 +243,7 @@ export function bindNativeAndroidBridge({
   createIdempotencyKey,
   uuidRe,
   selectConversation,
+  onFocusTarget,
   syncComposerControls,
   setActionNotice,
   onCloseOverlays,
@@ -165,6 +265,7 @@ export function bindNativeAndroidBridge({
 
   window.__agyNativeKeepAliveChanged = (enabled) => {
     lastKeepAliveStatusText = '';
+    lastKeepAliveStateJson = '';
     try {
       onNativeKeepAliveChanged?.(Boolean(enabled));
       return true;
@@ -211,6 +312,13 @@ export function bindNativeAndroidBridge({
   window.__agyFocusConversation = (cid) => {
     const id = String(cid || '').trim();
     if (!id) return false;
+    if (id === '__first__' || id === '__first_running__' || id === '__first_unread__') {
+      if (typeof onFocusTarget === 'function') {
+        onFocusTarget(id);
+        return true;
+      }
+      return false;
+    }
     if (uuidRe && !uuidRe.test(id)) return false;
     selectConversation?.(id);
     return true;

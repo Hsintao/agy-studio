@@ -1,8 +1,9 @@
 /**
  * MAGA Remote Gateway — HTTP + WebSocket Gateway Entrypoint
- * Strictly binds 127.0.0.1 only, enforces transport/host/origin/CSP/auth, IPC orphan exit & graceful shutdown.
+ * Uses loopback by default or an explicitly configured private interface behind a trusted reverse proxy.
  * Zero third-party dependencies (Node >= 22 built-ins only).
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -31,6 +32,115 @@ const DEFAULT_PWA_DIST_DIR = path.resolve(__dirname, '..', 'pwa', 'dist');
 const MAX_JSON_BODY_BYTES = 16 * 1024;
 const ANDROID_APK_FILENAME = 'AGY-Studio-Remote.apk';
 const ANDROID_META_FILENAME = 'android-latest.json';
+const MAX_FILE_TICKETS = 128;
+const DEFAULT_FILE_TICKET_TTL_MS = 5 * 60 * 1000;
+
+function createFileTicketStore(now = Date.now) {
+  const map = new Map();
+  const prune = () => {
+    const t = now();
+    for (const [k, v] of map) {
+      if (!v || t >= v.expiresAt) map.delete(k);
+    }
+  };
+  return {
+    issue(kind, payload, ttlMs = DEFAULT_FILE_TICKET_TTL_MS) {
+      prune();
+      while (map.size >= MAX_FILE_TICKETS) {
+        const oldest = map.keys().next().value;
+        if (!oldest) break;
+        map.delete(oldest);
+      }
+      const ticket = crypto.randomBytes(24).toString('base64url');
+      map.set(ticket, { ...payload, kind, expiresAt: now() + ttlMs });
+      return ticket;
+    },
+    peek(ticket, kind) {
+      prune();
+      const key = typeof ticket === 'string' ? ticket.trim() : '';
+      if (!key) return null;
+      const entry = map.get(key) || null;
+      if (!entry || entry.kind !== kind || now() >= entry.expiresAt) return null;
+      return entry;
+    },
+    consume(ticket, kind) {
+      const entry = this.peek(ticket, kind);
+      if (entry) map.delete(String(ticket).trim());
+      return entry;
+    },
+    clear() {
+      map.clear();
+    },
+  };
+}
+
+function formatContentDisposition(fileName) {
+  const raw = String(fileName || 'download.bin').replace(/[\r\n"]/g, '_');
+  const ascii = raw.replace(/[^\x20-\x7e]/g, '_') || 'download.bin';
+  const encoded = encodeURIComponent(raw).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+}
+
+function streamRequestToFile(req, destPath, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const tmpPath = `${destPath}.tmp.${crypto.randomBytes(6).toString('hex')}`;
+    const ws = fs.createWriteStream(tmpPath, { flags: 'wx', mode: 0o600 });
+    let bytes = 0;
+    let settled = false;
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      try {
+        ws.destroy();
+      } catch {}
+      try {
+        fs.rmSync(tmpPath, { force: true });
+      } catch {}
+      reject(err);
+    };
+
+    ws.on('error', fail);
+    req.on('error', fail);
+    req.on('aborted', () => fail(Object.assign(new Error('upload_aborted'), { status: 400 })));
+
+    req.on('data', (chunk) => {
+      if (settled) return;
+      bytes += chunk.length;
+      if (bytes > maxBytes) {
+        req.pause();
+        fail(Object.assign(new Error('file_too_large'), { status: 413 }));
+        return;
+      }
+      if (!ws.write(chunk)) {
+        req.pause();
+        ws.once('drain', () => {
+          if (!settled) req.resume();
+        });
+      }
+    });
+
+    req.once('end', () => {
+      if (settled) return;
+      if (bytes <= 0) {
+        fail(Object.assign(new Error('empty_upload'), { status: 400 }));
+        return;
+      }
+      ws.end();
+    });
+
+    ws.once('finish', () => {
+      if (settled) return;
+      try {
+        fs.renameSync(tmpPath, destPath);
+        settled = true;
+        resolve(bytes);
+      } catch (err) {
+        fail(err);
+      }
+    });
+  });
+}
 
 function readAndroidLatestInfo(remoteDir) {
   try {
@@ -154,9 +264,6 @@ export async function createGatewayServer(options = {}) {
   if (hostOverride !== undefined) mergedOverrides.host = hostOverride;
 
   const config = loadRemoteConfig({ remoteDir, overrides: mergedOverrides });
-  if (config.host !== '127.0.0.1') {
-    throw new Error(`refusing_non_loopback_bind:${config.host}`);
-  }
 
   const paths = getRemotePaths(remoteDir, sockPath);
   const audit = createAuditLogger({ remoteDir: paths.remoteDir, auditFile: paths.auditFile, now });
@@ -174,7 +281,7 @@ export async function createGatewayServer(options = {}) {
       return await udsClient.request(
         'bridge.health',
         fresh ? { fresh: true } : {},
-        { timeoutMs: fresh ? 3000 : 1500 }
+        { timeoutMs: fresh ? 6000 : 5000 }
       );
     } catch {
       return null;
@@ -199,12 +306,15 @@ export async function createGatewayServer(options = {}) {
     now,
   });
 
+  const fileTickets = createFileTicketStore(now);
+
   const wsServer = createWsServer({
     remoteDir: paths.remoteDir,
     transportGuard,
     auth,
     udsClient,
     audit,
+    fileTickets,
     helloTimeoutMs,
     tapDeactivateDelayMs,
     pingIntervalMs,
@@ -360,6 +470,85 @@ export async function createGatewayServer(options = {}) {
         return;
       }
 
+      if (url.pathname === '/api/files/download') {
+        if (method !== 'GET' && method !== 'HEAD') {
+          sendJson(res, 405, { ok: false, error: 'method_not_allowed' });
+          return;
+        }
+        const ticket = url.searchParams.get('ticket') || '';
+        const entry = fileTickets.peek(ticket, 'download');
+        if (!entry) {
+          sendJson(res, 403, { ok: false, error: 'invalid_or_expired_ticket' });
+          return;
+        }
+        const liveDev = typeof auth.getActiveDevice === 'function' ? auth.getActiveDevice(entry.deviceId) : { deviceId: entry.deviceId };
+        if (!liveDev) {
+          sendJson(res, 403, { ok: false, error: 'device_revoked' });
+          return;
+        }
+        let st;
+        try {
+          st = fs.lstatSync(entry.absPath);
+        } catch {
+          sendJson(res, 404, { ok: false, error: 'file_not_found' });
+          return;
+        }
+        if (st.isSymbolicLink() || !st.isFile()) {
+          sendJson(res, 403, { ok: false, error: 'file_path_forbidden' });
+          return;
+        }
+        applySecurityHeaders(res);
+        res.statusCode = 200;
+        res.setHeader('Content-Type', entry.mimeType || 'application/octet-stream');
+        res.setHeader('Content-Disposition', formatContentDisposition(entry.fileName));
+        res.setHeader('Content-Length', st.size);
+        res.setHeader('Cache-Control', 'no-store');
+        if (method === 'HEAD') {
+          res.end();
+          return;
+        }
+        audit.append('file_download', { deviceId: entry.deviceId, fileName: entry.fileName, bytes: st.size });
+        const dlStream = fs.createReadStream(entry.absPath);
+        pipeline(dlStream, res, (err) => {
+          if (err && !res.headersSent) {
+            sendJson(res, 500, { ok: false, error: 'file_read_error' });
+          }
+        });
+        return;
+      }
+
+      if (url.pathname === '/api/files/upload') {
+        if (method !== 'POST') {
+          sendJson(res, 405, { ok: false, error: 'method_not_allowed' });
+          return;
+        }
+        const ticket = url.searchParams.get('ticket') || '';
+        const entry = fileTickets.consume(ticket, 'upload');
+        if (!entry) {
+          sendJson(res, 403, { ok: false, error: 'invalid_or_expired_ticket' });
+          return;
+        }
+        const liveDev = typeof auth.getActiveDevice === 'function' ? auth.getActiveDevice(entry.deviceId) : { deviceId: entry.deviceId, role: 'steer' };
+        if (!liveDev || (liveDev.role !== 'steer' && liveDev.role !== 'admin')) {
+          sendJson(res, 403, { ok: false, error: 'forbidden_role_observe' });
+          return;
+        }
+        try {
+          const bytes = await streamRequestToFile(req, entry.destPath, entry.maxBytes);
+          audit.append('file_upload', { deviceId: entry.deviceId, fileName: entry.fileName, bytes });
+          sendJson(res, 200, {
+            ok: true,
+            hostPath: entry.destPath,
+            fileName: entry.fileName,
+            bytes,
+            mimeType: entry.mimeType,
+          });
+        } catch (err) {
+          sendJson(res, err?.status || 500, { ok: false, error: err?.message || 'upload_failed' });
+        }
+        return;
+      }
+
       if (url.pathname.startsWith('/api/') || url.pathname === '/ws') {
         sendJson(res, 404, { ok: false, error: 'not_found' });
         return;
@@ -436,7 +625,7 @@ export async function createGatewayServer(options = {}) {
   await new Promise((resolve, reject) => {
     const onErr = (err) => reject(err);
     server.once('error', onErr);
-    server.listen(config.port, '127.0.0.1', () => {
+    server.listen(config.port, config.host, () => {
       server.off('error', onErr);
       resolve();
     });
@@ -454,6 +643,7 @@ export async function createGatewayServer(options = {}) {
   async function close() {
     if (closed) return;
     closed = true;
+    fileTickets.clear();
     wsServer.close();
     if (ownsUdsClient) {
       udsClient.close();
@@ -471,7 +661,7 @@ export async function createGatewayServer(options = {}) {
   return {
     server,
     port: boundPort,
-    host: '127.0.0.1',
+    host: config.host,
     epoch: wsServer.epoch,
     config,
     paths,

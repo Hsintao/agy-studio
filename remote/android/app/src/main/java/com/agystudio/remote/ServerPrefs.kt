@@ -7,6 +7,44 @@ object ServerPrefs {
     private const val PREF_NAME = "agy_remote_native"
     private const val KEY_SERVER_URL = "server_url"
     private const val KEY_KEEPALIVE_ENABLED = "keepalive_enabled"
+    private const val KEY_DEVICE_ID = "watcher_device_id"
+    private const val KEY_ALERTS_ENABLED = "watcher_alerts_enabled"
+    private const val KEY_ALERT_INCLUDE_PROJECT = "watcher_alert_include_project"
+    private const val KEY_PENDING_INSTALL_PATH = "pending_install_path"
+    private const val KEY_PENDING_INSTALL_SHA256 = "pending_install_sha256"
+    private const val KEY_PENDING_INSTALL_AT = "pending_install_at"
+    private const val PENDING_INSTALL_TTL_MS = 15L * 60L * 1000L
+
+    fun savePendingInstall(context: Context, path: String, sha256: String) {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(KEY_PENDING_INSTALL_PATH, path)
+            .putString(KEY_PENDING_INSTALL_SHA256, sha256)
+            .putLong(KEY_PENDING_INSTALL_AT, System.currentTimeMillis())
+            .apply()
+    }
+
+    fun getPendingInstall(context: Context): Pair<String, String>? {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val path = prefs.getString(KEY_PENDING_INSTALL_PATH, null)?.trim()
+        val sha = prefs.getString(KEY_PENDING_INSTALL_SHA256, null)?.trim()
+        val at = prefs.getLong(KEY_PENDING_INSTALL_AT, 0L)
+        if (path.isNullOrEmpty() || sha.isNullOrEmpty() || at <= 0L) return null
+        if (System.currentTimeMillis() - at > PENDING_INSTALL_TTL_MS) {
+            clearPendingInstall(context)
+            return null
+        }
+        return path to sha
+    }
+
+    fun clearPendingInstall(context: Context) {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .remove(KEY_PENDING_INSTALL_PATH)
+            .remove(KEY_PENDING_INSTALL_SHA256)
+            .remove(KEY_PENDING_INSTALL_AT)
+            .apply()
+    }
 
     fun isKeepAliveEnabled(context: Context): Boolean {
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -16,6 +54,38 @@ object ServerPrefs {
     fun setKeepAliveEnabled(context: Context, enabled: Boolean) {
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         prefs.edit().putBoolean(KEY_KEEPALIVE_ENABLED, enabled).apply()
+    }
+
+    fun getDeviceId(context: Context): String {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        return prefs.getString(KEY_DEVICE_ID, null)?.trim().orEmpty()
+    }
+
+    fun setDeviceId(context: Context, deviceId: String) {
+        val clean = deviceId.trim()
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        if (clean.isEmpty()) prefs.edit().remove(KEY_DEVICE_ID).apply()
+        else prefs.edit().putString(KEY_DEVICE_ID, clean).apply()
+    }
+
+    fun isAlertsEnabled(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_ALERTS_ENABLED, true)
+    }
+
+    fun setAlertsEnabled(context: Context, enabled: Boolean) {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_ALERTS_ENABLED, enabled).apply()
+    }
+
+    fun isAlertIncludeProject(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_ALERT_INCLUDE_PROJECT, true)
+    }
+
+    fun setAlertIncludeProject(context: Context, enabled: Boolean) {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_ALERT_INCLUDE_PROJECT, enabled).apply()
     }
 
     fun getServerUrl(context: Context): String {

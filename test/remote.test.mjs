@@ -456,6 +456,78 @@ test('Gateway enforces 127.0.0.1 bind, >95B UDS path fallback, Host/Origin check
   }
 });
 
+test('Self-hosted proxy pairs and authenticates a WebSocket at an exact HTTPS domain and port', async (t) => {
+  const { saveRemoteControlConfig, createRemotePairing } = await import('../core/daemon/remote/settings-rpc.mjs');
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-proxy-'));
+  t.after(() => fs.rmSync(remoteDir, { recursive: true, force: true }));
+  const opts = { remoteDir, hostCount: 0, onConfigChanged() {} };
+  const publicUrl = 'https://agy.example.com:38443';
+  const proxyToken = crypto.randomBytes(32).toString('hex');
+  const settings = { transport: 'trusted-proxy', enabled: true, publicUrl, proxyToken };
+  for (const [invalid, error] of [
+    [{ publicUrl: 'http://agy.example.com:38443' }, 'invalid_proxy_origin'],
+    [{ proxyListenIp: '0.0.0.0' }, 'invalid_proxy_ip'],
+    [{ proxyPeerIp: 'any' }, 'invalid_proxy_ip'],
+    [{ proxyToken: '' }, 'invalid_proxy_token'],
+  ]) {
+    assert.equal((await saveRemoteControlConfig({ ...settings, ...invalid }, opts)).error, error);
+  }
+  const saved = await saveRemoteControlConfig(settings, opts);
+  assert.equal(saved.publicBaseUrl, publicUrl);
+  const diskConfig = configMod.loadRemoteConfig({ remoteDir });
+  const nas = configMod.validateAndNormalizeConfig(diskConfig, { proxy: { ...diskConfig.proxy, listenIp: 'fd00::20', peerIp: 'fd00::30' } });
+  assert.equal(nas.host, 'fd00::20');
+  assert.equal(nas.proxy.peerIp, 'fd00::30');
+  assert.deepEqual(configMod.validateAndNormalizeConfig(nas), nas);
+  assert.equal(saved.config.proxyTokenConfigured, true);
+  assert.ok(!fs.readFileSync(path.join(remoteDir, 'config.json'), 'utf8').includes(proxyToken));
+  assert.equal((await saveRemoteControlConfig({ proxyToken: '' }, opts)).saved, true);
+  const pair = await createRemotePairing({ role: 'observe' }, opts);
+  assert.equal(pair.pairingUrl, publicUrl + '/#pair=' + pair.code);
+  const gw = await serverMod.createGatewayServer({
+    remoteDir, port: 0,
+    udsClient: { request: async () => ({ globalPreset: 2, conversations: [] }) },
+  });
+  t.after(() => gw.close());
+  const headers = { Host: new URL(publicUrl).host, Origin: publicUrl, 'X-AGY-Proxy-Token': proxyToken, 'X-Forwarded-Proto': 'https', 'X-Real-IP': '192.0.2.5' };
+  for (const bad of [{ Host: 'agy.example.com' }, { Origin: 'https://agy.example.com:38444' }, { Origin: 'http://agy.example.com:38443' }, { 'X-AGY-Proxy-Token': '' }, { 'X-Forwarded-Proto': 'http' }]) {
+    assert.equal((await rawWsUpgrade(gw.port, { ...headers, ...bad })).status, 403);
+  }
+  const guard = transportMod.createTransportGuard({ config: gw.config });
+  const peerCheck = await guard.verifyEdgeTransport({ socket: { remoteAddress: 'fd00::99' }, headers: {} });
+  assert.equal(peerCheck.error, 'untrusted_proxy_peer');
+  function requestJson(url, body, reqHeaders = headers) {
+    return new Promise((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port: gw.port, path: url, method: body ? 'POST' : 'GET', headers: reqHeaders }, res => {
+        let data = '';
+        res.setEncoding('utf8');
+        res.on('data', chunk => { data += chunk; });
+        res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(data) }));
+      });
+      req.on('error', reject);
+      req.end(body ? JSON.stringify(body) : undefined);
+    });
+  }
+  assert.equal((await requestJson('/api/health', null, { ...headers, 'X-AGY-Proxy-Token': '' })).status, 403);
+  const keys = await crypto.webcrypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+  const device = { deviceName: 'Phone', publicKeyJwk: await crypto.webcrypto.subtle.exportKey('jwk', keys.publicKey) };
+  assert.equal((await requestJson('/api/pair/complete', { ...device, code: 'incorrect' })).status, 401);
+  const paired = await requestJson('/api/pair/complete', { ...device, code: pair.code });
+  assert.equal(paired.status, 200);
+  const { nonce } = (await requestJson('/api/auth/challenge')).json;
+  const { deviceId } = paired.json;
+  const ws = await rawWsUpgrade(gw.port, headers);
+  assert.equal(ws.status, 101);
+  const reader = readServerFrames(ws.socket, ws.head);
+  try {
+    const signature = await signHello(keys.privateKey, { nonce, deviceId });
+    ws.socket.write(makeMaskedClientFrame(1, Buffer.from(JSON.stringify({ type: 'hello', protocol: 'maga-remote/1', deviceId, nonce, signature, lastSeq: 0, lastEpoch: '' }))));
+    assert.equal(JSON.parse((await reader.nextFrame()).payload).type, 'welcome');
+  } finally {
+    ws.socket.destroy();
+  }
+});
+
 test('Gateway enforces fail-closed edge authentication and rejects cloudflare-mtls or unknown transports', async () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'maga-rem-edge-'));
   const servers = [];

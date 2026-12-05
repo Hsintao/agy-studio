@@ -314,7 +314,7 @@ This error originates from Antigravity's native backend when its proxy or TLS co
 <details>
 <summary><b>Advanced extension: Self-hosted Remote Control (for users with private domains / mesh networks)</b></summary>
 <br />
-Includes an off-by-default loopback gateway (bound strictly to <code>127.0.0.1:18791</code>) with responsive desktop/mobile PWA and Android clients for remote session viewing, tool approvals, Git diff inspection, plus read-only Decision Inbox and Evidence Receipt views (branch landing and Fork &amp; Race remain strictly desktop-only). Requires <b>Cloudflare Access</b> or a private <b>Tailscale</b> tailnet for edge authentication — <b>never expose it through unauthenticated public tunnels</b>.
+Includes an off-by-default loopback gateway (bound by default to <code>127.0.0.1:18791</code>) with responsive desktop/mobile PWA and Android clients for remote session viewing, tool approvals, Git diff inspection, plus read-only Decision Inbox and Evidence Receipt views (branch landing and Fork &amp; Race remain strictly desktop-only). Use Cloudflare Access, a private Tailscale tailnet, or your own HTTPS reverse proxy. In Remote Control settings select <b>Own reverse proxy</b>, enter the full external origin (such as <code>https://agy.example.com:38443</code>), the gateway's local listen IP and the proxy's source IP. Preserve the original Host including port and WebSocket upgrades. Overwrite <code>X-Forwarded-Proto</code>, <code>X-Real-IP</code> and <code>X-AGY-Proxy-Token</code> on the proxy and retain its access authentication. Pair devices with the desktop QR code. See the [Lucky and Nginx configuration example](./README.zh-CN.md#self-hosted-proxy).
 </details>
 
 <details>

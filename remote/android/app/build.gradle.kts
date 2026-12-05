@@ -15,6 +15,9 @@ val defaultServerUrlProp = (
         ?: (project.findProperty("agyServerUrl") as String?)?.trim()?.takeIf { it.isNotBlank() }
         ?: "https://example.invalid"
 ).removeSuffix("/")
+val remoteUserAgentTag = System.getenv("AGY_REMOTE_UA_TAG").orEmpty()
+require(remoteUserAgentTag.isEmpty() || Regex("[A-Za-z0-9._/-]{8,96}").matches(remoteUserAgentTag))
+
 val defaultServerHost = try {
     URI(defaultServerUrlProp).host ?: "example.invalid"
 } catch (_: Exception) {
@@ -26,11 +29,12 @@ android {
     compileSdk = 35
 
     defaultConfig {
+        buildConfigField("String", "REMOTE_UA_TAG", "\"" + remoteUserAgentTag + "\"")
         applicationId = "com.agystudio.remote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10600
-        versionName = "1.6.0"
+        versionCode = 10801
+        versionName = "1.8.1"
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"${defaultServerUrlProp.replace("\"", "\\\"")}\"")
         manifestPlaceholders["agyServerHost"] = defaultServerHost
     }

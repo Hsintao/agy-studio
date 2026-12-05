@@ -72,7 +72,7 @@ export function renderUnifiedDiffDom(diffText, { wrap = false } = {}) {
   return wrapEl;
 }
 
-function renderArtifactsTab(viewer, { canWrite, online, onSelectArtifact, onRefreshArtifacts, onQuickReply }) {
+function renderArtifactsTab(viewer, { canWrite, online, onSelectArtifact, onRefreshArtifacts, onDownloadArtifact, onQuickReply }) {
   const body = el('div', { className: 'rc-viewer-body' });
   if (viewer.artifactsLoading) {
     body.appendChild(el('div', { className: 'rc-empty', text: '正在加载会话文档列表…' }));
@@ -143,6 +143,16 @@ function renderArtifactsTab(viewer, { canWrite, online, onSelectArtifact, onRefr
   });
 
   const actionButtons = [copyBtn];
+  if (onDownloadArtifact && doc.name) {
+    actionButtons.push(
+      el('button', {
+        type: 'button',
+        className: 'rc-btn is-sm',
+        text: '⬇ 下载',
+        onClick: () => onDownloadArtifact(viewer.cascadeId, doc.name),
+      })
+    );
+  }
   if (canWrite && online && doc.kind === 'plan') {
     actionButtons.push(
       el('button', {
@@ -719,6 +729,7 @@ export function renderViewerDrawer(
     onClose = null,
     onSelectArtifact = null,
     onRefreshArtifacts = null,
+    onDownloadArtifact = null,
     onQuickReply = null,
     onRefreshGit = null,
     onSelectProjectGit = null,
@@ -803,6 +814,7 @@ export function renderViewerDrawer(
             online,
             onSelectArtifact,
             onRefreshArtifacts,
+            onDownloadArtifact,
             onQuickReply,
           })
   );
@@ -881,6 +893,7 @@ export function createViewerController({
   onEnterModal,
   onLeaveModal,
   onInsertQuickReply,
+  onDownloadFile = null,
 }) {
   let reqSeq = 0;
 
@@ -917,6 +930,9 @@ export function createViewerController({
       onRefreshArtifacts: () => {
         loadArtifacts(state.viewer.cascadeId || state.selectedId || '');
       },
+      onDownloadArtifact: onDownloadFile
+        ? (cid, fileName) => onDownloadFile(cid || state.viewer.cascadeId || state.selectedId || '', fileName)
+        : null,
       onQuickReply: (text) => {
         close();
         onInsertQuickReply?.(text);

@@ -7,10 +7,94 @@
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import { ensureRemoteDir, getRemotePaths, readDevices, readJsonSafe, writeJsonAtomic } from './config.mjs';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+
+let pinnedCache = { ts: 0, ids: new Set() };
+function readDiskPinnedSetCached() {
+  const nowTs = Date.now();
+  if (nowTs - pinnedCache.ts < 2000) return pinnedCache.ids;
+  const ids = new Set();
+  const sumDbPath = path.join(os.homedir(), '.gemini', 'antigravity', 'conversation_summaries.db');
+  if (!fs.existsSync(sumDbPath)) {
+    pinnedCache = { ts: nowTs, ids };
+    return ids;
+  }
+  let db = null;
+  try {
+    const walSt = fs.statSync(`${sumDbPath}-wal`, { throwIfNoEntry: false });
+    const shmSt = fs.statSync(`${sumDbPath}-shm`, { throwIfNoEntry: false });
+    const hasWal = Boolean((walSt && walSt.size > 0) || (shmSt && shmSt.size > 0));
+    const loc = hasWal ? sumDbPath : Object.assign(pathToFileURL(sumDbPath), {});
+    if (!hasWal) loc.searchParams.set('immutable', '1');
+    db = new DatabaseSync(loc, { readOnly: true, timeout: 120 });
+    const rows = db
+      .prepare('SELECT conversation_id, raw_summary FROM conversation_summaries WHERE raw_summary IS NOT NULL')
+      .all();
+    const parsePb = (buf) => {
+      const bytes = Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength);
+      const map = new Map();
+      let i = 0;
+      const rv = () => {
+        let v = 0n;
+        let s = 0n;
+        const st = i;
+        while (i < bytes.length && i - st < 10) {
+          const b = bytes[i++];
+          v |= BigInt(b & 0x7f) << s;
+          if ((b & 0x80) === 0) return Number(v);
+          s += 7n;
+        }
+        return 0;
+      };
+      while (i < bytes.length) {
+        const tag = rv();
+        if (!tag) break;
+        const fn = tag >>> 3;
+        const wt = tag & 7;
+        if (!map.has(fn)) map.set(fn, []);
+        if (wt === 0) map.get(fn).push(rv());
+        else if (wt === 2) {
+          const len = rv();
+          if (len < 0 || i + len > bytes.length) break;
+          map.get(fn).push(bytes.subarray(i, i + len));
+          i += len;
+        } else if (wt === 5) i += 4;
+        else if (wt === 1) i += 8;
+        else break;
+      }
+      return map;
+    };
+    for (const row of rows) {
+      const cid = String(row.conversation_id || '');
+      if (!UUID_RE.test(cid) || !(row.raw_summary instanceof Uint8Array)) continue;
+      const f15 = parsePb(row.raw_summary).get(15)?.[0];
+      if (f15 instanceof Uint8Array && parsePb(f15).get(12)?.[0] === 1) {
+        ids.add(cid);
+      }
+    }
+  } catch {
+  } finally {
+    try {
+      db?.close();
+    } catch {}
+  }
+  pinnedCache = { ts: nowTs, ids };
+  return ids;
+}
+
+function enrichConversationsPinned(conversations) {
+  if (!Array.isArray(conversations) || conversations.length === 0) return conversations;
+  if (conversations.some((c) => typeof c?.pinned === 'boolean')) return conversations;
+  const pinnedSet = readDiskPinnedSetCached();
+  if (pinnedSet.size === 0) return conversations;
+  return conversations.map((c) => (c && c.id && pinnedSet.has(c.id) ? { ...c, pinned: true } : c));
+}
 const PRE_AUTH_MAX_FRAME_BYTES = 32 * 1024;
 const MAX_FRAME_BYTES = 2 * 1024 * 1024;
 const MAX_MEDIA_ITEMS = 4;
@@ -48,6 +132,9 @@ const READ_METHODS = new Set([
   'studio.overview',
   'studio.inbox',
   'models.list',
+  'fs.listDirs',
+  'file.downloadTicket',
+  'file.uploadTicket',
 ]);
 const READ_PASSTHROUGH_SPECS = Object.freeze({
   'convo.artifacts': {
@@ -134,8 +221,17 @@ const READ_PASSTHROUGH_SPECS = Object.freeze({
       };
     },
   },
+  'fs.listDirs': {
+    timeoutMs: 6500,
+    minRole: 'steer',
+    build(params) {
+      const dirPath = typeof params.dirPath === 'string' ? params.dirPath.trim() : '';
+      if (dirPath.length > 512 || dirPath.includes('\0')) return { error: 'invalid_dir_path' };
+      return { params: { ...(dirPath ? { dirPath } : {}) } };
+    },
+  },
 });
-const WRITE_METHODS = new Set(['convo.create', 'convo.send', 'convo.approve', 'convo.cancel', 'convo.resume', 'convo.compact', 'opus.dismiss', 'models.select']);
+const WRITE_METHODS = new Set(['convo.create', 'convo.send', 'convo.approve', 'convo.cancel', 'convo.resume', 'convo.compact', 'convo.annotate', 'opus.dismiss', 'models.select', 'project.create']);
 const ROLE_RANK = Object.freeze({ observe: 0, steer: 1, admin: 2 });
 
 function isSafeNonTurboPreset(preset) {
@@ -220,6 +316,7 @@ export function createWsServer({
   auth,
   udsClient,
   audit = null,
+  fileTickets = null,
   helloTimeoutMs = 5000,
   tapDeactivateDelayMs = 30_000,
   pingIntervalMs = DEFAULT_PING_INTERVAL_MS,
@@ -557,7 +654,9 @@ export function createWsServer({
           : {}),
       };
     }
-    const conversations = Array.isArray(listPayload?.conversations) ? listPayload.conversations : [];
+    const conversations = enrichConversationsPinned(
+      Array.isArray(listPayload?.conversations) ? listPayload.conversations : []
+    );
 
     client.sendJson({
       type: 'welcome',
@@ -567,6 +666,8 @@ export function createWsServer({
       gatewayFingerprint: auth.gatewayFingerprint,
       health,
       conversations,
+      ...(Array.isArray(listPayload?.projects) && listPayload.projects.length > 0 ? { projects: listPayload.projects } : {}),
+      ...(listPayload?.projectSortMode ? { projectSortMode: listPayload.projectSortMode } : {}),
     });
 
     const buffered = client.welcomeBuffer;
@@ -628,7 +729,7 @@ export function createWsServer({
 
   function validateAndBuildWriteSpec(method, params) {
     const cascadeId = typeof params.cascadeId === 'string' ? params.cascadeId.trim() : '';
-    if (method === 'models.select' || method === 'convo.create') {
+    if (method === 'models.select' || method === 'convo.create' || method === 'project.create') {
       if (cascadeId && !UUID_RE.test(cascadeId)) {
         return { ok: false, error: 'invalid_cascade_id' };
       }
@@ -642,14 +743,33 @@ export function createWsServer({
       method === 'convo.approve' ||
       method === 'convo.resume' ||
       method === 'convo.compact' ||
+      method === 'convo.annotate' ||
       method === 'opus.dismiss' ||
-      method === 'models.select'
+      method === 'models.select' ||
+      method === 'project.create'
     ) {
       if (!rawKey || !IDEMPOTENCY_KEY_RE.test(rawKey)) {
         return { ok: false, error: 'invalid_idempotency_key' };
       }
     } else if (rawKey && !IDEMPOTENCY_KEY_RE.test(rawKey)) {
       return { ok: false, error: 'invalid_idempotency_key' };
+    }
+
+    if (method === 'project.create') {
+      const name = typeof params.name === 'string' ? params.name.replace(/[\r\n\0]+/g, ' ').trim() : '';
+      const folderPath = typeof params.folderPath === 'string' ? params.folderPath.trim() : '';
+      const createSubdir = typeof params.createSubdir === 'string' ? params.createSubdir.trim() : '';
+      if (!name || name.length > 80) return { ok: false, error: 'invalid_project_name' };
+      if (!folderPath || folderPath.length > 512 || folderPath.includes('\0')) return { ok: false, error: 'invalid_folder_path' };
+      if (createSubdir.length > 80 || /[<>:"/\\|?*\x00-\x1f]/.test(createSubdir)) return { ok: false, error: 'invalid_subdir_name' };
+      return {
+        ok: true,
+        cascadeId: '',
+        idempotencyKey: rawKey,
+        payloadHash: sha256Hex(JSON.stringify(['project.create', name, folderPath, createSubdir])),
+        rpcParams: { name, folderPath, ...(createSubdir ? { createSubdir } : {}) },
+        auditMeta: { name, folderPath, createSubdir },
+      };
     }
 
     if (method === 'convo.create') {
@@ -815,6 +935,28 @@ export function createWsServer({
         payloadHash: sha256Hex(JSON.stringify(['convo.compact', cascadeId])),
         rpcParams: { cascadeId },
         auditMeta: { cascadeId },
+      };
+    }
+
+    if (method === 'convo.annotate') {
+      const rawPatch = params.patch && typeof params.patch === 'object' && !Array.isArray(params.patch) ? params.patch : null;
+      if (!rawPatch) return { ok: false, error: 'invalid_annotation_patch' };
+      const patch = {};
+      if (typeof rawPatch.pinned === 'boolean') patch.pinned = rawPatch.pinned;
+      if (typeof rawPatch.archived === 'boolean') patch.archived = rawPatch.archived;
+      if (typeof rawPatch.title === 'string') {
+        const clean = rawPatch.title.replace(/[\r\n]+/g, ' ').trim().slice(0, 160);
+        if (!clean) return { ok: false, error: 'invalid_title' };
+        patch.title = clean;
+      }
+      if (Object.keys(patch).length === 0) return { ok: false, error: 'invalid_annotation_patch' };
+      return {
+        ok: true,
+        cascadeId,
+        idempotencyKey: rawKey,
+        payloadHash: sha256Hex(JSON.stringify(['convo.annotate', cascadeId, patch])),
+        rpcParams: { cascadeId, patch },
+        auditMeta: { cascadeId, fields: Object.keys(patch) },
       };
     }
 
@@ -1106,6 +1248,26 @@ export function createWsServer({
     const method = typeof msg.method === 'string' ? msg.method.trim() : '';
     const params = msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params) ? msg.params : {};
 
+    if (client.watcherOnly) {
+      client.sendJson({ type: 'res', reqId, ok: false, error: 'watcher_read_only' });
+      return;
+    }
+
+    if (method === 'watcher.bind') {
+      if (typeof auth.bindWatcherKey !== 'function') {
+        client.sendJson({ type: 'res', reqId, ok: false, error: 'watcher_bind_unsupported' });
+        return;
+      }
+      const bindRes = await auth.bindWatcherKey(liveDevice.deviceId, params.publicKeyJwk);
+      client.sendJson({
+        type: 'res',
+        reqId,
+        ok: Boolean(bindRes?.ok),
+        ...(bindRes?.ok ? { result: { bound: true } } : { error: bindRes?.error || 'watcher_bind_failed' }),
+      });
+      return;
+    }
+
     if (WRITE_METHODS.has(method)) {
       await handleWriteRpc(client, reqId, method, params, liveDevice);
       return;
@@ -1128,6 +1290,10 @@ export function createWsServer({
 
     const readSpec = READ_PASSTHROUGH_SPECS[method];
     if (readSpec) {
+      if (readSpec.minRole && (ROLE_RANK[liveDevice.role] ?? 0) < (ROLE_RANK[readSpec.minRole] ?? 0)) {
+        client.sendJson({ type: 'res', reqId, ok: false, error: 'forbidden_role_observe' });
+        return;
+      }
       const built = readSpec.build(params);
       if (built.error) {
         client.sendJson({ type: 'res', reqId, ok: false, error: built.error });
@@ -1144,11 +1310,80 @@ export function createWsServer({
       return;
     }
 
+    if (method === 'file.downloadTicket' || method === 'file.uploadTicket') {
+      if (!fileTickets) {
+        client.sendJson({ type: 'res', reqId, ok: false, error: 'file_transfer_unavailable' });
+        return;
+      }
+      const isUpload = method === 'file.uploadTicket';
+      if (isUpload) {
+        if ((ROLE_RANK[liveDevice.role] ?? 0) < ROLE_RANK.steer) {
+          client.sendJson({ type: 'res', reqId, ok: false, error: 'forbidden_role_observe' });
+          return;
+        }
+        if (!checkAndRecordWriteRate(liveDevice.deviceId)) {
+          auditRateLimitedWrite(liveDevice.deviceId, method, client.clientKey);
+          client.sendJson({ type: 'res', reqId, ok: false, error: 'write_rate_limited' });
+          return;
+        }
+      }
+      const cid = typeof params.cascadeId === 'string' ? params.cascadeId.trim() : '';
+      if ((isUpload && !UUID_RE.test(cid)) || (cid && !UUID_RE.test(cid))) {
+        client.sendJson({ type: 'res', reqId, ok: false, error: 'invalid_cascade_id' });
+        return;
+      }
+      try {
+        if (isUpload) {
+          const fileName = typeof params.fileName === 'string' ? params.fileName.trim().slice(0, 180) : '';
+          const mimeType = typeof params.mimeType === 'string' ? params.mimeType.trim().slice(0, 128) : '';
+          const sizeBytes = Number(params.sizeBytes);
+          const prep = await udsClient.request(
+            'file.prepareUpload',
+            { cascadeId: cid, fileName, mimeType, sizeBytes },
+            { timeoutMs: 6500, write: true }
+          );
+          const ticket = fileTickets.issue('upload', { ...prep, deviceId: liveDevice.deviceId });
+          if (!client.closed) {
+            client.sendJson({
+              type: 'res',
+              reqId,
+              ok: true,
+              result: { ok: true, ticket, url: `/api/files/upload?ticket=${encodeURIComponent(ticket)}`, fileName: prep.fileName, mimeType: prep.mimeType, maxBytes: prep.maxBytes },
+            });
+          }
+        } else {
+          const filePath = typeof params.filePath === 'string' ? params.filePath.trim() : '';
+          if (!filePath || filePath.length > 1024 || filePath.includes('\0')) {
+            client.sendJson({ type: 'res', reqId, ok: false, error: 'invalid_file_path' });
+            return;
+          }
+          const resolved = await udsClient.request('file.resolveDownload', { ...(cid ? { cascadeId: cid } : {}), filePath }, { timeoutMs: 6500 });
+          const ticket = fileTickets.issue('download', { ...resolved, deviceId: liveDevice.deviceId });
+          if (!client.closed) {
+            client.sendJson({
+              type: 'res',
+              reqId,
+              ok: true,
+              result: { ok: true, ticket, url: `/api/files/download?ticket=${encodeURIComponent(ticket)}`, fileName: resolved.fileName, mimeType: resolved.mimeType, bytes: resolved.bytes },
+            });
+          }
+        }
+      } catch (err) {
+        if (!client.closed) {
+          client.sendJson({ type: 'res', reqId, ok: false, error: err?.code || err?.message || 'uds_error' });
+        }
+      }
+      return;
+    }
+
     if (method === 'convo.list') {
       try {
         const result = await udsClient.request('convo.list', {
           includeSubagents: Boolean(params.includeSubagents),
         });
+        if (result && Array.isArray(result.conversations)) {
+          result.conversations = enrichConversationsPinned(result.conversations);
+        }
         if (!client.closed) client.sendJson({ type: 'res', reqId, ok: true, result });
       } catch (err) {
         if (!client.closed) {
@@ -1347,6 +1582,10 @@ export function createWsServer({
       },
       sendServerPing() {
         if (client.closed || socket.destroyed || !socket.writable) return;
+        if (client.watcherOnly) {
+          client.watcherPingTicks = (client.watcherPingTicks || 0) + 1;
+          if (client.watcherPingTicks % 3 !== 0) return;
+        }
         if (client.awaitingPong) {
           client.missedPongs += 1;
           if (client.missedPongs >= 3) {
@@ -1356,7 +1595,7 @@ export function createWsServer({
           }
         }
         client.awaitingPong = true;
-        if (client.authenticated) {
+        if (client.authenticated && !client.watcherOnly) {
           client.sendJson({ type: 'ping', ts: now() });
         }
         try {
@@ -1440,6 +1679,7 @@ export function createWsServer({
         }
         client.authenticated = true;
         client.device = res.device;
+        client.watcherOnly = Boolean(res.watcherOnly);
         await sendInitialSync(client, { lastSeq: res.lastSeq, lastEpoch: res.lastEpoch });
         return;
       }

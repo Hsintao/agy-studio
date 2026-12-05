@@ -3,4 +3,11 @@
     <color name="rc_surface_bg">#212120</color>
     <color name="rc_surface_fg">#FAF9F5</color>
     <color name="rc_accent">#E18463</color>
+    <color name="notif_pill_idle_bg">#1CFFFFFF</color>
+    <color name="notif_pill_idle_fg">#A3A09A</color>
+    <color name="notif_pill_running_bg">#2E60A5FA</color>
+    <color name="notif_pill_running_fg">#93C5FD</color>
+    <color name="notif_pill_unread_bg">#33E18463</color>
+    <color name="notif_pill_unread_fg">#F6B094</color>
+    <color name="notif_stop_fg">#73706B</color>
 </resources>

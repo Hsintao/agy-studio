@@ -80,7 +80,7 @@ export function renderL2Remote(state, { L }) {
   const draft = state?.remoteDraft || {};
   const transport = draft.transport || cfg.transport || 'loopback';
   const port = draft.port ?? (cfg.port || 18791);
-  const publicUrl = draft.publicUrl !== undefined ? draft.publicUrl : extractEditablePublicUrl(cfg);
+  const publicUrl = draft.publicUrl ?? (transport === 'trusted-proxy' ? cfg.proxyOrigin || '' : extractEditablePublicUrl(cfg));
   const cfTeam = draft.cfAccessTeamDomain !== undefined ? draft.cfAccessTeamDomain : (cfg.cfAccessTeamDomain || '');
   const cfAud = draft.cfAccessAud !== undefined ? draft.cfAccessAud : String(cfg.cfAccessAud || '');
   const tsUsers =
@@ -151,6 +151,26 @@ export function renderL2Remote(state, { L }) {
           <span>${esc(L('cloudflared 本地源站地址', 'cloudflared origin'))}: <code>${esc(tunnelTarget)}</code></span>
           <button type="button" class="agy-ms-btn" data-ms-remote-action="copy-tunnel-target">${esc(L('复制', 'Copy'))}</button>
         </div>
+      </div>`;
+  } else if (transport === 'trusted-proxy') {
+    transportFieldsHtml = `
+      <div class="agy-ms-field">
+        <div class="agy-ms-row-title">${esc(L('公网 HTTPS 地址（含外网端口）', 'Public HTTPS URL including external port'))}</div>
+        <input type="url" class="agy-ms-input" data-ms-remote-input="publicUrl" value="${esc(publicUrl)}" placeholder="https://agy.example.com:8443" />
+      </div>
+      <div class="agy-ms-field">
+        <div class="agy-ms-row-title">${esc(L('这台电脑的监听 IP', 'Gateway listen IP on this computer'))}</div>
+        <input class="agy-ms-input" data-ms-remote-input="proxyListenIp" value="${esc(draft.proxyListenIp ?? cfg.proxyListenIp ?? '127.0.0.1')}" />
+      </div>
+      <div class="agy-ms-field">
+        <div class="agy-ms-row-title">${esc(L('反向代理连接电脑时的来源 IP', 'Source IP of your reverse proxy'))}</div>
+        <input class="agy-ms-input" data-ms-remote-input="proxyPeerIp" value="${esc(draft.proxyPeerIp ?? cfg.proxyPeerIp ?? '127.0.0.1')}" />
+      </div>
+      <div class="agy-ms-field">
+        <div class="agy-ms-row-title">${esc(L('代理请求头 X-AGY-Proxy-Token', 'Proxy request header X-AGY-Proxy-Token'))}</div>
+        <input type="password" autocomplete="new-password" class="agy-ms-input" data-ms-remote-input="proxyToken" placeholder="${esc(cfg.proxyTokenConfigured ? L('已保存，留空沿用', 'Saved; leave blank to reuse') : L('先生成密钥，再粘贴到反代请求头', 'Generate a key and paste it into the proxy request header'))}" />
+        <button type="button" class="agy-ms-btn" data-ms-remote-action="generate-proxy-token">${esc(L('生成并复制代理密钥', 'Generate and copy proxy key'))}</button>
+        <div class="agy-ms-row-desc">${esc(L('反代须保留带端口的 Host，覆盖 X-Forwarded-Proto 为 https，并开启 WebSocket。', 'Preserve Host including the port, overwrite X-Forwarded-Proto with https, and enable WebSocket.'))}</div>
       </div>`;
   } else if (transport === 'tailscale-serve') {
     transportFieldsHtml = `
@@ -258,7 +278,7 @@ export function renderL2Remote(state, { L }) {
         <div class="agy-ms-remote-hdr">
           <div class="agy-ms-row-text">
             <div class="agy-ms-row-title">${esc(L('启用远程控制网关', 'Enable Remote Gateway'))}</div>
-            <div class="agy-ms-row-desc">${esc(L('仅监听 127.0.0.1 回环地址，并受 ECDSA P-256 与外网边界双重保护', 'Binds strictly to 127.0.0.1 with ECDSA P-256 & zero-trust edge auth'))}</div>
+            <div class="agy-ms-row-desc">${esc(L('设备配对后使用签名验证，连接方式由下方访问通道决定', 'Uses device signatures and the selected access transport'))}</div>
           </div>
           <button type="button" class="agy-ms-switch" role="switch" data-ms-remote-toggle="enabled" aria-label="${esc(L('启用远程控制网关', 'Enable Remote Gateway'))}" aria-checked="${cfg.enabled ? 'true' : 'false'}"><span></span></button>
         </div>
@@ -284,6 +304,7 @@ export function renderL2Remote(state, { L }) {
           <div class="agy-ms-seg is-wrap" role="radiogroup" aria-label="${esc(L('访问通道', 'Access Transport'))}">
             ${[
               ['cloudflare-access', L('Cloudflare 域名', 'CF Access')],
+              ['trusted-proxy', L('自有域名反代', 'Own reverse proxy')],
               ['loopback', L('仅本机', 'Loopback')],
               ['tailscale-serve', 'Tailscale'],
             ]
@@ -295,7 +316,7 @@ export function renderL2Remote(state, { L }) {
           </div>
         </div>
         <div class="agy-ms-field">
-          <div class="agy-ms-row-title">${esc(L('本地网关端口 (127.0.0.1)', 'Loopback Port (127.0.0.1)'))}</div>
+          <div class="agy-ms-row-title">${esc(L('电脑上的网关端口', 'Local gateway port'))}</div>
           <input type="number" class="agy-ms-input" data-ms-remote-input="port" min="1024" max="65535" value="${esc(port)}" />
         </div>
         ${transportFieldsHtml}

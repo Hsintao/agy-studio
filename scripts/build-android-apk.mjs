@@ -13,6 +13,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const onWindows = process.platform === 'win32';
+const javaTool = (home, name) => path.join(home, 'bin', onWindows ? name + '.exe' : name);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const ANDROID_DIR = path.join(REPO_ROOT, 'remote', 'android');
 const STATE_DIR = path.join(os.homedir(), '.gemini', 'antigravity', 'anti-claude', 'remote');
@@ -40,7 +42,7 @@ function resolveJavaHome() {
     process.env.JAVA_HOME,
   ].filter(Boolean);
   for (const dir of candidates) {
-    if (fs.existsSync(path.join(dir, 'bin', 'java'))) return dir;
+    if (fs.existsSync(javaTool(dir, 'java'))) return dir;
   }
   throw new Error('JDK 17 not found. Install via: brew install openjdk@17');
 }
@@ -69,8 +71,8 @@ function ensureReleaseKeystore(javaHome) {
     }
   }
   const password = crypto.randomBytes(18).toString('base64url');
-  const keytool = path.join(javaHome, 'bin', 'keytool');
-  if (fs.existsSync(KEYSTORE_PATH)) fs.unlinkSync(KEYSTORE_PATH);
+  const keytool = javaTool(javaHome, 'keytool');
+  if (fs.existsSync(KEYSTORE_PATH) || fs.existsSync(KEYSTORE_META_PATH)) throw new Error('Incomplete signing identity: restore the existing keystore and its metadata before building.');
   execFileSync(
     keytool,
     [
@@ -108,7 +110,7 @@ function main() {
   const isDebug = process.argv.includes('--debug');
   const javaHome = resolveJavaHome();
   const androidHome = resolveAndroidSdk();
-  const gradlew = path.join(ANDROID_DIR, 'gradlew');
+  const gradlew = path.join(ANDROID_DIR, onWindows ? 'gradlew.bat' : 'gradlew');
   if (!fs.existsSync(gradlew)) {
     throw new Error(`Missing Gradle wrapper at ${gradlew}`);
   }
@@ -124,7 +126,7 @@ function main() {
     JAVA_HOME: javaHome,
     ANDROID_HOME: androidHome,
     ANDROID_SDK_ROOT: androidHome,
-    PATH: `${path.join(javaHome, 'bin')}:${path.join(androidHome, 'platform-tools')}:${process.env.PATH || ''}`,
+    PATH: [path.join(javaHome, 'bin'), path.join(androidHome, 'platform-tools'), process.env.PATH || ''].join(path.delimiter),
   };
 
   if (!isDebug) {
@@ -136,11 +138,15 @@ function main() {
   }
 
   const task = isDebug ? 'assembleDebug' : 'assembleRelease';
-  const res = spawnSync(gradlew, [task, '--no-daemon'], {
+  const command = onWindows ? (process.env.ComSpec || 'cmd.exe') : gradlew;
+  const args = onWindows ? ['/d', '/c', 'gradlew.bat', task, '--no-daemon'] : [task, '--no-daemon'];
+  const res = spawnSync(command, args, {
+    windowsHide: true,
     cwd: ANDROID_DIR,
     env,
     stdio: 'inherit',
   });
+  if (res.error) throw res.error;
   if (res.status !== 0) {
     process.exit(res.status || 1);
   }

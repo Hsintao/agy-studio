@@ -1,3 +1,4 @@
+import { createConcurrencyLimiter } from '../../core/daemon/git-exec.mjs';
 /**
  * AGY Studio v2.0 — Daemon-Wide Cached Git Scan Layer for Decision Inbox
  *
@@ -64,32 +65,7 @@ export function invalidateInboxGitCache(repoRoot = '') {
   }
 }
 
-export function createConcurrencyLimiter(maxConcurrent = MAX_GIT_CONCURRENCY) {
-  const limit = Math.max(1, Math.floor(Number(maxConcurrent) || MAX_GIT_CONCURRENCY));
-  let active = 0;
-  const queue = [];
-
-  const pump = () => {
-    while (active < limit && queue.length > 0) {
-      const next = queue.shift();
-      active += 1;
-      Promise.resolve()
-        .then(next.fn)
-        .then(next.resolve, next.reject)
-        .finally(() => {
-          active -= 1;
-          pump();
-        });
-    }
-  };
-
-  return function runLimited(fn) {
-    return new Promise((resolve, reject) => {
-      queue.push({ fn, resolve, reject });
-      pump();
-    });
-  };
-}
+export { createConcurrencyLimiter };
 
 const defaultGitLimiter = createConcurrencyLimiter(MAX_GIT_CONCURRENCY);
 

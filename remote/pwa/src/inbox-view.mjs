@@ -170,7 +170,7 @@ function renderInboxCard(item, { onJumpToConversation, onOpenReceipt }) {
     actions.push(
       el('span', {
         className: 'rc-inbox-readonly-hint',
-        text: '仅桌面端 ⌘J 可执行合入',
+        text: '仅 Antigravity 桌面客户端 (Ctrl+J / ⌘J) 可执行合入',
       })
     );
   }

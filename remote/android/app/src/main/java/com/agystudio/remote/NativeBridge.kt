@@ -17,7 +17,12 @@ class NativeBridge(
         fun isKeepAliveEnabled(): Boolean
         fun onSetKeepAliveEnabled(enabled: Boolean): Boolean
         fun onUpdateKeepAliveStatus(statusText: String)
+        fun onUpdateKeepAliveState(stateJson: String)
+        fun onGetWatcherPublicKeyJwk(): String
+        fun onSyncWatcherConfig(configJson: String)
+        fun onMarkConversationRead(cascadeId: String)
         fun onCheckForUpdate(silent: Boolean)
+        fun onDownloadFile(url: String, fileName: String, mimeType: String): Boolean
     }
 
     @JavascriptInterface
@@ -46,8 +51,31 @@ class NativeBridge(
     }
 
     @JavascriptInterface
+    fun updateKeepAliveState(stateJson: String?) {
+        host.onUpdateKeepAliveState(stateJson.orEmpty())
+    }
+
+    @JavascriptInterface
+    fun getWatcherPublicKeyJwk(): String = host.onGetWatcherPublicKeyJwk()
+
+    @JavascriptInterface
+    fun syncWatcherConfig(configJson: String?) {
+        host.onSyncWatcherConfig(configJson.orEmpty())
+    }
+
+    @JavascriptInterface
+    fun markConversationRead(cascadeId: String?) {
+        host.onMarkConversationRead(cascadeId.orEmpty())
+    }
+
+    @JavascriptInterface
     fun checkForUpdate(silent: Boolean) {
         host.onCheckForUpdate(silent)
+    }
+
+    @JavascriptInterface
+    fun downloadFile(url: String?, fileName: String?, mimeType: String?): Boolean {
+        return host.onDownloadFile(url.orEmpty(), fileName.orEmpty(), mimeType.orEmpty())
     }
 
     @JavascriptInterface

@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { HOME, NATIVE_PROJECTS_DIR, STUDIO_PREFS_FILE, UUID_RE, readJsonOrFallback } from '../env.mjs';
+import { getActiveConfig } from '../prefs-bundle.mjs';
 import { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } from '../../../studio/shared/prefs-schema.mjs';
 import { parseConversationMetrics } from '../metrics-db.mjs';
 import {
@@ -192,6 +193,13 @@ export function readRemoteStudioPrefs(opts = {}) {
     orchestratorMode: p.orchestratorMode || 'dock',
     orchestratorIcon: p.orchestratorIcon || 'prism',
     hideThinkingProse: p.hideThinkingProse !== false,
+    opusGateMode: p.opusGateMode || 'semi',
+    opusGateModel: p.opusGateModel === 'carbon' ? 'carbon' : 'opus',
+    opusGateMinQuota5hPct: Number(p.opusGateMinQuota5hPct ?? 20),
+    opusGateMinQuotaWeeklyPct: Number(p.opusGateMinQuotaWeeklyPct ?? 15),
+    desktopSidebarListStyle: getActiveConfig()?.claudeUxHideSidebarProjects ? 'flat' : 'project',
+    sidebarProjectSortMode: p.sidebarProjectSortMode || 'recent',
+    sidebarProjectSortCooldownSec: Number(p.sidebarProjectSortCooldownSec ?? 300),
   };
 }
 
@@ -355,6 +363,15 @@ export async function collectStudioOverview(params = {}, opts = {}) {
             summary: String(rawProp.summary || rawProp.reason || '').slice(0, 280),
             trigger: String(rawProp.trigger || rawProp.kind || ''),
             recommendedTier: String(rawProp.recommendedTier || ''),
+            quotaBlocked: Boolean(rawProp.quotaBlocked),
+            quotaPool: String(rawProp.quotaPool || ''),
+            pool5hPct: rawProp.pool5hPct ?? null,
+            poolWeeklyPct: rawProp.poolWeeklyPct ?? null,
+            claude5hPct: rawProp.claude5hPct ?? null,
+            claudeWeeklyPct: rawProp.claudeWeeklyPct ?? null,
+            gemini5hPct: rawProp.gemini5hPct ?? null,
+            geminiWeeklyPct: rawProp.geminiWeeklyPct ?? null,
+            carbonSelfBlocked: Boolean(rawProp.carbonSelfBlocked),
             createdAt: Number(rawProp.createdAt || rawProp.ts || 0),
           }
         : null,

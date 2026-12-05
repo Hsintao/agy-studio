@@ -481,7 +481,7 @@ export function buildWinScheduledTaskXml({
     <Enabled>true</Enabled>
     <Hidden>true</Hidden>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>7</Priority>
+    <Priority>6</Priority>
   </Settings>
   <Actions Context="Author">
     <Exec>

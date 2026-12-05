@@ -619,14 +619,14 @@ button.rc-footer-pill:disabled {
 .rc-model-effort-tag {
   display: inline-flex;
   align-items: center;
-  height: 17px;
-  padding: 0 5.5px;
+  height: 18px;
+  padding: 0 5px;
   border-radius: 5px;
-  background: color-mix(in srgb, var(--rc-model-accent, #7c5ce6) 16%, transparent);
-  color: color-mix(in srgb, var(--rc-model-accent, #7c5ce6) 76%, var(--rc-fg));
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 17px;
+  background: color-mix(in srgb, var(--rc-fg) 7%, transparent);
+  color: var(--rc-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 18px;
   letter-spacing: 0.01em;
   flex-shrink: 0;
 }
@@ -802,6 +802,27 @@ button.rc-footer-pill:disabled {
 .rc-metrics-pill {
   color: var(--rc-muted);
   font-variant-numeric: tabular-nums;
+  gap: 5px;
+}
+
+.rc-metrics-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.rc-metrics-pill[data-tone="fast"] {
+  color: var(--rc-green);
+}
+
+.rc-metrics-pill[data-tone="mid"] {
+  color: var(--rc-amber);
+}
+
+.rc-metrics-pill[data-tone="slow"] {
+  color: var(--rc-red);
 }
 
 .rc-metrics-pill.is-streaming {
@@ -973,4 +994,343 @@ button.rc-footer-pill:disabled {
 .rc-model-hidden-toggle:hover {
   color: var(--rc-fg);
   background: var(--rc-hover);
+}
+
+/* Docked Step Plan Bar (update_steps) */
+.rc-step-plan-bar {
+  border: 1px solid var(--rc-border);
+  border-radius: 12px;
+  background: var(--rc-surface);
+  overflow: hidden;
+}
+
+.rc-step-plan-head {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px 10px;
+  border: none;
+  background: transparent;
+  color: var(--rc-fg);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rc-step-plan-head:hover {
+  background: var(--rc-hover);
+}
+
+.rc-step-plan-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.rc-step-plan-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.rc-step-plan-pulse {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+}
+
+.rc-step-plan-glyph {
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+  color: var(--rc-muted);
+}
+
+.rc-step-plan-glyph[data-tone="ok"] {
+  color: var(--rc-green);
+}
+
+.rc-step-plan-glyph[data-tone="danger"] {
+  color: var(--rc-red);
+}
+
+.rc-step-plan-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--rc-muted);
+  flex-shrink: 0;
+}
+
+.rc-step-plan-headline {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--rc-fg);
+}
+
+.rc-step-plan-count {
+  font-size: 11px;
+  padding: 1px 7px;
+}
+
+.rc-step-plan-chevron {
+  font-size: 11px;
+  color: var(--rc-muted);
+}
+
+.rc-step-plan-dismiss {
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--rc-muted);
+  font-size: 14px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.rc-step-plan-dismiss:hover {
+  background: var(--rc-hover);
+  color: var(--rc-fg);
+}
+
+.rc-step-plan-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--rc-subtle);
+}
+
+.rc-step-plan-progress-fill {
+  display: block;
+  height: 100%;
+  background: var(--rc-accent);
+  transition: width 180ms ease;
+}
+
+.rc-step-plan-progress-fill[data-tone="ok"] {
+  background: var(--rc-green);
+}
+
+.rc-step-plan-progress-fill[data-tone="danger"] {
+  background: var(--rc-red);
+}
+
+.rc-step-plan-body {
+  border-top: 1px solid var(--rc-border);
+  padding: 7px 11px 9px;
+  max-height: 210px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  background: var(--rc-bg);
+}
+
+.rc-step-plan-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 12.5px;
+  line-height: 1.42;
+  color: var(--rc-fg);
+}
+
+.rc-step-plan-icon {
+  flex-shrink: 0;
+  width: 14px;
+  text-align: center;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--rc-muted);
+}
+
+.rc-step-plan-item[data-status="done"] {
+  color: var(--rc-muted);
+}
+
+.rc-step-plan-item[data-status="done"] .rc-step-plan-icon {
+  color: var(--rc-green);
+}
+
+.rc-step-plan-item[data-status="in_progress"] {
+  color: var(--rc-fg);
+  font-weight: 600;
+}
+
+.rc-step-plan-item[data-status="in_progress"] .rc-step-plan-icon {
+  color: var(--rc-accent);
+}
+
+.rc-step-plan-item[data-status="failed"] .rc-step-plan-icon {
+  color: var(--rc-red);
+}
+
+.rc-step-plan-item[data-status="skipped"] {
+  color: var(--rc-muted);
+  text-decoration: line-through;
+}
+
+/* Conversation Action Sheet & Rename Modal */
+.rc-convo-sheet-backdrop {
+  align-items: center;
+  justify-content: center;
+}
+
+.rc-convo-sheet {
+  width: min(380px, 100%);
+  border-radius: 16px;
+  border: 1px solid var(--rc-border);
+  background: var(--rc-surface);
+  box-shadow: var(--rc-shadow);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rc-convo-sheet-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rc-convo-sheet-meta {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rc-convo-sheet-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--rc-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rc-convo-sheet-cid {
+  font-size: 11px;
+  color: var(--rc-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rc-convo-sheet-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rc-convo-sheet-item {
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 11px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--rc-fg);
+  font: inherit;
+  font-size: 13.5px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rc-convo-sheet-item:hover:not(:disabled) {
+  background: var(--rc-hover);
+}
+
+.rc-convo-sheet-item:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.rc-convo-sheet-item.is-danger {
+  color: var(--rc-red);
+  font-weight: 600;
+}
+
+.rc-convo-sheet-ico {
+  width: 18px;
+  text-align: center;
+  flex-shrink: 0;
+  font-size: 14px;
+}
+
+.rc-convo-sheet-label {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.rc-convo-sheet-hint {
+  font-size: 11.5px;
+  color: var(--rc-muted);
+  padding: 2px 4px 0;
+}
+
+.rc-rename-input {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--rc-border);
+  background: var(--rc-bg);
+  color: var(--rc-fg);
+  font: inherit;
+  font-size: 14px;
+}
+
+.rc-rename-input:focus {
+  outline: 2px solid var(--rc-accent);
+  outline-offset: -1px;
+}
+
+.rc-convo-sheet-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+@media (max-width: 959px) {
+  .rc-convo-sheet-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .rc-convo-sheet {
+    width: 100%;
+    border-radius: 18px 18px 0 0;
+    border-bottom: none;
+    padding: 16px 16px max(18px, env(safe-area-inset-bottom));
+  }
+
+  .rc-convo-sheet-item {
+    min-height: 46px;
+    font-size: 14.5px;
+  }
 }

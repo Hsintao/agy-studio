@@ -3,6 +3,9 @@
  */
 
 const REMOTE_ERR_MESSAGES = {
+  invalid_proxy_origin: ['请填写完整的 HTTPS 域名和外网端口，例如 https://agy.example.com:8443', 'Enter an HTTPS domain and external port'],
+  invalid_proxy_ip: ['监听与代理来源必须是具体的内网或回环 IP', 'Enter a specific private or loopback address for both IPs'],
+  invalid_proxy_token: ['请生成代理密钥，或使用 32–128 位字母、数字、下划线、短横线', 'Generate a key or enter 32–128 URL-safe characters'],
   missing_cf_access_config: ['请先填写 Cloudflare Team Domain 与 AUD', 'Enter Cloudflare Team Domain & AUD first'],
   missing_tailscale_allowlist: ['请至少填写一个允许的 Tailscale 邮箱', 'Enter at least one allowed Tailscale user'],
   invalid_public_url: ['公网访问地址格式无效', 'Invalid public HTTPS URL'],
@@ -25,6 +28,11 @@ function readRemoteDraftFromRoot(root, state) {
   return {
     transport,
     port,
+    ...(transport === 'trusted-proxy' ? {
+      proxyListenIp: root.querySelector('[data-ms-remote-input="proxyListenIp"]')?.value.trim(),
+      proxyPeerIp: root.querySelector('[data-ms-remote-input="proxyPeerIp"]')?.value.trim(),
+      proxyToken: root.querySelector('[data-ms-remote-input="proxyToken"]')?.value.trim() || '',
+    } : {}),
     ...(publicUrlEl ? { publicUrl: publicUrlEl.value.trim() } : draft.publicUrl !== undefined ? { publicUrl: draft.publicUrl } : {}),
     ...(cfTeamEl ? { cfAccessTeamDomain: cfTeamEl.value.trim() } : draft.cfAccessTeamDomain !== undefined ? { cfAccessTeamDomain: draft.cfAccessTeamDomain } : {}),
     ...(cfAudEl ? { cfAccessAud: cfAudEl.value.trim() } : draft.cfAccessAud !== undefined ? { cfAccessAud: draft.cfAccessAud } : {}),
@@ -41,6 +49,10 @@ function captureDraftFields(root, state) {
   const cfTeamEl = root.querySelector('[data-ms-remote-input="cfAccessTeamDomain"]');
   const cfAudEl = root.querySelector('[data-ms-remote-input="cfAccessAud"]');
   const tsUsersEl = root.querySelector('[data-ms-remote-input="tailscaleUsers"]');
+  for (const key of ['proxyListenIp', 'proxyPeerIp']) {
+    const el = root.querySelector(`[data-ms-remote-input="${key}"]`);
+    if (el) next[key] = el.value.trim();
+  }
   if (portEl && portEl.value.trim()) next.port = Number(portEl.value.trim());
   if (pubEl) next.publicUrl = pubEl.value.trim();
   if (cfTeamEl) next.cfAccessTeamDomain = cfTeamEl.value.trim();
@@ -94,6 +106,7 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
     const res = await callRpc('saveRemoteControlConfig', { ...formPayload, enabled: nextEnabled }, 6000).catch(() => null);
     if (res?.ok) {
       state.remoteStatus = res;
+      state.remotePairing = null;
       state.remoteDraft = null;
       renderActiveHost(true);
       flashToast(nextEnabled ? '✓ 远程网关已启用' : '✓ 远程网关已关闭', nextEnabled ? '✓ Remote enabled' : '✓ Remote disabled');
@@ -177,7 +190,15 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
   if (!remActBtn) return false;
   const act = remActBtn.getAttribute('data-ms-remote-action');
 
-  if (act === 'refresh' && typeof callRpc === 'function') {
+  if (act === 'generate-proxy-token') {
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
+    if (await copyText(token)) {
+      root.querySelector('[data-ms-remote-input="proxyToken"]').value = token;
+      flashToast('已复制。粘贴到反代请求头，再保存通道配置', 'Copied. Paste into the proxy header, then save the transport.');
+    } else {
+      flashToast('剪贴板不可用，请手动填入代理密钥', 'Clipboard unavailable; enter a proxy key manually.', 'error');
+    }
+  } else if (act === 'refresh' && typeof callRpc === 'function') {
     const res = await callRpc('getRemoteControlStatus', {}, 5000).catch(() => null);
     if (res?.ok) {
       state.remoteStatus = res;
@@ -200,6 +221,7 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
     const res = await callRpc('saveRemoteControlConfig', formPayload, 6000).catch(() => null);
     if (res?.ok) {
       state.remoteStatus = res;
+      state.remotePairing = null;
       state.remoteDraft = null;
       state.remoteDiagnostics = null;
       renderActiveHost(true);

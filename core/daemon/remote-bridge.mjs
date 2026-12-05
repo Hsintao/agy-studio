@@ -22,11 +22,15 @@ import {
   MAX_FIELD_CHARS,
   applySnapshotByteBudget,
   computeWaitingStepHash,
+  enrichSnapshotToolArgsFromDisk,
   ensureRemoteDir,
+  extractLatestStepPlanFromDisk,
+  extractLatestStepPlanFromStepsList,
   normalizeWaitingStepsWithSha,
   readConversationListFromDisk,
   readConversationSnapshotFromDisk,
   readDiskGlobalPreset,
+  readPinnedConversationSetFromDisk,
   resolveRemotePaths
 } from './remote/disk-fallback.mjs';
 import {
@@ -46,6 +50,13 @@ import {
   readRemoteStudioPrefs
 } from './remote/studio-bridge.mjs';
 import { listConversationArtifacts, readConversationArtifact } from './remote/artifacts-bridge.mjs';
+import {
+  createHostProject,
+  listHostDirectories,
+  prepareUploadTarget,
+  readNativeProjectsList,
+  resolveDownloadableFile,
+} from './remote/files-bridge.mjs';
 import { getRemoteGitDiff, getRemoteProjectGitStatus } from './remote/git-bridge.mjs';
 import { collectResumeState } from '../../studio/daemon/resume-detector.mjs';
 
@@ -55,6 +66,7 @@ export {
   readConversationListFromDisk,
   readConversationSnapshotFromDisk,
   readDiskGlobalPreset,
+  readPinnedConversationSetFromDisk,
   resolveRemotePaths
 };
 
@@ -65,8 +77,20 @@ const MAX_MEDIA_B64_ITEM = 620_000;
 const MAX_MEDIA_B64_TOTAL = 1_400_000;
 const ALLOWED_MEDIA_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const BASE64_RE = /^[A-Za-z0-9+/=]+$/;
-const WRITE_UDS_METHODS = new Set(['convo.create', 'convo.send', 'convo.approve', 'convo.cancel', 'convo.resume', 'convo.compact', 'opus.dismiss', 'models.select']);
-const TAP_INVOKE_METHODS = new Set(['convo.owns', 'convo.create', 'convo.send', 'convo.approve', 'convo.cancel', 'convo.compact', 'models.list', 'models.select']);
+const WRITE_UDS_METHODS = new Set([
+  'convo.create',
+  'convo.send',
+  'convo.approve',
+  'convo.cancel',
+  'convo.resume',
+  'convo.compact',
+  'convo.annotate',
+  'opus.dismiss',
+  'models.select',
+  'project.create',
+  'file.prepareUpload',
+]);
+const TAP_INVOKE_METHODS = new Set(['convo.owns', 'convo.create', 'convo.send', 'convo.approve', 'convo.cancel', 'convo.compact', 'convo.annotate', 'models.list', 'models.select']);
 
 let bridgeState = null;
 
@@ -251,35 +275,73 @@ async function handleConvoList(params = {}) {
       4500
     );
     if (r.ok && r.value?.ok && Array.isArray(r.value.conversations)) {
-      const conversations = r.value.conversations.map((c) => ({
-        id: String(c.id || ''),
-        title: String(c.title || ''),
-        summary: String(c.summary || ''),
-        status: String(c.status || 'IDLE'),
-        stepCount: Number(c.stepCount || 0),
-        lastModifiedTime: String(c.lastModifiedTime || ''),
-        projectId: String(c.projectId || ''),
-        parentConversationId: String(c.parentConversationId || ''),
-        waitingSteps: normalizeWaitingStepsWithSha(c.id, c.waitingSteps),
-        ...(Array.isArray(c.waitingSubagents) && c.waitingSubagents.length > 0
-          ? {
-              waitingSubagents: c.waitingSubagents.map((sub) => ({
-                id: String(sub.id || ''),
-                title: String(sub.title || ''),
-                waitingSteps: normalizeWaitingStepsWithSha(sub.id, sub.waitingSteps)
-              }))
-            }
-          : {})
-      }));
+      const hasTapPinned = r.value.conversations.some((c) => typeof c?.pinned === 'boolean');
+      const diskPinnedSet = hasTapPinned ? null : readPinnedConversationSetFromDisk();
+      const conversations = r.value.conversations.map((c) => {
+        const cid = String(c.id || '');
+        const pinned = hasTapPinned ? Boolean(c.pinned) : Boolean(diskPinnedSet?.has(cid));
+        return {
+          id: cid,
+          title: String(c.title || ''),
+          summary: String(c.summary || ''),
+          status: String(c.status || 'IDLE'),
+          ...(typeof c.turnActive === 'boolean' ? { turnActive: c.turnActive } : {}),
+          ...(typeof c.backgroundRunning === 'boolean' ? { backgroundRunning: c.backgroundRunning } : {}),
+          stepCount: Number(c.stepCount || 0),
+          lastModifiedTime: String(c.lastModifiedTime || ''),
+          projectId: String(c.projectId || ''),
+          ...(c.projectName ? { projectName: String(c.projectName) } : {}),
+          parentConversationId: String(c.parentConversationId || ''),
+          pinned,
+          ...(Number.isInteger(c.pinnedOrder) ? { pinnedOrder: c.pinnedOrder } : {}),
+          waitingSteps: normalizeWaitingStepsWithSha(cid, c.waitingSteps),
+          ...(Array.isArray(c.waitingSubagents) && c.waitingSubagents.length > 0
+            ? {
+                waitingSubagents: c.waitingSubagents.map((sub) => ({
+                  id: String(sub.id || ''),
+                  title: String(sub.title || ''),
+                  waitingSteps: normalizeWaitingStepsWithSha(sub.id, sub.waitingSteps)
+                }))
+              }
+            : {}),
+          ...(Array.isArray(c.runningSubagents) && c.runningSubagents.length > 0
+            ? {
+                runningSubagents: c.runningSubagents.map((sub) => ({
+                  id: String(sub.id || ''),
+                  title: String(sub.title || ''),
+                  status: String(sub.status || 'RUNNING'),
+                  stepCount: Number(sub.stepCount || 0)
+                }))
+              }
+            : {})
+        };
+      });
+      const mergedProjects = mergeDiskProjects(r.value.projects);
       return {
         source: 'cdp',
         globalPreset: r.value.globalPreset ?? readDiskGlobalPreset(),
         conversations,
+        ...(mergedProjects.length > 0 ? { projects: mergedProjects } : {}),
+        ...(r.value.projectSortMode ? { projectSortMode: String(r.value.projectSortMode) } : {}),
         ...(r.value.byParent ? { byParent: r.value.byParent } : {})
       };
     }
   }
-  return readConversationListFromDisk({ includeSubagents });
+  const diskRes = readConversationListFromDisk({ includeSubagents });
+  const diskProjects = mergeDiskProjects(diskRes?.projects);
+  return diskProjects.length > 0 ? { ...diskRes, projects: diskProjects } : diskRes;
+}
+
+function mergeDiskProjects(liveProjects) {
+  const out = Array.isArray(liveProjects) ? liveProjects.slice() : [];
+  const seen = new Set(out.map((p) => String(p?.id || '')).filter(Boolean));
+  const diskList = readNativeProjectsList(bridgeState?.studioOpts || {});
+  for (const p of diskList) {
+    if (!p?.id || seen.has(p.id)) continue;
+    seen.add(p.id);
+    out.push({ id: p.id, name: p.name });
+  }
+  return out;
 }
 
 async function handleConvoSnapshot(params = {}) {
@@ -304,11 +366,22 @@ async function handleConvoSnapshot(params = {}) {
     if (r.ok && r.value?.ok && Array.isArray(r.value.steps)) {
       const snapStatus = String(r.value.status || 'IDLE');
       const waitingSteps = normalizeWaitingStepsWithSha(cascadeId, r.value.waitingSteps);
+      const enrichedSteps = enrichSnapshotToolArgsFromDisk(cascadeId, r.value.steps);
+      let latestStepPlan =
+        r.value.latestStepPlan && Array.isArray(r.value.latestStepPlan.items) && r.value.latestStepPlan.items.length > 0
+          ? r.value.latestStepPlan
+          : extractLatestStepPlanFromStepsList(enrichedSteps);
+      if (beforeIdx === null && !latestStepPlan && (Boolean(r.value.hasMore) || enrichedSteps.length > 0)) {
+        latestStepPlan = extractLatestStepPlanFromDisk(cascadeId);
+      }
       const snap = applySnapshotByteBudget({
         cascadeId,
         source: 'cdp',
         status: snapStatus,
-        steps: r.value.steps,
+        ...(typeof r.value.turnActive === 'boolean' ? { turnActive: r.value.turnActive } : {}),
+        ...(typeof r.value.backgroundRunning === 'boolean' ? { backgroundRunning: r.value.backgroundRunning } : {}),
+        steps: enrichedSteps,
+        ...(latestStepPlan ? { latestStepPlan } : {}),
         hasMore: Boolean(r.value.hasMore),
         nextBeforeIdx: Number.isInteger(r.value.nextBeforeIdx) ? r.value.nextBeforeIdx : null,
         waitingSteps,
@@ -764,6 +837,37 @@ async function handleConvoCompact(params = {}) {
   );
 }
 
+async function handleConvoAnnotate(params = {}) {
+  const cascadeId = typeof params?.cascadeId === 'string' ? params.cascadeId.trim() : '';
+  if (!UUID_RE.test(cascadeId)) {
+    throw Object.assign(new Error('invalid_cascade_id'), { code: 'invalid_cascade_id' });
+  }
+  const rawPatch = params?.patch && typeof params.patch === 'object' && !Array.isArray(params.patch) ? params.patch : null;
+  if (!rawPatch) {
+    throw Object.assign(new Error('invalid_annotation_patch'), { code: 'invalid_annotation_patch' });
+  }
+  const patch = {};
+  if (typeof rawPatch.pinned === 'boolean') patch.pinned = rawPatch.pinned;
+  if (typeof rawPatch.archived === 'boolean') patch.archived = rawPatch.archived;
+  if (typeof rawPatch.title === 'string') {
+    const clean = rawPatch.title.replace(/[\r\n]+/g, ' ').trim().slice(0, 160);
+    if (!clean) throw Object.assign(new Error('invalid_title'), { code: 'invalid_title' });
+    patch.title = clean;
+  }
+  if (Object.keys(patch).length === 0) {
+    throw Object.assign(new Error('invalid_annotation_patch'), { code: 'invalid_annotation_patch' });
+  }
+  return withCascadeWriteLock(cascadeId, 'remote:annotate', async () => {
+    const host = await resolveHostForCascade(cascadeId);
+    const r = await invokeTapOnHost(host, 'convo.annotate', { cascadeId, patch }, 8000);
+    if (!r.ok || !r.value?.ok) {
+      const errCode = r.value?.error || r.error || 'annotate_failed';
+      throw Object.assign(new Error(errCode), { code: errCode });
+    }
+    return r.value;
+  });
+}
+
 async function handleStudioOverview(params = {}) {
   return collectStudioOverview(params, {
     ...(bridgeState?.studioOpts || {}),
@@ -860,6 +964,27 @@ async function handleConvoReceipt(params = {}) {
   });
 }
 
+async function handleFsListDirs(params = {}) {
+  return listHostDirectories(params, bridgeState?.studioOpts || {});
+}
+
+async function handleProjectCreate(params = {}) {
+  const res = createHostProject(params, bridgeState?.studioOpts || {});
+  const primary = await resolvePrimaryHostEntry().catch(() => null);
+  if (primary) {
+    evalOnHost(primary, 'window.__agRemoteTap?.notifyProjectOrderChanged?.(); true', 2000).catch(() => {});
+  }
+  return res;
+}
+
+async function handleFileResolveDownload(params = {}) {
+  return resolveDownloadableFile(params, bridgeState?.studioOpts || {});
+}
+
+async function handleFilePrepareUpload(params = {}) {
+  return prepareUploadTarget(params, bridgeState?.studioOpts || {});
+}
+
 async function handleStudioInbox(params = {}) {
   return getRemoteDecisionInbox(params, {
     ...(bridgeState?.studioOpts || {}),
@@ -933,6 +1058,9 @@ async function dispatchUdsRpc(client, req) {
     } else if (method === 'convo.compact') {
       const res = await handleConvoCompact(params);
       reply(true, res, null);
+    } else if (method === 'convo.annotate') {
+      const res = await handleConvoAnnotate(params);
+      reply(true, res, null);
     } else if (method === 'studio.overview') {
       const res = await handleStudioOverview(params);
       reply(true, res, null);
@@ -962,6 +1090,18 @@ async function dispatchUdsRpc(client, req) {
       reply(true, res, null);
     } else if (method === 'studio.inbox') {
       const res = await handleStudioInbox(params);
+      reply(true, res, null);
+    } else if (method === 'fs.listDirs') {
+      const res = await handleFsListDirs(params);
+      reply(true, res, null);
+    } else if (method === 'project.create') {
+      const res = await handleProjectCreate(params);
+      reply(true, res, null);
+    } else if (method === 'file.resolveDownload') {
+      const res = await handleFileResolveDownload(params);
+      reply(true, res, null);
+    } else if (method === 'file.prepareUpload') {
+      const res = await handleFilePrepareUpload(params);
       reply(true, res, null);
     } else {
       reply(false, null, 'method_not_supported');

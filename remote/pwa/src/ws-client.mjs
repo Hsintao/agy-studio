@@ -6,8 +6,8 @@
 import { signChallengePayload } from './crypto-store.mjs';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const PING_INTERVAL_MS = 15_000;
-const STALE_TIMEOUT_MS = 40_000;
+const PING_INTERVAL_MS = 30_000;
+const STALE_TIMEOUT_MS = 75_000;
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 const RESUME_PROBE_MS = 2_500;
 const BASE_BACKOFF_MS = 800;
@@ -69,6 +69,9 @@ export async function completeGatewayPairing({ code, deviceName, publicKeyJwk, t
     const err = new Error(data?.message || data?.error || `配对失败 (HTTP ${res.status})`);
     err.code = data?.error || `http_${res.status}`;
     err.status = res.status;
+    if (Number.isFinite(Number(data?.retryAfterSec)) && Number(data.retryAfterSec) > 0) {
+      err.retryAfterSec = Math.ceil(Number(data.retryAfterSec));
+    }
     throw err;
   }
   return data;
@@ -179,6 +182,7 @@ export function createRemoteWsClient(identity, handlers = {}) {
     lastActivityAt = Date.now();
     pingTimer = setInterval(() => {
       if (disposed || !ws || ws.readyState !== WebSocket.OPEN) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (Date.now() - lastActivityAt > STALE_TIMEOUT_MS) {
         try {
           ws.close(4000, 'heartbeat_timeout');
@@ -675,11 +679,15 @@ export function createRemoteWsClient(identity, handlers = {}) {
     return request('convo.list', { includeSubagents: Boolean(includeSubagents) });
   }
 
-  function fetchSnapshot(cascadeId) {
+  function fetchSnapshot(cascadeId, opts = {}) {
     if (!cascadeId || !UUID_RE.test(cascadeId)) {
       return Promise.reject(new Error('invalid_cascade_id'));
     }
-    return request('convo.snapshot', { cascadeId });
+    const params = { cascadeId };
+    if (Number.isInteger(opts?.beforeIdx) && opts.beforeIdx >= 0) {
+      params.beforeIdx = opts.beforeIdx;
+    }
+    return request('convo.snapshot', params);
   }
 
   function sendMessage(
@@ -934,6 +942,24 @@ export function createRemoteWsClient(identity, handlers = {}) {
     );
   }
 
+  function annotateConversation(cascadeId, patch, { idempotencyKey = '' } = {}) {
+    if (!UUID_RE.test(String(cascadeId || ''))) {
+      return Promise.reject(new Error('invalid_cascade_id'));
+    }
+    if (!patch || typeof patch !== 'object') {
+      return Promise.reject(new Error('invalid_annotation_patch'));
+    }
+    return request(
+      'convo.annotate',
+      {
+        cascadeId,
+        patch,
+        idempotencyKey: idempotencyKey || createIdempotencyKey('ann'),
+      },
+      10_000
+    );
+  }
+
   function dispose() {
     disposed = true;
     clearTimers();
@@ -988,9 +1014,27 @@ export function createRemoteWsClient(identity, handlers = {}) {
     fetchResumeState,
     resumeConversation,
     compactConversation,
+    annotateConversation,
     dismissOpusProposal,
     fetchModels,
     selectModel,
+    listHostDirs: (dirPath = '') => request('fs.listDirs', dirPath ? { dirPath } : {}, 8000),
+    createProject: ({ name, folderPath, createSubdir = '', idempotencyKey } = {}) =>
+      request(
+        'project.create',
+        {
+          name,
+          folderPath,
+          ...(createSubdir ? { createSubdir } : {}),
+          idempotencyKey: idempotencyKey || createIdempotencyKey('proj'),
+        },
+        12_000
+      ),
+    requestDownloadTicket: ({ cascadeId = '', filePath } = {}) =>
+      request('file.downloadTicket', { ...(cascadeId ? { cascadeId } : {}), filePath }, 8000),
+    requestUploadTicket: ({ cascadeId, fileName, mimeType = '', sizeBytes } = {}) =>
+      request('file.uploadTicket', { cascadeId, fileName, mimeType, sizeBytes }, 8000),
+    bindNativeWatcher: (publicKeyJwk) => request('watcher.bind', { publicKeyJwk }),
     handleNetworkChange,
     handleNativeResume,
     getStats: () => ({

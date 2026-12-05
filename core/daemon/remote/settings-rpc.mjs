@@ -8,10 +8,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { REPO_ROOT, attachedTargets } from '../env.mjs';
 import {
+  ALLOWED_TRANSPORT_SET,
   DEFAULT_REMOTE_CONFIG,
   getRemotePaths,
   loadOrCreateGatewayIdentity,
   loadRemoteConfig,
+  normalizeProxyConfig,
+  proxyBackendUrl,
   readDeviceLastSeen,
   readDevices,
   readJsonSafe,
@@ -35,7 +38,6 @@ export const REMOTE_SETTINGS_RPC_ACTIONS = new Set([
   'runRemoteDiagnostics',
 ]);
 
-const VALID_TRANSPORTS = new Set(['loopback', 'cloudflare-access', 'tailscale-serve']);
 const VALID_PAIR_ROLES = new Set(['observe', 'steer']);
 const DEFAULT_PWA_DIST_DIR = path.join(REPO_ROOT, 'remote', 'pwa', 'dist');
 
@@ -76,7 +78,7 @@ async function probeGatewayHealth(port, cfg, gwInfo, opts = {}) {
     return opts.fetchHealth({ port, config: cfg, gwInfo });
   }
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/api/health`, {
+    const res = await fetch(`${proxyBackendUrl(cfg, port)}/api/health`, {
       method: 'GET',
       signal: AbortSignal.timeout(1200),
     });
@@ -104,6 +106,7 @@ function isLoopbackHost(host) {
 export function derivePublicBaseUrl(cfg) {
   const config = cfg && typeof cfg === 'object' ? cfg : DEFAULT_REMOTE_CONFIG;
   const port = Number(config.port || 18791);
+  if (config.transport === 'trusted-proxy') return config.proxy.origin;
   if (config.transport === 'cloudflare-access' || config.transport === 'tailscale-serve') {
     const origins = Array.isArray(config.allowedOrigins) ? config.allowedOrigins : [];
     for (const orig of origins) {
@@ -290,6 +293,7 @@ export async function getRemoteControlStatus(opts = {}) {
     ok: true,
     configured: fs.existsSync(paths.configFile),
     config: {
+      ...(cfg.proxy ? { proxyListenIp: cfg.proxy.listenIp, proxyPeerIp: cfg.proxy.peerIp, proxyOrigin: cfg.proxy.origin, proxyTokenConfigured: Boolean(cfg.proxy.tokenHash) } : {}),
       enabled: Boolean(cfg.enabled),
       port: Number(cfg.port || 18791),
       transport: String(cfg.transport || 'loopback'),
@@ -323,6 +327,7 @@ export async function saveRemoteControlConfig(payload = {}, opts = {}) {
   const remoteDir = opts.remoteDir || null;
   const cur = loadSafeRemoteConfig(remoteDir);
   const next = {
+    ...(cur.proxy ? { proxy: cur.proxy } : {}),
     enabled: payload.enabled !== undefined ? Boolean(payload.enabled) : Boolean(cur.enabled),
     port: payload.port !== undefined ? Number(payload.port) : Number(cur.port || 18791),
     transport: payload.transport !== undefined ? String(payload.transport).trim() : String(cur.transport || 'loopback'),
@@ -346,7 +351,7 @@ export async function saveRemoteControlConfig(payload = {}, opts = {}) {
   if (!Number.isInteger(next.port) || next.port < 1024 || next.port > 65535) {
     return { ok: false, error: 'invalid_port' };
   }
-  if (!VALID_TRANSPORTS.has(next.transport)) {
+  if (!ALLOWED_TRANSPORT_SET.has(next.transport)) {
     return { ok: false, error: 'invalid_transport' };
   }
 
@@ -357,7 +362,18 @@ export async function saveRemoteControlConfig(payload = {}, opts = {}) {
     next.allowedOrigins = normalizeCsvOrArray(payload.allowedOrigins, false);
   }
 
-  if (Object.prototype.hasOwnProperty.call(payload, 'publicUrl')) {
+  if (next.transport === 'trusted-proxy') {
+    try {
+      next.proxy = normalizeProxyConfig({
+        origin: payload.publicUrl ?? cur.proxy?.origin,
+        listenIp: payload.proxyListenIp ?? cur.proxy?.listenIp,
+        peerIp: payload.proxyPeerIp ?? cur.proxy?.peerIp,
+        tokenHash: cur.proxy?.tokenHash,
+      }, payload.proxyToken);
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  } else if (Object.prototype.hasOwnProperty.call(payload, 'publicUrl')) {
     const parsed = parsePublicUrl(payload.publicUrl);
     if (!parsed.ok) return { ok: false, error: parsed.error };
     const extraHosts =
@@ -450,7 +466,7 @@ export async function createRemotePairing(payload = {}, opts = {}) {
     role,
     ttlSec: ttlRaw,
     expiresAt,
-    localUrl,
+    localUrl: cfg.transport === 'trusted-proxy' ? null : localUrl,
     pairingUrl,
     gatewayFingerprint: identity.gatewayFingerprint,
     gatewayRunning: gwInfo.running,

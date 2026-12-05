@@ -9,6 +9,8 @@ import {
   el,
   findConversationMeta,
   formatTime,
+  hasBackgroundTasks,
+  isConversationTurnActive,
   isRunningStatus,
   normalizeRunStatus,
   normalizeStepStatus,
@@ -108,6 +110,16 @@ function appendInlineMarkdown(parent, line, depth = 0, mdOpts = null) {
               title: `查看文档 ${artifactRef.fileName}`,
               text: `📄 ${label}`,
               onClick: () => mdOpts.onOpenArtifact(artifactRef.cascadeId, artifactRef.fileName),
+            })
+          );
+        } else if (mdOpts?.onDownloadFile) {
+          parent.appendChild(
+            el('button', {
+              type: 'button',
+              className: 'rc-md-file-dl',
+              title: `下载 ${label}`,
+              text: `⬇ ${label}`,
+              onClick: () => mdOpts.onDownloadFile(href),
             })
           );
         } else {
@@ -347,8 +359,96 @@ const TOOL_CATEGORY_LABELS = [
   [/^(?:search_web|read_url_content|search_marketplace|mcpTool|call_mcp_tool)$/i, '外部工具'],
   [/^(?:enter_plan_mode|exit_plan_mode)$/i, '规划'],
   [/^(?:update_steps|update_focus)$/i, '进度'],
-  [/^(?:read_board|post_message|swarm|swarm_wait|invoke_subagent|send_message)$/i, '协作'],
+  [/^(?:schedule)$/i, '定时'],
+  [/^(?:read_board|post_message|swarm|swarm_wait|invoke_subagent|send_message|run_workflow)$/i, '协作'],
 ];
+
+const openDetailKeysByCid = new Map(); // cid -> Set<string>
+
+function getOpenDetailKeySet(cid) {
+  const key = String(cid || '__default__');
+  let set = openDetailKeysByCid.get(key);
+  if (!set) {
+    set = new Set();
+    openDetailKeysByCid.set(key, set);
+    if (openDetailKeysByCid.size > 32) {
+      const oldest = openDetailKeysByCid.keys().next().value;
+      if (oldest !== undefined) openDetailKeysByCid.delete(oldest);
+    }
+  }
+  return set;
+}
+
+function captureOpenDetailsFromDom(container, cid) {
+  if (!container || !cid) return;
+  const set = getOpenDetailKeySet(cid);
+  const nodes = container.querySelectorAll?.('details[data-detail-key]');
+  if (!nodes || nodes.length === 0) return;
+  for (const node of nodes) {
+    const dk = node.getAttribute('data-detail-key');
+    if (!dk) continue;
+    if (node.open) set.add(dk);
+    else set.delete(dk);
+  }
+}
+
+function makeTrackedDetails(props, detailKey, cid, ...children) {
+  const openSet = cid ? getOpenDetailKeySet(cid) : null;
+  const isOpen = detailKey && openSet ? openSet.has(detailKey) : Boolean(props?.open);
+  const detailsEl = el(
+    'details',
+    {
+      ...props,
+      ...(detailKey ? { 'data-detail-key': detailKey } : {}),
+      ...(isOpen ? { open: true } : {}),
+    },
+    ...children
+  );
+  if (detailKey && openSet) {
+    detailsEl.addEventListener('toggle', () => {
+      if (detailsEl.open) openSet.add(detailKey);
+      else openSet.delete(detailKey);
+    });
+  }
+  return detailsEl;
+}
+
+function unwrapNestedString(val) {
+  if (typeof val !== 'string') return '';
+  let s = val.trim();
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    try {
+      const unq = JSON.parse(s);
+      if (typeof unq === 'string') s = unq.trim();
+    } catch {}
+  }
+  return s;
+}
+
+function parseToolArgsObject(rawArgs) {
+  if (!rawArgs) return null;
+  if (typeof rawArgs === 'object' && !Array.isArray(rawArgs)) return rawArgs;
+  if (typeof rawArgs !== 'string') return null;
+  const trimmed = rawArgs.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function shortenDisplayPath(rawPath) {
+  const line = unwrapNestedString(rawPath).split('\n')[0];
+  if (!line) return '';
+  const norm = line.replace(/\\/g, '/');
+  if (norm.startsWith('/') || /^[A-Za-z]:\//.test(norm)) {
+    const parts = norm.split('/').filter(Boolean);
+    return parts.length > 2 ? `…/${parts.slice(-2).join('/')}` : norm;
+  }
+  return line;
+}
 
 function humanizeToolCategory(toolName) {
   const clean = String(toolName || '').trim();
@@ -359,24 +459,49 @@ function humanizeToolCategory(toolName) {
   return clean;
 }
 
-function extractToolPreview(tc, fallbackText = '') {
-  const direct = String(fallbackText || '').trim();
-  if (direct) return direct.split('\n')[0].slice(0, 72);
-  const rawArgs = tc?.args ?? tc?.arguments ?? tc?.argumentsJson ?? '';
-  if (!rawArgs) return '';
-  let parsed = null;
-  if (typeof rawArgs === 'string') {
+function parseChecklistSteps(parsed) {
+  const rawSteps = parsed?.steps ?? parsed?.Steps;
+  let arr = Array.isArray(rawSteps) ? rawSteps : null;
+  if (!arr && typeof rawSteps === 'string') {
     try {
-      parsed = JSON.parse(rawArgs);
-    } catch {
-      return rawArgs.trim().split('\n')[0].slice(0, 72);
-    }
-  } else if (typeof rawArgs === 'object') {
-    parsed = rawArgs;
+      const dec = JSON.parse(rawSteps);
+      if (Array.isArray(dec)) arr = dec;
+    } catch {}
   }
-  if (parsed && typeof parsed === 'object') {
+  if (!arr || arr.length === 0) return null;
+  const items = [];
+  for (const s of arr) {
+    if (!s || typeof s !== 'object') continue;
+    const title = unwrapNestedString(String(s.title || s.Title || '')).trim();
+    const status = unwrapNestedString(String(s.status || s.Status || 'pending')).toLowerCase();
+    if (title) items.push({ title, status });
+  }
+  if (items.length === 0) return null;
+  const done = items.filter((x) => x.status === 'done').length;
+  const inProgress = items.filter((x) => x.status === 'in_progress').length;
+  return { items, done, inProgress, total: items.length };
+}
+
+function extractToolPreview(tc, fallbackText = '') {
+  const name = String(tc?.name || tc?.toolName || '').trim();
+  const parsed = parseToolArgsObject(tc?.args ?? tc?.arguments ?? tc?.argumentsJson ?? '');
+  if (parsed) {
+    if (/^update_steps$/i.test(name)) {
+      const cl = parseChecklistSteps(parsed);
+      if (cl) {
+        const active = cl.items.find((x) => x.status === 'in_progress');
+        return active ? `${cl.done}/${cl.total} · ${active.title}`.slice(0, 72) : `已完成 ${cl.done}/${cl.total} 项`;
+      }
+    }
+    if (/^invoke_subagent$/i.test(name)) {
+      const role = unwrapNestedString(String(parsed.Role || parsed.role || parsed.TypeName || ''));
+      const prompt = unwrapNestedString(String(parsed.Prompt || parsed.prompt || ''));
+      const combined = [role, prompt].filter(Boolean).join(' · ');
+      if (combined) return combined.slice(0, 72);
+    }
     const candidate =
       parsed.toolSummary ||
+      parsed.focus ||
       parsed.CommandLine ||
       parsed.commandLine ||
       parsed.command ||
@@ -386,15 +511,27 @@ function extractToolPreview(tc, fallbackText = '') {
       parsed.TargetFile ||
       parsed.Query ||
       parsed.query ||
-      parsed.focus ||
+      parsed.Description ||
+      parsed.Prompt ||
+      parsed.Action ||
       '';
     if (typeof candidate === 'string' && candidate.trim()) {
-      const line = candidate.trim().split('\n')[0];
-      if (line.startsWith('/')) {
-        const parts = line.split('/').filter(Boolean);
-        return parts.length > 2 ? `…/${parts.slice(-2).join('/')}` : line;
+      const unq = unwrapNestedString(candidate);
+      if (unq) {
+        if (/path|file/i.test(Object.keys(parsed).find((k) => parsed[k] === candidate) || '') || /^[A-Za-z]:[\\/]|^\//.test(unq)) {
+          return shortenDisplayPath(unq).slice(0, 72);
+        }
+        return unq.split('\n')[0].slice(0, 72);
       }
-      return line.slice(0, 72);
+    }
+  }
+  const direct = unwrapNestedString(String(fallbackText || ''));
+  if (direct) return direct.split('\n')[0].slice(0, 72);
+  const rawArgs = tc?.args ?? tc?.arguments ?? tc?.argumentsJson ?? '';
+  if (typeof rawArgs === 'string') {
+    const trimmed = rawArgs.trim();
+    if (trimmed && trimmed !== '{}' && trimmed !== 'null' && trimmed !== '[]') {
+      return trimmed.split('\n')[0].slice(0, 72);
     }
   }
   return '';
@@ -430,29 +567,173 @@ function isVisibleActivityStep(step, hideThinkingProse = true) {
   return false;
 }
 
-function buildToolDetailsRow(tc, fallbackText = '') {
-  const name = tc?.name || tc?.toolName || 'tool';
+function hasUsefulArgs(raw) {
+  if (!raw) return false;
+  if (typeof raw === 'object') return Object.keys(raw).length > 0;
+  const s = String(raw).trim();
+  return Boolean(s && s !== '{}' && s !== 'null' && s !== '[]');
+}
+
+function buildToolExecutionIndex(steps) {
+  const execById = new Map();
+  const planArgsById = new Map();
+  if (!Array.isArray(steps)) return { execById, planArgsById };
+  for (const step of steps) {
+    if (!step) continue;
+    const t = String(step.type || '');
+    const tcs = Array.isArray(step.toolCalls) ? step.toolCalls : [];
+    if (t === 'PLANNER_RESPONSE' || t === '15') {
+      for (const tc of tcs) {
+        if (tc?.id && hasUsefulArgs(tc.args)) planArgsById.set(String(tc.id), { name: tc.name || '', args: tc.args });
+      }
+    } else if (t === 'TOOL_CALL' || t === 'GENERIC' || t === '132') {
+      for (const tc of tcs) {
+        if (!tc?.id) continue;
+        execById.set(String(tc.id), {
+          tc,
+          stepIdx: step.idx,
+          status: step.status,
+          createdAt: step.createdAt || '',
+          fallbackText: tcs.length === 1 ? step.text || '' : '',
+        });
+      }
+    }
+  }
+  return { execById, planArgsById };
+}
+
+function buildFormattedToolBody(tc, fallbackText = '') {
+  const name = String(tc?.name || tc?.toolName || 'tool').trim();
   const rawArgs = tc?.args ?? tc?.arguments ?? tc?.argumentsJson ?? '';
-  const argsText =
-    typeof rawArgs === 'string' ? rawArgs : rawArgs ? JSON.stringify(rawArgs, null, 2) : '';
+  const parsed = parseToolArgsObject(rawArgs);
   const outText =
     typeof tc?.output === 'string' ? tc.output : tc?.output ? JSON.stringify(tc.output, null, 2) : '';
+  const bodyNodes = [];
+
+  if (parsed && /^(?:run_command|runCommand)$/i.test(name)) {
+    const cmd = unwrapNestedString(String(parsed.CommandLine || parsed.commandLine || parsed.command || fallbackText || ''));
+    const summary = unwrapNestedString(String(parsed.toolSummary || ''));
+    const metaTags = [];
+    if (parsed.IsDaemon === true || parsed.IsDaemon === 'true') metaTags.push('后台守护');
+    if (parsed.NotificationTimeoutSeconds) metaTags.push(`超时 ${parsed.NotificationTimeoutSeconds}s`);
+    if (summary && summary !== cmd) {
+      bodyNodes.push(el('div', { className: 'rc-tool-kv-note', text: summary }));
+    }
+    if (metaTags.length > 0) {
+      bodyNodes.push(
+        el('div', { className: 'rc-tool-tags' }, ...metaTags.map((t) => el('span', { className: 'rc-pill', 'data-tone': 'info', text: t })))
+      );
+    }
+    if (cmd) {
+      const copyBtn = el('button', {
+        type: 'button',
+        className: 'rc-code-copy',
+        text: '复制',
+        onClick: () => copyTextWithFeedback(copyBtn, cmd),
+      });
+      bodyNodes.push(
+        el(
+          'div',
+          { className: 'rc-tool-section' },
+          el('div', { className: 'rc-tool-sec-head' }, el('span', { text: '命令' }), copyBtn),
+          el('pre', { className: 'rc-pre', text: cmd })
+        )
+      );
+    }
+  } else if (parsed && /^update_focus$/i.test(name)) {
+    const focus = unwrapNestedString(String(parsed.focus || fallbackText || ''));
+    if (focus) bodyNodes.push(el('div', { className: 'rc-tool-kv-note', text: focus }));
+  } else if (parsed && /^update_steps$/i.test(name)) {
+    const cl = parseChecklistSteps(parsed);
+    if (cl) {
+      bodyNodes.push(
+        el(
+          'div',
+          { className: 'rc-checklist' },
+          ...cl.items.map((item) => {
+            const icon =
+              item.status === 'done'
+                ? '✓'
+                : item.status === 'in_progress'
+                  ? '●'
+                  : item.status === 'failed'
+                    ? '✕'
+                    : item.status === 'skipped'
+                      ? '–'
+                      : '○';
+            return el(
+              'div',
+              { className: 'rc-checklist-item', 'data-status': item.status },
+              el('span', { className: 'rc-checklist-icon', text: icon }),
+              el('span', { className: 'rc-checklist-text', text: item.title })
+            );
+          })
+        )
+      );
+    }
+  } else if (parsed && /^(?:read_file|view_file|edit_file|write_file|replace_file_content)$/i.test(name)) {
+    const filePath = unwrapNestedString(String(parsed.Path || parsed.path || parsed.AbsolutePath || parsed.TargetFile || ''));
+    const startLine = parsed.StartLine ?? parsed.startLine;
+    const endLine = parsed.EndLine ?? parsed.endLine;
+    if (filePath) {
+      const rangeStr = startLine || endLine ? ` (L${startLine || 1}–${endLine || 'EOF'})` : '';
+      bodyNodes.push(el('div', { className: 'rc-tool-kv-mono', text: `${filePath}${rangeStr}` }));
+    }
+    const targetSnippet = unwrapNestedString(String(parsed.Target || parsed.Replacement || parsed.Content || ''));
+    if (targetSnippet) {
+      bodyNodes.push(el('pre', { className: 'rc-pre', text: targetSnippet.slice(0, 1200) }));
+    }
+  } else if (parsed && /^invoke_subagent$/i.test(name)) {
+    const role = unwrapNestedString(String(parsed.Role || parsed.TypeName || ''));
+    const prompt = unwrapNestedString(String(parsed.Prompt || ''));
+    if (role) bodyNodes.push(el('div', { className: 'rc-tool-kv-note', text: `子代理角色：${role}` }));
+    if (prompt) bodyNodes.push(el('pre', { className: 'rc-pre', text: prompt.slice(0, 1600) }));
+  } else if (parsed) {
+    bodyNodes.push(el('pre', { className: 'rc-pre', text: JSON.stringify(parsed, null, 2) }));
+  } else if (typeof rawArgs === 'string' && rawArgs.trim()) {
+    bodyNodes.push(el('pre', { className: 'rc-pre', text: rawArgs }));
+  }
+
+  if (outText) {
+    bodyNodes.push(
+      el(
+        'div',
+        { className: 'rc-tool-section' },
+        el('div', { className: 'rc-tool-sec-head' }, el('span', { text: '输出' })),
+        el('pre', { className: 'rc-pre', text: outText })
+      )
+    );
+  }
+  return bodyNodes;
+}
+
+function buildToolDetailsRow(tc, fallbackText = '', { status = '', stepIdx = null, detailKey = '', cid = '' } = {}) {
+  const name = tc?.name || tc?.toolName || 'tool';
   const preview = extractToolPreview(tc, fallbackText);
+  const normSt = status ? normalizeStepStatus(status) : null;
+  const isActive = normSt && (normSt.label === 'RUNNING' || normSt.label === 'QUEUED' || normSt.label === 'WAITING');
+  const isError = normSt && normSt.label === 'ERROR';
 
   const summary = el(
     'summary',
     { className: 'rc-tool-row-sum' },
+    isActive ? el('span', { className: 'rc-pulse rc-tool-pulse' }) : null,
     el('span', { className: 'rc-tool-row-name', text: name }),
-    preview ? el('span', { className: 'rc-tool-row-preview', text: preview }) : null
+    preview ? el('span', { className: 'rc-tool-row-preview', text: preview }) : null,
+    isActive
+      ? el('span', { className: 'rc-pill rc-tool-status-pill', 'data-tone': normSt.tone, text: normSt.label === 'RUNNING' ? '执行中' : normSt.label })
+      : isError
+        ? el('span', { className: 'rc-pill rc-tool-status-pill', 'data-tone': 'danger', text: '失败' })
+        : null,
+    stepIdx != null ? el('span', { className: 'rc-tool-step-idx', text: `#${stepIdx}` }) : null
   );
 
-  const bodyNodes = [];
-  if (argsText) bodyNodes.push(el('pre', { className: 'rc-pre', text: argsText }));
-  if (outText) bodyNodes.push(el('pre', { className: 'rc-pre', text: outText }));
+  const bodyNodes = buildFormattedToolBody(tc, fallbackText);
 
-  return el(
-    'details',
-    { className: 'rc-tool-row' },
+  return makeTrackedDetails(
+    { className: `rc-tool-row${isActive ? ' is-running' : ''}` },
+    detailKey,
+    cid,
     summary,
     bodyNodes.length > 0
       ? el('div', { className: 'rc-details-body' }, ...bodyNodes)
@@ -460,18 +741,52 @@ function buildToolDetailsRow(tc, fallbackText = '') {
   );
 }
 
-function renderActivityGroup(stepsBatch, { hideThinkingProse = true } = {}) {
+function renderActivityGroup(stepsBatch, { hideThinkingProse = true, execById = null, planArgsById = null, cid = '', groupKey = '' } = {}) {
   const tools = [];
   const thinkingList = [];
+  const seenIds = new Set();
+
   for (const step of stepsBatch) {
     if (!step) continue;
+    const t = String(step.type || '');
     const stepTools = Array.isArray(step.toolCalls) ? step.toolCalls : [];
     if (stepTools.length > 0) {
-      for (const tc of stepTools) {
-        tools.push({ tc, fallbackText: stepTools.length === 1 ? step.text || '' : '' });
+      for (let ti = 0; ti < stepTools.length; ti++) {
+        const tc = stepTools[ti];
+        const tcId = String(tc?.id || '');
+        if (tcId && seenIds.has(tcId)) continue;
+        if (tcId) seenIds.add(tcId);
+
+        let mergedTc = tc;
+        let status = step.status || '';
+        let stepIdx = step.idx ?? null;
+        let fallbackText = stepTools.length === 1 ? step.text || '' : '';
+
+        if ((t === 'PLANNER_RESPONSE' || t === '15') && tcId && execById?.has(tcId)) {
+          const ex = execById.get(tcId);
+          mergedTc = {
+            ...tc,
+            name: tc.name || ex.tc?.name || 'tool',
+            args: hasUsefulArgs(tc.args) ? tc.args : hasUsefulArgs(ex.tc?.args) ? ex.tc.args : '',
+            output: ex.tc?.output || tc.output || '',
+          };
+          status = ex.status || status;
+          stepIdx = ex.stepIdx ?? stepIdx;
+          fallbackText = ex.fallbackText || fallbackText;
+        } else if (tcId && planArgsById?.has(tcId) && !hasUsefulArgs(tc.args)) {
+          const pl = planArgsById.get(tcId);
+          mergedTc = { ...tc, name: tc.name || pl.name || 'tool', args: pl.args };
+        }
+        tools.push({ tc: mergedTc, fallbackText, status, stepIdx, rowKey: `${groupKey}:t:${tcId || `${step.idx ?? 'x'}-${ti}`}` });
       }
-    } else if ((step.type === 'TOOL_CALL' || step.type === 'GENERIC' || step.type === '132') && step.text) {
-      tools.push({ tc: { name: 'runCommand', args: step.text }, fallbackText: step.text });
+    } else if ((t === 'TOOL_CALL' || t === 'GENERIC' || t === '132') && step.text) {
+      tools.push({
+        tc: { name: 'runCommand', args: step.text },
+        fallbackText: step.text,
+        status: step.status || '',
+        stepIdx: step.idx ?? null,
+        rowKey: `${groupKey}:raw:${step.idx ?? 'x'}`,
+      });
     }
     if (!hideThinkingProse && step.thinking && String(step.thinking).trim()) {
       thinkingList.push(String(step.thinking).trim());
@@ -481,6 +796,11 @@ function renderActivityGroup(stepsBatch, { hideThinkingProse = true } = {}) {
   if (tools.length === 0 && thinkingList.length === 0) {
     return null;
   }
+
+  const runningCount = tools.filter((it) => {
+    const st = normalizeStepStatus(it.status).label;
+    return st === 'RUNNING' || st === 'QUEUED' || st === 'WAITING';
+  }).length;
 
   let summaryText = '';
   if (tools.length > 0) {
@@ -493,12 +813,13 @@ function renderActivityGroup(stepsBatch, { hideThinkingProse = true } = {}) {
         cats.push(cat);
       }
     }
+    const verb = runningCount > 0 ? '正在执行' : '已执行';
     if (tools.length === 1) {
       const preview = extractToolPreview(tools[0].tc, tools[0].fallbackText);
-      summaryText = preview ? `已执行 ${cats[0]} · ${preview}` : `已执行 1 项操作 · ${cats[0]}`;
+      summaryText = preview ? `${verb} ${cats[0]} · ${preview}` : `${verb} 1 项操作 · ${cats[0]}`;
     } else {
       const catSummary = cats.slice(0, 3).join('、') + (cats.length > 3 ? ' 等' : '');
-      summaryText = `已执行 ${tools.length} 项操作 · ${catSummary}`;
+      summaryText = `${verb} ${tools.length} 项操作 · ${catSummary}`;
     }
   } else {
     const totalChars = thinkingList.reduce((acc, s) => acc + s.length, 0);
@@ -510,18 +831,300 @@ function renderActivityGroup(stepsBatch, { hideThinkingProse = true } = {}) {
     body.appendChild(el('pre', { className: 'rc-pre rc-activity-thinking', text: t }));
   }
   for (const item of tools) {
-    body.appendChild(buildToolDetailsRow(item.tc, item.fallbackText));
+    body.appendChild(
+      buildToolDetailsRow(item.tc, item.fallbackText, {
+        status: item.status,
+        stepIdx: item.stepIdx,
+        detailKey: item.rowKey,
+        cid,
+      })
+    );
   }
 
-  return el(
-    'details',
-    { className: 'rc-activity-group' },
-    el('summary', { className: 'rc-activity-summary', text: summaryText }),
+  return makeTrackedDetails(
+    { className: `rc-activity-group${runningCount > 0 ? ' is-running' : ''}` },
+    groupKey,
+    cid,
+    el(
+      'summary',
+      { className: 'rc-activity-summary' },
+      runningCount > 0 ? el('span', { className: 'rc-pulse rc-tool-pulse' }) : null,
+      el('span', { text: summaryText }),
+      runningCount > 0 ? el('span', { className: 'rc-pill rc-tool-status-pill', 'data-tone': 'info', text: `${runningCount} 运行中` }) : null
+    ),
     body
   );
 }
 
-export function renderStepCard(step, { hideThinkingProse = false, compact = false, onOpenArtifact = null } = {}) {
+function collectLiveExecutionState({ steps, execById, planArgsById, state, convo, cid }) {
+  const runningTasks = [];
+  const seenTaskKeys = new Set();
+  let latestFocus = '';
+  let latestChecklist = null;
+
+  if (Array.isArray(steps)) {
+    for (const step of steps) {
+      if (!step) continue;
+      const t = String(step.type || '');
+      const stepSt = normalizeStepStatus(step.status).label;
+      const tcs = Array.isArray(step.toolCalls) ? step.toolCalls : [];
+
+      for (let ti = 0; ti < tcs.length; ti++) {
+        const tc = tcs[ti];
+        const name = String(tc?.name || tc?.toolName || '').trim();
+        const tcId = String(tc?.id || '');
+        const mergedArgs = hasUsefulArgs(tc?.args) ? tc.args : (tcId && planArgsById.get(tcId)?.args) || '';
+        const parsed = parseToolArgsObject(mergedArgs);
+
+        if (/^update_focus$/i.test(name) && parsed?.focus) {
+          const f = unwrapNestedString(String(parsed.focus));
+          if (f) latestFocus = f;
+        }
+        if (/^update_steps$/i.test(name) && parsed) {
+          const cl = parseChecklistSteps(parsed);
+          if (cl) latestChecklist = cl;
+        }
+
+        if ((t === 'TOOL_CALL' || t === 'GENERIC' || t === '132') && (stepSt === 'RUNNING' || stepSt === 'QUEUED')) {
+          const dedupKey = tcId || `step:${step.idx}:${ti}`;
+          if (!seenTaskKeys.has(dedupKey)) {
+            seenTaskKeys.add(dedupKey);
+            runningTasks.push({
+              key: dedupKey,
+              stepIdx: step.idx,
+              status: step.status,
+              createdAt: step.createdAt || '',
+              tc: { ...tc, name: name || 'tool', args: mergedArgs },
+              fallbackText: tcs.length === 1 ? step.text || '' : '',
+            });
+          }
+        }
+      }
+
+      if (tcs.length === 0 && (t === 'TOOL_CALL' || t === 'GENERIC' || t === '132') && (stepSt === 'RUNNING' || stepSt === 'QUEUED')) {
+        const dedupKey = `raw:${step.idx}`;
+        if (!seenTaskKeys.has(dedupKey)) {
+          seenTaskKeys.add(dedupKey);
+          runningTasks.push({
+            key: dedupKey,
+            stepIdx: step.idx,
+            status: step.status,
+            createdAt: step.createdAt || '',
+            tc: { name: 'runCommand', args: step.text || '' },
+            fallbackText: step.text || '',
+          });
+        }
+      }
+    }
+  }
+
+  const runningSubagents = [];
+  const seenSubIds = new Set();
+  if (Array.isArray(convo?.runningSubagents)) {
+    for (const sub of convo.runningSubagents) {
+      if (sub?.id && !seenSubIds.has(sub.id)) {
+        seenSubIds.add(sub.id);
+        runningSubagents.push(sub);
+      }
+    }
+  }
+  if (Array.isArray(state?.conversations)) {
+    for (const c of state.conversations) {
+      if (c && c.parentConversationId === cid && isRunningStatus(c.status) && !seenSubIds.has(c.id)) {
+        seenSubIds.add(c.id);
+        runningSubagents.push({
+          id: c.id,
+          title: c.title || c.summary || c.id.slice(0, 8),
+          status: c.status,
+          stepCount: c.stepCount || 0,
+        });
+      }
+    }
+  }
+
+  return { runningTasks, runningSubagents, latestFocus, latestChecklist };
+}
+
+function renderLiveExecutionPanel({
+  cid,
+  isLiveRunning,
+  backgroundRunning = false,
+  lastToolCategory,
+  runningTasks,
+  runningSubagents,
+  latestFocus,
+  latestChecklist,
+  onSelectConversation,
+}) {
+  const activeCount = runningTasks.length + runningSubagents.length;
+  const hasChecklist = Boolean(latestChecklist && latestChecklist.items.length > 0);
+  const hasDetails = activeCount > 0 || Boolean(latestFocus) || hasChecklist;
+  if (!isLiveRunning && !backgroundRunning && activeCount === 0) return null;
+
+  let headline = '';
+  if (!isLiveRunning && (activeCount > 0 || backgroundRunning)) {
+    headline = activeCount > 0 ? `后台运行中 · ${activeCount} 个任务` : '后台任务运行中';
+  } else if (activeCount > 0) {
+    headline = `正在执行 ${activeCount} 个任务`;
+  } else if (lastToolCategory) {
+    headline = `正在执行中 · ${lastToolCategory}`;
+  } else {
+    headline = '正在执行中，等待宿主返回步骤…';
+  }
+
+  const subHint = latestFocus
+    ? latestFocus
+    : hasChecklist
+      ? `进度 ${latestChecklist.done}/${latestChecklist.total}`
+      : '';
+
+  if (!hasDetails) {
+    return el(
+      'div',
+      { className: 'rc-live-status-row' },
+      el('span', { className: 'rc-pulse' }),
+      el('span', { className: 'rc-live-status-text', text: headline })
+    );
+  }
+
+  const body = el('div', { className: 'rc-live-tasks-body' });
+
+  if (latestFocus) {
+    body.appendChild(
+      el(
+        'div',
+        { className: 'rc-live-focus-row' },
+        el('span', { className: 'rc-live-focus-label', text: '当前焦点' }),
+        el('span', { className: 'rc-live-focus-text', text: latestFocus })
+      )
+    );
+  }
+
+  if (runningTasks.length > 0) {
+    const taskListEl = el('div', { className: 'rc-live-task-list' });
+    for (const task of runningTasks) {
+      const cat = humanizeToolCategory(task.tc?.name);
+      const preview = extractToolPreview(task.tc, task.fallbackText) || task.tc?.name || '执行中';
+      const detailNodes = buildFormattedToolBody(task.tc, task.fallbackText);
+      const taskKey = `live-task:${task.key}`;
+      taskListEl.appendChild(
+        makeTrackedDetails(
+          { className: 'rc-live-task-item' },
+          taskKey,
+          cid,
+          el(
+            'summary',
+            { className: 'rc-live-task-sum' },
+            el('span', { className: 'rc-pulse rc-tool-pulse' }),
+            el('span', { className: 'rc-pill rc-live-task-cat', 'data-tone': 'info', text: cat }),
+            el('span', { className: 'rc-live-task-title', text: preview }),
+            task.stepIdx != null ? el('span', { className: 'rc-tool-step-idx', text: `#${task.stepIdx}` }) : null,
+            task.createdAt ? el('span', { className: 'rc-step-time', text: formatTime(task.createdAt) }) : null
+          ),
+          el(
+            'div',
+            { className: 'rc-live-task-detail' },
+            ...(detailNodes.length > 0
+              ? detailNodes
+              : [el('span', { className: 'rc-convo-meta', text: '任务正在后台运行，等待输出…' })])
+          )
+        )
+      );
+    }
+    body.appendChild(taskListEl);
+  }
+
+  if (runningSubagents.length > 0) {
+    const subWrap = el('div', { className: 'rc-live-sub-list' });
+    for (const sub of runningSubagents) {
+      subWrap.appendChild(
+        el(
+          'div',
+          { className: 'rc-live-sub-row' },
+          el('span', { className: 'rc-pulse rc-tool-pulse' }),
+          el('span', { className: 'rc-pill', 'data-tone': 'info', text: '子代理' }),
+          el('span', { className: 'rc-live-task-title', text: sub.title || sub.id.slice(0, 8) }),
+          el('span', { className: 'rc-convo-meta', text: `${sub.stepCount ?? 0} 步` }),
+          el('button', {
+            type: 'button',
+            className: 'rc-btn is-sm',
+            text: '跟踪',
+            onClick: () => onSelectConversation?.(sub.id),
+          })
+        )
+      );
+    }
+    body.appendChild(subWrap);
+  }
+
+  if (hasChecklist) {
+    body.appendChild(
+      el(
+        'div',
+        { className: 'rc-live-checklist-wrap' },
+        el(
+          'div',
+          { className: 'rc-live-checklist-head' },
+          el('span', { text: '执行进度清单' }),
+          el('span', { className: 'rc-pill', 'data-tone': 'info', text: `${latestChecklist.done}/${latestChecklist.total}` })
+        ),
+        el(
+          'div',
+          { className: 'rc-checklist' },
+          ...latestChecklist.items.map((item) => {
+            const icon =
+              item.status === 'done'
+                ? '✓'
+                : item.status === 'in_progress'
+                  ? '●'
+                  : item.status === 'failed'
+                    ? '✕'
+                    : item.status === 'skipped'
+                      ? '–'
+                      : '○';
+            return el(
+              'div',
+              { className: 'rc-checklist-item', 'data-status': item.status },
+              el('span', { className: 'rc-checklist-icon', text: icon }),
+              el('span', { className: 'rc-checklist-text', text: item.title })
+            );
+          })
+        )
+      )
+    );
+  }
+
+  return makeTrackedDetails(
+    { className: 'rc-live-tasks-panel' },
+    'live-tasks-panel',
+    cid,
+    el(
+      'summary',
+      { className: 'rc-live-tasks-summary' },
+      el(
+        'span',
+        { className: 'rc-live-tasks-sum-left' },
+        el('span', { className: 'rc-pulse' }),
+        el('span', { className: 'rc-live-tasks-headline', text: headline }),
+        subHint ? el('span', { className: 'rc-live-tasks-sub', text: subHint }) : null
+      ),
+      el(
+        'span',
+        { className: 'rc-live-tasks-sum-right' },
+        activeCount > 0
+          ? el('span', { className: 'rc-pill', 'data-tone': 'info', text: `${activeCount} 项详情` })
+          : el('span', { className: 'rc-live-tasks-toggle-hint', text: '详情' }),
+        el('span', { className: 'rc-live-tasks-chevron', text: '▸' })
+      )
+    ),
+    body
+  );
+}
+
+export function renderStepCard(
+  step,
+  { hideThinkingProse = false, compact = false, onOpenArtifact = null, onDownloadFile = null, cid = '', execById = null, planArgsById = null } = {}
+) {
   const typeStr = String(step.type || 'STEP');
   const statusInfo = normalizeStepStatus(step.status);
 
@@ -607,9 +1210,10 @@ export function renderStepCard(step, { hideThinkingProse = false, compact = fals
   if (step.thinking && !hideThinkingProse) {
     const thinkingText = String(step.thinking);
     card.appendChild(
-      el(
-        'details',
+      makeTrackedDetails(
         { className: compact ? 'rc-activity-group' : 'rc-details' },
+        `think:${step.idx ?? 'x'}`,
+        cid,
         el('summary', {
           className: compact ? 'rc-activity-summary' : undefined,
           text: compact ? `思考过程 (${thinkingText.length} 字)` : `Thinking 思考过程 (${thinkingText.length} 字符，点击展开)`,
@@ -624,7 +1228,13 @@ export function renderStepCard(step, { hideThinkingProse = false, compact = fals
   }
 
   if (compact && roleAttr === 'assistant' && Array.isArray(step.toolCalls) && step.toolCalls.length > 0) {
-    const inlineGroup = renderActivityGroup([{ ...step, thinking: '' }], { hideThinkingProse: true });
+    const inlineGroup = renderActivityGroup([{ ...step, thinking: '' }], {
+      hideThinkingProse: true,
+      execById,
+      planArgsById,
+      cid,
+      groupKey: `inline:${step.idx ?? 'x'}`,
+    });
     if (inlineGroup) card.appendChild(inlineGroup);
   }
 
@@ -640,7 +1250,8 @@ export function renderStepCard(step, { hideThinkingProse = false, compact = fals
   }
 
   if (step.text) {
-    card.appendChild(renderSafeMarkdown(String(step.text), onOpenArtifact ? { onOpenArtifact } : null));
+    const mdOpts = onOpenArtifact || onDownloadFile ? { onOpenArtifact, onDownloadFile } : null;
+    card.appendChild(renderSafeMarkdown(String(step.text), mdOpts));
   }
 
   if ((!compact || roleAttr !== 'assistant') && Array.isArray(step.toolCalls) && step.toolCalls.length > 0) {
@@ -843,7 +1454,7 @@ function renderAskQuestionCard(w, { canWrite = false, hostAttached = false, isBu
   if (!canWrite) {
     footerEl = el('div', {
       className: 'rc-convo-meta',
-      text: '只读观察模式 (observe)：如需直接在手机端选择提交，请在 Mac 桌面端将此设备升为协作 (steer)。',
+      text: '只读观察模式 (observe)：如需直接在手机端选择提交，请在电脑桌面端将此设备升为协作 (steer)。',
     });
   } else if (!hostAttached) {
     footerEl = el('div', { className: 'rc-convo-meta', text: '宿主离线，暂无法提交回答' });
@@ -882,7 +1493,7 @@ export function renderWaitingCards(
     if (!canWrite) {
       footerEl = el('div', {
         className: 'rc-convo-meta',
-        text: `只读观察模式 (observe)：请在 Mac 桌面端点击 Allow Once / Deny，或在「AGY Studio 设置 → 远程控制」中一键升为协作 (steer) / 重新配对${hash ? ` · hash:${hash.slice(0, 8)}` : ''}`,
+        text: `只读观察模式 (observe)：请在电脑桌面端点击 Allow Once / Deny，或在「AGY Studio 设置 → 远程控制」中一键升为协作 (steer) / 重新配对${hash ? ` · hash:${hash.slice(0, 8)}` : ''}`,
       });
     } else if (!isPermission) {
       footerEl = el('div', {
@@ -972,7 +1583,7 @@ function summarizeErrorReason(rawText) {
   return { summary: clean, attempt };
 }
 
-function renderErrorGroup(errBatch) {
+function renderErrorGroup(errBatch, { cid = '', groupKey = '' } = {}) {
   const count = errBatch.length;
   const latest = errBatch[count - 1] || {};
   const first = errBatch[0] || {};
@@ -1020,9 +1631,10 @@ function renderErrorGroup(errBatch) {
     );
   }
 
-  return el(
-    'details',
+  return makeTrackedDetails(
     { className: 'rc-error-group' },
+    groupKey || `err:${firstIdx ?? 'x'}`,
+    cid,
     el(
       'summary',
       { className: 'rc-error-group-sum' },
@@ -1049,7 +1661,11 @@ export function renderDetailTimeline({
   onSelectConversation,
   onApprove = null,
   onOpenArtifact = null,
+  onDownloadFile = null,
   onOpenGitDiff = null,
+  onLoadOlder = null,
+  loadingOlder = false,
+  onTapConnStatus = null,
 }) {
   const cid = state.selectedId;
   const convo = findConversationMeta(state, cid);
@@ -1085,11 +1701,27 @@ export function renderDetailTimeline({
 
   refs.detailTitle.textContent = convo?.title || convo?.summary || cid;
   clearNode(refs.detailSub);
-  const runInfo = normalizeRunStatus(snap?.status ?? convo?.status);
+  const turnActive = isConversationTurnActive(convo, snap, streamEntry);
+  const bgActive = !turnActive && hasBackgroundTasks(convo, snap);
+  const runInfo = bgActive ? { label: '后台任务', tone: 'info' } : normalizeRunStatus(snap?.status ?? convo?.status);
   const wtMeta = state.studioOverview?.worktreeByCid?.[cid] || null;
+  const connBadge = (() => {
+    if (state.wsStatus === 'connected' && state.hostAttached) return { tone: 'ok', text: '在线' };
+    if (state.wsStatus === 'connected' && !state.hostAttached) return { tone: 'warn', text: '仅历史' };
+    if (state.wsStatus === 'connecting' || state.wsStatus === 'reconnecting') return { tone: 'warn', text: '重连中' };
+    return { tone: 'danger', text: '离线' };
+  })();
   appendNodes(
     refs.detailSub,
     el('span', { className: 'rc-pill', 'data-tone': runInfo.tone, text: runInfo.label }),
+    el('button', {
+      type: 'button',
+      className: 'rc-pill rc-detail-conn-pill rc-mobile-only',
+      'data-tone': connBadge.tone,
+      title: '连接与宿主状态',
+      text: connBadge.text,
+      onClick: (ev) => onTapConnStatus?.(ev),
+    }),
     el('span', { className: 'rc-mono rc-detail-cid', text: cid.slice(0, 13) }),
     wtMeta?.branch
       ? onOpenGitDiff
@@ -1106,7 +1738,13 @@ export function renderDetailTimeline({
     snap?.source ? el('span', { className: 'rc-detail-source', text: `来源: ${snap.source}` }) : null
   );
 
+  const prevCid = refs.timeline.getAttribute('data-rendered-cid');
+  const prevScrollTop = prevCid === cid ? refs.timeline.scrollTop : 0;
+  if (prevCid === cid) {
+    captureOpenDetailsFromDom(refs.timeline, cid);
+  }
   const wasNearBottom =
+    prevCid !== cid ||
     refs.timeline.scrollHeight - refs.timeline.scrollTop - refs.timeline.clientHeight < 110;
 
   const activeEl = refs.timeline.ownerDocument?.activeElement || null;
@@ -1114,7 +1752,7 @@ export function renderDetailTimeline({
     activeEl &&
     activeEl.classList?.contains('rc-ask-writein') &&
     refs.timeline.contains(activeEl) &&
-    refs.timeline.getAttribute('data-rendered-cid') === cid
+    prevCid === cid
   ) {
     return;
   }
@@ -1140,6 +1778,24 @@ export function renderDetailTimeline({
   const hideThinkingProse = studioPrefs.hideThinkingProse !== false;
 
   const steps = Array.isArray(snap?.steps) ? snap.steps : [];
+  const { execById, planArgsById } = buildToolExecutionIndex(steps);
+
+  if (snap?.hasMore && Number.isInteger(snap?.nextBeforeIdx) && snap.nextBeforeIdx > 0 && onLoadOlder) {
+    refs.timeline.appendChild(
+      el(
+        'div',
+        { className: 'rc-load-older-wrap' },
+        el('button', {
+          type: 'button',
+          className: 'rc-btn is-sm rc-load-older-btn',
+          disabled: Boolean(loadingOlder),
+          text: loadingOlder ? '正在加载更早消息…' : `加载更早消息（步骤 #${snap.nextBeforeIdx} 之前）`,
+          onClick: () => onLoadOlder(cid, snap.nextBeforeIdx),
+        })
+      )
+    );
+  }
+
   if (steps.length === 0 && !streamText && waiting.length === 0 && subWaitingList.length === 0) {
     refs.timeline.appendChild(el('div', { className: 'rc-empty', text: '该会话暂无可显示步骤。' }));
   } else {
@@ -1147,13 +1803,21 @@ export function renderDetailTimeline({
     let errorBatch = [];
     const flushActivity = () => {
       if (activityBatch.length === 0) return;
-      const groupEl = renderActivityGroup(activityBatch, { hideThinkingProse });
+      const firstIdx = activityBatch[0]?.idx ?? 'x';
+      const groupEl = renderActivityGroup(activityBatch, {
+        hideThinkingProse,
+        execById,
+        planArgsById,
+        cid,
+        groupKey: `act:${firstIdx}`,
+      });
       if (groupEl) refs.timeline.appendChild(groupEl);
       activityBatch = [];
     };
     const flushErrors = () => {
       if (errorBatch.length === 0) return;
-      refs.timeline.appendChild(renderErrorGroup(errorBatch, { hideThinkingProse, compact: true, onOpenArtifact }));
+      const firstIdx = errorBatch[0]?.idx ?? 'x';
+      refs.timeline.appendChild(renderErrorGroup(errorBatch, { cid, groupKey: `err:${firstIdx}` }));
       errorBatch = [];
     };
 
@@ -1177,15 +1841,15 @@ export function renderDetailTimeline({
       }
       flushActivity();
       flushErrors();
-      refs.timeline.appendChild(renderStepCard(step, { hideThinkingProse, compact: true, onOpenArtifact }));
+      refs.timeline.appendChild(
+        renderStepCard(step, { hideThinkingProse, compact: true, onOpenArtifact, onDownloadFile, cid, execById, planArgsById })
+      );
     }
     flushActivity();
     flushErrors();
   }
 
-  const streamStatusActive =
-    typeof streamEntry === 'object' && streamEntry ? isRunningStatus(streamEntry.status) : false;
-  const isLiveRunning = isRunningStatus(snap?.status ?? convo?.status) || streamStatusActive;
+  const isLiveRunning = turnActive;
   let lastPlannerText = '';
   let lastToolCategory = '';
   for (let i = steps.length - 1; i >= 0; i--) {
@@ -1216,9 +1880,10 @@ export function renderDetailTimeline({
           el('span', { text: '实时生成流' })
         ),
         visibleStreamThinking
-          ? el(
-              'details',
+          ? makeTrackedDetails(
               { className: 'rc-activity-group' },
+              'stream-thinking',
+              cid,
               el('summary', { className: 'rc-activity-summary', text: `实时思考 (${visibleStreamThinking.length} 字)` }),
               el('div', { className: 'rc-activity-body' }, el('pre', { className: 'rc-pre', text: visibleStreamThinking }))
             )
@@ -1226,18 +1891,22 @@ export function renderDetailTimeline({
         streamText ? renderSafeMarkdown(String(streamText)) : null
       )
     );
-  } else if (isLiveRunning && waiting.length === 0) {
-    refs.timeline.appendChild(
-      el(
-        'div',
-        { className: 'rc-live-status-row' },
-        el('span', { className: 'rc-pulse' }),
-        el('span', {
-          className: 'rc-live-status-text',
-          text: lastToolCategory ? `正在执行中 · ${lastToolCategory}…` : '正在执行中，等待宿主返回步骤…',
-        })
-      )
-    );
+  }
+
+  const liveExec = collectLiveExecutionState({ steps, execById, planArgsById, state, convo, cid });
+  const livePanel = renderLiveExecutionPanel({
+    cid,
+    isLiveRunning: isLiveRunning && !hasLiveStreamCard && waiting.length === 0,
+    backgroundRunning: bgActive,
+    lastToolCategory,
+    runningTasks: liveExec.runningTasks,
+    runningSubagents: liveExec.runningSubagents,
+    latestFocus: liveExec.latestFocus,
+    latestChecklist: liveExec.latestChecklist,
+    onSelectConversation,
+  });
+  if (livePanel) {
+    refs.timeline.appendChild(livePanel);
   }
 
   for (const card of renderWaitingCards(waiting, {
@@ -1280,5 +1949,7 @@ export function renderDetailTimeline({
 
   if (wasNearBottom) {
     refs.timeline.scrollTop = refs.timeline.scrollHeight;
+  } else if (prevCid === cid) {
+    refs.timeline.scrollTop = prevScrollTop;
   }
 }
