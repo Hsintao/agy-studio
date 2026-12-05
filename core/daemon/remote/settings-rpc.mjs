@@ -13,6 +13,7 @@ import {
   getRemotePaths,
   loadOrCreateGatewayIdentity,
   loadRemoteConfig,
+  normalizeAndroidBuildConfig,
   normalizeProxyConfig,
   proxyBackendUrl,
   readDeviceLastSeen,
@@ -303,6 +304,8 @@ export async function getRemoteControlStatus(opts = {}) {
       cfAccessAud: cfg.cfAccessAud ?? '',
       tailscaleAllowedUsers: Array.isArray(cfg.tailscaleAllowedUsers) ? cfg.tailscaleAllowedUsers : [],
       allowLocalPairingWithoutEdge: cfg.allowLocalPairingWithoutEdge !== false,
+      androidIncludeUaTag: Boolean(cfg.androidBuild?.includeUaTag),
+      androidUaTag: String(cfg.androidBuild?.uaTag || ''),
     },
     publicBaseUrl: derivePublicBaseUrl(cfg),
     gateway: {
@@ -346,7 +349,23 @@ export async function saveRemoteControlConfig(payload = {}, opts = {}) {
       payload.allowLocalPairingWithoutEdge !== undefined
         ? Boolean(payload.allowLocalPairingWithoutEdge)
         : cur.allowLocalPairingWithoutEdge !== false,
+    androidBuild: {
+      includeUaTag:
+        payload.androidIncludeUaTag !== undefined
+          ? Boolean(payload.androidIncludeUaTag)
+          : Boolean(cur.androidBuild?.includeUaTag),
+      uaTag:
+        payload.androidUaTag !== undefined
+          ? String(payload.androidUaTag || '').trim()
+          : String(cur.androidBuild?.uaTag || ''),
+    },
   };
+
+  try {
+    next.androidBuild = normalizeAndroidBuildConfig(next.androidBuild);
+  } catch (err) {
+    return { ok: false, error: err?.message || 'invalid_android_ua_tag' };
+  }
 
   if (!Number.isInteger(next.port) || next.port < 1024 || next.port > 65535) {
     return { ok: false, error: 'invalid_port' };

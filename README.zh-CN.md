@@ -324,6 +324,7 @@ irm https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.ps1 | 
 2. 反代和 AGY 在同一台电脑时，监听 IP 和反代来源 IP 都填 `127.0.0.1`。反代在 NAS 时，监听 IP 填 Windows 电脑的内网 IP，来源 IP 填反代连到电脑时实际使用的内网 IP。点击「生成并复制代理密钥」，保存通道配置并启用网关。
 3. 在已有的 HTTPS 站点将整个域名路径转到 `http://电脑监听IP:18791`。启用 WebSocket，保留包含外网端口的 Host，在发往后端的请求中覆盖 `X-Forwarded-Proto: https`、`X-AGY-Proxy-Token: 上一步复制的密钥` 和 `X-Real-IP: 客户端实际IP`。在反代入口使用自己的访问认证。代理密钥用于识别反代，手机使用一次性配对码和设备签名。防火墙只需允许反代访问后端端口，路由器的公网端口指向 HTTPS 反代。
 4. 在桌面生成配对二维码，用手机扫码。网页与 WebSocket 均使用配置的公网端口。
+5. 如需自建 Android APK，运行 `node scripts/build-android-apk.mjs` 即可自动读取已保存的公网地址打包；默认**不附加**自定义 User-Agent 标记，仅在「AGY Studio 设置 → 远程控制 → Android APK 打包选项」开启开关（或传入 `--ua-tag=...` / `AGY_REMOTE_UA_TAG`）时才会写入，亦可传入 `--no-ua` 强制关闭。
 
 Nginx 示例（放在已有 HTTPS 站点的 `server` 内，替换后端地址与密钥，沿用站点已有的证书和访问认证）：
 

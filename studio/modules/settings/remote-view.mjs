@@ -91,6 +91,14 @@ export function renderL2Remote(state, { L }) {
     draft.allowLocalPairingWithoutEdge !== undefined
       ? Boolean(draft.allowLocalPairingWithoutEdge)
       : cfg.allowLocalPairingWithoutEdge !== false;
+  const androidIncludeUaTag =
+    draft.androidIncludeUaTag !== undefined
+      ? Boolean(draft.androidIncludeUaTag)
+      : Boolean(cfg.androidIncludeUaTag);
+  const androidUaTag =
+    draft.androidUaTag !== undefined
+      ? String(draft.androidUaTag || '')
+      : String(cfg.androidUaTag || '');
 
   const gw = st?.gateway || {};
   let pillTone = 'muted';
@@ -323,6 +331,30 @@ export function renderL2Remote(state, { L }) {
         <div class="agy-ms-tools" style="border-top:1px solid var(--ms-border)">
           <button type="button" class="agy-ms-btn" data-ms-remote-action="save-config">${esc(L('保存通道配置', 'Save Transport Config'))}</button>
         </div>
+      </div>
+
+      <div class="agy-ms-sec-hdr">${esc(L('Android APK 打包选项', 'Android APK Build Options'))}</div>
+      <div class="agy-ms-card">
+        ${renderLocalSwitchRow(
+          'androidIncludeUaTag',
+          'remote-android-ua',
+          L('打包时附加自定义 User-Agent 标记', 'Embed Custom User-Agent Tag in APK'),
+          L('默认不添加。仅当反代/WAF 按自定义 User-Agent 放行私有客户端时开启', 'Disabled by default. Enable only if your reverse proxy/WAF filters by a custom User-Agent tag'),
+          androidIncludeUaTag
+        )}
+        ${
+          androidIncludeUaTag
+            ? `<div class="agy-ms-field">
+                <div class="agy-ms-row-title">${esc(L('自定义 User-Agent 标记（8–96 位字母/数字/._/-）', 'Custom User-Agent Tag (8–96 chars: A-Z, 0-9, . _ / -)'))}</div>
+                <input type="text" class="agy-ms-input" data-ms-remote-input="androidUaTag" value="${esc(androidUaTag)}" spellcheck="false" placeholder="AGYRemote/your-private-tag" />
+                <div class="agy-ms-tools" style="padding:4px 0 0">
+                  <button type="button" class="agy-ms-btn" data-ms-remote-action="generate-android-ua">${esc(L('生成随机 UA 标记', 'Generate Random Tag'))}</button>
+                  <button type="button" class="agy-ms-btn" data-ms-remote-action="copy-android-ua">${esc(L('复制标记', 'Copy Tag'))}</button>
+                  <button type="button" class="agy-ms-btn" data-ms-remote-action="save-android-build">${esc(L('保存打包配置', 'Save Build Config'))}</button>
+                </div>
+              </div>`
+            : ''
+        }
       </div>
 
       <div class="agy-ms-sec-hdr">${esc(L('扫码与一次性配对', 'QR Pairing (Single-Use)'))}</div>

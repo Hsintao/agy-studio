@@ -15,7 +15,15 @@ val defaultServerUrlProp = (
         ?: (project.findProperty("agyServerUrl") as String?)?.trim()?.takeIf { it.isNotBlank() }
         ?: "https://example.invalid"
 ).removeSuffix("/")
-val remoteUserAgentTag = System.getenv("AGY_REMOTE_UA_TAG").orEmpty()
+val enableUaTagFlag = (
+    System.getenv("AGY_ENABLE_UA_TAG")
+        ?: (project.findProperty("agyEnableUaTag") as String?)
+).orEmpty().trim().lowercase()
+val rawUaTag = (
+    System.getenv("AGY_REMOTE_UA_TAG")?.trim()
+        ?: (project.findProperty("agyRemoteUaTag") as String?)?.trim()
+).orEmpty()
+val remoteUserAgentTag = if (enableUaTagFlag == "0" || enableUaTagFlag == "false") "" else rawUaTag
 require(remoteUserAgentTag.isEmpty() || Regex("[A-Za-z0-9._/-]{8,96}").matches(remoteUserAgentTag))
 
 val defaultServerHost = try {

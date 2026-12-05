@@ -53,7 +53,26 @@ export const DEFAULT_REMOTE_CONFIG = Object.freeze({
   cfAccessAud: '',
   tailscaleAllowedUsers: [],
   allowLocalPairingWithoutEdge: true,
+  androidBuild: {
+    includeUaTag: false,
+    uaTag: '',
+  },
 });
+
+export const ANDROID_UA_TAG_RE = /^[A-Za-z0-9._/-]{8,96}$/;
+
+export function normalizeAndroidBuildConfig(input = {}) {
+  const src = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const includeUaTag = Boolean(src.includeUaTag);
+  const uaTag = String(src.uaTag ?? '').trim();
+  if (uaTag && !ANDROID_UA_TAG_RE.test(uaTag)) {
+    throw new Error('invalid_android_ua_tag');
+  }
+  if (includeUaTag && !uaTag) {
+    throw new Error('missing_android_ua_tag');
+  }
+  return { includeUaTag, uaTag };
+}
 
 export function parseTimestampMs(val) {
   if (typeof val === 'number' && Number.isFinite(val)) return val;
@@ -174,6 +193,8 @@ export function validateAndNormalizeConfig(raw = {}, overrides = {}) {
     ? merged.allowLocalPairingWithoutEdge !== false
     : transport === 'loopback';
 
+  const androidBuild = normalizeAndroidBuildConfig(merged.androidBuild);
+
   return {
     enabled: Boolean(merged.enabled),
     port,
@@ -186,6 +207,7 @@ export function validateAndNormalizeConfig(raw = {}, overrides = {}) {
     cfAccessAud,
     tailscaleAllowedUsers,
     allowLocalPairingWithoutEdge,
+    androidBuild,
   };
 }
 
@@ -212,6 +234,9 @@ export function saveRemoteConfig(config, { remoteDir = null } = {}) {
     cfAccessAud: normalized.cfAccessAud,
     tailscaleAllowedUsers: normalized.tailscaleAllowedUsers,
     allowLocalPairingWithoutEdge: normalized.allowLocalPairingWithoutEdge,
+    ...(normalized.androidBuild?.includeUaTag || normalized.androidBuild?.uaTag
+      ? { androidBuild: normalized.androidBuild }
+      : {}),
   };
   writeJsonAtomic(configFile, persisted, { mode: 0o600, dirMode: 0o700 });
   return persisted;
