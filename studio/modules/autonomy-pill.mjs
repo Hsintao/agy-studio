@@ -6,7 +6,7 @@
  * - Priority hierarchy: `reviewing` > `resume` > `review` > `compact` > `handoff` > `idle` (profile).
  */
 import { markOwn, setAttr, setLeafText, setStyle } from '../core/dom.mjs';
-import { getActiveRouteCid, isComposerRunning, isConversationBusy, isZhUi, L } from '../core/env.mjs';
+import { getActiveRouteCid, isComposerRunning, isConversationBusy, isHandoffBusy, isZhUi, L } from '../core/env.mjs';
 import { createAutonomyIconSvg, renderAutonomyIconInto } from '../shared/autonomy-icons.mjs';
 import { resolveAutonomyProfileState } from '../shared/prefs-schema.mjs';
 import { appendHandoffCardsToFragment, computeHandoffCardSig } from './autonomy-handoff-card.mjs';
@@ -60,6 +60,8 @@ export function resolveAutonomyPillViewModel(input = {}) {
   const isCustom = Boolean(profileState.isCustom);
 
   const isBusy = Boolean(input.isBusy || input.isRunning);
+  const isHandoffBlocked =
+    input.isHandoffBusy !== undefined ? Boolean(input.isHandoffBusy || input.isRunning) : isBusy;
   const activeReview = input.review?.activeReview || null;
   const resumeAvail = Boolean(!isBusy && cid && input.resume?.available);
   const reviewProp = !isBusy && cid && !activeReview ? input.review?.proposal || null : null;
@@ -70,7 +72,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
   const handoffTargetTitle = String(input.handoff?.handoffTarget?.title || '');
   const handedOff = Boolean(cid && input.handoff?.enabled && input.handoff?.handedOff && handoffTargetCid);
   const handoffRec = Boolean(
-    !isBusy &&
+    !isHandoffBlocked &&
       cid &&
       input.handoff?.enabled &&
       (input.handoff?.recommended !== undefined ? input.handoff.recommended : handoffGen >= 2) &&
@@ -989,7 +991,12 @@ export function createAutonomyPillRuntime({
     return menuEl;
   }
 
-  function collectSignals(cid = getActiveRouteCid(), isRunningArg = undefined, isBusyArg = undefined) {
+  function collectSignals(
+    cid = getActiveRouteCid(),
+    isRunningArg = undefined,
+    isBusyArg = undefined,
+    isHandoffBusyArg = undefined
+  ) {
     const prefs = studioPrefs?.get?.() || {};
     const profileState = resolveAutonomyProfileState(prefs);
     const resume = resumeController?.getSignal?.(cid) || null;
@@ -1000,6 +1007,8 @@ export function createAutonomyPillRuntime({
     const isZh = isZhUi();
     const isRunning = isRunningArg !== undefined ? Boolean(isRunningArg) : isComposerRunning();
     const isBusy = isBusyArg !== undefined ? Boolean(isBusyArg || isRunning) : isConversationBusy(cid, { isRunning });
+    const handoffBusy =
+      isHandoffBusyArg !== undefined ? Boolean(isHandoffBusyArg || isRunning) : isHandoffBusy(cid, { isRunning });
     const vm = resolveAutonomyPillViewModel({
       cid,
       prefs,
@@ -1007,13 +1016,28 @@ export function createAutonomyPillRuntime({
       isZh,
       isRunning,
       isBusy,
+      isHandoffBusy: handoffBusy,
       resume,
       review,
       compact,
       handoff,
       verifyLand,
     });
-    return { cid, prefs, profileState, resume, review, compact, handoff, verifyLand, isZh, isRunning, isBusy, vm };
+    return {
+      cid,
+      prefs,
+      profileState,
+      resume,
+      review,
+      compact,
+      handoff,
+      verifyLand,
+      isZh,
+      isRunning,
+      isBusy,
+      isHandoffBusy: handoffBusy,
+      vm,
+    };
   }
 
   function makeEl(tag, className, text = null) {
@@ -1023,7 +1047,20 @@ export function createAutonomyPillRuntime({
     return el;
   }
 
-  function computeContextCardsSig({ cid, isZh, isRunning, isBusy, selectedModel, livePool, resume, review, compact, handoff, verifyLand }) {
+  function computeContextCardsSig({
+    cid,
+    isZh,
+    isRunning,
+    isBusy,
+    isHandoffBusy: isHandoffBusyFlag,
+    selectedModel,
+    livePool,
+    resume,
+    review,
+    compact,
+    handoff,
+    verifyLand,
+  }) {
     const ar = review?.activeReview;
     const prop = !isBusy ? review?.proposal : null;
     return [
@@ -1031,6 +1068,7 @@ export function createAutonomyPillRuntime({
       isZh ? 'zh' : 'en',
       isRunning ? '1' : '0',
       isBusy ? '1' : '0',
+      isHandoffBusyFlag ? '1' : '0',
       selectedModel,
       livePool?.quotaBlocked ? '1' : '0',
       review?.computePoolState?.('carbon')?.quotaBlocked ? '1' : '0',
@@ -1050,7 +1088,7 @@ export function createAutonomyPillRuntime({
   }
 
   function rebuildContextCards(actionsWrap, snap, livePool, selectedModel) {
-    const { cid, resume, review, compact, handoff, verifyLand, isZh, isRunning, isBusy } = snap;
+    const { cid, resume, review, compact, handoff, verifyLand, isZh, isRunning, isBusy, isHandoffBusy: handoffBusy } = snap;
     const tr = (zh, en) => (isZh ? zh : en);
     const frag = document.createDocumentFragment();
 
@@ -1205,7 +1243,7 @@ export function createAutonomyPillRuntime({
       cid,
       handoff,
       isZh,
-      isRunning: isRunning || isBusy,
+      isRunning: Boolean(isRunning || handoffBusy),
       handoffController,
     });
 
@@ -1225,8 +1263,9 @@ export function createAutonomyPillRuntime({
 
     const snap = snapArg || collectSignals(getActiveRouteCid());
     lastMenuSnap = snap;
-    const { cid, prefs, profileState, review, compact, isZh, isRunning, isBusy, vm } = snap;
+    const { cid, prefs, profileState, review, compact, isZh, isRunning, isBusy, isHandoffBusy: handoffBusy, vm } = snap;
     const busyNow = Boolean(isRunning || isBusy);
+    const handoffBusyNow = Boolean(isRunning || handoffBusy);
     const tr = (zh, en) => (isZh ? zh : en);
     const selectedModel = normalizeReviewerModel(prefs.opusGateModel, 'opus');
     const livePool = review?.computePoolState
@@ -1263,6 +1302,7 @@ export function createAutonomyPillRuntime({
       isZh,
       isRunning,
       isBusy: busyNow,
+      isHandoffBusy: handoffBusyNow,
       selectedModel,
       livePool,
       resume: snap.resume,
@@ -1282,12 +1322,12 @@ export function createAutonomyPillRuntime({
         const launchBtn = parts.actionsWrap.querySelector('[data-agy-auto-action="handoff-launch"]');
         if (launchBtn) {
           const handoffInFlight = Boolean(snap.handoff?.inFlight);
-          launchBtn.disabled = Boolean(handoffInFlight || busyNow);
+          launchBtn.disabled = Boolean(handoffInFlight || handoffBusyNow);
           setLeafText(
             launchBtn,
             handoffInFlight
               ? tr('正在新建并交接…', 'Handing off…')
-              : busyNow
+              : handoffBusyNow
                 ? tr('等待回复完成', 'Wait for reply')
                 : tr('一键新建并交接', 'Start Handoff')
           );
@@ -1526,7 +1566,8 @@ export function createAutonomyPillRuntime({
     const snap = collectSignals(
       cid,
       plan ? plan.isRunning ?? plan.running : undefined,
-      plan ? plan.isBusy ?? plan.busy : undefined
+      plan ? plan.isBusy ?? plan.busy : undefined,
+      plan ? plan.isHandoffBusy ?? plan.handoffBusy : undefined
     );
     const { vm } = snap;
     lastViewModel = vm;
@@ -1722,7 +1763,8 @@ export function createAutonomyPillRuntime({
     const leftGroup = footer?.children?.[0] || null;
     const isRunning = snapshot ? snapshot.isRunning : isComposerRunning();
     const isBusy = snapshot ? Boolean(snapshot.isBusy || isRunning) : isConversationBusy(cid, { isRunning });
-    return { cid, box, footer, leftGroup, isRunning, isBusy };
+    const isHandoffBusyFlag = snapshot ? Boolean(snapshot.isHandoffBusy || isRunning) : isHandoffBusy(cid, { isRunning });
+    return { cid, box, footer, leftGroup, isRunning, isBusy, isHandoffBusy: isHandoffBusyFlag };
   }
 
   function write(snapshot = null, planArg = undefined) {

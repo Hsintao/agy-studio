@@ -108,15 +108,13 @@ export function readLiveSummaryFromStore(store, cid) {
     const interrupted = Boolean(sum.interrupted);
     const termReason = Number(sum.latestExecutorTerminationReason ?? 0);
     const stepCount = Number(sum.stepCount ?? 0);
+    const isGenerating = Boolean(!killed && (status === 2 || status === 3 || status === 4));
     const isBusy = Boolean(
       !killed &&
-        (status === 2 ||
-          status === 3 ||
-          status === 4 ||
+        (isGenerating ||
           notFullyIdle ||
           hasRunningSubagents ||
           hasActiveChildren ||
-          backgroundTaskCount > 0 ||
           waitingCount > 0)
     );
     const isFullyIdle = Boolean(
@@ -140,6 +138,7 @@ export function readLiveSummaryFromStore(store, cid) {
       interrupted,
       termReason,
       stepCount,
+      isGenerating,
       isBusy,
       isFullyIdle,
       sig,
@@ -164,6 +163,24 @@ export function isConversationBusy(cid = getActiveRouteCid(), { isRunning } = {}
   if (hasVisibleIdleStatusText()) return true;
   if (cid && hasRunningSubagentFromMetrics(cid)) return true;
   return Boolean(cid && readLiveConversationSummary(cid)?.isBusy);
+}
+
+/**
+ * True only while the conversation is actively generating, running subagents/child
+ * cascades, or waiting on an approval step. Standing daemon crons and one-shot
+ * timer waits do not block Milestone Handoff or Lineage Charter visibility.
+ */
+export function isHandoffBusy(cid = getActiveRouteCid(), { isRunning } = {}) {
+  const running = typeof isRunning === 'boolean' ? isRunning : isComposerRunning();
+  if (running) return true;
+  if (cid && hasRunningSubagentFromMetrics(cid)) return true;
+  if (!cid) return false;
+  const sum = readLiveConversationSummary(cid);
+  if (!sum) return false;
+  return Boolean(
+    !sum.killed &&
+      (sum.isGenerating || sum.hasRunningSubagents || sum.hasActiveChildren || sum.waitingCount > 0)
+  );
 }
 
 export function hasValidMetricsForCurrentChat(cid = getActiveRouteCid()) {

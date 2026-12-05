@@ -89,6 +89,10 @@ const { createVerifyLandSignalRuntime } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'verify-land-signal.mjs')).href
 );
 
+const { isConversationBusy, isHandoffBusy } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'studio', 'core', 'env.mjs')).href
+);
+
 async function withMockDom(dom, fn) {
   const keys = [
     'window',
@@ -1254,6 +1258,123 @@ test('Autonomy Pill & Menu render verify_land card, trigger open-verify-land, an
       menu.querySelector('[data-agy-auto-action="dismiss-verify-land"]').click();
       assert.equal(active, false);
       assert.equal(pill.getAttribute('data-state'), 'idle');
+    } finally {
+      rt.dispose();
+      studioPrefs.dispose();
+    }
+  });
+});
+
+test('Standing crons & one-shot timer waits stay quiet for alerts while keeping G>=2 handoff pill & launch button enabled', { skip: skipDom }, async () => {
+  const cid = 'conv-timer-handoff-1';
+  const dom = new JSDOM(
+    `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
+      <div id="root"><div id="sb-host"></div></div>
+      <div data-testid="conversation-view">
+        <div data-testid="idle-status-text">Waiting for timer</div>
+      </div>
+      <div id="antigravity.agentSidePanelInputBox">
+        <div class="agy-composer-footer">
+          <div class="left-group"><button id="native-add-ctx" type="button">+</button></div>
+          <div class="right-group">
+            <button type="button" data-testid="input-cancel-button">Stop</button>
+            <button type="button">Send</button>
+          </div>
+        </div>
+      </div>
+    </body></html>`,
+    { url: `http://127.0.0.1/c/${cid}` }
+  );
+
+  await withMockDom(dom, async () => {
+    const idleNode = document.querySelector('[data-testid="idle-status-text"]');
+    const cancelBtn = document.querySelector('button[data-testid="input-cancel-button"]');
+    let idleVisible = false;
+    let cancelVisible = false;
+    Object.defineProperty(idleNode, 'offsetParent', {
+      get: () => (idleVisible ? document.body : null),
+      configurable: true,
+    });
+    Object.defineProperty(cancelBtn, 'offsetParent', {
+      get: () => (cancelVisible ? document.body : null),
+      configurable: true,
+    });
+
+    const summaryMap = {
+      [cid]: {
+        status: 1,
+        notFullyIdle: false,
+        killed: false,
+        hasRunningSubagents: false,
+        hasActiveChildren: false,
+        backgroundTaskCount: 1,
+        waitingSteps: [],
+        stepCount: 42,
+      },
+    };
+    const mockStore = {
+      getState: () => ({ trajectorySummaries: { summaries: summaryMap } }),
+    };
+    document.getElementById('sb-host').__reactFiber$mock = {
+      memoizedProps: { store: mockStore },
+      return: null,
+    };
+
+    // 1. Standing cron (`status: 1, notFullyIdle: false, backgroundTaskCount: 1`): neither busy nor handoff-blocked
+    assert.equal(isConversationBusy(cid), false);
+    assert.equal(isHandoffBusy(cid), false);
+
+    // 2. One-shot timer wait (`notFullyIdle: true, backgroundTaskCount: 1` + visible idle-status-text):
+    //    `isConversationBusy` suppresses resume/review/compact/verifyLand, while `isHandoffBusy` stays false!
+    summaryMap[cid].notFullyIdle = true;
+    idleVisible = true;
+    assert.equal(isConversationBusy(cid), true);
+    assert.equal(isHandoffBusy(cid), false);
+
+    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: buildAutonomyProfilePatch('fleet') });
+    const mockHandoff = {
+      getSignal: () => ({
+        enabled: true,
+        cid,
+        compactionCount: 4,
+        recommended: true,
+        handedOff: false,
+        phase: 'EXECUTING',
+        ancestors: [{ cid: 'hop-0', title: 'Root', hopIndex: 0 }],
+        hopIndex: 1,
+        options: { archiveParent: true, retireSchedules: true, syncDocDrift: true },
+        activeParentSchedules: [{ taskId: `${cid}/task-1`, summary: 'cron' }],
+      }),
+    };
+    const mockResume = { getSignal: () => ({ available: true, cid, lastIdx: 3, reason: 'canceled', reasonText: 'stop' }) };
+    const rt = createAutonomyPillRuntime({
+      studioPrefs,
+      resumeController: mockResume,
+      handoffController: mockHandoff,
+    });
+
+    try {
+      rt.sync();
+      const pill = document.getElementById(AUTONOMY_PILL_ID);
+      assert.equal(pill.getAttribute('data-state'), 'handoff', 'handoff pill remains visible during timer wait');
+      assert.match(pill.textContent || '', /G4/);
+
+      pill.getBoundingClientRect = () => ({ left: 20, top: 640, right: 120, bottom: 668, width: 100, height: 28 });
+      pill.querySelector('.agy-auto-main').click();
+      const menu = document.getElementById(AUTONOMY_MENU_ID);
+      const launchBtn = menu.querySelector('[data-agy-auto-action="handoff-launch"]');
+      assert.ok(launchBtn);
+      assert.equal(launchBtn.disabled, false, 'handoff launch button stays clickable during timer wait');
+      assert.equal(launchBtn.textContent, '一键新建并交接');
+
+      // 3. Active generation (`status: 2` / visible cancel button) blocks handoff button cleanly
+      summaryMap[cid].status = 2;
+      cancelVisible = true;
+      assert.equal(isHandoffBusy(cid), true);
+      rt.sync();
+      const launchBtnBusy = menu.querySelector('[data-agy-auto-action="handoff-launch"]');
+      assert.equal(launchBtnBusy.disabled, true, 'handoff launch button disables while actively generating');
+      assert.equal(launchBtnBusy.textContent, '等待回复完成');
     } finally {
       rt.dispose();
       studioPrefs.dispose();

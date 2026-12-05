@@ -1,7 +1,7 @@
 /**
  * Per-frame read-only DOM/state snapshot captured once during MagaKernel Phase 1 (Read).
  */
-import { getActiveRouteCid, hasValidMetricsForCurrentChat, isComposerRunning, isConversationBusy, isZhUi } from './env.mjs';
+import { getActiveRouteCid, hasValidMetricsForCurrentChat, isComposerRunning, isConversationBusy, isHandoffBusy, isZhUi } from './env.mjs';
 
 export function captureFrameSnapshot(topics = new Set(['all'])) {
   const now = Date.now();
@@ -26,6 +26,7 @@ export function captureFrameSnapshot(topics = new Set(['all'])) {
 
   const isRunning = isComposerRunning();
   const isBusy = isConversationBusy(cid, { isRunning });
+  const isHandoffBusyFlag = isHandoffBusy(cid, { isRunning });
   const ovPanel = hasDoc ? document.querySelector('[data-testid="overview-panel"]') : null;
   const overviewOpen = Boolean(ovPanel && !ovPanel.hidden && ovPanel.getAttribute?.('aria-hidden') !== 'true');
   const auxSplit = hasDoc ? document.querySelector('[data-testid="aux-pane-split"]') : null;
@@ -46,6 +47,7 @@ export function captureFrameSnapshot(topics = new Set(['all'])) {
     footers,
     isRunning,
     isBusy,
+    isHandoffBusy: isHandoffBusyFlag,
     ovPanel,
     overviewOpen,
     auxSplit,

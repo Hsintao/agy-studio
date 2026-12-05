@@ -9,7 +9,7 @@
  * - Intentionally retained under this filename/kernel ID as a headless state controller;
  *   legacy Row-1 pill DOM cleanup is owned centrally by `cleanupLegacyRow1Pills` in `autonomy-pill.mjs`.
  */
-import { getActiveRouteCid, isComposerRunning, isConversationBusy, isZhUi, L } from '../core/env.mjs';
+import { getActiveRouteCid, isComposerRunning, isConversationBusy, isHandoffBusy, isZhUi, L } from '../core/env.mjs';
 
 export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   const STRIP_DISMISS_STORAGE_KEY = 'agy_studio_handoff_strip_dismissed_v1';
@@ -904,7 +904,10 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     const cid = snapshot ? snapshot.cid : getActiveRouteCid();
     const running = snapshot ? snapshot.isRunning : isComposerRunning();
     const busy = snapshot ? Boolean(snapshot.isBusy || running) : isConversationBusy(cid, { isRunning: running });
-    return { cid, running, busy };
+    const handoffBusy = snapshot
+      ? Boolean(snapshot.isHandoffBusy || running)
+      : isHandoffBusy(cid, { isRunning: running });
+    return { cid, running, busy, handoffBusy };
   }
 
   function write(snapshot, planArg) {
@@ -912,7 +915,8 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     const plan = planArg !== undefined ? planArg : read(snapshot);
     if (!plan) return;
     const { cid, running } = plan;
-    const busy = plan.busy !== undefined ? Boolean(plan.busy || running) : isConversationBusy(cid, { isRunning: running });
+    const handoffBusy =
+      plan.handoffBusy !== undefined ? Boolean(plan.handoffBusy || running) : isHandoffBusy(cid, { isRunning: running });
     if (cid !== prevCid) {
       prevCid = cid;
       clearDistillPoll();
@@ -920,15 +924,15 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
         clearTimeout(settleTimer);
         settleTimer = 0;
       }
-      if (cid && !busy && isEnabled()) fetchStatus(cid, true);
-    } else if (prevBusy === true && busy === false && cid && isEnabled()) {
+      if (cid && isEnabled()) fetchStatus(cid, true);
+    } else if (prevBusy === true && handoffBusy === false && cid && isEnabled()) {
       if (settleTimer) clearTimeout(settleTimer);
       settleTimer = setTimeout(() => {
         settleTimer = 0;
-        if (!disposed && isEnabled() && !isConversationBusy(cid)) fetchStatus(cid, true);
+        if (!disposed && isEnabled() && !isHandoffBusy(cid)) fetchStatus(cid, true);
       }, 450);
     }
-    prevBusy = busy;
+    prevBusy = handoffBusy;
     const nextSig = computeSignalSig(getSignal(cid));
     if (snapshot) lastEmittedSignalSig = nextSig;
     else emitChange(false, nextSig);

@@ -1603,3 +1603,133 @@ test('Live Lineage Charter Card UI renders distill badge, currentState strip, st
     dom.window.close();
   }
 });
+
+test('anchors-pill fetches getAnchorsStatus on route switch and mounts #agy-handoff-lineage-bar even while timer-waiting/busy', async () => {
+  const { JSDOM } = await import('jsdom');
+  const { createAnchorsPillRuntime } = await import(
+    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'anchors-pill.mjs')).href
+  );
+  const { createHandoffLineageBarRuntime } = await import(
+    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'handoff-lineage-bar.mjs')).href
+  );
+
+  const cid = 'hop-timer-bar-5';
+  const dom = new JSDOM(
+    `<!DOCTYPE html><html data-ag-ux-lang="zh-CN"><body>
+      <div id="root"><div id="sb-host"></div></div>
+      <div data-testid="conversation-view">
+        <div data-testid="idle-status-text">Waiting for timer</div>
+      </div>
+      <div class="chat-col">
+        <div id="antigravity.agentSidePanelInputBox">
+          <div data-lexical-editor="true"></div>
+          <div class="agy-composer-footer"><div><button type="button">+</button></div></div>
+        </div>
+      </div>
+    </body></html>`,
+    { url: `http://localhost/c/${cid}` }
+  );
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  const prevLsDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.location = dom.window.location;
+  Object.defineProperty(globalThis, 'localStorage', { value: dom.window.localStorage, configurable: true, writable: true });
+
+  try {
+    const idleNode = dom.window.document.querySelector('[data-testid="idle-status-text"]');
+    Object.defineProperty(idleNode, 'offsetParent', {
+      value: dom.window.document.body,
+      configurable: true,
+    });
+    const mockStore = {
+      getState: () => ({
+        trajectorySummaries: {
+          summaries: {
+            [cid]: {
+              status: 1,
+              notFullyIdle: true,
+              backgroundTaskCount: 1,
+              hasRunningSubagents: false,
+              hasActiveChildren: false,
+              waitingSteps: [],
+            },
+          },
+        },
+      }),
+    };
+    dom.window.document.getElementById('sb-host').__reactFiber$mock = {
+      memoizedProps: { store: mockStore },
+      return: null,
+    };
+
+    let fetchCalls = 0;
+    dom.window.__agProjectCall = async (action, payload) => {
+      if (action === 'getAnchorsStatus' && payload?.cascadeId === cid) {
+        fetchCalls += 1;
+        return {
+          ok: true,
+          compactionCount: 4,
+          handoffRecommended: true,
+          handoffLineage: {
+            ancestors: [{ cid: 'hop-timer-bar-0', title: 'Root Cron Task', hopIndex: 0 }],
+            hopIndex: 1,
+            rootCid: 'hop-timer-bar-0',
+          },
+          charterSummary: {
+            rootCid: 'hop-timer-bar-0',
+            cid,
+            revision: 0,
+            hopIndex: 1,
+            hopCount: 2,
+            rootGoal: 'Keep monitoring with cron',
+            milestoneDone: 1,
+            milestoneTotal: 2,
+            guardrailCount: 1,
+            tombstoneCount: 0,
+            phase: 'EXECUTING',
+          },
+          repoRoot: '/tmp/repo',
+        };
+      }
+      return { ok: false };
+    };
+    dom.window.__agClaudeUxBridge = {
+      resolveActiveConversationContext: (id) => ({ cid: id, repoRoot: '/tmp/repo', title: 'Timer Hop' }),
+      getConversationInfo: () => ({ storeReady: true, exists: true, archived: false, title: 'Root Cron Task' }),
+    };
+
+    const prefsStub = { get: () => ({ autonomyProfile: 'fleet', anchorsMode: 'semi' }) };
+    let barRt = null;
+    const anchorsRt = createAnchorsPillRuntime({
+      studioPrefs: prefsStub,
+      onStateChange: () => barRt?.sync?.(),
+    });
+    barRt = createHandoffLineageBarRuntime({ handoffController: anchorsRt });
+
+    try {
+      anchorsRt.sync();
+      await new Promise((r) => setTimeout(r, 30));
+      barRt.sync();
+
+      assert.equal(fetchCalls, 1, 'fetches getAnchorsStatus immediately on route switch despite timer wait');
+      const bar = dom.window.document.getElementById('agy-handoff-lineage-bar');
+      assert.ok(bar);
+      assert.equal(bar.hidden, false);
+      assert.equal(bar.getAttribute('data-lineage-mode'), 'ancestor');
+      assert.match(bar.textContent || '', /Keep monitoring with cron/);
+    } finally {
+      barRt.dispose();
+      anchorsRt.dispose();
+    }
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+    if (prevLsDesc) Object.defineProperty(globalThis, 'localStorage', prevLsDesc);
+    else delete globalThis.localStorage;
+    dom.window.close();
+  }
+});
