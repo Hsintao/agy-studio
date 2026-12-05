@@ -1398,6 +1398,7 @@ export function createProjectsModule(rt, modelApi) {
       if (rtState.projectsViewOpen) renderProjectsView();
     },
     syncConvProjectTopbar,
+    buildCockpitPolicyBarHtml: worktreeUi.buildCockpitPolicyBarHtml,
     buildCockpitWorktreeStripHtml: worktreeUi.buildCockpitWorktreeStripHtml,
     bindCockpitWorktreeEvents: worktreeUi.bindCockpitWorktreeEvents,
     getConversationBranchBadge: worktreeUi.getConversationBranchBadge,

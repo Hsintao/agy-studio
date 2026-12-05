@@ -1003,6 +1003,25 @@ html body .bg-sidebar [data-testid="conversation-list-sidebar"] div[data-sidebar
   font-size: 10.5px;
   opacity: 0.65;
 }
+#ag-claude-projects-view .ag-pd-wt-policy-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+#ag-claude-projects-view .ag-pd-wt-policy-custom {
+  border: 1px solid rgba(128, 128, 128, 0.24);
+  background: transparent;
+  color: inherit;
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+  opacity: 0.78;
+}
+#ag-claude-projects-view .ag-pd-wt-policy-custom:hover {
+  opacity: 1;
+  background: rgba(128, 128, 128, 0.12);
+}
 #ag-claude-projects-view .ag-pd-wt-policy-lock {
   display: inline-flex;
   align-items: center;
@@ -1160,6 +1179,10 @@ html body .bg-sidebar [data-testid="conversation-list-sidebar"] div[data-sidebar
   background: rgba(47, 117, 195, 0.14);
   color: #2f75c3;
 }
+#ag-claude-projects-view .ag-pd-gov-pill[data-kind="nogit"] {
+  background: rgba(128, 128, 128, 0.14);
+  color: #52524e;
+}
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-pd-gov-pill {
   color: #fbbf24;
   background: rgba(251, 191, 36, 0.16);
@@ -1167,6 +1190,27 @@ html body .bg-sidebar [data-testid="conversation-list-sidebar"] div[data-sidebar
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-pd-gov-pill[data-kind="down"] {
   color: #7ab4f5;
   background: rgba(122, 180, 245, 0.16);
+}
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-pd-gov-pill[data-kind="nogit"] {
+  color: #b4b3ae;
+  background: rgba(255, 255, 255, 0.1);
+}
+#ag-claude-projects-view .ag-pd-gov-nudge[data-kind="nogit"] {
+  background: rgba(128, 128, 128, 0.06);
+  border-color: rgba(128, 128, 128, 0.2);
+}
+#ag-claude-projects-view .ag-pd-gov-nudge[data-kind="nogit"] .ag-pd-wt-nudge-txt {
+  color: #52524e;
+}
+#ag-claude-projects-view .ag-pd-gov-nudge[data-kind="nogit"] .ag-pd-wt-nudge-btn {
+  border-color: rgba(128, 128, 128, 0.32);
+  color: inherit;
+}
+#ag-claude-projects-view .ag-pd-gov-nudge[data-kind="nogit"] .ag-pd-wt-nudge-btn.is-strong {
+  background: rgba(128, 128, 128, 0.14);
+}
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-projects-view .ag-pd-gov-nudge[data-kind="nogit"] .ag-pd-wt-nudge-txt {
+  color: #c9c8c2;
 }
 #ag-claude-projects-view .ag-pd-gov-nudge[data-kind="down"] {
   background: rgba(47, 117, 195, 0.08);

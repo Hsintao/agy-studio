@@ -33,8 +33,8 @@ import {
   normalizeRealPath,
   parseWorktreeListPorcelainZ,
   removeRepoWorktreeCore,
-  resolveCommonGitDirAsync,
 } from '../../studio/plugin/maga-git-workflow/lib/worktree-core.mjs';
+import { findGitRootsNoSpawn } from '../../studio/plugin/maga-git-workflow/lib/repo-profile.mjs';
 
 export const CONV_WORKTREES_DIR = path.join(STATE_DIR, 'conv-worktrees');
 export const PINS_FILE_NAME = 'pins.json';
@@ -237,17 +237,18 @@ async function fetchBaseWorktreeListAsync(absDir, { force = false } = {}) {
 
   const task = (async () => {
     let entries = [];
-    const [out, gitCtx] = await Promise.all([
-      execGitAsync(absDir, ['worktree', 'list', '--porcelain', '-z'], 1500),
-      resolveCommonGitDirAsync(absDir),
-    ]);
+    const fsGit = findGitRootsNoSpawn(absDir);
+    const out = await execGitAsync(absDir, ['worktree', 'list', '--porcelain', '-z'], 2500);
     if (out !== null) {
-      const prot = getProtectedBranchesForRepo(gitCtx?.commonDir || '');
+      const prot = getProtectedBranchesForRepo(fsGit?.commonDir || '');
       entries = parseWorktreeListPorcelainZ(out, prot);
-    } else if (prevGood) {
+      setBounded(worktreeListCache, repoKey, { ts: Date.now(), entries }, 32);
+    } else if (prevGood && prevGood.length > 0) {
       entries = prevGood;
+      setBounded(worktreeListCache, repoKey, { ts: Date.now(), entries }, 32);
+    } else if (!fsGit) {
+      setBounded(worktreeListCache, repoKey, { ts: Date.now(), entries }, 32);
     }
-    setBounded(worktreeListCache, repoKey, { ts: Date.now(), entries }, 32);
     return entries;
   })().finally(() => {
     worktreeListInFlight.delete(repoKey);

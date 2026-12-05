@@ -109,6 +109,14 @@ export function createProjectWorkspaceUi(ctx) {
     };
   }
 
+  function getWorkflowPolicyRank(wf) {
+    if (!wf || typeof wf !== 'object') return 0;
+    if (wf.localGuardrailActive) return 3;
+    if (wf.gitState === 'ready') return 2;
+    if (wf.gitState === 'none') return 1;
+    return 0;
+  }
+
   function fetchProjectWorkspaceStatus(dirPath, opts = {}) {
     if (!dirPath || typeof window.__agProjectCall !== 'function') return Promise.resolve(null);
     const force = Boolean(opts && opts.force);
@@ -143,14 +151,22 @@ export function createProjectWorkspaceUi(ctx) {
           };
         }
         if (res.workflowPolicy && typeof res.workflowPolicy === 'object') {
-          pState.pdWorkflowPolicyByProj[dirPath] = res.workflowPolicy;
+          const nextWf = res.workflowPolicy;
+          const prevWf = pState.pdWorkflowPolicyByProj?.[dirPath] || null;
+          const responseHasGit = Boolean(res.git || (Array.isArray(res.worktrees) && res.worktrees.length > 0));
+          const shouldSkipPolicyWrite =
+            (nextWf.gitState === 'unknown' && getWorkflowPolicyRank(prevWf) > 0) ||
+            (nextWf.gitState === 'none' && (responseHasGit || getWorkflowPolicyRank(prevWf) >= 2));
+          if (!shouldSkipPolicyWrite) {
+            pState.pdWorkflowPolicyByProj[dirPath] = nextWf;
+          }
         }
         if (rtState.projectsViewOpen && pState.activeProjectId) {
           const active = (pHooks.collectNativeProjects?.() || []).find((p) => p.id === pState.activeProjectId);
           if (active && active.dirPath === dirPath && (force || JSON.stringify(res) !== prevSig)) {
             pHooks.renderProjectsView?.();
           }
-        } else if (!rtState.projectsViewOpen && res.workflowPolicy) {
+        } else if (!rtState.projectsViewOpen && res.workflowPolicy && res.workflowPolicy.gitState !== 'unknown') {
           pHooks.syncConvProjectTopbar?.();
         }
         return res;
@@ -594,6 +610,7 @@ export function createProjectWorkspaceUi(ctx) {
     const dirtyCount = Number(git?.changedFiles || 0);
     const wtStripHtml = pHooks.buildCockpitWorktreeStripHtml?.({ project, wsStatus }) || '';
     const hasWtStrip = Boolean(wtStripHtml);
+    const policyBarHtml = !hasWtStrip && git ? pHooks.buildCockpitPolicyBarHtml?.({ project, wsStatus }) || '' : '';
 
     const extBtnHtml = remoteUrl
       ? `<button type="button" class="ag-pd-repo-ext-btn" data-ag-pd-open-remote="${escapeHtml(remoteUrl)}" title="${escapeHtml(L('在浏览器打开远程仓库：', 'Open remote repo: ') + remoteLabel)}" aria-label="${escapeHtml(L('打开远程仓库', 'Open remote repo'))}">${SVG_PROJ_EXTERNAL}</button>`
@@ -688,7 +705,7 @@ export function createProjectWorkspaceUi(ctx) {
           <span class="ag-pd-sec-title">${L('代码仓库', 'Repository')}</span>
           ${rightPills}
         </div>
-        ${wtStripHtml}
+        ${wtStripHtml}${policyBarHtml}
         ${dirtyDrawerHtml}
         ${bodyHtml}
       </div>
