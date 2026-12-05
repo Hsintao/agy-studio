@@ -567,3 +567,85 @@ test('transcript escalation sync handles empty PostToolUse payload.error on exit
     dirs.cleanup();
   }
 });
+
+test('transcript escalation handles CANCELED/INVALID/tail RUNNING steps, batch failure+fix suppression, errText sync order & misaligned exit codes', () => {
+  const dirs = makeTempDirs('fleet-opus-fixes-');
+  const transcriptPath = path.join(dirs.root, 'transcript.jsonl');
+  const opts = makeHookOpts(dirs, { transcriptPath });
+  const appendJsonl = (obj) => fs.appendFileSync(transcriptPath, `${JSON.stringify(obj)}\n`, 'utf8');
+
+  try {
+    fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi', opusGateCheckpoints: { debug: true } }), 'utf8');
+
+    // P1: CANCELED, INVALID, and non-final RUNNING steps advance cursor without stalling; tail RUNNING breaks until finished
+    const conv1 = { consecutiveErrors: 0, lastErrorSig: '' };
+    appendJsonl({ step_index: 0, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'node a.mjs' } }] });
+    appendJsonl({ step_index: 1, type: 'GENERIC', status: 'CANCELED', content: 'Canceled by user' });
+    appendJsonl({ step_index: 2, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'node b.mjs' } }] });
+    appendJsonl({ step_index: 3, type: 'GENERIC', status: 'INVALID', content: '' });
+    appendJsonl({ step_index: 4, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'node bg.mjs' } }] });
+    appendJsonl({ step_index: 5, type: 'GENERIC', status: 'RUNNING', content: 'Background job started' });
+    appendJsonl({ step_index: 6, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'node test.mjs' } }] });
+    appendJsonl({ step_index: 7, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 1.\n\nCommand output:\nERR_AFTER_CANCELED: boom' });
+    // P2-3: misaligned meta (read_file) whose content still contains Command exited with code 1
+    appendJsonl({ step_index: 8, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'read_file', args: { Path: '/tmp/x.mjs' } }] });
+    appendJsonl({ step_index: 9, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 1.\n\nCommand output:\nERR_AFTER_CANCELED: boom' });
+    // Tail RUNNING step at the end should pause before advancing past step 11
+    appendJsonl({ step_index: 10, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'node test.mjs' } }] });
+    appendJsonl({ step_index: 11, type: 'GENERIC', status: 'RUNNING', content: 'Still running...' });
+
+    const r1 = syncEscalationFromTranscript(conv1, transcriptPath);
+    assert.equal(r1.processed, 2);
+    assert.equal(conv1.escalation.lastTranscriptStepIdx, 9, 'must advance past CANCELED/INVALID/non-final RUNNING and stop cleanly at tail RUNNING');
+    assert.equal(conv1.consecutiveErrors, 2);
+    assert.equal(
+      Object.values(conv1.escalation.errorCounts).reduce((sum, e) => sum + e.count, 0),
+      2
+    );
+
+    // P2-1: single batch with 5x failure followed by 1x exit 0 test clear must emit NO stale Rung-2 event
+    const tp2 = path.join(dirs.root, 't-batch.jsonl');
+    const conv2 = { consecutiveErrors: 0, lastErrorSig: '' };
+    const lines2 = [];
+    let s = 0;
+    for (let i = 0; i < 5; i += 1) {
+      lines2.push(JSON.stringify({ step_index: s++, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'node --test foo.test.mjs' } }] }));
+      lines2.push(JSON.stringify({ step_index: s++, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 1.\n\nCommand output:\nERR_BATCH_LOOP: fail' }));
+    }
+    lines2.push(JSON.stringify({ step_index: s++, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'node --test foo.test.mjs' } }] }));
+    lines2.push(JSON.stringify({ step_index: s++, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 0.\n\nCommand output:\nPASS' }));
+    fs.writeFileSync(tp2, `${lines2.join('\n')}\n`, 'utf8');
+
+    const r2 = syncEscalationFromTranscript(conv2, tp2);
+    assert.equal(r2.rung2Events.length, 0, 'resolved Rung-2 error within batch must not return stale rung2Events');
+    assert.equal(r2.shouldDismissDebug, true);
+
+    // P2-2: PostToolUse with non-empty errText at stepIdx=5 syncs earlier transcript stepIdx=4 before advancing watermark
+    const tp3 = path.join(dirs.root, 't-errtext.jsonl');
+    fs.writeFileSync(
+      tp3,
+      [
+        JSON.stringify({ step_index: 3, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'node t1.mjs' } }, { name: 'run_command', args: { CommandLine: 'node t2.mjs' } }] }),
+        JSON.stringify({ step_index: 4, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 1.\n\nCommand output:\nERR_PARALLEL: first failed' }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const cid3 = 'conv_errtext_sync_order';
+    evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cid3,
+        stepIdx: 5,
+        transcriptPath: tp3,
+        toolCall: { name: 'run_command', args: { CommandLine: 'node t2.mjs' } },
+        error: 'ERR_PARALLEL: second failed',
+      },
+      { ...opts, transcriptPath: tp3 }
+    );
+    const saved3 = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cid3}.json`), 'utf8'));
+    assert.equal(saved3.escalation.lastTranscriptStepIdx, 5);
+    assert.equal(Object.keys(saved3.escalation.errorCounts).length, 2, 'earlier step 4 must not be skipped when step 5 carries errText');
+  } finally {
+    dirs.cleanup();
+  }
+});

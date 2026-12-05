@@ -925,7 +925,7 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
   };
   const syncTranscriptEscalation = () => {
     const res = syncEscalationFromTranscript(conv, payload.transcriptPath, { now });
-    if (res.shouldDismissDebug) dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'debug');
+    if (res.shouldDismissDebug && res.rung2Events.length === 0) dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'debug');
     for (const r2 of res.rung2Events) handleRung2Proposal(r2);
     return res;
   };
@@ -943,10 +943,11 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
       const errText = typeof payload.error === 'string' ? payload.error.trim() : '';
       const cmdLine = String(payload.toolCall?.args?.CommandLine || payload.toolCall?.args?.command || '');
       if (errText) {
+        if (payload.transcriptPath && fs.existsSync(payload.transcriptPath)) syncTranscriptEscalation();
+        handleRung2Proposal(recordCommandFailure(conv, { errText, cmdLine, now }));
         if (Number.isInteger(payload.stepIdx) && payload.stepIdx > conv.escalation.lastTranscriptStepIdx) {
           conv.escalation.lastTranscriptStepIdx = payload.stepIdx;
         }
-        handleRung2Proposal(recordCommandFailure(conv, { errText, cmdLine, now }));
       } else if (payload.transcriptPath && fs.existsSync(payload.transcriptPath)) {
         syncTranscriptEscalation();
       } else {

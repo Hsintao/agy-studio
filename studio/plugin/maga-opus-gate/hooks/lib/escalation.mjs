@@ -14,6 +14,7 @@ import { sanitizePromptText, sha1Short } from './git-landing.mjs';
 
 const MAX_TRACKED_SIGNATURES = 12;
 const MAX_TRANSCRIPT_TAIL_BYTES = 512 * 1024;
+const IN_FLIGHT_STATUSES = new Set(['RUNNING', 'PENDING', 'WAITING']);
 const ERROR_SIGNAL_RE = /\b(?:error|err_[a-z0-9_]+|fail(?:ed|ure)?|assertionerror|typeerror|syntaxerror|referenceerror|exception|fatal|panic|traceback)\b/i;
 
 const BENIGN_READONLY_FAMILIES = new Set([
@@ -324,7 +325,7 @@ export function parseRunCommandOutcome(content) {
 }
 
 export function syncEscalationFromTranscript(conv, transcriptPath, { now = Date.now(), fsModule = fs } = {}) {
-  const esc = ensureEscalationState(conv);
+  ensureEscalationState(conv);
   const empty = { processed: 0, rung2Events: [], shouldDismissDebug: false };
   if (!transcriptPath || typeof transcriptPath !== 'string' || !fsModule.existsSync(transcriptPath)) {
     return empty;
@@ -336,23 +337,28 @@ export function syncEscalationFromTranscript(conv, transcriptPath, { now = Date.
     return empty;
   }
 
+  const rows = [];
+  let lastGenericIdx = -1;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    try {
+      const row = JSON.parse(trimmed);
+      if (row && typeof row === 'object') {
+        if (row.type === 'GENERIC') lastGenericIdx = rows.length;
+        rows.push(row);
+      }
+    } catch {}
+  }
+
   let pendingTools = [];
   let toolCursor = 0;
   let processed = 0;
   const rung2Events = [];
   let shouldDismissDebug = false;
 
-  for (const rawLine of text.split(/\r?\n/)) {
-    const trimmed = rawLine.trim();
-    if (!trimmed) continue;
-    let row = null;
-    try {
-      row = JSON.parse(trimmed);
-    } catch {
-      continue;
-    }
-    if (!row || typeof row !== 'object') continue;
-
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
     if (row.type === 'PLANNER_RESPONSE') {
       const tcs = Array.isArray(row.tool_calls) ? row.tool_calls : Array.isArray(row.toolCalls) ? row.toolCalls : [];
       pendingTools = tcs.map((tc) => ({
@@ -366,29 +372,39 @@ export function syncEscalationFromTranscript(conv, transcriptPath, { now = Date.
     if (row.type !== 'GENERIC') continue;
     const meta = toolCursor < pendingTools.length ? pendingTools[toolCursor++] : null;
     const stepIdx = Number.isInteger(row.step_index) ? row.step_index : -1;
-    if (stepIdx < 0 || stepIdx <= esc.lastTranscriptStepIdx) continue;
-    if (row.status && row.status !== 'DONE' && row.status !== 'ERROR') break;
+    if (stepIdx < 0 || stepIdx <= conv.escalation.lastTranscriptStepIdx) continue;
 
-    const isRunCmd = meta ? meta.name === 'run_command' : /Command exited with code \d+\./.test(String(row.content || ''));
-    if (!isRunCmd) {
-      esc.lastTranscriptStepIdx = stepIdx;
+    const statusUpper = String(row.status || '').toUpperCase();
+    if (statusUpper && IN_FLIGHT_STATUSES.has(statusUpper)) {
+      if (i === lastGenericIdx) break;
+      conv.escalation.lastTranscriptStepIdx = stepIdx;
       continue;
     }
 
-    const outcome = parseRunCommandOutcome(row.content);
-    esc.lastTranscriptStepIdx = stepIdx;
+    const contentStr = String(row.content || '');
+    const isMetaRunCmd = meta?.name === 'run_command';
+    const isRunCmd = isMetaRunCmd || /Command exited with code \d+\./.test(contentStr);
+    if (!isRunCmd) {
+      conv.escalation.lastTranscriptStepIdx = stepIdx;
+      continue;
+    }
+
+    const outcome = parseRunCommandOutcome(contentStr);
+    conv.escalation.lastTranscriptStepIdx = stepIdx;
     if (!outcome) continue;
 
     processed += 1;
+    const cmdLine = isMetaRunCmd ? meta?.cmdLine || '' : '';
     if (outcome.exitCode !== 0) {
-      const res = recordCommandFailure(conv, { errText: outcome.errText, cmdLine: meta?.cmdLine || '', now });
+      const res = recordCommandFailure(conv, { errText: outcome.errText, cmdLine, now });
       if (res.emitProposal) rung2Events.push(res);
       shouldDismissDebug = false;
     } else {
-      const okRes = recordCommandSuccess(conv, { cmdLine: meta?.cmdLine || '', now });
+      const okRes = recordCommandSuccess(conv, { cmdLine, now });
       if (okRes.shouldDismissDebug) shouldDismissDebug = true;
     }
   }
 
-  return { processed, rung2Events, shouldDismissDebug };
+  const activeRung2 = rung2Events.filter((e) => Boolean(conv.escalation?.errorCounts?.[e.sigHash]?.rung2Emitted));
+  return { processed, rung2Events: activeRung2, shouldDismissDebug };
 }
