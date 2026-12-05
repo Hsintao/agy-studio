@@ -358,6 +358,32 @@ test('resolveAutonomyPillViewModel enforces strict priority order, custom dot me
   assert.equal(vmIdleInbox.isCustom, true);
   assert.equal(vmIdleInbox.inboxCount, 4);
   assert.equal(vmIdleInbox.badgeText, '4');
+
+  // 7. While conversation is busy/running, unsolicited prompts recede to idle profile (keeping only active reviewing)
+  const vmBusySuppressed = resolveAutonomyPillViewModel({
+    cid: 'c1',
+    prefs: basePrefs,
+    isZh: true,
+    isBusy: true,
+    resume: { available: true, reasonText: 'aborted' },
+    review: { proposal: { kind: 'risk', reason: 'x' }, defaultModel: 'opus' },
+    compact: { available: true, request: { id: 'ac1', ctxPct: 72 }, ctxPct: 72 },
+    handoff: { enabled: true, compactionCount: 3 },
+  });
+  assert.equal(vmBusySuppressed.state, 'idle');
+  assert.equal(vmBusySuppressed.label, '护航');
+
+  const vmBusyActiveReview = resolveAutonomyPillViewModel({
+    cid: 'c1',
+    prefs: basePrefs,
+    isZh: true,
+    isBusy: true,
+    review: {
+      activeReview: { id: 'sub-1', model: 'carbon', calls: 1, outTok: 200, linkedOpen: false, tip: 'reviewing' },
+      proposal: { kind: 'risk', reason: 'x' },
+    },
+  });
+  assert.equal(vmBusyActiveReview.state, 'reviewing');
 });
 
 test('Unified #agy-autonomy-pill DOM invariants, Popover actions, Wave 2 inboxCount event & Row-1 overflow tier downgrade', { skip: skipDom }, async () => {

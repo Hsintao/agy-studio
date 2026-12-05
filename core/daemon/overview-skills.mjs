@@ -823,6 +823,8 @@ export async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
     }
     if (
       action === 'getAnchorsStatus' ||
+      action === 'getLineageCharter' ||
+      action === 'updateLineageCharter' ||
       action === 'createMilestoneHandoff' ||
       action === 'recordHandoffLineage' ||
       action === 'generateHandoffTitle' ||

@@ -8,7 +8,7 @@
  * - Intentionally retained under this filename/kernel ID as a headless state controller;
  *   legacy Row-1 pill DOM cleanup is owned centrally by `cleanupLegacyRow1Pills` in `autonomy-pill.mjs`.
  */
-import { getActiveRouteCid, isComposerRunning, isZhUi, L } from '../core/env.mjs';
+import { getActiveRouteCid, isComposerRunning, isConversationBusy, isZhUi, L } from '../core/env.mjs';
 
 export const REVIEWER_META = Object.freeze({
   opus: Object.freeze({
@@ -46,7 +46,7 @@ export function createOpusGatePillRuntime({
 
   let disposed = false;
   let prevCid = '';
-  let prevRunning = null;
+  let prevBusy = null;
   let settleTimer = 0;
   let lastQuotaState = null;
   let lastEmittedSignalSig = '';
@@ -535,11 +535,15 @@ export function createOpusGatePillRuntime({
     const activeReview = findActiveReviewChild(cid);
     const box = plan ? plan.box : getMainBox();
     const running = plan ? plan.running : isComposerRunning();
+    const busy =
+      plan && plan.busy !== undefined
+        ? Boolean(plan.busy || running)
+        : isConversationBusy(cid, { isRunning: running });
     const editorEmpty = plan ? plan.editorEmpty : isEditorEmpty(box);
     const rawProp = statusCache.cid === cid ? statusCache.data?.proposal : null;
 
     let proposal = null;
-    if (enabled && !activeReview && !running && editorEmpty && rawProp && !rawProp.dismissed) {
+    if (enabled && !activeReview && !busy && editorEmpty && rawProp && !rawProp.dismissed) {
       const key = proposalKey(cid, rawProp);
       if (!dismissedSet.has(key)) {
         const live = computeLivePoolState(defaultModel, quotaState, rawProp);
@@ -579,8 +583,9 @@ export function createOpusGatePillRuntime({
     const cid = snapshot ? snapshot.cid : getActiveRouteCid();
     const box = snapshot ? snapshot.mainBox : getMainBox();
     const running = snapshot ? snapshot.isRunning : isComposerRunning();
+    const busy = snapshot ? Boolean(snapshot.isBusy || running) : isConversationBusy(cid, { isRunning: running });
     const editorEmpty = cid ? isEditorEmpty(box) : true;
-    return { enabled, cid, box, running, editorEmpty };
+    return { enabled, cid, box, running, busy, editorEmpty };
   }
 
   function write(snapshot = null, planArg = undefined) {
@@ -589,6 +594,7 @@ export function createOpusGatePillRuntime({
     if (!plan) return;
 
     const { cid, running } = plan;
+    const busy = plan.busy !== undefined ? Boolean(plan.busy || running) : isConversationBusy(cid, { isRunning: running });
     if (cid !== prevCid) {
       prevCid = cid;
       statusCache = { key: '', cid: '', ts: 0, inFlight: false, data: null };
@@ -597,24 +603,24 @@ export function createOpusGatePillRuntime({
         settleTimer = 0;
       }
       // Fetch status even when mode is 'off' or on Home '/' so live dual-pool quota stays warm
-      if (cid && !running) fetchStatus(cid, { force: true });
-      else if (!lastQuotaState) fetchStatus(cid || '', { force: false });
-    } else if (prevRunning === true && !running && cid) {
+      if (cid && !busy) fetchStatus(cid, { force: true });
+      else if (!lastQuotaState) fetchStatus('', { force: false });
+    } else if (prevBusy === true && !busy && cid) {
       if (settleTimer) clearTimeout(settleTimer);
       settleTimer = setTimeout(() => {
         settleTimer = 0;
-        if (!disposed && !isComposerRunning() && getActiveRouteCid() === cid) {
+        if (!disposed && !isConversationBusy(cid) && getActiveRouteCid() === cid) {
           fetchStatus(cid, { force: true });
         }
       }, 650);
-    } else if (cid && !running && statusCache.cid !== cid) {
+    } else if (cid && !busy && statusCache.cid !== cid) {
       fetchStatus(cid);
     } else if (!cid && !lastQuotaState && statusCache.key !== '__global__') {
       fetchStatus('', { force: false });
     }
 
-    prevRunning = running;
-    const nextSig = computeSignalSig(getSignal(cid, plan));
+    prevBusy = busy;
+    const nextSig = computeSignalSig(getSignal(cid, { ...plan, busy }));
     if (snapshot) {
       lastEmittedSignalSig = nextSig;
     } else {
@@ -639,7 +645,7 @@ export function createOpusGatePillRuntime({
     if (targetCid && activeCid && targetCid !== activeCid) return;
     statusCache = { key: '', cid: '', ts: 0, inFlight: false, data: null };
     emitChange(true);
-    if (activeCid) fetchStatus(activeCid, { force: true });
+    if (activeCid && !isConversationBusy(activeCid)) fetchStatus(activeCid, { force: true });
   };
   if (typeof window === 'object' && typeof window?.addEventListener === 'function') {
     window.addEventListener('agy:decision-state-changed', onDecisionStateChanged);

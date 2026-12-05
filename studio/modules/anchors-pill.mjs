@@ -9,7 +9,7 @@
  * - Intentionally retained under this filename/kernel ID as a headless state controller;
  *   legacy Row-1 pill DOM cleanup is owned centrally by `cleanupLegacyRow1Pills` in `autonomy-pill.mjs`.
  */
-import { getActiveRouteCid, isComposerRunning, isZhUi, L } from '../core/env.mjs';
+import { getActiveRouteCid, isComposerRunning, isConversationBusy, isZhUi, L } from '../core/env.mjs';
 
 export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   const STRIP_DISMISS_STORAGE_KEY = 'agy_studio_handoff_strip_dismissed_v1';
@@ -17,12 +17,15 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
 
   let disposed = false;
   let prevCid = '';
-  let prevRunning = null;
+  let prevBusy = null;
   let settleTimer = 0;
   let statusCache = { cid: '', ts: 0, inFlight: false, data: null };
   let handoffInFlight = false;
   const nextStepByCid = new Map();
   const optionsByCid = new Map();
+  const charterViewByCid = new Map();
+  const forceCharterVisibleCids = new Set();
+  let pendingExpandCharterCid = '';
   const activeTimers = new Set();
   let handoffFeedback = { cid: '', tone: '', text: '' };
   let handoffFeedbackTimer = 0;
@@ -99,7 +102,10 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     const meta = sig.handoffMeta
       ? `${sig.handoffMeta.approxKb || 0}:${sig.handoffMeta.hasCheckpoint ? 1 : 0}:${sig.handoffMeta.postTurnCount || 0}`
       : '';
-    return `${sig.enabled ? 1 : 0}|${sig.cid}|${sig.compactionCount}|${sig.recommended ? 1 : 0}|${sig.handedOff ? 1 : 0}|${sig.phase || ''}|${tgt}|${anc}|${drifts}|${schedCnt}|${optSig}|${sig.parentModelLabel || ''}|${sig.activeWorktreeRoot || ''}|${sig.stripDismissed ? 1 : 0}|${meta}|${sig.repoRoot}|${sig.projectName}|${sig.composerDraft}|${sig.inFlight ? 1 : 0}|${fb}|${sig.legacyAnchorsFile || ''}`;
+    const cs = sig.charterSummary
+      ? `${sig.charterSummary.revision || 0}:${sig.charterSummary.milestoneDone || 0}/${sig.charterSummary.milestoneTotal || 0}:${sig.charterSummary.guardrailCount || 0}:${sig.charterSummary.tombstoneCount || 0}:${sig.charterSummary.rootGoal || ''}`
+      : '';
+    return `${sig.enabled ? 1 : 0}|${sig.cid}|${sig.compactionCount}|${sig.recommended ? 1 : 0}|${sig.handedOff ? 1 : 0}|${sig.phase || ''}|${tgt}|${anc}|${drifts}|${schedCnt}|${optSig}|${sig.parentModelLabel || ''}|${sig.activeWorktreeRoot || ''}|${sig.stripDismissed ? 1 : 0}|${meta}|${sig.repoRoot}|${sig.projectName}|${sig.composerDraft}|${sig.inFlight ? 1 : 0}|${fb}|${sig.legacyAnchorsFile || ''}|${cs}|${sig.charterLoading ? 1 : 0}|${sig.charterForceVisible ? 1 : 0}|${sig.charterStripDismissed ? 1 : 0}|${sig.charterSaveNotice || ''}|${pendingExpandCharterCid === sig.cid ? 1 : 0}`;
   }
 
   function emitChange(force = false, precomputedSig = null) {
@@ -607,6 +613,130 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     return false;
   }
 
+  function getCharterState(cid = getActiveRouteCid()) {
+    return charterViewByCid.get(cid) || { view: null, summary: null, loading: false, ts: 0, saveNotice: '', saveTimer: 0 };
+  }
+
+  async function fetchCharterView(cidArg = getActiveRouteCid(), force = false) {
+    const cid = String(cidArg || '').trim();
+    if (disposed || !cid || typeof window?.__agProjectCall !== 'function') return null;
+    const prev = getCharterState(cid);
+    const now = Date.now();
+    if (!force && (prev.loading || (prev.view && now - prev.ts < 2500))) {
+      return prev.view ? { ok: true, view: prev.view, summary: prev.summary } : null;
+    }
+    const nextState = { ...prev, loading: true };
+    charterViewByCid.set(cid, nextState);
+    if (!prev.view) emitChange(true);
+
+    const hCtx = resolveHandoffContext(cid);
+    const cached = statusCache.cid === cid ? statusCache.data : null;
+    const repoRoot = cached?.repoRoot || hCtx.repoRoot || '';
+    try {
+      const res = await window.__agProjectCall(
+        'getLineageCharter',
+        { cascadeId: cid, repoRoot, currentTitle: hCtx.title || '' },
+        4000
+      );
+      if (disposed) return null;
+      const cur = getCharterState(cid);
+      if (res?.ok && res.view) {
+        charterViewByCid.set(cid, {
+          ...cur,
+          view: res.view,
+          summary: res.summary || cur.summary,
+          loading: false,
+          ts: Date.now(),
+        });
+        if (statusCache.cid === cid && statusCache.data && res.summary) {
+          statusCache.data = { ...statusCache.data, charterSummary: res.summary };
+        }
+        emitChange(true);
+        return res;
+      }
+      charterViewByCid.set(cid, { ...cur, loading: false });
+      emitChange(true);
+    } catch {
+      const cur = getCharterState(cid);
+      charterViewByCid.set(cid, { ...cur, loading: false });
+      emitChange(true);
+    }
+    return null;
+  }
+
+  async function updateCharter(cidArg = getActiveRouteCid(), patch = {}) {
+    const cid = String(cidArg || '').trim();
+    if (disposed || !cid || typeof window?.__agProjectCall !== 'function') return false;
+    const hCtx = resolveHandoffContext(cid);
+    const cached = statusCache.cid === cid ? statusCache.data : null;
+    const repoRoot = cached?.repoRoot || hCtx.repoRoot || '';
+    try {
+      const res = await window.__agProjectCall(
+        'updateLineageCharter',
+        { cascadeId: cid, repoRoot, currentTitle: hCtx.title || '', ...patch },
+        4000
+      );
+      if (disposed) return false;
+      if (res?.ok && res.view) {
+        const cur = getCharterState(cid);
+        if (cur.saveTimer) {
+          clearTimeout(cur.saveTimer);
+          activeTimers.delete(cur.saveTimer);
+        }
+        const notice = L(
+          `已保存 · rev ${res.revision || 1} · 下轮同步模型`,
+          `Saved · rev ${res.revision || 1} · Synced next turn`
+        );
+        const timerId = setTimeout(() => {
+          activeTimers.delete(timerId);
+          const latest = charterViewByCid.get(cid);
+          if (!disposed && latest && latest.saveTimer === timerId) {
+            charterViewByCid.set(cid, { ...latest, saveNotice: '', saveTimer: 0 });
+            emitChange(true);
+          }
+        }, 4000);
+        activeTimers.add(timerId);
+        charterViewByCid.set(cid, {
+          view: res.view,
+          summary: res.summary || null,
+          loading: false,
+          ts: Date.now(),
+          saveNotice: notice,
+          saveTimer: timerId,
+        });
+        if (statusCache.cid === cid && statusCache.data && res.summary) {
+          statusCache.data = { ...statusCache.data, charterSummary: res.summary };
+        }
+        emitChange(true);
+        return true;
+      }
+    } catch {}
+    return false;
+  }
+
+  function requestExpandCharter(cidArg = getActiveRouteCid()) {
+    const cid = String(cidArg || '').trim();
+    if (disposed || !cid) return false;
+    forceCharterVisibleCids.add(cid);
+    dismissedStripKeys.delete(stripKey(cid, 'charter'));
+    const cached = statusCache.cid === cid ? statusCache.data : null;
+    const rawAncestors = Array.isArray(cached?.handoffLineage?.ancestors) ? cached.handoffLineage.ancestors : [];
+    const parent = rawAncestors.length > 0 ? rawAncestors[rawAncestors.length - 1] : null;
+    if (parent?.cid) dismissedStripKeys.delete(stripKey(cid, `anc:${parent.cid}`));
+    persistDismissedStrips();
+    pendingExpandCharterCid = cid;
+    emitChange(true);
+    void fetchCharterView(cid, true);
+    return true;
+  }
+
+  function consumeExpandCharterRequest(cidArg = getActiveRouteCid()) {
+    const cid = String(cidArg || '').trim();
+    if (!cid || pendingExpandCharterCid !== cid) return false;
+    pendingExpandCharterCid = '';
+    return true;
+  }
+
   function resolveLiveHandoffTarget(cid) {
     const cached = cid && statusCache.cid === cid ? statusCache.data : null;
     const lineage = cached?.handoffLineage || null;
@@ -693,6 +823,8 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
       };
     });
     const immediateParent = ancestors.length > 0 ? ancestors[ancestors.length - 1] : null;
+    const charterState = charterViewByCid.get(cid) || null;
+    const charterSummary = charterState?.summary || cached?.charterSummary || null;
     return {
       enabled,
       cid,
@@ -705,6 +837,12 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
       hopIndex: ancestors.length,
       ancestorStripDismissed: Boolean(immediateParent && isStripDismissed(cid, `anc:${immediateParent.cid}`)),
       stripDismissed: Boolean(target && isStripDismissed(cid, target.cid)),
+      charterStripDismissed: isStripDismissed(cid, 'charter'),
+      charterForceVisible: forceCharterVisibleCids.has(cid),
+      charterSummary,
+      charterView: charterState?.view || null,
+      charterLoading: Boolean(charterState?.loading),
+      charterSaveNotice: charterState?.saveNotice || '',
       handoffMeta: cached?.handoffSummaryMeta || null,
       docDrifts: Array.isArray(cached?.docDrifts) ? cached.docDrifts : [],
       activeParentSchedules: Array.isArray(cached?.activeParentSchedules) ? cached.activeParentSchedules : [],
@@ -733,7 +871,8 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   function read(snapshot) {
     const cid = snapshot ? snapshot.cid : getActiveRouteCid();
     const running = snapshot ? snapshot.isRunning : isComposerRunning();
-    return { cid, running };
+    const busy = snapshot ? Boolean(snapshot.isBusy || running) : isConversationBusy(cid, { isRunning: running });
+    return { cid, running, busy };
   }
 
   function write(snapshot, planArg) {
@@ -741,21 +880,22 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     const plan = planArg !== undefined ? planArg : read(snapshot);
     if (!plan) return;
     const { cid, running } = plan;
+    const busy = plan.busy !== undefined ? Boolean(plan.busy || running) : isConversationBusy(cid, { isRunning: running });
     if (cid !== prevCid) {
       prevCid = cid;
       if (settleTimer) {
         clearTimeout(settleTimer);
         settleTimer = 0;
       }
-      if (cid && isEnabled()) fetchStatus(cid, true);
-    } else if (prevRunning === true && running === false && cid && isEnabled()) {
+      if (cid && !busy && isEnabled()) fetchStatus(cid, true);
+    } else if (prevBusy === true && busy === false && cid && isEnabled()) {
       if (settleTimer) clearTimeout(settleTimer);
       settleTimer = setTimeout(() => {
         settleTimer = 0;
-        if (!disposed && isEnabled()) fetchStatus(cid, true);
+        if (!disposed && isEnabled() && !isConversationBusy(cid)) fetchStatus(cid, true);
       }, 450);
     }
-    prevRunning = running;
+    prevBusy = busy;
     const nextSig = computeSignalSig(getSignal(cid));
     if (snapshot) lastEmittedSignalSig = nextSig;
     else emitChange(false, nextSig);
@@ -773,6 +913,9 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     handoffInFlight = false;
     nextStepByCid.clear();
     optionsByCid.clear();
+    charterViewByCid.clear();
+    forceCharterVisibleCids.clear();
+    pendingExpandCharterCid = '';
     handoffFeedback = { cid: '', tone: '', text: '' };
     if (handoffFeedbackTimer) clearTimeout(handoffFeedbackTimer);
     if (settleTimer) clearTimeout(settleTimer);
@@ -781,7 +924,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   }
 
   return {
-    topics: ['composer', 'metrics', 'route', 'prefs'],
+    topics: ['composer', 'metrics', 'route', 'prefs', 'subagent'],
     read,
     write,
     sync,
@@ -796,5 +939,10 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     openHandoffTarget,
     dismissStrip,
     cleanupLegacyAnchors,
+    getCharterState,
+    fetchCharterView,
+    updateCharter,
+    requestExpandCharter,
+    consumeExpandCharterRequest,
   };
 }
