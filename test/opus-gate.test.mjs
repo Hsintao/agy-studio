@@ -2909,7 +2909,7 @@ test('resolveEffectiveGateMode unifies hook and preflight precedence across lega
       { action: 'skip', reason: 'project_mode_off', mode: 'off' }
     );
 
-    // 5. Global 'off' overrides even user-pinned project 'auto'
+    // 5. Global 'off' overrides even user-pinned project 'auto' (Opus Review off; Fleet license keeps active only when maga-fleet installed)
     writePolicy({ gates: { review: 'auto', reviewSource: 'user', shellLocks: 'hook' } });
     fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'off' }));
     assert.deepEqual(resolveEffectiveGateMode({ opusGateMode: 'off' }, tempRepo, dirs.stateDir), {
@@ -2917,15 +2917,27 @@ test('resolveEffectiveGateMode unifies hook and preflight precedence across lega
       source: 'global',
       projectMode: '',
     });
+    const offWithFleet = evaluateHookEvent(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: 'conv_eff_global_off_5',
+        cwd: tempRepo,
+        toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan } },
+      },
+      commonOpts
+    );
+    assert.equal(offWithFleet.decision, 'allow');
+    assert.match(offWithFleet.overwrite?.plan || '', /Execution license:/);
+    assert.equal(readProposal(dirs, 'conv_eff_global_off_5'), null);
     assert.deepEqual(
       evaluateHookEvent(
         {
           hookEventName: 'PreToolUse',
-          conversationId: 'conv_eff_global_off_5',
+          conversationId: 'conv_eff_global_off_5b',
           cwd: tempRepo,
           toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan } },
         },
-        commonOpts
+        { ...commonOpts, pluginsDir: dirs.stateDir }
       ),
       { decision: 'allow' }
     );

@@ -11,8 +11,8 @@ Delegate BOTH parallel work AND noisy single-thread loops via `invoke_subagent` 
 
 | Role | Model | Max Concurrent | Purpose |
 | :--- | :--- | :--- | :--- |
-| `scout` | `flash` | `5` | Read-only `>=3`-file/cross-branch exploration, log/CI triage, read-only SSH status, and `search_web` external docs/references. |
-| `runner` | `pro` | `1–2` | Single-thread `run->fix` loops (`>=3` tries or heavy logs: remote SSH/container/batch smoke, env debugging, build/test fix loops, async job waits). |
+| `scout` | `flash` | `5` | Read-only unknown-location / `>=5`-file/cross-branch exploration, log/CI triage, read-only SSH status, and `search_web` external docs/references. |
+| `runner` | `pro` | `1–2` | Single-thread `run->fix` loops (`>=3` tries or heavy logs: remote SSH/container/batch smoke, env debugging, build/test fix loops). Long async waits stay in parent via native timers. |
 | `worker` | `pro` | `3` soft (`5` if disjoint) | Parallel implementation of independent modules, tests, or batch configs with disjoint `Owned files`. |
 | `verifier` | `pro` | `1–2` | Independent read-only diff scope audit (verify no silent core logic/eval/metric mutation), `run_id` provenance check, and final verification. |
 
@@ -23,7 +23,7 @@ Delegate BOTH parallel work AND noisy single-thread loops via `invoke_subagent` 
 1. **Plan-Time Delegation (Dual-Model Alignment)**: When in Plan Mode (`exit_plan_mode`), write `scout` (research), `worker` (disjoint parallel edits), and `runner` (smoke/CI/compile loops) directly into the plan steps with explicit target paths and pass criteria so the execution model treats delegation as executing the plan.
 2. **Offload Single-Thread Dirty Loops (`runner`)**: Even on the critical path with concurrency=1, offload any step expected to take `>=3` run->fix iterations or produce verbose build/SSH/container logs to `runner`. Let it iterate (up to **6 iterations / 25 min**) and return only the green command, harness diff, and **Learned Env Facts**.
    - **Re-dispatch cap**: If `runner` fails `BLOCKED`, parent may adjust the brief using its `Learned Env Facts` and re-dispatch **at most once** before deciding inline or escalating to the user.
-   - **Context pressure / research offload**: When main context grows heavy (`>= 120k–200k`) or the user asks for side-by-side branch/doc research, immediately spawn `scout`.
+   - **Context pressure / research offload**: When main context grows heavy (`>= 200k` / `300k`) or the user asks for side-by-side branch/doc research, immediately spawn `scout`.
 3. **Critical-Path Local + Sidecar Parallel**: Keep truly local 1–2 step deterministic edits in the main thread while fanning out `scout`s / `worker`s in parallel. Never fall back to skipping delegation on non-trivial exploratory or iterative work.
 4. **Trust & Reuse**: Trust authoritative `scout` receipts (`file:line`) without duplicating reads; reuse idle subagents via `send_message` for closely related follow-ups.
 

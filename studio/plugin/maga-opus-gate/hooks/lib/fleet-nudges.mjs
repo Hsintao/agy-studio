@@ -7,16 +7,17 @@
  * - P1 Single-channel `PreInvocation` context-pressure (200k/300k) & planner read-spin nudges
  */
 import fs from 'node:fs';
-import { readTranscriptTailUtf8 } from './escalation.mjs';
+import { extractRemoteSubcommands, readTranscriptTailUtf8 } from './escalation.mjs';
 import { isComplexPlanText, sanitizePromptText } from './git-landing.mjs';
 
-const PLAN_MENTIONS_DELEGATION_RE = /(?:Execution license:|\b(?:invoke_subagent|runner|scout|worker|verifier)\b|子代理)/i;
+const PLAN_MENTIONS_DELEGATION_RE =
+  /(?:Execution license:|\binvoke_subagent\b|\bsubagents?\b|子代理|`(?:runner|scout|worker|verifier)`|\b(?:runner|scout|worker|verifier)\s+subagent\b)/i;
 const REMOTE_OR_LOOP_SIGNAL_RE = /\b(?:ssh|scp|docker|srun|smoke|latexmk)\b|冒烟|巡检|同步调研|容器|集群/i;
 const TEST_LOOP_SIGNAL_RE = /\b(?:pytest|npm\s+test|cargo\s+test|go\s+test|vitest|jest)\b/i;
 
-const REMOTE_SHELL_RE = /(?:^|[\s;&|])(?:ssh|pdsh|clush)\b/i;
-const SUBAGENT_CLUSTER_HAZARD_RE =
-  /(?:\b(?:kill|pkill|killall|scancel|sbatch|reboot|shutdown)\b|\bdocker\s+(?:rm|stop|kill|restart)\b|\brm\s+-[^\s]*r[^\s]*f\b|\brm\s+-[^\s]*f[^\s]*r\b|\brm\s+-rf\b)/i;
+const HAZARD_PROC_BINS = new Set(['pkill', 'killall', 'scancel', 'sbatch', 'reboot', 'shutdown']);
+const DOCKER_DESTRUCTIVE_VERBS = new Set(['rm', 'stop', 'kill', 'restart']);
+const SAFE_REMOTE_TMP_TARGET_RE = /^\/tmp\/(?!\*(?:\/|$))(?!\.\.?(?:\/|$))[^/\s]+(?:\/[^\s]*)?$/;
 
 const PLAN_BOUNDARY_TYPES = new Set(['USER_INPUT']);
 const PLAN_BOUNDARY_TOOLS = new Set(['exit_plan_mode', 'enter_plan_mode', 'invoke_subagent', 'swarm']);
@@ -74,6 +75,74 @@ export function buildPlanDelegationOverwrite(rawPlan, exitPlanCalls = 0) {
   return { plan: `${text.trimEnd()}${suffix}` };
 }
 
+function isKillSignalZeroProbe(tokens) {
+  let hasZero = false;
+  let hasNonZeroSig = false;
+  for (let i = 1; i < tokens.length; i += 1) {
+    const t = String(tokens[i] || '');
+    if (t === '--') break;
+    if (t === '-0' || /^-(?:SIGNULL|NULL)$/i.test(t)) {
+      hasZero = true;
+      continue;
+    }
+    if ((t === '-s' || t === '--signal') && i + 1 < tokens.length) {
+      const sig = String(tokens[i + 1] || '');
+      if (/^(?:0|SIGNULL|NULL)$/i.test(sig)) hasZero = true;
+      else hasNonZeroSig = true;
+      i += 1;
+      continue;
+    }
+    if (t.startsWith('-')) hasNonZeroSig = true;
+  }
+  return hasZero && !hasNonZeroSig;
+}
+
+function isDestructiveRemoteRm(tokens) {
+  let recursive = false;
+  let force = false;
+  let afterDoubleDash = false;
+  const targets = [];
+  for (let i = 1; i < tokens.length; i += 1) {
+    const t = String(tokens[i] || '');
+    if (!afterDoubleDash && t === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash && t.startsWith('-')) {
+      if (t === '--recursive') recursive = true;
+      else if (t === '--force') force = true;
+      else if (!t.startsWith('--')) {
+        if (/r/i.test(t)) recursive = true;
+        if (/f/.test(t)) force = true;
+      }
+      continue;
+    }
+    targets.push(t);
+  }
+  if (!recursive) return false;
+  if (!targets.length) return true;
+  return !targets.every((p) => SAFE_REMOTE_TMP_TARGET_RE.test(p) && !p.includes('..') && !/(?:^|\/)\.\.?$/.test(p));
+}
+
+function isRemoteSubcommandHazardous({ bin, tokens }) {
+  if (!bin) return false;
+  if (HAZARD_PROC_BINS.has(bin)) return true;
+  if (bin === 'kill') return !isKillSignalZeroProbe(tokens);
+  if (bin === 'rm') return isDestructiveRemoteRm(tokens);
+  if (bin === 'find') return tokens.slice(1).includes('-delete');
+  if (bin === 'docker-compose') return (tokens[1] || '').toLowerCase() === 'down';
+  if (bin === 'docker') {
+    const t1 = (tokens[1] || '').toLowerCase();
+    const t2 = (tokens[2] || '').toLowerCase();
+    if (DOCKER_DESTRUCTIVE_VERBS.has(t1)) return true;
+    if (t1 === 'container' && DOCKER_DESTRUCTIVE_VERBS.has(t2)) return true;
+    if (t1 === 'compose' && t2 === 'down') return true;
+    return false;
+  }
+  if (bin === 'kubectl') return tokens.slice(1).some((t) => String(t).toLowerCase() === 'delete');
+  return false;
+}
+
 /**
  * Guard subagent conversations against destructive or cluster job-control SSH commands.
  */
@@ -81,7 +150,8 @@ export function checkSubagentClusterGuard(toolName, args) {
   if (toolName !== 'run_command') return null;
   const cmdLine = String(args?.CommandLine || args?.command || '').trim();
   if (!cmdLine) return null;
-  if (REMOTE_SHELL_RE.test(cmdLine) && SUBAGENT_CLUSTER_HAZARD_RE.test(cmdLine)) {
+  const subcmds = extractRemoteSubcommands(cmdLine);
+  if (subcmds.some((sub) => isRemoteSubcommandHazardous(sub))) {
     return {
       decision: 'ask',
       reason:

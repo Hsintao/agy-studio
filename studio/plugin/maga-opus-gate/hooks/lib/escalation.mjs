@@ -89,7 +89,7 @@ const TEST_RUNNER_FAMILIES = new Set([
   'mocha',
 ]);
 
-const SETUP_ONLY_BINS = new Set(['cd', 'pushd', 'popd', 'export', 'unset', 'set', 'source', '.']);
+const SETUP_ONLY_BINS = new Set(['cd', 'pushd', 'popd', 'export', 'unset', 'set', 'source', '.', 'true', ':']);
 const SSH_VALUE_FLAGS = new Set([
   '-B', '-b', '-c', '-D', '-E', '-e', '-F', '-I', '-i', '-J',
   '-L', '-l', '-m', '-O', '-o', '-p', '-Q', '-R', '-S', '-W', '-w',
@@ -104,8 +104,11 @@ const SRUN_VALUE_FLAGS = new Set([
   '-t', '--time', '-w', '--nodelist', '-x', '--exclude', '--mem', '--mem-per-cpu',
   '--export', '--container-image', '--container-mounts',
 ]);
+const PDSH_VALUE_FLAGS = new Set(['-w', '-x', '-R', '-f', '-l', '-t', '-u', '-g', '-X', '-o']);
+const PYTHON_VALUE_FLAGS = new Set(['-W', '-X', '--check-hash-based-pycs']);
+const NODE_VALUE_FLAGS = new Set(['-r', '--require', '--import', '--loader', '--env-file', '-C', '--conditions']);
 
-function splitTopStatements(cmd) {
+export function splitTopStatements(cmd) {
   const src = String(cmd || '');
   const out = [];
   let cur = '';
@@ -149,34 +152,49 @@ function splitTopStatements(cmd) {
   return out;
 }
 
-function takeFirstPipelineStage(stmt) {
+function splitPipelineStages(stmt) {
   const src = String(stmt || '');
+  const out = [];
+  let cur = '';
   let quote = '';
   for (let i = 0; i < src.length; i += 1) {
     const ch = src[i];
     if (quote === "'") {
+      cur += ch;
       if (ch === "'") quote = '';
       continue;
     }
     if (quote === '"') {
-      if (ch === '\\' && i + 1 < src.length) i += 1;
+      cur += ch;
+      if (ch === '\\' && i + 1 < src.length) cur += src[++i];
       else if (ch === '"') quote = '';
       continue;
     }
     if (ch === '\\' && i + 1 < src.length) {
-      i += 1;
+      cur += ch + src[++i];
       continue;
     }
     if (ch === "'" || ch === '"') {
       quote = ch;
+      cur += ch;
       continue;
     }
-    if (ch === '|') return src.slice(0, i).trim();
+    if (ch === '|') {
+      if (cur.trim()) out.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
   }
-  return src.trim();
+  if (cur.trim()) out.push(cur.trim());
+  return out;
 }
 
-function tokenizeSimpleShell(seg) {
+function takeFirstPipelineStage(stmt) {
+  return splitPipelineStages(stmt)[0] || '';
+}
+
+export function tokenizeSimpleShell(seg) {
   const tokens = [];
   const src = String(seg || '');
   let cur = '';
@@ -249,6 +267,16 @@ function stripLeadingEnvAndWrappers(tokens) {
       }
       continue;
     }
+    if (b === 'sudo') {
+      idx += 1;
+      const SUDO_VAL = new Set(['-u', '--user', '-g', '--group', '-h', '--host', '-p', '--prompt', '-C', '-r', '-t', '-U', '-T']);
+      while (idx < tokens.length && tokens[idx].startsWith('-')) {
+        const f = tokens[idx];
+        idx += 1;
+        if (!f.includes('=') && SUDO_VAL.has(f) && idx < tokens.length) idx += 1;
+      }
+      continue;
+    }
     break;
   }
   return tokens.slice(idx);
@@ -268,23 +296,67 @@ function extractInlineShellArg(tokens) {
   return '';
 }
 
+function extractScriptBasename(tokens, valueFlags, scriptRe) {
+  for (let i = 1; i < tokens.length; i += 1) {
+    const t = tokens[i];
+    if (t === '--') {
+      const next = tokens[i + 1] || '';
+      const base = next.split(/[\\/]/).pop().toLowerCase();
+      return scriptRe.test(base) ? base : '';
+    }
+    if (t === '-e' || t === '--eval' || t === '-p' || t === '--print' || t === '-c') return '';
+    if (t.startsWith('-')) {
+      if (!t.includes('=') && valueFlags.has(t) && i + 1 < tokens.length) i += 1;
+      continue;
+    }
+    const base = t.split(/[\\/]/).pop().toLowerCase();
+    return scriptRe.test(base) ? base : '';
+  }
+  return '';
+}
+
 function normalizeBaseFamily(tokens) {
   if (!tokens.length) return '';
   const binRaw = tokens[0].replace(/^['"]|['"]$/g, '');
-  const bin = binRaw.split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase();
+  let bin = binRaw.split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase();
   if (!bin) return '';
+  if (/^python3?(?:\.\d+)?$/.test(bin)) bin = 'python';
   const t1 = (tokens[1] || '').toLowerCase();
   const t2 = (tokens[2] || '').toLowerCase();
-  if (bin === 'node' && tokens.slice(1, 4).some((t) => t === '--test')) return 'node --test';
+  if (bin === 'node') {
+    if (tokens.slice(1, 4).some((t) => t === '--test')) return 'node --test';
+    const script = extractScriptBasename(tokens, NODE_VALUE_FLAGS, /\.(?:m?js|cjs|mts|ts)$/);
+    return script ? `node:${script}` : 'node';
+  }
   if ((bin === 'npm' || bin === 'pnpm' || bin === 'yarn') && (t1 === 'test' || t1 === 't' || (t1 === 'run' && /^test/.test(t2)))) {
     return t1 === 'run' && t2 ? `${bin} ${t2}` : `${bin} test`;
   }
-  if ((bin === 'python' || bin === 'python3') && t1 === '-m' && t2 === 'pytest') return 'pytest';
+  if (bin === 'python') {
+    for (let i = 1; i < tokens.length; i += 1) {
+      const t = tokens[i];
+      if (t === '-m' && typeof tokens[i + 1] === 'string') {
+        const mod = tokens[i + 1].toLowerCase();
+        return mod === 'pytest' || mod === 'py.test' ? 'pytest' : `python:${mod}`;
+      }
+      if (t === '-c') return 'python';
+      if (t.startsWith('-')) {
+        if (!t.includes('=') && PYTHON_VALUE_FLAGS.has(t) && i + 1 < tokens.length) i += 1;
+        continue;
+      }
+      const script = t.split(/[\\/]/).pop().toLowerCase();
+      return /\.py$/.test(script) ? `python:${script}` : 'python';
+    }
+    return 'python';
+  }
   if (bin === 'pytest' || bin === 'py.test') return 'pytest';
   if (bin === 'cargo' && t1 === 'test') return 'cargo test';
   if (bin === 'go' && t1 === 'test') return 'go test';
   if (bin === 'git' && t1) return `git ${t1}`;
   if (bin === 'npx' && t1) return t1;
+  if (bin === 'sh' || bin === 'bash' || bin === 'zsh') {
+    const script = extractScriptBasename(tokens, new Set(), /\.(?:sh|bash|zsh)$/);
+    return script ? `sh:${script}` : bin;
+  }
   return bin;
 }
 
@@ -292,12 +364,176 @@ export function stripWrapperPrefixes(fam) {
   return String(fam || '').replace(/^(?:(?:ssh|docker|srun):)+/, '');
 }
 
+function unwrapSshCommand(tokens) {
+  let i = 1;
+  while (i < tokens.length) {
+    const tok = tokens[i];
+    if (tok === '--') {
+      i += 1;
+      break;
+    }
+    if (SSH_VALUE_FLAGS.has(tok)) {
+      i += 2;
+      continue;
+    }
+    if (tok.startsWith('-') && tok.length > 2 && SSH_VALUE_FLAGS.has(tok.slice(0, 2))) {
+      i += 1;
+      continue;
+    }
+    if (tok.startsWith('-')) {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  const remoteTokens = tokens.slice(i + 1);
+  const remoteInline = extractInlineShellArg(remoteTokens);
+  return remoteInline || remoteTokens.join(' ');
+}
+
+function unwrapDockerExecCommand(tokens) {
+  let i = 2;
+  while (i < tokens.length) {
+    const tok = tokens[i];
+    if (tok === '--') {
+      i += 1;
+      break;
+    }
+    if (!tok.startsWith('-')) break;
+    if (!tok.includes('=') && DOCKER_EXEC_VALUE_FLAGS.has(tok) && i + 1 < tokens.length) {
+      i += 2;
+      continue;
+    }
+    i += 1;
+  }
+  const innerTokens = tokens.slice(i + 1);
+  const innerInline = extractInlineShellArg(innerTokens);
+  return innerInline || innerTokens.join(' ');
+}
+
+function unwrapSrunCommand(tokens) {
+  let i = 1;
+  while (i < tokens.length) {
+    const tok = tokens[i];
+    if (tok === '--') {
+      i += 1;
+      break;
+    }
+    if (!tok.startsWith('-')) break;
+    if (!tok.includes('=') && SRUN_VALUE_FLAGS.has(tok) && i + 1 < tokens.length) {
+      i += 2;
+      continue;
+    }
+    i += 1;
+  }
+  const innerTokens = tokens.slice(i);
+  const innerInline = extractInlineShellArg(innerTokens);
+  return innerInline || innerTokens.join(' ');
+}
+
+function collectRemoteStatements(cmdStr, out, depth) {
+  if (!cmdStr || !cmdStr.trim() || depth > MAX_UNWRAP_DEPTH) return;
+  for (const stmt of splitTopStatements(cmdStr)) {
+    for (const stage of splitPipelineStages(stmt)) {
+      const tokens = stripLeadingEnvAndWrappers(tokenizeSimpleShell(stage));
+      if (!tokens.length) continue;
+      const bin = tokens[0].replace(/^['"]|['"]$/g, '').split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase();
+      if (!bin) continue;
+      if (bin === 'docker' && (tokens[1] || '').toLowerCase() === 'exec') {
+        const inner = unwrapDockerExecCommand(tokens);
+        if (inner) collectRemoteStatements(inner, out, depth + 1);
+        continue;
+      }
+      const inlineShell = extractInlineShellArg(tokens);
+      if (inlineShell) {
+        collectRemoteStatements(inlineShell, out, depth + 1);
+        continue;
+      }
+      out.push({ bin, tokens, raw: stage });
+    }
+  }
+}
+
+export function extractRemoteSubcommands(cmdLine) {
+  const out = [];
+  const src = String(cmdLine || '').trim();
+  if (!src) return out;
+  for (const stmt of splitTopStatements(src)) {
+    for (const stage of splitPipelineStages(stmt)) {
+      const tokens = stripLeadingEnvAndWrappers(tokenizeSimpleShell(stage));
+      if (!tokens.length) continue;
+      const bin = tokens[0].replace(/^['"]|['"]$/g, '').split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase();
+      if (bin === 'ssh') {
+        collectRemoteStatements(unwrapSshCommand(tokens), out, 0);
+      } else if (bin === 'pdsh' || bin === 'clush') {
+        let i = 1;
+        while (i < tokens.length) {
+          const tok = tokens[i];
+          if (tok === '--') {
+            i += 1;
+            break;
+          }
+          if (!tok.startsWith('-')) break;
+          if (!tok.includes('=') && PDSH_VALUE_FLAGS.has(tok) && i + 1 < tokens.length) {
+            i += 2;
+            continue;
+          }
+          i += 1;
+        }
+        collectRemoteStatements(tokens.slice(i).join(' '), out, 0);
+      }
+    }
+  }
+  return out;
+}
+
+function resolveStatementFamily(tokens, depth) {
+  if (!tokens.length) return '';
+  const bin = tokens[0].replace(/^['"]|['"]$/g, '').split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase();
+  if (!bin || SETUP_ONLY_BINS.has(bin)) return '';
+  if (depth < MAX_UNWRAP_DEPTH) {
+    if (bin === 'ssh') {
+      const remoteCmd = unwrapSshCommand(tokens);
+      if (remoteCmd.trim()) {
+        const inner = extractCmdFamily(remoteCmd, depth + 1);
+        if (inner) return `ssh:${inner}`;
+      }
+      return 'ssh';
+    }
+    if (bin === 'docker' && (tokens[1] || '').toLowerCase() === 'exec') {
+      const innerCmd = unwrapDockerExecCommand(tokens);
+      if (innerCmd.trim()) {
+        const inner = extractCmdFamily(innerCmd, depth + 1);
+        if (inner) return `docker:${inner}`;
+      }
+      return 'docker';
+    }
+    if (bin === 'srun') {
+      const innerCmd = unwrapSrunCommand(tokens);
+      if (innerCmd.trim()) {
+        const inner = extractCmdFamily(innerCmd, depth + 1);
+        if (inner) return `srun:${inner}`;
+      }
+      return 'srun';
+    }
+    const inlineShell = extractInlineShellArg(tokens);
+    if (inlineShell.trim()) {
+      const inner = extractCmdFamily(inlineShell, depth + 1);
+      if (inner) return inner;
+    }
+  }
+  return normalizeBaseFamily(tokens);
+}
+
 export function extractCmdFamily(cmdLine, depth = 0) {
   const src = String(cmdLine || '').trim();
   if (!src) return '';
 
   const statements = splitTopStatements(src);
-  let fallback = '';
+  let lastPrimary = '';
+  let firstBenign = '';
+  let setupFallback = '';
+
   for (const stmt of statements) {
     const firstStage = takeFirstPipelineStage(stmt);
     const rawTokens = tokenizeSimpleShell(firstStage);
@@ -307,103 +543,19 @@ export function extractCmdFamily(cmdLine, depth = 0) {
     const bin = tokens[0].replace(/^['"]|['"]$/g, '').split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase();
     if (!bin) continue;
     if (SETUP_ONLY_BINS.has(bin)) {
-      if (!fallback) fallback = bin;
+      if (!setupFallback) setupFallback = bin;
       continue;
     }
 
-    if (depth < MAX_UNWRAP_DEPTH) {
-      if (bin === 'ssh') {
-        let i = 1;
-        while (i < tokens.length) {
-          const tok = tokens[i];
-          if (tok === '--') {
-            i += 1;
-            break;
-          }
-          if (SSH_VALUE_FLAGS.has(tok)) {
-            i += 2;
-            continue;
-          }
-          if (tok.startsWith('-') && tok.length > 2 && SSH_VALUE_FLAGS.has(tok.slice(0, 2))) {
-            i += 1;
-            continue;
-          }
-          if (tok.startsWith('-')) {
-            i += 1;
-            continue;
-          }
-          break;
-        }
-        const remoteTokens = tokens.slice(i + 1);
-        const remoteInline = extractInlineShellArg(remoteTokens);
-        const remoteCmd = remoteInline || remoteTokens.join(' ');
-        if (remoteCmd.trim()) {
-          const inner = extractCmdFamily(remoteCmd, depth + 1);
-          if (inner) return `ssh:${inner}`;
-        }
-        return 'ssh';
-      }
-
-      if (bin === 'docker' && (tokens[1] || '').toLowerCase() === 'exec') {
-        let i = 2;
-        while (i < tokens.length) {
-          const tok = tokens[i];
-          if (tok === '--') {
-            i += 1;
-            break;
-          }
-          if (!tok.startsWith('-')) break;
-          if (!tok.includes('=') && DOCKER_EXEC_VALUE_FLAGS.has(tok) && i + 1 < tokens.length) {
-            i += 2;
-            continue;
-          }
-          i += 1;
-        }
-        const innerTokens = tokens.slice(i + 1);
-        const innerInline = extractInlineShellArg(innerTokens);
-        const innerCmd = innerInline || innerTokens.join(' ');
-        if (innerCmd.trim()) {
-          const inner = extractCmdFamily(innerCmd, depth + 1);
-          if (inner) return `docker:${inner}`;
-        }
-        return 'docker';
-      }
-
-      if (bin === 'srun') {
-        let i = 1;
-        while (i < tokens.length) {
-          const tok = tokens[i];
-          if (tok === '--') {
-            i += 1;
-            break;
-          }
-          if (!tok.startsWith('-')) break;
-          if (!tok.includes('=') && SRUN_VALUE_FLAGS.has(tok) && i + 1 < tokens.length) {
-            i += 2;
-            continue;
-          }
-          i += 1;
-        }
-        const innerTokens = tokens.slice(i);
-        const innerInline = extractInlineShellArg(innerTokens);
-        const innerCmd = innerInline || innerTokens.join(' ');
-        if (innerCmd.trim()) {
-          const inner = extractCmdFamily(innerCmd, depth + 1);
-          if (inner) return `srun:${inner}`;
-        }
-        return 'srun';
-      }
-
-      const inlineShell = extractInlineShellArg(tokens);
-      if (inlineShell.trim()) {
-        const inner = extractCmdFamily(inlineShell, depth + 1);
-        if (inner) return inner;
-      }
+    const fam = resolveStatementFamily(tokens, depth);
+    if (!fam) continue;
+    if (BENIGN_READONLY_FAMILIES.has(stripWrapperPrefixes(fam))) {
+      if (!firstBenign) firstBenign = fam;
+    } else {
+      lastPrimary = fam;
     }
-
-    return normalizeBaseFamily(tokens);
   }
-  return fallback;
+  return lastPrimary || firstBenign || setupFallback;
 }
 
 export function isBenignReadOnlyCommand(cmdLine) {
@@ -869,6 +1021,30 @@ export function syncEscalationFromTranscript(conv, transcriptPath, { now = Date.
         };
       });
       toolCursor = 0;
+      continue;
+    }
+
+    if (row.type === 'SYSTEM_MESSAGE') {
+      const stepIdx = Number.isInteger(row.step_index) ? row.step_index : -1;
+      if (stepIdx >= 0 && stepIdx > conv.escalation.lastTranscriptStepIdx) {
+        const timeoutMatch = /Background command is still running after (\d+)s:\s*([^\r\n]+)/i.exec(
+          String(row.content || '')
+        );
+        if (timeoutMatch) {
+          const secs = timeoutMatch[1];
+          const bgCmd = timeoutMatch[2].replace(/<\/SYSTEM_MESSAGE>.*$/i, '').trim();
+          conv.escalation.lastTranscriptStepIdx = stepIdx;
+          cursorAdvanced = true;
+          processed += 1;
+          const res = recordCommandFailure(conv, {
+            errText: `Background command timed out after ${secs}s`,
+            cmdLine: bgCmd,
+            now,
+          });
+          if (res.emitProposal) rung2Events.push(res);
+          shouldDismissDebug = false;
+        }
+      }
       continue;
     }
 

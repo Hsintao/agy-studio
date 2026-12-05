@@ -692,6 +692,16 @@ test('exit_plan_mode Execution License overwrite works across modes and research
     assert.equal(buildPlanDelegationOverwrite('Run npm test and report.'), null);
     assert.equal(buildPlanDelegationOverwrite('# Plan\n1. Delegate smoke loop to `runner` via `invoke_subagent`.'), null);
 
+    // P1-1: Research bare words (DataLoader worker, reward verifier, eval runner) MUST NOT skip Execution license
+    const researchBarePlan =
+      '# RL Reward & Eval Plan\n' +
+      '1. Update train/dataloader.py DataLoader worker batch size.\n' +
+      '2. Adjust eval/verifier.py reward verifier threshold.\n' +
+      '3. Run scripts/eval_runner.py eval runner on baseline checkpoint.\n' +
+      '4. Compare scores in docs/report.md.';
+    const bareRes = buildPlanDelegationOverwrite(researchBarePlan);
+    assert.match(bareRes?.plan || '', /Execution license:/);
+
     const smokePlan = '1. Modify smoke_w2.py\n2. ssh ascend64-0 docker exec levi-npu python smoke_w2.py\n3. Report green command.';
     const resResearch = evaluateHookEvent(
       { hookEventName: 'PreToolUse', conversationId: 'conv_res_plan_1', cwd: researchRepo, toolCall: { name: 'exit_plan_mode', args: { plan: smokePlan } } },
@@ -702,11 +712,20 @@ test('exit_plan_mode Execution License overwrite works across modes and research
     assert.match(resResearch.overwrite?.plan || '', /Offload hint:/);
     assert.equal(fs.existsSync(path.join(dirs.proposalsDir, 'conv_res_plan_1.json')), false, 'research-cluster stays silent on Opus proposals');
 
+    // P1-4: opusGateMode: 'off' keeps maga-fleet Execution license active when installed (zero Opus proposals), and stays silent when absent
     fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'off', opusGateModel: 'opus' }));
+    const offWithFleet = evaluateHookEvent(
+      { hookEventName: 'PreToolUse', conversationId: 'conv_off_plan_2', cwd: researchRepo, toolCall: { name: 'exit_plan_mode', args: { plan: smokePlan } } },
+      opts
+    );
+    assert.equal(offWithFleet.decision, 'allow');
+    assert.match(offWithFleet.overwrite?.plan || '', /Execution license:/);
+    assert.equal(fs.existsSync(path.join(dirs.proposalsDir, 'conv_off_plan_2.json')), false);
+
     assert.deepEqual(
       evaluateHookEvent(
-        { hookEventName: 'PreToolUse', conversationId: 'conv_off_plan_2', cwd: researchRepo, toolCall: { name: 'exit_plan_mode', args: { plan: smokePlan } } },
-        opts
+        { hookEventName: 'PreToolUse', conversationId: 'conv_off_plan_no_fleet_3', cwd: researchRepo, toolCall: { name: 'exit_plan_mode', args: { plan: smokePlan } } },
+        { ...opts, pluginsDir: dirs.pluginsDir }
       ),
       { decision: 'allow' }
     );
@@ -727,6 +746,13 @@ test('PreToolUse(run_command) Subagent Cluster Guard asks on destructive/job-con
     for (const cmd of [
       "ssh ascend64-0 'pkill -f native_caption_alignment'",
       "ssh -o ConnectTimeout=10 host 'rm -rf /mnt/shared/exp1'",
+      "ssh host 'rm -r -f /mnt/shared/x'",
+      "ssh host 'rm --recursive --force /mnt/shared/x'",
+      "ssh host 'rm -rf /tmp/../mnt/shared/x'",
+      "ssh host 'find /mnt/shared -delete'",
+      "ssh host 'docker compose down'",
+      "ssh host 'docker container rm c1'",
+      "ssh host 'kubectl delete pod p1'",
       "ssh host 'docker restart levi-npu'",
       "ssh host 'scancel 123456'",
     ]) {
@@ -743,9 +769,29 @@ test('PreToolUse(run_command) Subagent Cluster Guard asks on destructive/job-con
       assert.match(guarded.reason, /Cluster Guard/);
     }
 
+    // P1-4: Subagent cluster guard remains active even when opusGateMode is globally 'off'
+    fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'off', opusGateModel: 'opus' }));
+    assert.equal(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: 'conv_child_off_guard',
+          isSubagent: true,
+          toolCall: { name: 'run_command', args: { CommandLine: "ssh host 'pkill -f train'" } },
+        },
+        opts
+      ).decision,
+      'ask'
+    );
+    fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi', opusGateModel: 'opus' }));
+
     for (const safeCmd of [
       "ssh -o ConnectTimeout=15 ascend64-0 'export CUDA_VISIBLE_DEVICES=-1; ls -la /tmp'",
       "ssh -o ConnectTimeout=15 ascend64-0 'docker exec -i levi-npu python scripts/train/smoke.py --cpu'",
+      'ssh h "grep -n kill log"',
+      'srun --kill-on-bad-exit python train.py',
+      "ssh h 'rm -rf /tmp/verify_anyres_8bvit'",
+      "ssh h 'kill -0 12345'",
     ]) {
       assert.deepEqual(
         evaluateHookEvent(
@@ -757,7 +803,8 @@ test('PreToolUse(run_command) Subagent Cluster Guard asks on destructive/job-con
           },
           opts
         ),
-        { decision: 'allow' }
+        { decision: 'allow' },
+        `unexpected guard prompt for safe subagent cmd: ${safeCmd}`
       );
     }
 
@@ -781,11 +828,15 @@ test('PreToolUse(run_command) Subagent Cluster Guard asks on destructive/job-con
 test('Unwrapped SSH/Docker/srun command families preserve remote read-only patrols and detect cross-signature episode & edit-run-fail loops', () => {
   assert.equal(
     extractCmdFamily('ssh -o ConnectTimeout=15 ascend64-0 "export CUDA_VISIBLE_DEVICES=-1; docker exec -w /tmp -i levi-npu bash -c \'.venv-npu/bin/python smoke.py\'"'),
-    'ssh:docker:python'
+    'ssh:docker:python:smoke.py'
+  );
+  assert.equal(
+    extractCmdFamily('cd /wt && python3 -m py_compile a.py && scp a.py h:/tmp/ && ssh h \'export X=1; docker exec -i c bash -c ".venv/bin/python -u scripts/smoke.py --cpu"\''),
+    'ssh:docker:python:smoke.py'
   );
   assert.equal(extractCmdFamily("ssh -o ConnectTimeout=15 ascend64-0 'export CUDA_VISIBLE_DEVICES=-1; ls -la /tmp'"), 'ssh:ls');
   assert.equal(extractCmdFamily("ssh ascend64-0 'npu-smi info'"), 'ssh:npu-smi');
-  assert.equal(extractCmdFamily('srun -p gpu -N 1 --gres=gpu:1 python train.py'), 'srun:python');
+  assert.equal(extractCmdFamily('srun -p gpu -N 1 --gres=gpu:1 python train.py'), 'srun:python:train.py');
   assert.equal(isBenignReadOnlyCommand("ssh ascend64-0 'export CUDA_VISIBLE_DEVICES=-1; npu-smi info'"), true);
   assert.equal(isBenignReadOnlyCommand("ssh ascend64-0 'ls -la | head -n 5'"), true);
   assert.equal(isBenignReadOnlyCommand("ssh ascend64-0 'docker exec levi-npu python smoke.py'"), false);
@@ -810,14 +861,16 @@ test('Unwrapped SSH/Docker/srun command families preserve remote read-only patro
 
     const smokeCmd = "ssh -o ConnectTimeout=15 ascend64-0 'export CUDA_VISIBLE_DEVICES=-1; docker exec -i levi-npu python smoke.py --cpu'";
     evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: researchRepo, toolCall: { name: 'run_command', args: { CommandLine: smokeCmd } }, error: 'the input device is not a TTY' }, opts);
-    // Remote SSH read-only patrol MUST NOT reset smoke episode count
+    // Remote SSH read-only patrol AND local/remote helper scripts (parse_log.py) MUST NOT reset ssh:docker:python:smoke.py
     evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: researchRepo, toolCall: { name: 'run_command', args: { CommandLine: "ssh ascend64-0 'npu-smi info'" } }, error: '' }, opts);
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: researchRepo, toolCall: { name: 'run_command', args: { CommandLine: 'python parse_log.py' } }, error: '' }, opts);
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: researchRepo, toolCall: { name: 'run_command', args: { CommandLine: "ssh ascend64-0 'python parse_log.py'" } }, error: '' }, opts);
     evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: researchRepo, toolCall: { name: 'run_command', args: { CommandLine: smokeCmd } }, error: 'RuntimeError: torch_npu is_bf16_supported' }, opts);
     assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: researchRepo }, opts), {});
 
     evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: researchRepo, toolCall: { name: 'run_command', args: { CommandLine: smokeCmd } }, error: 'aclInit failed error code 107001' }, opts);
     const rung1 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: researchRepo }, opts);
-    assert.match(rung1.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Escalation · Rung 1\].*ssh:docker:python.*runner.*IS executing the plan/);
+    assert.match(rung1.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Escalation · Rung 1\].*ssh:docker:python:smoke\.py.*runner.*IS executing the plan/);
     assert.equal(fs.existsSync(path.join(dirs.proposalsDir, `${cid}.json`)), false, 'research-cluster silent repo never writes Boost proposals');
 
     // Edit(X) -> run -> fail loop across 3 iterations in another conversation triggers edit_loop Rung 1
@@ -942,6 +995,23 @@ test('PreInvocation single-channel nudges handle cache_read_tokens+input_tokens 
     );
     const savedDedup = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cidDedup}.json`), 'utf8'));
     assert.equal(savedDedup.consecutiveErrors, 1, 'must not double-count step 4 already synced from transcript');
+
+    // 4. P2-2: Background command timeout SYSTEM_MESSAGE records failure for unwrapped family
+    const tpTimeout = path.join(dirs.root, 'timeout-transcript.jsonl');
+    fs.writeFileSync(
+      tpTimeout,
+      JSON.stringify({
+        step_index: 10,
+        type: 'SYSTEM_MESSAGE',
+        content: "<SYSTEM_MESSAGE>\nBackground command is still running after 300s: ssh h 'docker exec c python smoke.py'\n</SYSTEM_MESSAGE>",
+      }) + '\n',
+      'utf8'
+    );
+    const convTimeout = { consecutiveErrors: 0, lastErrorSig: '' };
+    const tSync = syncEscalationFromTranscript(convTimeout, tpTimeout);
+    assert.equal(tSync.processed, 1);
+    assert.equal(convTimeout.consecutiveErrors, 1);
+    assert.equal(convTimeout.escalation.familyEpisodes['ssh:docker:python:smoke.py']?.count, 1);
   } finally {
     dirs.cleanup();
   }

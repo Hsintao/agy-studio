@@ -297,6 +297,24 @@ function detectDiscussPendingMarker(stateDir, cid, conv) {
   return null;
 }
 
+const DEFAULT_FLEET_PLUGIN_JSON = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '..',
+  '..',
+  'maga-fleet',
+  'plugin.json'
+);
+
+export function isFleetPluginActive(opts = {}) {
+  if (opts?.fleetEnabled === false) return false;
+  if (opts?.fleetEnabled === true) return true;
+  if (typeof opts?.pluginsDir === 'string') {
+    const dir = opts.pluginsDir.trim();
+    return Boolean(dir && fs.existsSync(path.join(dir, 'maga-fleet', 'plugin.json')));
+  }
+  return fs.existsSync(DEFAULT_FLEET_PLUGIN_JSON);
+}
+
 /**
  * Evaluate a single Antigravity lifecycle hook payload synchronously.
  * Accepts optional path/clock overrides via `opts` for isolated unit tests.
@@ -307,16 +325,15 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
   if (!payload || typeof payload !== 'object') return emptyResult;
 
   const { stateDir, conversationsDir, prefsFile, quotaFile, proposalsDir, pluginDataDir } = resolvePaths(opts);
-  const basePrefs = loadPrefs(prefsFile);
-  if (basePrefs.opusGateMode === 'off') return emptyResult;
-
   const cid = getSafeCid(payload.conversationId);
   if (!cid) return emptyResult;
 
+  const fleetActive = isFleetPluginActive(opts);
+
   // Subagent / child conversations never publish standalone review proposals or trigger delegation nudges,
-  // but PreToolUse guards shared-cluster destructive/job-control SSH commands via `ask`.
+  // while PreToolUse guards shared-cluster destructive/job-control SSH commands via `ask` whenever maga-fleet is installed.
   if (isChildConversation(cid, payload, { conversationsDir })) {
-    if (event === 'PreToolUse') {
+    if (event === 'PreToolUse' && fleetActive) {
       const toolName = String(payload.toolCall?.name || '').trim();
       const args = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
       return checkSubagentClusterGuard(toolName, args) || emptyResult;
@@ -324,11 +341,14 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
     return emptyResult;
   }
 
-  // Per-project review gate (`off` | user-pinned `semi`/`auto` | inherit global), falling back to research-cluster silence.
-  // Note: low-friction `maga-fleet` delegation levers stay active even when Opus Review Gate is silent (`!opusReviewEnabled`).
+  const basePrefs = loadPrefs(prefsFile);
+  // Global/project review gate (`off` | `semi` | `auto`), independent from zero-friction `maga-fleet` levers.
   const effectiveGate = resolveEffectiveGateMode(basePrefs, payload.cwd || '', stateDir);
   const opusReviewEnabled =
-    effectiveGate.mode !== 'off' && !isSelfOrHigherModel(basePrefs.opusGateModel, payload.modelName);
+    basePrefs.opusGateMode !== 'off' &&
+    effectiveGate.mode !== 'off' &&
+    !isSelfOrHigherModel(basePrefs.opusGateModel, payload.modelName);
+  if (!opusReviewEnabled && !fleetActive) return emptyResult;
   const prefs = effectiveGate.mode !== basePrefs.opusGateMode ? { ...basePrefs, opusGateMode: effectiveGate.mode } : basePrefs;
 
   const { convFile, touchLogFile, conv, hadLog } = loadConvState(pluginDataDir, cid);
@@ -336,6 +356,7 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
   const quota = resolveQuotaSnapshot(quotaFile);
 
   const allowWithExitPlanLicense = (rawPlan, exitCallsVal) => {
+    if (!fleetActive) return emptyResult;
     const ow = buildPlanDelegationOverwrite(rawPlan, exitCallsVal);
     return ow ? { decision: 'allow', overwrite: ow } : emptyResult;
   };
@@ -566,10 +587,13 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
   }
 
   if (event === 'PreInvocation') {
+    if (!fleetActive && basePrefs.opusGateCheckpoints.debug === false) {
+      return {};
+    }
     const syncRes = syncTranscriptEscalation();
     const allowDebugHint = !opusReviewEnabled || prefs.opusGateCheckpoints.debug !== false;
-    let nudge = allowDebugHint ? consumePreInvocationEscalationHint(conv) : null;
-    if (!nudge) nudge = evaluateFleetPreInvocationNudge(conv, payload.transcriptPath);
+    let nudge = allowDebugHint && (fleetActive || opusReviewEnabled) ? consumePreInvocationEscalationHint(conv) : null;
+    if (!nudge && fleetActive) nudge = evaluateFleetPreInvocationNudge(conv, payload.transcriptPath);
     if (syncRes.processed > 0 || syncRes.cursorAdvanced || nudge || hadLog) {
       persistConvState(convFile, conv, touchLogFile, pluginDataDir);
     }

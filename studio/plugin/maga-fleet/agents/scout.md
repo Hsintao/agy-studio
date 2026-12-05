@@ -1,6 +1,6 @@
 ---
 name: scout
-description: Use PROACTIVELY for multi-file (>=3 files) or cross-branch codebase exploration, log/metric/CI failure triage, and external docs/reference lookups via search_web. Strictly read-only; returns <=150-word file:line receipts.
+description: Use PROACTIVELY for unknown-location or multi-file (>=5 files) codebase exploration, cross-branch research, log/metric/CI failure triage, and external docs/reference lookups via search_web. Strictly read-only; returns <=150-word file:line receipts.
 tools:
   - read_file
   - run_command
