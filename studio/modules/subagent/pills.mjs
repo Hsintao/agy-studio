@@ -1,5 +1,5 @@
 /**
- * Pure Formatting & Pill / Menu HTML Renderers for Subagent Footer & Side-Panel Composer.
+ * Pure Formatting & Side-Panel Pill HTML Renderers for Subagent Side-Panel Composer.
  */
 import { setAttr } from '../../core/dom.mjs';
 import { isZhUi, L } from '../../core/env.mjs';
@@ -20,74 +20,6 @@ export function fmtTok(n) {
   if (v >= 1e6) return `${(v / 1e6).toFixed(v >= 10e6 ? 0 : 1).replace(/\.0$/, '')}M`;
   if (v >= 1e3) return `${(v / 1e3).toFixed(1)}k`;
   return String(Math.round(v));
-}
-
-export function getSubagentLabel(ch) {
-  return String(ch?.agentName || ch?.title || ch?.id?.slice(0, 8) || 'subagent').trim();
-}
-
-export function renderMainPill(pill, { all, active, auxOpen, activeTabId }) {
-  const displayList = active.length > 0 ? active : all;
-  const isMultiple = all.length > 1;
-  const primary = displayList[0];
-  const anyRunning = active.some((c) => c.running);
-  const isLinkedOpen = Boolean(auxOpen && activeTabId && all.some((c) => c.id === activeTabId));
-  const subState = active.length === 0 ? 'ended' : anyRunning ? 'running' : 'done';
-  const label = displayList.length > 1 ? L('子代理', 'Subagents') : getSubagentLabel(primary);
-  const countBadge = isMultiple ? `<span class="agy-sub-count">${all.length}</span>` : '';
-  const dotHtml = anyRunning ? '<span class="agy-sub-live-dot" aria-hidden="true"></span>' : '';
-  const botSvg = '<svg class="agy-sub-ico" width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="10" height="8" rx="2"/><path d="M8 2.5V5M6.2 8.8h.01M9.8 8.8h.01M6.2 11h3.6"/></svg>';
-
-  const statusDesc = active.length === 0
-    ? L('历史会话', 'Past sessions')
-    : anyRunning
-      ? L('工作中', 'Working')
-      : L('已完成 / 待命', 'Done / Standby');
-  const namesSummary = displayList.map(getSubagentLabel).join(', ');
-  const tooltip = `${L('子代理', 'Subagent')}: ${namesSummary} · ${statusDesc} · ${
-    isLinkedOpen ? L('点击收起侧栏', 'Click to close side panel') : L('点击联动打开侧栏', 'Click to open side panel')
-  }`;
-
-  const langTag = isZhUi() ? 'zh' : 'en';
-  const sig = `${langTag}|${label}|${active.length}|${all.length}|${subState}|${isLinkedOpen ? 1 : 0}`;
-  if (pill.getAttribute('data-sig') !== sig) {
-    setAttr(pill, 'data-sig', sig);
-    setAttr(pill, 'data-agy-sub-state', subState);
-    setAttr(pill, 'data-active', isLinkedOpen ? 'true' : 'false');
-    if (pill.title !== tooltip) pill.title = tooltip;
-    pill.innerHTML = `${dotHtml}${botSvg}<span class="agy-sub-name">${esc(label)}</span>${countBadge}`;
-  }
-}
-
-export function buildSubagentMenuHtml({ allChildren, activeChildren, auxOpen, activeTabId }) {
-  const activeIds = new Set(activeChildren.map((c) => c.id));
-  const activeItems = allChildren.filter((c) => activeIds.has(c.id));
-  const historyItems = allChildren.filter((c) => !activeIds.has(c.id));
-
-  const renderRow = (ch) => {
-    const name = getSubagentLabel(ch);
-    const isCurrent = auxOpen && ch.id === activeTabId;
-    const stateCls = ch.running ? 'is-run' : ch.killed ? 'is-killed' : 'is-ready';
-    const stateTxt = ch.running
-      ? L('工作中', 'Working')
-      : ch.killed
-        ? L('已完成', 'Done')
-        : L('待命', 'Standby');
-    return `<button type="button" class="agy-sub-menu-row${isCurrent ? ' is-active' : ''}" data-agy-open-sub="${esc(ch.id)}" data-agy-sub-label="${esc(name)}">
-      <span class="agy-sub-menu-left">
-        <span class="agy-sub-menu-dot ${stateCls}"></span>
-        <span class="agy-sub-menu-name">${esc(name)}</span>
-      </span>
-      <span class="agy-sub-menu-meta">${esc(stateTxt)}${isCurrent ? ' ✓' : ''}</span>
-    </button>`;
-  };
-
-  let rowsHtml = activeItems.map(renderRow).join('');
-  if (historyItems.length > 0) {
-    rowsHtml += `<div class="agy-sub-menu-sep">${esc(L('历史会话', 'History'))}</div>`;
-    rowsHtml += historyItems.map(renderRow).join('');
-  }
-  return `<div class="agy-sub-menu-hdr">${esc(L('子代理会话', 'Subagents'))} · ${allChildren.length}</div><div class="agy-sub-menu-list">${rowsHtml}</div>`;
 }
 
 export function renderSubModelPill(el, data, { motionThemes, shortenModelName, shortenEffortBadge }) {

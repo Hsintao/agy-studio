@@ -10,6 +10,7 @@ import { getActiveRouteCid, isComposerRunning, isConversationBusy, isHandoffBusy
 import { createAutonomyIconSvg, renderAutonomyIconInto } from '../shared/autonomy-icons.mjs';
 import { resolveAutonomyProfileState } from '../shared/prefs-schema.mjs';
 import { appendHandoffCardsToFragment, computeHandoffCardSig } from './autonomy-handoff-card.mjs';
+import { appendBoostEscalateCardToFragment, computeBoostCardSig } from './boost-escalate-card.mjs';
 import { REVIEWER_META, normalizeReviewerModel } from './opus-gate-pill.mjs';
 
 export const AUTONOMY_PILL_ID = 'agy-autonomy-pill';
@@ -145,6 +146,29 @@ export function resolveAutonomyPillViewModel(input = {}) {
   if (reviewProp) {
     const extra = Math.max(0, readyActionCount - 1);
     const revModel = normalizeReviewerModel(reviewProp.model || input.review?.defaultModel, 'opus');
+    if (reviewProp.recommendBoost && input.review?.boostAvailable) {
+      return {
+        cid,
+        state: 'boost',
+        tone: 'warn',
+        profile,
+        isCustom,
+        icon: '⚡',
+        iconKind: 'compact',
+        label: tr('建议 /boost', 'Try /boost'),
+        tightLabel: 'Boost',
+        badgeText: extra > 0 ? `+${extra}` : '',
+        tip: reviewProp.tip || tr('连续报错未解，点击预览并一键开启 /boost', 'Persistent failure — click to preview & launch /boost'),
+        canDismiss: true,
+        dismissTarget: 'review',
+        dismissPayload: reviewProp,
+        reviewing: false,
+        reviewerModel: revModel,
+        quotaBlocked: false,
+        linkedOpen: false,
+        readyActionCount,
+      };
+    }
     const quotaBlocked = Boolean(reviewProp.quotaBlocked);
     return {
       cid,
@@ -318,6 +342,20 @@ export function createAutonomyPillRuntime({
   let lastViewModel = null;
   let lastMenuSnap = null;
   let lastCardsSig = '';
+  const boostUiByCid = new Map();
+
+  function getBoostUiState(cid, prop) {
+    if (!cid) return { propKey: '', editing: false, draft: null, sending: false, textareaEl: null, error: '' };
+    const propKey = prop?.key || prop?.diffHash || String(prop?.ts || '');
+    let st = boostUiByCid.get(cid);
+    if (!st || (propKey && st.propKey && st.propKey !== propKey)) {
+      st = { propKey, editing: false, draft: null, sending: false, textareaEl: null, error: '' };
+      boostUiByCid.set(cid, st);
+    } else if (propKey && !st.propKey) {
+      st.propKey = propKey;
+    }
+    return st;
+  }
   let activeFocusSection = '';
   let pointerDownInMenu = false;
   let pendingMenuRefresh = false;
@@ -592,6 +630,9 @@ export function createAutonomyPillRuntime({
     if (prev?.anchorsMode === 'off' && after?.anchorsMode !== 'off') {
       window.__agProjectCall('syncAnchorsPlugin', {}, 5000).catch(() => {});
     }
+    if (prev?.autonomyProfile === 'solo' && after?.autonomyProfile !== 'solo') {
+      window.__agProjectCall('syncFleetPlugin', {}, 5000).catch(() => {});
+    }
   }
 
   function applyProfileWithPluginSync(nextProfile) {
@@ -708,9 +749,41 @@ export function createAutonomyPillRuntime({
         });
         return;
       case 'dismiss-review':
+        if (cid) boostUiByCid.delete(cid);
         reviewController?.dismissProposal?.(cid, review?.proposal || null);
         renderMenuContents({ force: true });
         return;
+      case 'boost-toggle-edit': {
+        const prop = review?.proposal;
+        if (!cid || !prop) return;
+        const bst = getBoostUiState(cid, prop);
+        bst.editing = !bst.editing;
+        bst.error = '';
+        renderMenuContents({ force: true });
+        if (bst.editing) bst.textareaEl?.focus?.();
+        return;
+      }
+      case 'boost-send': {
+        const prop = review?.proposal;
+        if (!cid || !prop) return;
+        const bst = getBoostUiState(cid, prop);
+        bst.sending = true;
+        bst.error = '';
+        renderMenuContents({ force: true });
+        const customDraft = bst.draft !== null && bst.draft !== undefined ? bst.draft : review?.boostBrief?.brief || '';
+        void Promise.resolve(reviewController?.runBoost?.(cid, customDraft)).then((ok) => {
+          if (disposed) return;
+          bst.sending = false;
+          if (ok) {
+            boostUiByCid.delete(cid);
+            closeMenu();
+          } else {
+            bst.error = tr('无法派发 /boost，请确认主输入框可用', 'Failed to dispatch /boost');
+            if (menuOpen) renderMenuContents({ force: true });
+          }
+        });
+        return;
+      }
       case 'open-verify-land':
         closeMenu();
         verifyLandController?.openLandMenu?.(cid);
@@ -1075,7 +1148,11 @@ export function createAutonomyPillRuntime({
       livePool?.spec?.shortLabel || '',
       ar ? `ar:${ar.id || ''}:${ar.model || ''}:${ar.tip || ''}` : '',
       !isBusy && resume?.available ? `res:${resume.lastIdx ?? ''}:${resume.reasonText || ''}` : '',
-      prop ? `rev:${prop.key || prop.diffHash || prop.ts || ''}:${prop.kind || ''}:${prop.kindLabel || ''}:${prop.formattedReason || prop.reason || ''}` : '',
+      prop
+        ? prop.recommendBoost && review?.boostAvailable
+          ? computeBoostCardSig(prop, { ...getBoostUiState(cid, prop), brief: review?.boostBrief?.brief || '', loading: Boolean(review?.boostBrief?.loading) })
+          : `rev:${prop.key || prop.diffHash || prop.ts || ''}:${prop.kind || ''}:${prop.kindLabel || ''}:${prop.formattedReason || prop.reason || ''}`
+        : '',
       !isBusy && verifyLand?.active
         ? `vl:${verifyLand.statusKind || ''}:${verifyLand.branch || ''}:${verifyLand.ahead ?? 0}:${verifyLand.collisionCount ?? 0}:${verifyLand.headline || ''}`
         : '',
@@ -1131,9 +1208,28 @@ export function createAutonomyPillRuntime({
       frag.appendChild(card);
     }
 
-    // 2c. Pending Review Proposal (only when model waits for user input)
+    // 2c. Pending Review / Hard-Problem Boost Escalation Proposal (only when model waits for user input)
     if (!isBusy && review?.proposal) {
       const prop = review.proposal;
+      if (prop.recommendBoost && review.boostAvailable) {
+        const bst = getBoostUiState(cid, prop);
+        const bb = review.boostBrief;
+        if (!bb || (!bb.brief && !bb.loading)) {
+          reviewController?.fetchBoostBrief?.(cid);
+        }
+        bst.brief = bb?.brief || '';
+        bst.loading = Boolean(bb?.loading);
+        appendBoostEscalateCardToFragment(frag, {
+          cid,
+          prop,
+          boostState: bst,
+          isZh,
+          isRunning,
+          onDraftChange: (val) => {
+            bst.draft = val;
+          },
+        });
+      } else {
       const carbonPool =
         selectedModel === 'opus' && livePool.quotaBlocked && !prop.carbonSelfBlocked
           ? review.computePoolState?.('carbon') || null
@@ -1194,6 +1290,7 @@ export function createAutonomyPillRuntime({
       }
       card.appendChild(row);
       frag.appendChild(card);
+      }
     }
 
     // 2c-bis. Worktree Verify & Land Signal (only when settled on user input)

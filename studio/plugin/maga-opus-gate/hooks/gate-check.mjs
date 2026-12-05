@@ -39,6 +39,16 @@ import {
   sha1Short,
 } from './lib/git-landing.mjs';
 
+import {
+  clearEscalationState,
+  consumePreInvocationEscalationHint,
+  ensureEscalationState,
+  getActiveRung2Escalation,
+  recordCommandFailure,
+  recordCommandSuccess,
+  syncEscalationFromTranscript,
+} from './lib/escalation.mjs';
+
 export { detectLandingAction, isComplexPlanText, resolveEffectiveGateMode };
 
 const PLAN_PATH_RE =
@@ -366,6 +376,7 @@ function defaultConvState() {
     lastPlanFile: '',
     lastAutoSemanticHash: '',
     lastSuggestedSemanticHash: '',
+    escalation: { errorCounts: {}, pendingHintSig: '', lastClearedAt: 0 },
   };
 }
 
@@ -381,6 +392,7 @@ function loadConvState(pluginDataDir, cid) {
   if (!Number.isFinite(conv.execEpoch)) conv.execEpoch = 0;
   if (!Number.isFinite(conv.planGateDeniedEpoch)) conv.planGateDeniedEpoch = -1;
   if (!Number.isFinite(conv.exitPlanCalls)) conv.exitPlanCalls = 0;
+  ensureEscalationState(conv);
   const hadLog = foldTouchLog(conv, touchLogFile);
   return { convFile, touchLogFile, conv, hadLog };
 }
@@ -451,6 +463,10 @@ function removeProposalFile(proposalsDir, cid) {
   try {
     fs.rmSync(getProposalPath(proposalsDir, cid), { force: true });
   } catch {}
+}
+
+function publishProposal(proposalsDir, cid, opts) {
+  writeProposalFile(proposalsDir, cid, buildProposalRecord(opts));
 }
 
 function dismissProposalIfActive(proposalsDir, cid, predicate) {
@@ -575,6 +591,10 @@ function buildProposalRecord({
   highRiskFiles = [],
   planFiles = [],
   worktreeRoot = '',
+  escalationRung = 0,
+  recommendBoost = false,
+  errorSig = '',
+  errorSigCount = 0,
   conv,
   quota,
   quotaPolicy,
@@ -591,7 +611,8 @@ function buildProposalRecord({
     planFiles: planFiles.map((f) => sanitizePathDisplay(f)).filter(Boolean),
     worktreeRoot: worktreeRoot ? sanitizePathDisplay(worktreeRoot) : '',
     consecutiveErrors: conv.consecutiveErrors,
-    lastErrorSig: sanitizePromptText(conv.lastErrorSig, 160),
+    lastErrorSig: sanitizePromptText(errorSig || conv.lastErrorSig, 160),
+    ...(escalationRung > 0 ? { escalationRung, recommendBoost: Boolean(recommendBoost), errorSig: sanitizePromptText(errorSig || conv.lastErrorSig, 160), errorSigCount: Number(errorSigCount) || 0 } : {}),
     reviewerModel: quotaPolicy.reviewerModel,
     recommendedModelId: quotaPolicy.recommendedModelId,
     workerName: quotaPolicy.workerName,
@@ -628,6 +649,7 @@ function applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginDataDir,
   conv.blockingPlanHash = '';
   conv.blockingLandingHash = '';
   conv.planGateDeniedEpoch = conv.execEpoch;
+  clearEscalationState(conv);
   if (git && attr) {
     if (attr.highRiskRel.length > 0) {
       const riskHash = sha1Short(attr.highRiskRel.slice().sort().join('\n'));
@@ -777,23 +799,12 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
         !(curProp?.dismissed === true && curProp?.dismissedDiffHash === planHash)
       ) {
         const effectiveGitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
-        writeProposalFile(
-          proposalsDir,
-          cid,
-          buildProposalRecord({
-            kind: 'plan',
-            source: 'hook',
-            reason: 'Plan finalized via exit_plan_mode',
-            diffHash: planHash,
-            changedFiles: conv.touchedAbsFiles.length,
-            planFiles: planFilePath ? [planFilePath] : [],
-            worktreeRoot: effectiveGitRoot,
-            conv,
-            quota,
-            quotaPolicy,
-            now,
-          })
-        );
+        publishProposal(proposalsDir, cid, {
+          kind: 'plan', source: 'hook', reason: 'Plan finalized via exit_plan_mode',
+          diffHash: planHash, changedFiles: conv.touchedAbsFiles.length,
+          planFiles: planFilePath ? [planFilePath] : [], worktreeRoot: effectiveGitRoot,
+          conv, quota, quotaPolicy, now,
+        });
         conv.lastSuggestedPlanHash = planHash;
       }
       persistConvState(convFile, conv, touchLogFile, pluginDataDir);
@@ -830,23 +841,13 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
           .slice(-5);
         const quotaPolicy = evaluateQuotaPolicy(prefs, quota, { currentModelName: payload.modelName });
         const planNames = planDisplayList.length ? planDisplayList.join(', ') : 'plan artifact';
-        writeProposalFile(
-          proposalsDir,
-          cid,
-          buildProposalRecord({
-            kind: 'plan',
-            source: 'hook',
-            reason: `Plan artifact ready for optional review (${sanitizePromptText(planNames, 120)})`,
-            diffHash: planHash,
-            changedFiles: conv.touchedAbsFiles.length,
-            planFiles: planDisplayList,
-            worktreeRoot: effectiveGitRoot,
-            conv,
-            quota,
-            quotaPolicy,
-            now,
-          })
-        );
+        publishProposal(proposalsDir, cid, {
+          kind: 'plan', source: 'hook',
+          reason: `Plan artifact ready for optional review (${sanitizePromptText(planNames, 120)})`,
+          diffHash: planHash, changedFiles: conv.touchedAbsFiles.length,
+          planFiles: planDisplayList, worktreeRoot: effectiveGitRoot,
+          conv, quota, quotaPolicy, now,
+        });
       } else {
         dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'plan');
       }
@@ -887,24 +888,12 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
         ) {
           const reason = `Optional pre-${landing.action} high-risk review (${attr.highRiskRel.slice(0, 3).join(', ')})`;
           const quotaPolicy = evaluateQuotaPolicy(prefs, quota, { currentModelName: payload.modelName });
-          writeProposalFile(
-            proposalsDir,
-            cid,
-            buildProposalRecord({
-              kind: 'risk',
-              source: 'hook',
-              reason,
-              diffHash: landingHash,
-              changedFiles: attr.stopFiles,
-              changedLines: attr.stopLines,
-              highRiskFiles: attr.highRiskRel,
-              worktreeRoot: effectiveGitRoot,
-              conv,
-              quota,
-              quotaPolicy,
-              now,
-            })
-          );
+          publishProposal(proposalsDir, cid, {
+            kind: 'risk', source: 'hook', reason, diffHash: landingHash,
+            changedFiles: attr.stopFiles, changedLines: attr.stopLines,
+            highRiskFiles: attr.highRiskRel, worktreeRoot: effectiveGitRoot,
+            conv, quota, quotaPolicy, now,
+          });
           conv.acknowledgedLandingHash = landingHash;
           persistConvState(convFile, conv, touchLogFile, pluginDataDir);
           return emptyResult;
@@ -919,45 +908,53 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
     return emptyResult;
   }
 
+  const handleRung2Proposal = (escRes) => {
+    if (!prefs.opusGateCheckpoints.debug || !escRes?.emitProposal) return;
+    const curProp = readJsonSafe(getProposalPath(proposalsDir, cid), null);
+    if (curProp?.dismissed === true && curProp?.dismissedDiffHash === escRes.diffHash) return;
+    const qp = evaluateQuotaPolicy(prefs, quota, { currentModelName: payload.modelName });
+    const gitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
+    publishProposal(proposalsDir, cid, {
+      kind: 'debug', source: 'hook', diffHash: escRes.diffHash,
+      reason: `Repeated command failures (${escRes.count}x: ${escRes.sigLabel.slice(0, 80)})`,
+      changedFiles: conv.touchedAbsFiles.length,
+      highRiskFiles: conv.touchedAbsFiles.map((p) => normalizeRelPath(p, gitRoot) || p).filter((r) => HIGH_RISK_PATH_RE.test(r)).slice(0, 10),
+      worktreeRoot: gitRoot, escalationRung: 2, recommendBoost: true, errorSig: escRes.sigLabel, errorSigCount: escRes.count,
+      conv, quota, quotaPolicy: qp, now,
+    });
+  };
+  const syncTranscriptEscalation = () => {
+    const res = syncEscalationFromTranscript(conv, payload.transcriptPath, { now });
+    if (res.shouldDismissDebug && res.rung2Events.length === 0) dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'debug');
+    for (const r2 of res.rung2Events) handleRung2Proposal(r2);
+    return res;
+  };
+
+  if (event === 'PreInvocation') {
+    const syncRes = syncTranscriptEscalation();
+    const hint = prefs.opusGateCheckpoints.debug ? consumePreInvocationEscalationHint(conv) : null;
+    if (syncRes.processed > 0 || hint || hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+    return hint || {};
+  }
+
   if (event === 'PostToolUse') {
     const toolName = String(payload.toolCall?.name || '').trim();
     if (toolName === 'run_command') {
       const errText = typeof payload.error === 'string' ? payload.error.trim() : '';
+      const cmdLine = String(payload.toolCall?.args?.CommandLine || payload.toolCall?.args?.command || '');
       if (errText) {
-        conv.consecutiveErrors += 1;
-        conv.lastErrorSig = sanitizePromptText(errText.split(/\r?\n/)[0], 160);
-        if (prefs.opusGateCheckpoints.debug && conv.consecutiveErrors >= 3) {
-          const qp = evaluateQuotaPolicy(prefs, quota, { currentModelName: payload.modelName });
-          const gitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
-          writeProposalFile(
-            proposalsDir,
-            cid,
-            buildProposalRecord({
-              kind: 'debug',
-              source: 'hook',
-              reason: `Consecutive command failures (${conv.consecutiveErrors})`,
-              changedFiles: conv.touchedAbsFiles.length,
-              highRiskFiles: conv.touchedAbsFiles
-                .map((p) => normalizeRelPath(p, gitRoot) || p)
-                .filter((r) => HIGH_RISK_PATH_RE.test(r))
-                .slice(0, 10),
-              worktreeRoot: gitRoot,
-              conv,
-              quota,
-              quotaPolicy: qp,
-              now,
-            })
-          );
+        if (payload.transcriptPath && fs.existsSync(payload.transcriptPath)) syncTranscriptEscalation();
+        handleRung2Proposal(recordCommandFailure(conv, { errText, cmdLine, now }));
+        if (Number.isInteger(payload.stepIdx) && payload.stepIdx > conv.escalation.lastTranscriptStepIdx) {
+          conv.escalation.lastTranscriptStepIdx = payload.stepIdx;
         }
+      } else if (payload.transcriptPath && fs.existsSync(payload.transcriptPath)) {
+        syncTranscriptEscalation();
       } else {
-        conv.consecutiveErrors = 0;
-        conv.lastErrorSig = '';
-        dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'debug');
-        const cmdLine = String(payload.toolCall?.args?.CommandLine || payload.toolCall?.args?.command || '');
-        if (detectLandingAction(cmdLine, payload.cwd || '')) {
-          dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'risk' || p.kind === 'stop');
-        }
+        const okRes = recordCommandSuccess(conv, { cmdLine, now });
+        if (okRes.shouldDismissDebug) dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'debug');
       }
+      if (detectLandingAction(cmdLine, payload.cwd || '')) dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'risk' || p.kind === 'stop');
       persistConvState(convFile, conv, touchLogFile, pluginDataDir);
       return {};
     }
@@ -1034,23 +1031,11 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
               ...(dispPlan ? [dispPlan] : []),
             ])
           ).slice(-5);
-          writeProposalFile(
-            proposalsDir,
-            cid,
-            buildProposalRecord({
-              kind: 'plan',
-              source: 'hook',
-              reason: planReason,
-              diffHash: planHash,
-              changedFiles: conv.touchedAbsFiles.length,
-              planFiles: planList,
-              worktreeRoot: gitRoot,
-              conv,
-              quota,
-              quotaPolicy: qp,
-              now,
-            })
-          );
+          publishProposal(proposalsDir, cid, {
+            kind: 'plan', source: 'hook', reason: planReason, diffHash: planHash,
+            changedFiles: conv.touchedAbsFiles.length, planFiles: planList, worktreeRoot: gitRoot,
+            conv, quota, quotaPolicy: qp, now,
+          });
           suggestedPlanHash = planHash;
         }
       }
@@ -1134,11 +1119,15 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
     // Mechanical line-count stop trigger retired; use semantic plan/DISCUSS_PENDING, high-risk, or >=3 error loop triggers.
     const stopEligible = false;
 
+    syncTranscriptEscalation();
+    const rung2Debug = prefs.opusGateCheckpoints.debug ? getActiveRung2Escalation(conv) : null;
+    const curStopProp = rung2Debug ? readJsonSafe(getProposalPath(proposalsDir, cid), null) : null;
+    const debugNotDismissed = Boolean(rung2Debug && !(curStopProp?.dismissed === true && curStopProp?.dismissedDiffHash === rung2Debug.rung2DiffHash));
     let kind = '';
     let reason = '';
-    if (prefs.opusGateCheckpoints.debug && conv.consecutiveErrors >= 3) {
+    if (debugNotDismissed) {
       kind = 'debug';
-      reason = `Consecutive command failures (${conv.consecutiveErrors})`;
+      reason = `Repeated command failures (${rung2Debug.count}x: ${String(rung2Debug.sigLabel || '').slice(0, 80)})`;
     } else if (planEligible) {
       kind = 'plan';
       reason = conv.pendingPlanReason || 'Plan artifact ready for review';
@@ -1154,7 +1143,7 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
       dismissProposalIfActive(proposalsDir, cid, (p) => {
         if (p.source !== 'hook') return false;
         if (p.kind === 'risk' || p.kind === 'stop') return true;
-        if (p.kind === 'debug') return conv.consecutiveErrors < 3;
+        if (p.kind === 'debug') return !rung2Debug;
         if (p.kind === 'plan') return !hadLog;
         return false;
       });
@@ -1207,26 +1196,15 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
     }
 
     const landingHash = attr.stopFiles > 0 ? computeAttributionHash(attr) : '';
-    const diffHash = kind === 'plan' ? conv.pendingPlanHash : landingHash || riskHash || git.diffHash || '';
-    writeProposalFile(
-      proposalsDir,
-      cid,
-      buildProposalRecord({
-        kind,
-        source: 'hook',
-        reason,
-        diffHash,
-        changedFiles: attr.stopFiles,
-        changedLines: attr.stopLines,
-        highRiskFiles: attr.highRiskRel,
-        planFiles: kind === 'plan' ? planDisplayList : [],
-        worktreeRoot: effectiveGitRoot,
-        conv,
-        quota,
-        quotaPolicy,
-        now,
-      })
-    );
+    const diffHash = kind === 'plan' ? conv.pendingPlanHash : kind === 'debug' ? (rung2Debug?.rung2DiffHash || '') : landingHash || riskHash || git.diffHash || '';
+    publishProposal(proposalsDir, cid, {
+      kind, source: 'hook', reason, diffHash,
+      changedFiles: attr.stopFiles, changedLines: attr.stopLines,
+      highRiskFiles: attr.highRiskRel, planFiles: kind === 'plan' ? planDisplayList : [],
+      worktreeRoot: effectiveGitRoot,
+      ...(kind === 'debug' && rung2Debug ? { escalationRung: 2, recommendBoost: true, errorSig: rung2Debug.sigLabel, errorSigCount: rung2Debug.count } : {}),
+      conv, quota, quotaPolicy, now,
+    });
 
     if (kind === 'plan') {
       conv.lastSuggestedPlanHash = conv.pendingPlanHash;

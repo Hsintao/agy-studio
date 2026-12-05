@@ -635,6 +635,34 @@ html[data-agy-motion="off"] #agy-autonomy-menu .agy-am-handed-chev {
   border-color: color-mix(in srgb, #D97706 34%, transparent) !important;
   background: color-mix(in srgb, #D97706 7%, transparent) !important;
 }
+#agy-autonomy-menu .agy-am-card.is-boost {
+  border-color: color-mix(in srgb, #D97706 36%, transparent) !important;
+  background: color-mix(in srgb, #D97706 7.5%, transparent) !important;
+}
+#agy-autonomy-menu .agy-boost-preview {
+  padding: 6px 8px !important;
+  border-radius: 6px !important;
+  border: 1px solid color-mix(in srgb, currentColor 11%, transparent) !important;
+  background: color-mix(in srgb, currentColor 3.5%, transparent) !important;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important;
+  font-size: 10.5px !important;
+  line-height: 1.4 !important;
+  white-space: pre-wrap !important;
+  word-break: break-word !important;
+  max-height: 112px !important;
+  overflow-y: auto !important;
+  color: var(--foreground, inherit) !important;
+}
+#agy-autonomy-menu .agy-am-card.is-boost .agy-am-btn-row {
+  flex-wrap: wrap !important;
+}
+#agy-autonomy-menu .agy-am-card.is-boost .agy-am-btn.is-primary {
+  background: color-mix(in srgb, #D97706 16%, transparent) !important;
+  border-color: color-mix(in srgb, #D97706 42%, transparent) !important;
+}
+#agy-autonomy-menu .agy-am-card.is-boost .agy-am-btn.is-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, #D97706 24%, transparent) !important;
+}
 #agy-autonomy-menu .agy-am-card.is-review {
   border-color: color-mix(in srgb, var(--agy-am-rev) 34%, transparent) !important;
   background: color-mix(in srgb, var(--agy-am-rev) 7%, transparent) !important;

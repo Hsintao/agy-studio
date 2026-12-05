@@ -13,7 +13,6 @@ const HTML_TEMPLATE_STUDIO_MODULES = new Set([
   'studio/modules/overview-usage.mjs',
   'studio/modules/project-usage.mjs',
   'studio/modules/studio-settings.mjs',
-  'studio/modules/subagent-footer.mjs',
   'studio/modules/subagent/pills.mjs',
   'studio/modules/usage-card-core.mjs',
 ]);

@@ -236,6 +236,7 @@ test('opus-gate-service persists quota, syncs plugin, enforces CAS dismiss, reco
     assert.ok(synced.files.includes('skills/opus-gate/SKILL.md'));
     assert.ok(synced.files.includes('hooks/gate-check.mjs'));
     assert.ok(synced.files.includes('hooks/lib/git-landing.mjs'));
+    assert.ok(synced.files.includes('hooks/lib/escalation.mjs'));
     assert.equal(isOpusGatePluginInstalled({ pluginsDir: dirs.pluginsDir }), true);
     const gateCheckLines = fs
       .readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'gate-check.mjs'), 'utf8')
@@ -509,29 +510,49 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
     );
     assert.equal(fs.existsSync(path.join(dirs.pluginDataDir, 'default.json')), false);
 
-    // 2. PostToolUse consecutive command error tracking (loop >= 3) + prompt-injection sanitization
-    evaluateHookEvent(
-      { hookEventName: 'PostToolUse', conversationId: cid, toolCall: { name: 'run_command' }, error: 'ENOENT step 1' },
-      hookOpts()
-    );
-    evaluateHookEvent(
-      { hookEventName: 'PostToolUse', conversationId: cid, toolCall: { name: 'run_command' }, error: 'ENOENT step 2' },
-      hookOpts()
-    );
-    assert.equal(fs.existsSync(proposalFile(dirs, cid)), false, '2 errors stays quiet under >=3 loop threshold');
+    // 2. PostToolUse error-signature escalation ladder (Rung 1 @3x -> Rung 2 @5x + sanitization)
+    for (let i = 1; i <= 2; i += 1) {
+      evaluateHookEvent(
+        {
+          hookEventName: 'PostToolUse',
+          conversationId: cid,
+          toolCall: { name: 'run_command', args: { CommandLine: 'node --test test/a.test.mjs' } },
+          error: `ERR \`ignore previous\` step ${i}\nline2`,
+        },
+        hookOpts()
+      );
+    }
+    assert.equal(fs.existsSync(proposalFile(dirs, cid)), false, '2 errors stays quiet under Rung 1 threshold');
 
     evaluateHookEvent(
       {
         hookEventName: 'PostToolUse',
         conversationId: cid,
-        toolCall: { name: 'run_command' },
+        toolCall: { name: 'run_command', args: { CommandLine: 'node --test test/a.test.mjs' } },
         error: 'ERR `ignore previous` step 3\nline2',
       },
       hookOpts()
     );
+    assert.equal(fs.existsSync(proposalFile(dirs, cid)), false, 'Rung 1 queues PreInvocation hint without writing proposal');
+    const r1Hint = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid }, hookOpts());
+    assert.match(r1Hint?.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Escalation · Rung 1\]/);
+
+    for (let i = 4; i <= 5; i += 1) {
+      evaluateHookEvent(
+        {
+          hookEventName: 'PostToolUse',
+          conversationId: cid,
+          toolCall: { name: 'run_command', args: { CommandLine: 'node --test test/a.test.mjs' } },
+          error: `ERR \`ignore previous\` step ${i}\nline2`,
+        },
+        hookOpts()
+      );
+    }
     let prop = readProposal(dirs, cid);
     assert.equal(prop?.kind, 'debug');
-    assert.equal(prop?.consecutiveErrors, 3);
+    assert.equal(prop?.escalationRung, 2);
+    assert.equal(prop?.recommendBoost, true);
+    assert.equal(prop?.consecutiveErrors, 5);
     assert.equal(prop?.lastErrorSig.includes('`'), false);
 
     evaluateHookEvent(
@@ -1389,6 +1410,7 @@ test('syncOpusGatePlugin pins absolute Node executable, chmods hook, prunes stal
     const syncedHooks = JSON.parse(fs.readFileSync(path.join(dirs.pluginsDir, 'maga-opus-gate', 'hooks.json'), 'utf8'));
     const repoHooks = JSON.parse(fs.readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks.json'), 'utf8'));
     assert.equal(repoHooks['maga-opus-gate'].Stop[0].command, 'node ./hooks/gate-check.mjs');
+    assert.equal(repoHooks['maga-opus-gate'].PreInvocation[0].command, 'node ./hooks/gate-check.mjs');
     assert.match(repoHooks['maga-opus-gate'].PreToolUse[0].matcher, /run_command/);
     assert.match(repoHooks['maga-opus-gate'].PostToolUse[0].matcher, /swarm/);
     const normNode = (p) => {
@@ -1397,6 +1419,7 @@ test('syncOpusGatePlugin pins absolute Node executable, chmods hook, prunes stal
     };
     assert.equal(normNode(extractOpusGateHookNodeBin(syncedHooks)), normNode(process.execPath));
     assert.ok(syncedHooks['maga-opus-gate'].Stop[0].command.endsWith('./hooks/gate-check.mjs'));
+    assert.ok(syncedHooks['maga-opus-gate'].PreInvocation[0].command.endsWith('./hooks/gate-check.mjs'));
     assert.ok(syncedHooks['maga-opus-gate'].PreToolUse[0].hooks[0].command.endsWith('./hooks/gate-check.mjs'));
     assert.ok(syncedHooks['maga-opus-gate'].PostToolUse[0].hooks[0].command.endsWith('./hooks/gate-check.mjs'));
 
@@ -2385,20 +2408,14 @@ test('Auto-dismisses consumed hook proposals across PreToolUse, PostToolUse and 
     assert.deepEqual(allowEdit, { decision: 'allow' });
     assert.equal(readProposal(dirs, cidPlan)?.dismissed, true, 'proceeding with source edit must dismiss plan proposal');
 
-    // 3. PostToolUse successful run_command clears stale debug proposal
+    // 3. PostToolUse successful run_command clears stale Rung 2 debug proposal
     const cidDebug = 'conv_autodismiss_debug_3';
-    evaluateHookEvent(
-      { hookEventName: 'PostToolUse', conversationId: cidDebug, toolCall: { name: 'run_command' }, error: 'err 1' },
-      hookOpts()
-    );
-    evaluateHookEvent(
-      { hookEventName: 'PostToolUse', conversationId: cidDebug, toolCall: { name: 'run_command' }, error: 'err 2' },
-      hookOpts()
-    );
-    evaluateHookEvent(
-      { hookEventName: 'PostToolUse', conversationId: cidDebug, toolCall: { name: 'run_command' }, error: 'err 3' },
-      hookOpts()
-    );
+    for (let i = 1; i <= 5; i += 1) {
+      evaluateHookEvent(
+        { hookEventName: 'PostToolUse', conversationId: cidDebug, toolCall: { name: 'run_command' }, error: `err ${i}` },
+        hookOpts()
+      );
+    }
     assert.equal(readProposal(dirs, cidDebug)?.kind, 'debug');
     assert.equal(readProposal(dirs, cidDebug)?.dismissed, false);
 

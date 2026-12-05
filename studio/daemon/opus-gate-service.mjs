@@ -13,6 +13,7 @@ import {
   HOME,
   OPUS_GATE_PROPOSALS_DIR,
   QUOTA_STATE_FILE,
+  STATE_DIR,
   readJsonOrFallback,
   writeAtomicUtf8,
 } from '../../core/daemon/env.mjs';
@@ -94,8 +95,15 @@ const PLUGIN_FILES = [
   'skills/opus-gate/SKILL.md',
   'hooks/gate-check.mjs',
   'hooks/lib/git-landing.mjs',
+  'hooks/lib/escalation.mjs',
 ];
-const REQUIRED_PLUGIN_FILES = ['plugin.json', 'hooks.json', 'hooks/gate-check.mjs', 'hooks/lib/git-landing.mjs'];
+const REQUIRED_PLUGIN_FILES = [
+  'plugin.json',
+  'hooks.json',
+  'hooks/gate-check.mjs',
+  'hooks/lib/git-landing.mjs',
+  'hooks/lib/escalation.mjs',
+];
 const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/gate-check.mjs']);
 
 export const OPUS_GATE_ACTIONS = new Set([
@@ -103,6 +111,7 @@ export const OPUS_GATE_ACTIONS = new Set([
   'getOpusGateStatus',
   'dismissOpusGateProposal',
   'buildOpusHandoffBrief',
+  'buildBoostHandoffBrief',
   'syncOpusGatePlugin',
 ]);
 
@@ -316,6 +325,10 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
       !carbonSelfBlocked && live.reviewerModel === 'opus' && quotaBlocked && !carbonLive.quotaBlocked;
     proposal = {
       ...rawProp,
+      escalationRung: Number(rawProp.escalationRung || 0),
+      recommendBoost: Boolean(rawProp.recommendBoost),
+      errorSig: rawProp.errorSig || rawProp.lastErrorSig || '',
+      errorSigCount: Number(rawProp.errorSigCount || rawProp.consecutiveErrors || 0),
       reviewerModel: live.reviewerModel,
       recommendedModelId: live.recommendedModelId,
       recommendedTier: 'high',
@@ -668,6 +681,94 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   };
 }
 
+/**
+ * Distills a clean, zero-CoT `/boost` handoff brief from active failure signature,
+ * Lineage Charter goals/guardrails, and bounded workspace diff stat.
+ */
+export async function buildBoostHandoffBrief(payload = {}, opts = {}) {
+  const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
+  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  const prop = cid && SAFE_CID_RE.test(cid) ? readActiveProposal(cid, opts, now) : null;
+  const stateDir = opts.stateDir || STATE_DIR;
+
+  const absDir =
+    resolveVerifiedWorkspaceDir(prop?.worktreeRoot, opts.allowAnyDir) ||
+    resolveVerifiedWorkspaceDir(payload?.dirPath, opts.allowAnyDir) ||
+    '';
+  const errorSig = sanitizeInlineText(
+    payload?.errorSig || prop?.errorSig || prop?.lastErrorSig || prop?.reason || '',
+    180
+  );
+  const errorSigCount = Math.max(
+    0,
+    Number(payload?.errorSigCount ?? prop?.errorSigCount ?? prop?.consecutiveErrors ?? 0) || 0
+  );
+  const note = sanitizeInlineText(payload?.note || '', 320);
+
+  let rootGoal = '';
+  let guardrails = [];
+  if (cid && stateDir) {
+    const lineage = readJsonOrFallback(path.join(stateDir, 'handoff-lineage.json'), null);
+    const edges = Array.isArray(lineage?.edges) ? lineage.edges : [];
+    const match = edges.find((e) => e && (e.toCid === cid || e.fromCid === cid));
+    const rootCid = typeof match?.rootCid === 'string' && SAFE_CID_RE.test(match.rootCid)
+      ? match.rootCid
+      : typeof match?.fromCid === 'string' && SAFE_CID_RE.test(match.fromCid)
+        ? match.fromCid
+        : cid;
+    const charter = readJsonOrFallback(path.join(stateDir, 'lineage-charter', `${path.basename(rootCid)}.json`), null);
+    if (charter && typeof charter === 'object') {
+      rootGoal = sanitizeInlineText(charter.rootGoal || charter.goal || '', 220);
+      const rawGuardrails = Array.isArray(charter.guardrails) ? charter.guardrails : [];
+      guardrails = rawGuardrails
+        .map((g) => sanitizeInlineText(typeof g === 'string' ? g : g?.text || '', 120))
+        .filter(Boolean)
+        .slice(0, 3);
+    }
+  }
+
+  let diffStat = '';
+  if (absDir) {
+    diffStat = await execGitBriefAsync(absDir, ['diff', 'HEAD', '--stat']);
+  }
+
+  const lines = ['Investigate and fix this persistent failure cleanly with verification tests:'];
+  if (rootGoal) lines.push(`- Goal: ${rootGoal}`);
+  if (errorSig) {
+    lines.push(`- Failure (${errorSigCount > 0 ? `${errorSigCount}x` : 'repeated'}): ${errorSig}`);
+  } else {
+    lines.push('- Failure: persistent command/test loop');
+  }
+  if (absDir) lines.push(`- Worktree: ${sanitizePathSafe(absDir)}`);
+  const touched = Array.isArray(prop?.highRiskFiles)
+    ? prop.highRiskFiles.map((f) => sanitizePathSafe(f)).filter(Boolean).slice(0, 6)
+    : [];
+  if (touched.length > 0) lines.push(`- Key Files: ${touched.join(', ')}`);
+  if (diffStat) {
+    const compactStat = diffStat
+      .split(/\r?\n/)
+      .slice(0, 6)
+      .map((l) => sanitizeInlineText(l, 100))
+      .filter(Boolean)
+      .join(' | ');
+    if (compactStat) lines.push(`- Diff Stat: ${compactStat}`);
+  }
+  if (guardrails.length > 0) lines.push(`- Guardrails: ${guardrails.join(' ; ')}`);
+  if (note) lines.push(`- Focus Note: ${note}`);
+
+  let brief = lines.join('\n');
+  if (brief.length > 1600) brief = `${brief.slice(0, 1597)}...`;
+
+  return {
+    ok: true,
+    cascadeId: cid,
+    brief,
+    errorSig,
+    errorSigCount,
+    worktreeRoot: absDir ? sanitizePathSafe(absDir) : '',
+  };
+}
+
 export async function handleOpusGateRpc(action, payload = {}, opts = {}) {
   switch (action) {
     case 'saveQuotaState':
@@ -678,6 +779,8 @@ export async function handleOpusGateRpc(action, payload = {}, opts = {}) {
       return dismissOpusGateProposal(payload, opts);
     case 'buildOpusHandoffBrief':
       return buildOpusHandoffBrief(payload, opts);
+    case 'buildBoostHandoffBrief':
+      return buildBoostHandoffBrief(payload, opts);
     case 'syncOpusGatePlugin':
       return syncOpusGatePlugin(payload, opts);
     default:
