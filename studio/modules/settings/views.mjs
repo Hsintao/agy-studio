@@ -804,7 +804,7 @@ export function renderL2Stream(p, base, { studioPrefs, L }) {
       <div class="agy-ms-card">
         ${renderSwitchRow('hideThinkingProse', 'studio', L('隐藏思考过程正文', 'Hide Thinking Prose'), L('开启时隐藏英文 Thought 正文与展开箭头，需要查看推理细节时可随时关闭', 'Hides verbose Thought bodies & chevrons; turn off to inspect reasoning'), hideThinking)}
         ${renderSwitchRow('collapseToolDetails', 'studio', L('自动收起工具细节框', 'Keep Tool Details Collapsed'), L('执行时保持工具调用组收起为单行，避免细节框自动展开遮挡对话；仍可随时点击查看，等待审批步骤不受影响', 'Prevents running tool groups from auto-expanding over the chat; click any row to inspect, while approval prompts stay open'), collapseTools)}
-        ${renderSwitchRow('stepPlanDockEnabled', 'studio', L('置顶步骤计划进度栏', 'Pin Step Plan Progress Bar'), L('将当前任务的步骤计划与完成进度固定显示在输入框上方，不随对话滚动淹没', 'Keeps the active task step checklist pinned above the composer like Remote'), stepPlanDock)}
+        ${renderSwitchRow('stepPlanDockEnabled', 'studio', L('置顶步骤计划进度栏', 'Pin Step Plan Progress Bar'), L('将当前任务的步骤计划收拢为输入框顶檐单行进度条（自动隐藏流内重复卡片，点击可展开完整清单）', 'Consolidates the active step checklist into a compact single-line drawer docked onto the composer top (hiding the duplicate inline card; click to expand)'), stepPlanDock)}
         ${renderSegRow('stepStream', 'step', L('步骤流展示模式', 'Step Stream Mode'), L('控制回合结束后过程说明与工具调用的展开方式', 'Controls how progress notes and tool calls appear after a turn finishes'), [
           ['inline', L('保留简报', 'Inline Briefs')],
           ['compact', L('紧凑折叠', 'Compact')],
