@@ -12,6 +12,7 @@ import { createOpusGatePillRuntime } from './modules/opus-gate-pill.mjs';
 import { createAutoCompactRuntime } from './modules/auto-compact.mjs';
 import { createAnchorsPillRuntime } from './modules/anchors-pill.mjs';
 import { createHandoffLineageBarRuntime } from './modules/handoff-lineage-bar.mjs';
+import { createStepPlanBarRuntime } from './modules/step-plan-bar.mjs';
 import { createVerifyLandSignalRuntime } from './modules/verify-land-signal.mjs';
 import { cleanupLegacyRow1Pills, createAutonomyPillRuntime } from './modules/autonomy-pill.mjs';
 import { createProjectUsageRuntime } from './modules/project-usage.mjs';
@@ -114,6 +115,7 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   const anchorsPill = createAnchorsPillRuntime({ studioPrefs, onStateChange: onAutonomySignalChange });
   const verifyLandSignal = createVerifyLandSignalRuntime({ studioPrefs, onStateChange: onAutonomySignalChange });
   handoffLineageBar = createHandoffLineageBarRuntime({ handoffController: anchorsPill });
+  const stepPlanBar = createStepPlanBarRuntime({ studioPrefs });
   autonomyPill = createAutonomyPillRuntime({
     studioPrefs,
     motionThemes,
@@ -167,6 +169,7 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   kernel.register({ id: 'anchors-pill', ...anchorsPill });
   kernel.register({ id: 'verify-land-signal', ...verifyLandSignal });
   kernel.register({ id: 'handoff-lineage-bar', ...handoffLineageBar });
+  kernel.register({ id: 'step-plan-bar', ...stepPlanBar });
   kernel.register({ id: 'autonomy-pill', ...autonomyPill });
   kernel.register({ id: 'scrollbar-clamp', ...scrollbarClamp });
   kernel.register({
@@ -186,7 +189,7 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
     if (reason === 'base-module' || reason === 'reset-all' || reason === 'import' || reason === 'daemon-hydrate') {
       kernel.markDirty(['all'], true);
     } else if (reason === 'patch') {
-      kernel.markDirty(['sidebar', 'stream'], false);
+      kernel.markDirty(['sidebar', 'stream', 'prefs'], false);
     }
   });
 

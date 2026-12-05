@@ -72,6 +72,7 @@ const STYLE_FILES = [
   'overview-usage.css',
   'studio-settings.css',
   'anchors-pill.css',
+  'step-plan-bar.css',
   'fork-race.css',
   'sidebar-projects.css',
   'projects-overview.css',

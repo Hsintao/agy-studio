@@ -314,7 +314,7 @@ export function renderL1(p, base, catalog, { studioPrefs, state, L }) {
   const remoteSummary = getRemoteL1Summary(state, L);
   const cats = [
     ['models', L('模型与思考', 'Models & Thinking'), L('胶囊显示、家族档位、隐藏模型、主题与执行器', 'Capsule UI, family tiers, hidden list, themes & executor'), modelsSummary],
-    ['stream', L('对话与过程流', 'Conversation & Stream'), L('思考正文显隐、步骤流模式与长代码块折叠', 'Thinking prose, step flow & code folding'), streamSummary],
+    ['stream', L('对话与过程流', 'Conversation & Stream'), L('思考正文、工具细节收起、置顶步骤计划与代码折叠', 'Thinking prose, tool collapse, pinned step plan & code folding'), streamSummary],
     ['workspace', L('工作区与面板', 'Workspace & Panels'), L('用量统计、子代理胶囊、侧栏与项目增强', 'Usage card, subagents, sidebar & Projects'), wsSummary],
     ['remote', L('远程控制', 'Remote Control'), L('本机网关开关、Cloudflare 域通道、扫码配对与设备吊销', 'Gateway switch, Cloudflare tunnel, QR pairing & devices'), remoteSummary],
     ['appearance', L('语言与外观', 'Language & Appearance'), L('界面语言、中文字体字高与动效强度', 'UI language, CJK optical scale & motion'), appSummary],
@@ -798,9 +798,13 @@ export function renderStepStreamPreviewHtml(mode, hideThinking, L) {
 export function renderL2Stream(p, base, { studioPrefs, L }) {
   const stepMode = studioPrefs.getStepStreamMode();
   const hideThinking = p.hideThinkingProse !== false;
+  const collapseTools = p.collapseToolDetails !== false;
+  const stepPlanDock = p.stepPlanDockEnabled !== false;
   return `
       <div class="agy-ms-card">
         ${renderSwitchRow('hideThinkingProse', 'studio', L('隐藏思考过程正文', 'Hide Thinking Prose'), L('开启时隐藏英文 Thought 正文与展开箭头，需要查看推理细节时可随时关闭', 'Hides verbose Thought bodies & chevrons; turn off to inspect reasoning'), hideThinking)}
+        ${renderSwitchRow('collapseToolDetails', 'studio', L('自动收起工具细节框', 'Keep Tool Details Collapsed'), L('执行时保持工具调用组收起为单行，避免细节框自动展开遮挡对话；仍可随时点击查看，等待审批步骤不受影响', 'Prevents running tool groups from auto-expanding over the chat; click any row to inspect, while approval prompts stay open'), collapseTools)}
+        ${renderSwitchRow('stepPlanDockEnabled', 'studio', L('置顶步骤计划进度栏', 'Pin Step Plan Progress Bar'), L('将当前任务的步骤计划与完成进度固定显示在输入框上方，不随对话滚动淹没', 'Keeps the active task step checklist pinned above the composer like Remote'), stepPlanDock)}
         ${renderSegRow('stepStream', 'step', L('步骤流展示模式', 'Step Stream Mode'), L('控制回合结束后过程说明与工具调用的展开方式', 'Controls how progress notes and tool calls appear after a turn finishes'), [
           ['inline', L('保留简报', 'Inline Briefs')],
           ['compact', L('紧凑折叠', 'Compact')],

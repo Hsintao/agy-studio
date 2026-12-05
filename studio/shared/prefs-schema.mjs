@@ -54,6 +54,8 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   autonomyProfile: 'guarded',
   // Conversation & Stream
   hideThinkingProse: true,
+  collapseToolDetails: true,
+  stepPlanDockEnabled: true,
   resumeBannerEnabled: true,
   // Workspace & Panels
   overviewUsageEnabled: true,
@@ -337,6 +339,8 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     orchestrator3dStyle: enumOr('orchestrator3dStyle', def.orchestrator3dStyle),
     orchestratorIcon: enumOr('orchestratorIcon', def.orchestratorIcon),
     hideThinkingProse: boolOr('hideThinkingProse', def.hideThinkingProse),
+    collapseToolDetails: boolOr('collapseToolDetails', def.collapseToolDetails),
+    stepPlanDockEnabled: boolOr('stepPlanDockEnabled', def.stepPlanDockEnabled),
     resumeBannerEnabled,
     overviewUsageEnabled: boolOr('overviewUsageEnabled', def.overviewUsageEnabled),
     overviewUsageDefaultPeriod: enumOr('overviewUsageDefaultPeriod', def.overviewUsageDefaultPeriod),
