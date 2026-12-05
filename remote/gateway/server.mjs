@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { createAuditLogger } from './audit.mjs';
 import { createAuthManager } from './auth.mjs';
 import {
+  MAX_TICKETS_PER_DEVICE,
   getRemotePaths,
   loadRemoteConfig,
   removeGatewayPid,
@@ -33,7 +34,6 @@ const MAX_JSON_BODY_BYTES = 16 * 1024;
 const ANDROID_APK_FILENAME = 'AGY-Studio-Remote.apk';
 const ANDROID_META_FILENAME = 'android-latest.json';
 const MAX_FILE_TICKETS = 128;
-const MAX_TICKETS_PER_DEVICE = 24;
 const DEFAULT_FILE_TICKET_TTL_MS = 60 * 1000;
 const ACTIVE_DOWNLOAD_MIME_RE = /^(?:text\/html|image\/svg\+xml|(?:text|application)\/(?:javascript|ecmascript|xml)|application\/xhtml\+xml)/i;
 const ACTIVE_DOWNLOAD_EXT_RE = /\.(?:html?|svg|m?js|xml|xhtml)$/i;

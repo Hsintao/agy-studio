@@ -1545,6 +1545,23 @@ test('files-bridge: host dir browsing, native project creation, sandboxed downlo
       () => filesBridge.createHostProject({ name: 'EvilRoot', folderPath: fakeHome }, { homeDir: fakeHome, nativeProjectsDir: projectsDir }),
       /folder_path_forbidden/
     );
+    const homeParent = path.dirname(fakeHome);
+    const parentList = filesBridge.listHostDirectories({ dirPath: homeParent }, { homeDir: fakeHome, nativeProjectsDir: projectsDir });
+    assert.equal(parentList.canCreateHere, false, 'ancestor of HOME must not allow project creation');
+    assert.throws(
+      () => filesBridge.createHostProject({ name: 'EvilAncestor', folderPath: homeParent }, { homeDir: fakeHome, nativeProjectsDir: projectsDir }),
+      /folder_path_forbidden/
+    );
+    const dotSecretFile = path.join(fakeHome, '.config', 'gh', 'hosts.yml');
+    fs.writeFileSync(dotSecretFile, 'token: test\n', 'utf8');
+    assert.throws(
+      () =>
+        filesBridge.resolveDownloadableFile(
+          { filePath: dotSecretFile },
+          { homeDir: fakeHome, brainDir, nativeProjectsDir: projectsDir, authorizedDirs: [homeParent] }
+        ),
+      /file_path_forbidden/
+    );
     assert.throws(
       () => filesBridge.createHostProject({ name: 'EvilDot', folderPath: fakeHome, createSubdir: '.hidden' }, { homeDir: fakeHome, nativeProjectsDir: projectsDir }),
       /invalid_subdir_name/

@@ -42,6 +42,7 @@ export const ALLOWED_TRANSPORT_SET = new Set(ALLOWED_TRANSPORTS);
 
 export const ALLOWED_ROLES = Object.freeze(['observe', 'steer', 'admin']);
 export const ALLOWED_ROLE_SET = new Set(ALLOWED_ROLES);
+export const MAX_TICKETS_PER_DEVICE = 24;
 
 export const DEFAULT_REMOTE_CONFIG = Object.freeze({
   enabled: false,

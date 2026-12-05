@@ -254,6 +254,28 @@ export function isBlockedRemoteDir(absDir, opts = {}) {
   return false;
 }
 
+function isHomeOrAncestorOfHome(absDir, opts = {}) {
+  if (!absDir || !path.isAbsolute(absDir)) return true;
+  const resolved = path.resolve(absDir);
+  const realResolved = bestEffortRealPath(resolved);
+  const homeDir = path.resolve(opts.homeDir || HOME || os.homedir());
+  const realHome = bestEffortRealPath(homeDir);
+  const homeCandidates = homeDir === realHome ? [homeDir] : [homeDir, realHome];
+  for (const cand of [resolved, realResolved]) {
+    const normCand = normCmpPath(cand);
+    for (const h of homeCandidates) {
+      if (normCand === normCmpPath(h) || isPathInsideDir(cand, h)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function isForbiddenProjectRoot(absDir, opts = {}) {
+  return isBlockedRemoteDir(absDir, opts) || isHomeOrAncestorOfHome(absDir, opts);
+}
+
 function isDirBlockedForBrowse(absDir, opts = {}) {
   if (!absDir || !path.isAbsolute(absDir)) return true;
   const resolved = path.resolve(absDir);
@@ -380,14 +402,11 @@ export function listHostDirectories(params = {}, opts = {}) {
   const parentDir = path.dirname(realDir);
   const parentPath = parentDir && parentDir !== realDir ? parentDir : '';
 
-  const homeReal = bestEffortRealPath(opts.homeDir || HOME || os.homedir());
-  const isCustomHomeRoot = normCmpPath(realDir) === normCmpPath(homeReal);
-
   return {
     ok: true,
     currentPath: realDir,
     parentPath,
-    canCreateHere: isSafeProjectDir(realDir) && !isBlockedRemoteDir(realDir, opts) && !isCustomHomeRoot,
+    canCreateHere: isSafeProjectDir(realDir) && !isForbiddenProjectRoot(realDir, opts),
     roots,
     entries,
   };
@@ -436,7 +455,7 @@ export function createHostProject(params = {}, opts = {}) {
       throw Object.assign(new Error('invalid_subdir_name'), { code: 'invalid_subdir_name' });
     }
     const candidate = path.join(baseReal, rawSubdir);
-    if (!isPathInsideDir(baseReal, candidate) || !isSafeProjectDir(candidate) || isBlockedRemoteDir(candidate, opts)) {
+    if (!isPathInsideDir(baseReal, candidate) || !isSafeProjectDir(candidate) || isForbiddenProjectRoot(candidate, opts)) {
       throw Object.assign(new Error('folder_path_forbidden'), { code: 'folder_path_forbidden' });
     }
     try {
@@ -454,8 +473,7 @@ export function createHostProject(params = {}, opts = {}) {
     targetDir = fs.realpathSync(candidate);
   }
 
-  const homeReal = bestEffortRealPath(opts.homeDir || HOME || os.homedir());
-  if (!isSafeProjectDir(targetDir) || isBlockedRemoteDir(targetDir, opts) || normCmpPath(targetDir) === normCmpPath(homeReal)) {
+  if (!isSafeProjectDir(targetDir) || isForbiddenProjectRoot(targetDir, opts)) {
     throw Object.assign(new Error('folder_path_forbidden'), { code: 'folder_path_forbidden' });
   }
 
@@ -607,7 +625,11 @@ export function resolveDownloadableFile(params = {}, opts = {}) {
   }
 
   const relPath = path.relative(authRoot.root, realTarget);
-  if (isSensitiveRepoPath(relPath, realTarget) || isSensitiveSourcePath(realTarget)) {
+  if (
+    isSensitiveRepoPath(relPath, realTarget) ||
+    isSensitiveSourcePath(realTarget) ||
+    (authRoot.scope !== 'brain' && isBlockedRemoteDir(path.dirname(realTarget), opts))
+  ) {
     throw Object.assign(new Error('file_path_forbidden'), { code: 'file_path_forbidden' });
   }
 

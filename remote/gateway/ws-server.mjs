@@ -8,7 +8,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ensureRemoteDir, getRemotePaths, readDevices, readJsonSafe, writeJsonAtomic } from './config.mjs';
+import { MAX_TICKETS_PER_DEVICE, ensureRemoteDir, getRemotePaths, readDevices, readJsonSafe, writeJsonAtomic } from './config.mjs';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const PRE_AUTH_MAX_FRAME_BYTES = 32 * 1024;
@@ -1241,7 +1241,7 @@ export function createWsServer({
           return;
         }
       }
-      if (typeof fileTickets.countForDevice === 'function' && fileTickets.countForDevice(liveDevice.deviceId) >= 24) {
+      if (typeof fileTickets.countForDevice === 'function' && fileTickets.countForDevice(liveDevice.deviceId) >= MAX_TICKETS_PER_DEVICE) {
         client.sendJson({ type: 'res', reqId, ok: false, error: 'too_many_file_tickets' });
         return;
       }
