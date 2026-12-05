@@ -11,7 +11,7 @@ AGY Studio synchronizes managed user-space plugins idempotently into `~/.gemini/
 | `maga-auto-compact` | Default | `Stop` | Skill `auto-compact` | Cache-aware automatic /compact before long schedule waits and on high context usage. |
 | `maga-git-workflow` | Default | `SessionStart`, `PreToolUse` | Skill `git-workflow`, Skill `project-governance` | Zero-pollution tiered branch protection, parallel worktree management & per-conversation attribution across all Antigravity Git repositories. |
 | `maga-anchors` | Default | `PreToolUse`, `PostToolUse`, `PreInvocation`, `Stop` | Skill `anchors` | Compaction generation tracker, verbatim user-correction & CoT comprehension proposals, and zero-LLM .agents/locks.json PreToolUse guard. |
-| `maga-fleet` | Default | None | Skill `maga-delegate`, Agent `scout`, Agent `verifier`, Agent `worker` | AGY Studio background Codex-style parallel subagent delegation (scout, worker, verifier). |
+| `maga-fleet` | Default | None | Skill `maga-delegate`, Agent `runner`, Agent `scout`, Agent `verifier`, Agent `worker` | AGY Studio background parallel & clean-context subagent delegation (scout, runner, worker, verifier). |
 | `maga-fast-io` | Optional (`--with-rules`) | None | None | Optional workspace execution, batch-read, and phase-gated progress rhythm rules. |
 <!-- END GENERATED:PLUGINS -->
 

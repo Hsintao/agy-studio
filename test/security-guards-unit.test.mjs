@@ -160,3 +160,50 @@ test('collectLiveHubDiagnostics flags dual live hubs sharing app_data_dir while 
   assert.equal(oneLive.staleHubs.length, 2);
   assert.equal(oneLive.warning, null);
 });
+
+test('t0-guards scopes local disposable ancestor check below HOME/TMPDIR even when HOME or TMPDIR contains _temp/temp', (t) => {
+  const outer = makeTempDir('agy-t0-win-env-', t);
+  const base = path.join(outer, '_temp', '测试 用户 (x64)');
+  const homeDir = path.join(base, 'home');
+  const tmpDir = path.join(base, 'temp');
+  const repoInTemp = path.join(tmpDir, 'repo');
+  fs.mkdirSync(homeDir, { recursive: true });
+  fs.mkdirSync(repoInTemp, { recursive: true });
+
+  const prevHome = process.env.HOME;
+  const prevUserProfile = process.env.USERPROFILE;
+  const prevTmp = process.env.TMP;
+  const prevTemp = process.env.TEMP;
+  const prevTmpdir = process.env.TMPDIR;
+
+  process.env.HOME = homeDir;
+  process.env.USERPROFILE = homeDir;
+  process.env.TMP = tmpDir;
+  process.env.TEMP = tmpDir;
+  process.env.TMPDIR = tmpDir;
+
+  try {
+    const stateDir = path.join(base, 'state');
+    const opts = { stateDir, cid: 'conv-t0-win-temp-root' };
+
+    for (const cmd of ['rm -rf ~', 'rm -rf ~/.ssh', 'rm -rf ~/Research/notes/experiments', 'rm -rf checkpoints']) {
+      const hit = evaluateT0CommandGuards(cmd, repoInTemp, {}, opts);
+      assert.ok(hit && hit.decision === 'force_ask', `Expected force_ask for '${cmd}', got ${JSON.stringify(hit)}`);
+    }
+
+    for (const cmd of ['rm -rf ~/proj/_tmp_verify/datasets/train', 'rm -rf __pycache__', 'rm -rf /tmp/agy-scratch-dir']) {
+      const hit = evaluateT0CommandGuards(cmd, repoInTemp, {}, opts);
+      assert.equal(hit, null, `Expected allow for '${cmd}', got ${JSON.stringify(hit)}`);
+    }
+  } finally {
+    const restore = (k, v) => {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    };
+    restore('HOME', prevHome);
+    restore('USERPROFILE', prevUserProfile);
+    restore('TMP', prevTmp);
+    restore('TEMP', prevTemp);
+    restore('TMPDIR', prevTmpdir);
+  }
+});

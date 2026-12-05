@@ -811,3 +811,103 @@ test('install.sh and install.ps1 git ls-remote stable fallback crosses major ver
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('scripts/ci/release.mjs prunes prior superseded x.x.y patch releases on vX.Y.0 without deleting tags or minor releases', async () => {
+  const {
+    parseStableSemver,
+    selectSupersededPatchReleases,
+    pruneSupersededPatchReleases,
+  } = await import(pathToFileURL(path.join(REPO, 'scripts', 'ci', 'release.mjs')).href);
+
+  assert.deepEqual(parseStableSemver('v2.4.0'), { major: 2, minor: 4, patch: 0 });
+  assert.deepEqual(parseStableSemver('v2.4.1'), { major: 2, minor: 4, patch: 1 });
+  assert.equal(parseStableSemver('v2.5.0-rc.1'), null);
+
+  const fixtureReleases = [
+    { tagName: 'v2.4.1', isDraft: false, isPrerelease: false },
+    { tagName: 'v2.4.0', isDraft: false, isPrerelease: false },
+    { tagName: 'v2.3.2', isDraft: false, isPrerelease: false },
+    { tagName: 'v2.3.0', isDraft: false, isPrerelease: false },
+    { tagName: 'v2.1.0', isDraft: false, isPrerelease: false },
+    { tagName: 'v2.0.2', isDraft: false, isPrerelease: false },
+    { tagName: 'v2.0.1', isDraft: false, isPrerelease: false },
+    { tagName: 'v2.0.0', isDraft: false, isPrerelease: false },
+    { tagName: 'v1.7.0', isDraft: false, isPrerelease: false },
+    { tagName: 'v1.5.1', isDraft: false, isPrerelease: false },
+    { tagName: 'v2.2.1-draft', isDraft: true, isPrerelease: false },
+    { tagName: 'v2.2.1', isDraft: true, isPrerelease: false },
+    { tagName: 'v2.1.1', isDraft: false, isPrerelease: true },
+  ];
+
+  assert.deepEqual(selectSupersededPatchReleases('v2.4.0', fixtureReleases), ['v2.3.2', 'v2.0.2', 'v2.0.1', 'v1.5.1']);
+  assert.deepEqual(selectSupersededPatchReleases('v2.4.1', fixtureReleases), []);
+  assert.deepEqual(selectSupersededPatchReleases('v2.5.0-rc.1', fixtureReleases), []);
+  assert.deepEqual(
+    selectSupersededPatchReleases('v2.5.0', fixtureReleases),
+    ['v2.4.1', 'v2.3.2', 'v2.0.2', 'v2.0.1', 'v1.5.1']
+  );
+
+  // Patch release skips pruning without touching gh
+  let patchCalls = 0;
+  const patchRes = pruneSupersededPatchReleases({
+    tag: 'v2.4.1',
+    runGh: () => {
+      patchCalls += 1;
+      return { status: 0, stdout: '[]', stderr: '' };
+    },
+  });
+  assert.deepEqual(patchRes, { skipped: true, reason: 'not_minor_release', pruned: [], failed: [] });
+  assert.equal(patchCalls, 0);
+
+  // Dry-run returns candidates without invoking delete
+  const dryCalls = [];
+  const dryRes = pruneSupersededPatchReleases({
+    tag: 'v2.4.0',
+    repo: 'LiWithDream/agy-studio',
+    dryRun: true,
+    runGh: (args) => {
+      dryCalls.push(args);
+      return { status: 0, stdout: JSON.stringify(fixtureReleases), stderr: '' };
+    },
+  });
+  assert.equal(dryCalls.length, 1);
+  assert.deepEqual(dryCalls[0], [
+    'release',
+    'list',
+    '-R',
+    'LiWithDream/agy-studio',
+    '--limit',
+    '200',
+    '--json',
+    'tagName,isDraft,isPrerelease',
+  ]);
+  assert.deepEqual(dryRes, {
+    skipped: false,
+    dryRun: true,
+    wouldPrune: ['v2.3.2', 'v2.0.2', 'v2.0.1', 'v1.5.1'],
+    pruned: [],
+    failed: [],
+  });
+
+  // Live prune deletes without --cleanup-tag and collects partial failures fail-soft
+  const execCalls = [];
+  const execRes = pruneSupersededPatchReleases({
+    tag: 'v2.4.0',
+    repo: 'LiWithDream/agy-studio',
+    runGh: (args) => {
+      execCalls.push(args);
+      if (args[1] === 'list') {
+        return { status: 0, stdout: JSON.stringify(fixtureReleases), stderr: '' };
+      }
+      assert.equal(args.includes('--cleanup-tag'), false, 'must keep git tags intact when pruning releases');
+      if (args[2] === 'v2.0.2') {
+        return { status: 1, stdout: '', stderr: 'simulated rate limit' };
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    },
+  });
+  assert.equal(execCalls.length, 5);
+  assert.deepEqual(execRes.pruned, ['v2.3.2', 'v2.0.1', 'v1.5.1']);
+  assert.equal(execRes.failed.length, 1);
+  assert.equal(execRes.failed[0].tag, 'v2.0.2');
+});

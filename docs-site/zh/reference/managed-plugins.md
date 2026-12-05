@@ -11,7 +11,7 @@ AGY Studio 会将受管插件幂等同步到 `~/.gemini/config/plugins/`（Windo
 | `maga-auto-compact` | 默认安装 | `Stop` | 技能 `auto-compact` | Cache-aware automatic /compact before long schedule waits and on high context usage. |
 | `maga-git-workflow` | 默认安装 | `SessionStart`, `PreToolUse` | 技能 `git-workflow`, 技能 `project-governance` | Zero-pollution tiered branch protection, parallel worktree management & per-conversation attribution across all Antigravity Git repositories. |
 | `maga-anchors` | 默认安装 | `PreToolUse`, `PostToolUse`, `PreInvocation`, `Stop` | 技能 `anchors` | Compaction generation tracker, verbatim user-correction & CoT comprehension proposals, and zero-LLM .agents/locks.json PreToolUse guard. |
-| `maga-fleet` | 默认安装 | 无 Hook | 技能 `maga-delegate`, 子代理 `scout`, 子代理 `verifier`, 子代理 `worker` | AGY Studio background Codex-style parallel subagent delegation (scout, worker, verifier). |
+| `maga-fleet` | 默认安装 | 无 Hook | 技能 `maga-delegate`, 子代理 `runner`, 子代理 `scout`, 子代理 `verifier`, 子代理 `worker` | AGY Studio background parallel & clean-context subagent delegation (scout, runner, worker, verifier). |
 | `maga-fast-io` | 可选（`--with-rules`） | 无 Hook | 无 | Optional workspace execution, batch-read, and phase-gated progress rhythm rules. |
 <!-- END GENERATED:PLUGINS -->
 
