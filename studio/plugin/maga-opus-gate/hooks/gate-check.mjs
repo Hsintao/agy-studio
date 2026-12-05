@@ -32,8 +32,16 @@ import {
   getActiveRung2Escalation,
   recordCommandFailure,
   recordCommandSuccess,
+  recordFileEditForEscalation,
   syncEscalationFromTranscript,
 } from './lib/escalation.mjs';
+
+import {
+  buildPlanDelegationOverwrite,
+  checkSubagentClusterGuard,
+  ensureFleetNudgeState,
+  evaluateFleetPreInvocationNudge,
+} from './lib/fleet-nudges.mjs';
 
 import {
   GATE_DEFAULT_PREFS,
@@ -190,7 +198,17 @@ function defaultConvState() {
     lastPlanFile: '',
     lastAutoSemanticHash: '',
     lastSuggestedSemanticHash: '',
-    escalation: { errorCounts: {}, pendingHintSig: '', lastClearedAt: 0 },
+    escalation: {
+      errorCounts: {},
+      familyEpisodes: {},
+      editRunFail: { pendingFile: '', activeFile: '', count: 0, firstAt: 0, lastAt: 0, rung1Injected: false },
+      pendingHintSig: '',
+      pendingHintKind: '',
+      pendingHintMeta: { count: 0, label: '', cmdFamily: '', file: '' },
+      lastClearedAt: 0,
+      lastTranscriptStepIdx: -1,
+    },
+    fleetNudges: { ctx200kSent: false, ctx300kSent: false, plannerScoutEpoch: -1 },
   };
 }
 
@@ -207,6 +225,7 @@ function loadConvState(pluginDataDir, cid) {
   if (!Number.isFinite(conv.planGateDeniedEpoch)) conv.planGateDeniedEpoch = -1;
   if (!Number.isFinite(conv.exitPlanCalls)) conv.exitPlanCalls = 0;
   ensureEscalationState(conv);
+  ensureFleetNudgeState(conv);
   const hadLog = foldTouchLog(conv, touchLogFile);
   return { convFile, touchLogFile, conv, hadLog };
 }
@@ -243,8 +262,11 @@ function foldTouchLog(conv, touchLogFile) {
         if (rec.suggestedPlanHash) conv.lastSuggestedPlanHash = rec.suggestedPlanHash;
         dirty = true;
       }
-      if (rec.hasCodeEdit === true && conv.execEpoch <= conv.planGateDeniedEpoch) {
-        conv.execEpoch = conv.planGateDeniedEpoch + 1;
+      if (rec.hasCodeEdit === true) {
+        if (rec.abs) recordFileEditForEscalation(conv, rec.abs, { isPlan: Boolean(rec.isPlan) });
+        if (conv.execEpoch <= conv.planGateDeniedEpoch) {
+          conv.execEpoch = conv.planGateDeniedEpoch + 1;
+        }
         dirty = true;
       }
     } catch {}
@@ -287,28 +309,60 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
   const { stateDir, conversationsDir, prefsFile, quotaFile, proposalsDir, pluginDataDir } = resolvePaths(opts);
   const basePrefs = loadPrefs(prefsFile);
   if (basePrefs.opusGateMode === 'off') return emptyResult;
-  if (isSelfOrHigherModel(basePrefs.opusGateModel, payload.modelName)) return emptyResult;
-
-  // Per-project review gate (`off` | user-pinned `semi`/`auto` | inherit global), falling back to research-cluster silence
-  // (on-demand `/swarm` remains available whenever explicitly requested).
-  const effectiveGate = resolveEffectiveGateMode(basePrefs, payload.cwd || '', stateDir);
-  if (effectiveGate.mode === 'off') {
-    return emptyResult;
-  }
-  const prefs = effectiveGate.mode !== basePrefs.opusGateMode ? { ...basePrefs, opusGateMode: effectiveGate.mode } : basePrefs;
 
   const cid = getSafeCid(payload.conversationId);
   if (!cid) return emptyResult;
 
-  // Subagent / child conversations only communicate with their parent coordinator and must
-  // never publish standalone review proposals or trigger nested auto-review swarms.
+  // Subagent / child conversations never publish standalone review proposals or trigger delegation nudges,
+  // but PreToolUse guards shared-cluster destructive/job-control SSH commands via `ask`.
   if (isChildConversation(cid, payload, { conversationsDir })) {
+    if (event === 'PreToolUse') {
+      const toolName = String(payload.toolCall?.name || '').trim();
+      const args = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
+      return checkSubagentClusterGuard(toolName, args) || emptyResult;
+    }
     return emptyResult;
   }
+
+  // Per-project review gate (`off` | user-pinned `semi`/`auto` | inherit global), falling back to research-cluster silence.
+  // Note: low-friction `maga-fleet` delegation levers stay active even when Opus Review Gate is silent (`!opusReviewEnabled`).
+  const effectiveGate = resolveEffectiveGateMode(basePrefs, payload.cwd || '', stateDir);
+  const opusReviewEnabled =
+    effectiveGate.mode !== 'off' && !isSelfOrHigherModel(basePrefs.opusGateModel, payload.modelName);
+  const prefs = effectiveGate.mode !== basePrefs.opusGateMode ? { ...basePrefs, opusGateMode: effectiveGate.mode } : basePrefs;
 
   const { convFile, touchLogFile, conv, hadLog } = loadConvState(pluginDataDir, cid);
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const quota = resolveQuotaSnapshot(quotaFile);
+
+  const allowWithExitPlanLicense = (rawPlan, exitCallsVal) => {
+    const ow = buildPlanDelegationOverwrite(rawPlan, exitCallsVal);
+    return ow ? { decision: 'allow', overwrite: ow } : emptyResult;
+  };
+
+  const handleRung2Proposal = (escRes) => {
+    if (!opusReviewEnabled || !prefs.opusGateCheckpoints.debug || !escRes?.emitProposal) return;
+    const curProp = readJsonSafe(getProposalPath(proposalsDir, cid), null);
+    if (curProp?.dismissed === true && curProp?.dismissedDiffHash === escRes.diffHash) return;
+    const qp = evaluateQuotaPolicy(prefs, quota, { currentModelName: payload.modelName });
+    const gitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
+    publishProposal(proposalsDir, cid, {
+      kind: 'debug', source: 'hook', diffHash: escRes.diffHash,
+      reason: `Repeated command failures (${escRes.count}x: ${escRes.sigLabel.slice(0, 80)})`,
+      changedFiles: conv.touchedAbsFiles.length,
+      highRiskFiles: conv.touchedAbsFiles.map((p) => normalizeRelPath(p, gitRoot) || p).filter((r) => HIGH_RISK_PATH_RE.test(r)).slice(0, 10),
+      worktreeRoot: gitRoot, escalationRung: 2, recommendBoost: true, errorSig: escRes.sigLabel, errorSigCount: escRes.count,
+      conv, quota, quotaPolicy: qp, now,
+    });
+  };
+  const syncTranscriptEscalation = () => {
+    const res = syncEscalationFromTranscript(conv, payload.transcriptPath, { now });
+    if (opusReviewEnabled) {
+      if (res.shouldDismissDebug && res.rung2Events.length === 0) dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'debug');
+      for (const r2 of res.rung2Events) handleRung2Proposal(r2);
+    }
+    return res;
+  };
 
   if (event === 'PreToolUse') {
     const toolName = String(payload.toolCall?.name || '').trim();
@@ -316,9 +370,16 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
 
     if (toolName === 'exit_plan_mode') {
       const rawPlan = typeof args.plan === 'string' ? args.plan : '';
+      if (!opusReviewEnabled) {
+        const res = allowWithExitPlanLicense(rawPlan, conv.exitPlanCalls);
+        conv.exitPlanCalls += 1;
+        persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+        return res;
+      }
       if (!prefs.opusGateCheckpoints.plan || !rawPlan.trim()) {
+        const res = rawPlan.trim() ? allowWithExitPlanLicense(rawPlan, conv.exitPlanCalls) : emptyResult;
         if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-        return emptyResult;
+        return res;
       }
       const planHash = sha1Short(`exit_plan_mode:${rawPlan.slice(0, 8000)}`);
       if (
@@ -326,6 +387,7 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
         conv.lastAuditedPlanHash === planHash ||
         conv.acknowledgedPlanHash === planHash
       ) {
+        const effCalls = conv.planGateDeniedEpoch === conv.execEpoch ? 0 : conv.exitPlanCalls;
         conv.blockingPlanHash = '';
         conv.acknowledgedPlanHash = planHash;
         if (conv.planGateDeniedEpoch === conv.execEpoch && conv.pendingPlanHash) {
@@ -336,11 +398,12 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
         conv.exitPlanCalls += 1;
         dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'plan');
         persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-        return emptyResult;
+        return allowWithExitPlanLicense(rawPlan, effCalls);
       }
       if (!isComplexPlanText(rawPlan, conv.exitPlanCalls)) {
+        const res = allowWithExitPlanLicense(rawPlan, conv.exitPlanCalls);
         if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-        return emptyResult;
+        return res;
       }
       let planFilePath = '';
       try {
@@ -375,6 +438,7 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
         };
       }
 
+      const prevExitCalls = conv.exitPlanCalls;
       conv.exitPlanCalls += 1;
       conv.pendingPlanHash = planHash;
       conv.pendingPlanReason = 'Plan finalized via exit_plan_mode';
@@ -396,6 +460,11 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
         conv.lastSuggestedPlanHash = planHash;
       }
       persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+      return allowWithExitPlanLicense(rawPlan, prevExitCalls);
+    }
+
+    if (!opusReviewEnabled) {
+      if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
       return emptyResult;
     }
 
@@ -496,33 +565,15 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
     return emptyResult;
   }
 
-  const handleRung2Proposal = (escRes) => {
-    if (!prefs.opusGateCheckpoints.debug || !escRes?.emitProposal) return;
-    const curProp = readJsonSafe(getProposalPath(proposalsDir, cid), null);
-    if (curProp?.dismissed === true && curProp?.dismissedDiffHash === escRes.diffHash) return;
-    const qp = evaluateQuotaPolicy(prefs, quota, { currentModelName: payload.modelName });
-    const gitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
-    publishProposal(proposalsDir, cid, {
-      kind: 'debug', source: 'hook', diffHash: escRes.diffHash,
-      reason: `Repeated command failures (${escRes.count}x: ${escRes.sigLabel.slice(0, 80)})`,
-      changedFiles: conv.touchedAbsFiles.length,
-      highRiskFiles: conv.touchedAbsFiles.map((p) => normalizeRelPath(p, gitRoot) || p).filter((r) => HIGH_RISK_PATH_RE.test(r)).slice(0, 10),
-      worktreeRoot: gitRoot, escalationRung: 2, recommendBoost: true, errorSig: escRes.sigLabel, errorSigCount: escRes.count,
-      conv, quota, quotaPolicy: qp, now,
-    });
-  };
-  const syncTranscriptEscalation = () => {
-    const res = syncEscalationFromTranscript(conv, payload.transcriptPath, { now });
-    if (res.shouldDismissDebug && res.rung2Events.length === 0) dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'debug');
-    for (const r2 of res.rung2Events) handleRung2Proposal(r2);
-    return res;
-  };
-
   if (event === 'PreInvocation') {
     const syncRes = syncTranscriptEscalation();
-    const hint = prefs.opusGateCheckpoints.debug ? consumePreInvocationEscalationHint(conv) : null;
-    if (syncRes.processed > 0 || hint || hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-    return hint || {};
+    const allowDebugHint = !opusReviewEnabled || prefs.opusGateCheckpoints.debug !== false;
+    let nudge = allowDebugHint ? consumePreInvocationEscalationHint(conv) : null;
+    if (!nudge) nudge = evaluateFleetPreInvocationNudge(conv, payload.transcriptPath);
+    if (syncRes.processed > 0 || syncRes.cursorAdvanced || nudge || hadLog) {
+      persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+    }
+    return nudge || {};
   }
 
   if (event === 'PostToolUse') {
@@ -532,22 +583,34 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
       const cmdLine = String(payload.toolCall?.args?.CommandLine || payload.toolCall?.args?.command || '');
       if (errText) {
         if (payload.transcriptPath && fs.existsSync(payload.transcriptPath)) syncTranscriptEscalation();
-        handleRung2Proposal(recordCommandFailure(conv, { errText, cmdLine, now }));
-        if (Number.isInteger(payload.stepIdx) && payload.stepIdx > conv.escalation.lastTranscriptStepIdx) {
-          conv.escalation.lastTranscriptStepIdx = payload.stepIdx;
+        const alreadySyncedStep =
+          Number.isInteger(payload.stepIdx) && conv.escalation.lastTranscriptStepIdx >= payload.stepIdx;
+        if (!alreadySyncedStep) {
+          handleRung2Proposal(recordCommandFailure(conv, { errText, cmdLine, now }));
+          if (Number.isInteger(payload.stepIdx) && payload.stepIdx > conv.escalation.lastTranscriptStepIdx) {
+            conv.escalation.lastTranscriptStepIdx = payload.stepIdx;
+          }
         }
       } else if (payload.transcriptPath && fs.existsSync(payload.transcriptPath)) {
         syncTranscriptEscalation();
       } else {
         const okRes = recordCommandSuccess(conv, { cmdLine, now });
-        if (okRes.shouldDismissDebug) dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'debug');
+        if (opusReviewEnabled && okRes.shouldDismissDebug) {
+          dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'debug');
+        }
       }
-      if (detectLandingAction(cmdLine, payload.cwd || '')) dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'risk' || p.kind === 'stop');
+      if (opusReviewEnabled && detectLandingAction(cmdLine, payload.cwd || '')) {
+        dismissProposalIfActive(proposalsDir, cid, (p) => p.kind === 'risk' || p.kind === 'stop');
+      }
       persistConvState(convFile, conv, touchLogFile, pluginDataDir);
       return {};
     }
 
     if (toolName === 'swarm') {
+      if (!opusReviewEnabled) {
+        if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+        return {};
+      }
       const errText = typeof payload.error === 'string' ? payload.error.trim() : '';
       if (errText) {
         if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
@@ -607,7 +670,7 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
         : '';
 
       let suggestedPlanHash = '';
-      if (isPlan && prefs.opusGateCheckpoints.plan && prefs.opusGateMode === 'semi') {
+      if (opusReviewEnabled && isPlan && prefs.opusGateCheckpoints.plan && prefs.opusGateMode === 'semi') {
         const curProp = readJsonSafe(getProposalPath(proposalsDir, cid), null);
         if (curProp?.diffHash !== planHash && conv.lastSuggestedPlanHash !== planHash) {
           const qp = evaluateQuotaPolicy(prefs, quota, { currentModelName: payload.modelName });
@@ -639,6 +702,13 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
   }
 
   if (event === 'Stop') {
+    if (!opusReviewEnabled) {
+      const syncRes = syncTranscriptEscalation();
+      if (syncRes.processed > 0 || syncRes.cursorAdvanced || hadLog) {
+        persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+      }
+      return {};
+    }
     if (payload.terminationReason !== 'NO_TOOL_CALL' || payload.continuationActive === true) {
       if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
       return {};
