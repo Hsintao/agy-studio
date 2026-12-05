@@ -54,7 +54,7 @@ test('L0 Static: Pure-DOM safety (zero unsafe HTML sinks in Remote PWA & Pure-DO
   for (const rel of pureDomStudioMods) {
     const code = stripJsComments(readSrc(rel));
     assert.equal(UNSAFE_DOM_RE.test(code), false, `Pure-DOM module ${rel} must not use unsafe HTML sinks`);
-    if (rel.startsWith('studio/modules/fork-race') || rel === 'studio/modules/receipt-drawer.mjs') {
+    if (rel.startsWith('studio/modules/fork-race')) {
       assert.equal(INLINE_STYLE_ATTR_RE.test(code), false, `${rel} must not inject inline style=`);
       assert.equal(/\bnew\s+MutationObserver\b/.test(code), false, `${rel} must not spawn MutationObserver`);
     }

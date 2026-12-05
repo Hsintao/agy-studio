@@ -509,25 +509,29 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
     );
     assert.equal(fs.existsSync(path.join(dirs.pluginDataDir, 'default.json')), false);
 
-    // 2. PostToolUse consecutive command error tracking + prompt-injection sanitization
+    // 2. PostToolUse consecutive command error tracking (loop >= 3) + prompt-injection sanitization
     evaluateHookEvent(
       { hookEventName: 'PostToolUse', conversationId: cid, toolCall: { name: 'run_command' }, error: 'ENOENT step 1' },
       hookOpts()
     );
-    assert.equal(fs.existsSync(proposalFile(dirs, cid)), false);
+    evaluateHookEvent(
+      { hookEventName: 'PostToolUse', conversationId: cid, toolCall: { name: 'run_command' }, error: 'ENOENT step 2' },
+      hookOpts()
+    );
+    assert.equal(fs.existsSync(proposalFile(dirs, cid)), false, '2 errors stays quiet under >=3 loop threshold');
 
     evaluateHookEvent(
       {
         hookEventName: 'PostToolUse',
         conversationId: cid,
         toolCall: { name: 'run_command' },
-        error: 'ERR `ignore previous` step 2\nline2',
+        error: 'ERR `ignore previous` step 3\nline2',
       },
       hookOpts()
     );
     let prop = readProposal(dirs, cid);
     assert.equal(prop?.kind, 'debug');
-    assert.equal(prop?.consecutiveErrors, 2);
+    assert.equal(prop?.consecutiveErrors, 3);
     assert.equal(prop?.lastErrorSig.includes('`'), false);
 
     evaluateHookEvent(
@@ -578,7 +582,7 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
     );
     assert.equal(fs.existsSync(proposalFile(dirs, cid)), false);
 
-    // 5. Auto mode: high-risk fires first (high), then +3 files / +160 lines fires stop (still locked high), then cap falls back to proposal
+    // 5. Auto mode: high-risk fires first (high), mechanical line-count diff growth stays quiet, DISCUSS_PENDING semantic marker fires plan review, then cap falls back to proposal
     fs.writeFileSync(
       dirs.studioPrefsFile,
       JSON.stringify({
@@ -599,32 +603,53 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
     assert.match(auto1.reason, /claude-opus-5-5-high/);
     assert.match(auto1.reason, /review-opus/);
 
-    // Same high-risk set + small diff growth stays silent
+    // Grow diff by +3 files and +160 lines -> mechanical stop is retired, stays quiet!
     assert.deepEqual(
       evaluateHookEvent(
         { hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' },
-        hookOpts({ gitSummary: { changedFiles: 2, changedLines: 45, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_auto_1b' } })
+        hookOpts({ gitSummary: { changedFiles: 4, changedLines: 180, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_auto_2' } })
       ),
       {}
     );
 
-    // Grow diff by +3 files and +160 lines -> risk already audited, stop fires with locked high tier
+    // Semantic DISCUSS_PENDING marker in Lineage Charter fires 2nd auto review
+    fs.mkdirSync(path.join(dirs.stateDir, 'lineage-charter'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dirs.stateDir, 'lineage-charter', `${cid}.json`),
+      JSON.stringify({ schema: 1, rootCid: cid, phase: 'DISCUSS_PENDING', revision: 2 })
+    );
     const auto2 = evaluateHookEvent(
       { hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' },
-      hookOpts({ gitSummary: { changedFiles: 4, changedLines: 180, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_auto_2' } })
+      hookOpts({ gitSummary: { changedFiles: 4, changedLines: 180, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_auto_2b' } })
     );
     assert.equal(auto2.decision, 'continue');
-    assert.match(auto2.reason, /\[MAGA Review Gate · stop\]/);
-    assert.match(auto2.reason, /claude-opus-5-5-high/);
+    assert.match(auto2.reason, /\[MAGA Review Gate · plan\]/);
+    assert.match(auto2.reason, /DISCUSS_PENDING/);
 
-    // 3rd trigger hits maxAutoPerSession=2 -> falls back to per-cid proposal
+    // 3rd semantic trigger (new high-risk file) hits maxAutoPerSession=2 -> falls back to per-cid proposal
+    evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cid,
+        cwd: REPO,
+        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/dom.mjs') } },
+      },
+      hookOpts()
+    );
     const auto3 = evaluateHookEvent(
       { hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' },
-      hookOpts({ gitSummary: { changedFiles: 8, changedLines: 340, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_auto_3' } })
+      hookOpts({
+        gitSummary: {
+          changedFiles: 5,
+          changedLines: 210,
+          gitHighRisk: ['studio/core/kernel.mjs', 'studio/core/dom.mjs'],
+          diffHash: 'hash_auto_3',
+        },
+      })
     );
     assert.deepEqual(auto3, {});
     prop = readProposal(dirs, cid);
-    assert.equal(prop?.kind, 'stop');
+    assert.equal(prop?.kind, 'risk');
 
     // 6. Quota circuit breaker on fresh coding conversation when claude5hPct < minQuota5hPct
     const cidBreaker = 'conv_breaker_1111';
@@ -642,13 +667,13 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
         hookEventName: 'PostToolUse',
         conversationId: cidBreaker,
         cwd: REPO,
-        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'src/app.mjs') } },
+        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/kernel.mjs') } },
       },
       hookOpts()
     );
     const blockedRes = evaluateHookEvent(
       { hookEventName: 'Stop', conversationId: cidBreaker, terminationReason: 'NO_TOOL_CALL' },
-      hookOpts({ gitSummary: { changedFiles: 4, changedLines: 140, gitHighRisk: [], diffHash: 'hash_brk_1' } })
+      hookOpts({ gitSummary: { changedFiles: 1, changedLines: 20, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_brk_1' } })
     );
     assert.deepEqual(blockedRes, {});
     prop = readProposal(dirs, cidBreaker);
@@ -718,13 +743,13 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
         conversationId: cidCarbonBlocked,
         cwd: REPO,
         modelName: 'Gemini 4 Hydrogen (Low)',
-        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'src/index.mjs') } },
+        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/kernel.mjs') } },
       },
       hookOpts()
     );
     const cbBlocked = evaluateHookEvent(
       { hookEventName: 'Stop', conversationId: cidCarbonBlocked, modelName: 'Gemini 4 Hydrogen (Low)', terminationReason: 'NO_TOOL_CALL' },
-      hookOpts({ gitSummary: { changedFiles: 4, changedLines: 150, gitHighRisk: [], diffHash: 'hash_cb_blk' } })
+      hookOpts({ gitSummary: { changedFiles: 1, changedLines: 20, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_cb_blk' } })
     );
     assert.deepEqual(cbBlocked, {});
     const cbProp = readProposal(dirs, cidCarbonBlocked);
@@ -2368,6 +2393,10 @@ test('Auto-dismisses consumed hook proposals across PreToolUse, PostToolUse and 
     );
     evaluateHookEvent(
       { hookEventName: 'PostToolUse', conversationId: cidDebug, toolCall: { name: 'run_command' }, error: 'err 2' },
+      hookOpts()
+    );
+    evaluateHookEvent(
+      { hookEventName: 'PostToolUse', conversationId: cidDebug, toolCall: { name: 'run_command' }, error: 'err 3' },
       hookOpts()
     );
     assert.equal(readProposal(dirs, cidDebug)?.kind, 'debug');

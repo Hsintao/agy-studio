@@ -614,16 +614,12 @@ export function createProjectWorkspaceUi(ctx) {
       ? `<span class="ag-pd-repo-branch" title="${escapeHtml(git.branch)}">${escapeHtml(git.branch)}</span>`
       : '';
 
-    const receiptBtnHtml = git
-      ? `<button type="button" class="ag-pd-receipt-btn" data-ag-pd-repo-receipt="true" title="${escapeHtml(L('查看交付回执 / 复制 PR 回执 / 合入工作树', 'View evidence receipt / Copy PR Markdown / Land worktree'))}">${escapeHtml(L('交付回执', 'Receipt'))}</button>`
-      : '';
-
     const raceBtnHtml = git
       ? `<button type="button" class="ag-pd-race-btn" data-ag-pd-fork-race="true" title="${escapeHtml(L('分叉 2-3 个独立工作树并发起多模型赛马对比', 'Fork 2-3 isolated worktrees for side-by-side model race'))}">${escapeHtml(L('分叉赛马', 'Fork & Race'))}</button>`
       : '';
 
     const rightPills = git
-      ? `<div class="ag-pd-repo-pills">${branchPillHtml}${dirtyPillHtml}${raceBtnHtml}${receiptBtnHtml}${extBtnHtml}</div>`
+      ? `<div class="ag-pd-repo-pills">${branchPillHtml}${dirtyPillHtml}${raceBtnHtml}${extBtnHtml}</div>`
       : isLoading
         ? `<div class="ag-pd-repo-pills"><span class="ag-pd-repo-status ag-pd-repo-loading">${L('读取中…', 'Loading…')}</span>${extBtnHtml}</div>`
         : extBtnHtml
@@ -1143,12 +1139,11 @@ export function createProjectWorkspaceUi(ctx) {
           const wtBranch = pHooks.getConversationBranchBadge?.(c.id) || '';
           const wtBadgeHtml = wtBranch ? `<span class="ag-pd-chat-branch">${escapeHtml(wtBranch)}</span>` : '';
           const timeTxt = c.lastSec ? formatProjectTimeAgo(c.lastSec) : '';
-          const receiptBtnHtml = `<button type="button" class="ag-pd-receipt-btn" data-ag-pd-chat-receipt="${escapeHtml(c.id)}" data-ag-pd-chat-title="${escapeHtml(c.title)}" title="${escapeHtml(L('查看交付回执 / 复制 PR 回执 / 一键合入', 'Evidence receipt / Copy PR Markdown / Land'))}">${escapeHtml(L('回执', 'Receipt'))}</button>`;
           return `<div role="button" tabindex="0" class="ag-pd-chat-row" draggable="true" data-ag-pd-chat="${escapeHtml(c.id)}" data-ag-pd-chat-title="${escapeHtml(c.title)}">
             <div class="ag-pd-chat-main">
               <span class="ag-pd-chat-title">${statusDot}${pinBadge}${escapeHtml(c.title)}</span>${wtBadgeHtml}
             </div>
-            <span class="ag-pd-chat-meta-r"><span class="ag-pd-chat-usage" data-ag-pd-chat-usage="${escapeHtml(c.id)}" hidden></span>${receiptBtnHtml}<span class="ag-pd-chat-time">${escapeHtml(timeTxt)}</span></span>
+            <span class="ag-pd-chat-meta-r"><span class="ag-pd-chat-usage" data-ag-pd-chat-usage="${escapeHtml(c.id)}" hidden></span><span class="ag-pd-chat-time">${escapeHtml(timeTxt)}</span></span>
           </div>`;
         })
         .join('');

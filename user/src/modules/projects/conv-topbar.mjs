@@ -69,6 +69,38 @@ export function createConvProjectTopbar(ctx) {
   let lastSig = '';
   const warmedDirs = new Set();
   const warmedGovDirs = new Set();
+  let verifyListenersBound = false;
+
+  function onVerifyLandStatusChange() {
+    if (rtState.disposed) return;
+    lastSig = '';
+    sync();
+  }
+
+  function onOpenVerifyLandMenu() {
+    if (rtState.disposed) return;
+    sync();
+    const resolved = resolveActiveConversationProject();
+    if (!resolved?.project?.dirPath || !worktreeUi) return;
+    const btn = document.querySelector(`#${BAR_ID} .ag-cpb-git[data-ag-cpb-act="open-wt-menu"]`);
+    if (!btn) return;
+    closeMenu();
+    worktreeUi.openTopbarWorktreeMenu(btn, {
+      project: resolved.project,
+      curCid: resolved.curCid,
+      keepOpen: true,
+      onAfterChange: () => {
+        lastSig = '';
+        sync();
+      },
+    });
+  }
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('agy:verify-land-status', onVerifyLandStatusChange);
+    window.addEventListener('agy:open-verify-land-menu', onOpenVerifyLandMenu);
+    verifyListenersBound = true;
+  }
 
   function findTitlebarMountSlot() {
     const announceSlot = document.querySelector('[data-testid="titlebar-service-announcement-slot"]');
@@ -535,9 +567,11 @@ export function createConvProjectTopbar(ctx) {
 
     const wtCount = wtDisplay ? wtDisplay.worktreeCount : 0;
     const isProtectedOnMain = Boolean(wtDisplay && wtDisplay.isProtected && wtCount > 1);
-    const hasCollision = Boolean(wtDisplay && wtDisplay.collisionCids && wtDisplay.collisionCids.length > 0);
+    const verifyCols = Array.isArray(wtDisplay?.verifyCollisions) ? wtDisplay.verifyCollisions : [];
+    const hasCollision = Boolean((wtDisplay && wtDisplay.collisionCids && wtDisplay.collisionCids.length > 0) || verifyCols.length > 0);
+    const isVerifyReady = Boolean(wtDisplay && wtDisplay.verifyReady && !hasCollision);
     const isLinkedWt = Boolean(wtDisplay && wtDisplay.isWorktree);
-    const sig = `${FEAT.i18n ? 'zh' : 'en'}|${project.id}|${project.name}|${project.isRemote ? 1 : 0}|${allProjects.length}|${branch ? 1 : 0}|${gitBadgeText}|${effectiveDirPath}|${wtCount}|${isProtectedOnMain ? 1 : 0}|${hasCollision ? 1 : 0}|${isLinkedWt ? 1 : 0}|${isDraft ? 1 : 0}|${hasNativeConvCrumb ? 1 : 0}|${govChip.sig}`;
+    const sig = `${FEAT.i18n ? 'zh' : 'en'}|${project.id}|${project.name}|${project.isRemote ? 1 : 0}|${allProjects.length}|${branch ? 1 : 0}|${gitBadgeText}|${effectiveDirPath}|${wtCount}|${isProtectedOnMain ? 1 : 0}|${hasCollision ? 1 : 0}|${isVerifyReady ? 1 : 0}|${isLinkedWt ? 1 : 0}|${isDraft ? 1 : 0}|${hasNativeConvCrumb ? 1 : 0}|${govChip.sig}`;
     if (sig === lastSig) return;
     lastSig = sig;
     bar.setAttribute('aria-label', L('当前对话所属项目', 'Conversation project'));
@@ -552,10 +586,11 @@ export function createConvProjectTopbar(ctx) {
     if (effectiveDirPath) {
       repoTipParts.push(shortPath);
       if (isProtectedOnMain) repoTipParts.push(L('受保护主干（建议切换到 worktree）', 'Protected main (switch to a worktree)'));
-      if (hasCollision) repoTipParts.push(L('警告：另一场近期对话也在操作该 worktree', 'Advisory: shared with another active conversation'));
+      if (hasCollision) repoTipParts.push(L('警告：存在跨对话/跨 worktree 重叠改动', 'Advisory: overlapping worktree activity detected'));
+      if (isVerifyReady) repoTipParts.push(L('验证通过，可一键合入', 'Verified and ready to land'));
       repoTipParts.push(
         worktreeUi
-          ? L('左键切换 Worktree，右键复制路径', 'Click to switch worktree, right-click to copy path')
+          ? L('左键切换 Worktree / 验收合入，右键复制路径', 'Click for worktrees / verify & land, right-click to copy path')
           : L(`左键在 ${FILE_MANAGER_ZH || '访达'} 中打开，右键复制路径`, `Click to reveal in ${FILE_MANAGER_EN || 'Finder'}, right-click to copy`)
       );
     } else if (remoteLabel) {
@@ -567,8 +602,9 @@ export function createConvProjectTopbar(ctx) {
     const wtAttrs =
       (isProtectedOnMain ? ' data-protected="true"' : '') +
       (hasCollision ? ' data-collision="true"' : '') +
+      (isVerifyReady ? ' data-verify-ready="true"' : '') +
       (isLinkedWt ? ' data-worktree="true"' : '');
-    const collisionDot = hasCollision ? '<span class="ag-cpb-dot" aria-hidden="true"></span>' : '';
+    const collisionDot = hasCollision || isVerifyReady ? '<span class="ag-cpb-dot" aria-hidden="true"></span>' : '';
     const gitHtml = gitBadgeText
       ? `<button type="button" class="ag-cpb-git" data-ag-cpb-act="${gitAct}"${wtAttrs} title="${escapeHtml(repoTip)}">${branch ? SVG_CPB_BRANCH : SVG_CPB_GLOBE}<span>${escapeHtml(gitBadgeText)}</span>${collisionDot}</button>`
       : '';
@@ -602,6 +638,11 @@ export function createConvProjectTopbar(ctx) {
   }
 
   function teardown() {
+    if (verifyListenersBound && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('agy:verify-land-status', onVerifyLandStatusChange);
+      window.removeEventListener('agy:open-verify-land-menu', onOpenVerifyLandMenu);
+      verifyListenersBound = false;
+    }
     removeBar();
     warmedDirs.clear();
     warmedGovDirs.clear();

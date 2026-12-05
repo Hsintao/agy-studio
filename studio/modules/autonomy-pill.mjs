@@ -4,7 +4,6 @@
  * - Consolidates Resume, Review Gate, Auto-Compact, and Compaction Handoff (`G >= 3`) into ONE calm
  *   Row-1 `<div>` capsule (`OWN_ROW1_PILL_IDS`) that never steals `:scope > button:first-of-type`.
  * - Priority hierarchy: `reviewing` > `resume` > `review` > `compact` > `handoff` > `idle` (profile).
- * - Reserves `inboxCount` (default 0) + `setInboxCount()` / `agy:autonomy-inbox-count` for Wave 2 Decision Inbox.
  */
 import { markOwn, setAttr, setLeafText, setStyle } from '../core/dom.mjs';
 import { getActiveRouteCid, isComposerRunning, isConversationBusy, isZhUi, L } from '../core/env.mjs';
@@ -40,12 +39,6 @@ export function cleanupLegacyRow1Pills(doc = typeof document !== 'undefined' ? d
   return removed;
 }
 
-export function normalizeInboxCount(raw) {
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) return 0;
-  return Math.min(99, Math.floor(n));
-}
-
 export function getProfileDisplayLabel(profile, isZh = false) {
   if (profile === 'solo') return isZh ? '专注' : 'Solo';
   if (profile === 'fleet') return isZh ? '舰队' : 'Fleet';
@@ -54,7 +47,7 @@ export function getProfileDisplayLabel(profile, isZh = false) {
 
 /**
  * Pure priority & presentation resolver for `#agy-autonomy-pill`.
- * Priority: reviewing > resume > review > compact > handoff (G >= 3) > idle (profile + optional inbox badge).
+ * Priority: reviewing > resume > review > compact > handoff (G >= 2) > handed_off > idle.
  */
 export function resolveAutonomyPillViewModel(input = {}) {
   const isZh = Boolean(input.isZh);
@@ -65,12 +58,12 @@ export function resolveAutonomyPillViewModel(input = {}) {
     resolveAutonomyProfileState(input.prefs || { autonomyProfile: input.profile || 'guarded' });
   const profile = profileState.baseProfile || 'guarded';
   const isCustom = Boolean(profileState.isCustom);
-  const inboxCount = normalizeInboxCount(input.inboxCount);
 
   const isBusy = Boolean(input.isBusy || input.isRunning);
   const activeReview = input.review?.activeReview || null;
   const resumeAvail = Boolean(!isBusy && cid && input.resume?.available);
   const reviewProp = !isBusy && cid && !activeReview ? input.review?.proposal || null : null;
+  const verifyLandSig = !isBusy && cid && input.verifyLand?.active ? input.verifyLand : null;
   const compactAvail = Boolean(!isBusy && cid && input.compact?.available && input.compact?.request);
   const handoffGen = Math.max(0, Number(input.handoff?.compactionCount || 0));
   const handoffTargetCid = String(input.handoff?.handoffTarget?.cid || '');
@@ -87,6 +80,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
   const readyActionCount =
     (resumeAvail ? 1 : 0) +
     (reviewProp ? 1 : 0) +
+    (verifyLandSig ? 1 : 0) +
     (compactAvail ? 1 : 0) +
     (handoffRec ? 1 : 0);
 
@@ -105,12 +99,11 @@ export function resolveAutonomyPillViewModel(input = {}) {
       tone: 'reviewing',
       profile,
       isCustom,
-      inboxCount,
       icon: '✦',
       iconKind: 'reviewing',
       label,
       tightLabel: revModel === 'carbon' ? 'Carbon' : 'Opus',
-      badgeText: inboxCount > 0 ? String(inboxCount) : '',
+      badgeText: '',
       tip: activeReview.tip || label,
       canDismiss: false,
       dismissTarget: '',
@@ -123,19 +116,18 @@ export function resolveAutonomyPillViewModel(input = {}) {
   }
 
   if (resumeAvail) {
-    const extra = readyActionCount - 1 + inboxCount;
+    const extra = Math.max(0, readyActionCount - 1);
     return {
       cid,
       state: 'resume',
       tone: 'warn',
       profile,
       isCustom,
-      inboxCount,
       icon: '▶',
       iconKind: 'resume',
       label: tr('继续任务', 'Resume'),
       tightLabel: tr('续跑', 'Resume'),
-      badgeText: extra > 0 ? (inboxCount > 0 ? String(inboxCount) : `+${extra}`) : '',
+      badgeText: extra > 0 ? `+${extra}` : '',
       tip: input.resume.tip || tr('检测到未完成任务，点击展开操作', 'Unfinished task detected'),
       canDismiss: true,
       dismissTarget: 'resume',
@@ -149,7 +141,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
   }
 
   if (reviewProp) {
-    const extra = readyActionCount - 1 + inboxCount;
+    const extra = Math.max(0, readyActionCount - 1);
     const revModel = normalizeReviewerModel(reviewProp.model || input.review?.defaultModel, 'opus');
     const quotaBlocked = Boolean(reviewProp.quotaBlocked);
     return {
@@ -158,12 +150,11 @@ export function resolveAutonomyPillViewModel(input = {}) {
       tone: quotaBlocked ? 'danger' : 'review',
       profile,
       isCustom,
-      inboxCount,
       icon: '✦',
       iconKind: 'review',
       label: quotaBlocked ? tr('审查配额紧', 'Review · Low Quota') : tr('请求审查', 'Review'),
       tightLabel: tr('审查', 'Review'),
-      badgeText: extra > 0 ? (inboxCount > 0 ? String(inboxCount) : `+${extra}`) : '',
+      badgeText: extra > 0 ? `+${extra}` : '',
       tip: reviewProp.tip || tr('有待确认的审查建议', 'Review checkpoint ready'),
       canDismiss: true,
       dismissTarget: 'review',
@@ -176,8 +167,34 @@ export function resolveAutonomyPillViewModel(input = {}) {
     };
   }
 
+  if (verifyLandSig) {
+    const extra = Math.max(0, readyActionCount - 1);
+    const tone = verifyLandSig.statusKind === 'ready' ? 'ready' : verifyLandSig.hasConflict ? 'danger' : 'warn';
+    return {
+      cid,
+      state: 'verify_land',
+      tone,
+      profile,
+      isCustom,
+      icon: '⎇',
+      iconKind: 'verify_land',
+      label: verifyLandSig.pillLabel || tr('可合入', 'Ready to land'),
+      tightLabel: verifyLandSig.badgeText || tr('合入', 'Land'),
+      badgeText: extra > 0 ? `+${extra}` : '',
+      tip: verifyLandSig.headline || verifyLandSig.summary || tr('工作树验收状态就绪', 'Worktree verify status ready'),
+      canDismiss: true,
+      dismissTarget: 'verify_land',
+      dismissPayload: verifyLandSig,
+      reviewing: false,
+      reviewerModel: input.review?.defaultModel || 'opus',
+      quotaBlocked: false,
+      linkedOpen: false,
+      readyActionCount,
+    };
+  }
+
   if (compactAvail) {
-    const extra = readyActionCount - 1 + inboxCount;
+    const extra = Math.max(0, readyActionCount - 1);
     const pct = Number(input.compact?.ctxPct || input.compact?.request?.ctxPct || 0);
     return {
       cid,
@@ -185,12 +202,11 @@ export function resolveAutonomyPillViewModel(input = {}) {
       tone: 'compact',
       profile,
       isCustom,
-      inboxCount,
       icon: '⚡',
       iconKind: 'compact',
       label: pct > 0 ? tr(`建议压缩 (${pct}%)`, `Compact (${pct}%)`) : tr('建议压缩', 'Compact'),
       tightLabel: pct > 0 ? `${pct}%` : tr('压缩', 'Compact'),
-      badgeText: extra > 0 ? (inboxCount > 0 ? String(inboxCount) : `+${extra}`) : '',
+      badgeText: extra > 0 ? `+${extra}` : '',
       tip: input.compact.tip || tr('建议趁热执行 /compact', 'Suggested /compact while cache is warm'),
       canDismiss: true,
       dismissTarget: 'compact',
@@ -210,12 +226,11 @@ export function resolveAutonomyPillViewModel(input = {}) {
       tone: 'warn',
       profile,
       isCustom,
-      inboxCount,
       icon: '⚓',
       iconKind: 'handoff',
       label: tr(`G${handoffGen} · 建议换窗`, `G${handoffGen} · Handoff`),
       tightLabel: `G${handoffGen}`,
-      badgeText: inboxCount > 0 ? String(inboxCount) : '',
+      badgeText: '',
       tip: tr(
         `当前会话已历经 G=${handoffGen} 次压缩，点击打开无损里程碑交接`,
         `Compaction G=${handoffGen}; click to open Milestone Handoff`
@@ -238,12 +253,11 @@ export function resolveAutonomyPillViewModel(input = {}) {
       tone: 'lineage',
       profile,
       isCustom,
-      inboxCount,
       icon: '↪',
       iconKind: 'handed_off',
       label: tr('已交接', 'Handed off'),
       tightLabel: tr('交接', 'Moved'),
-      badgeText: inboxCount > 0 ? String(inboxCount) : '',
+      badgeText: '',
       tip: tr(
         `本会话已在「${tgtName}」中继续，点击打开交接面板`,
         `Continued in "${tgtName}" — click to open handoff panel`
@@ -265,15 +279,12 @@ export function resolveAutonomyPillViewModel(input = {}) {
     tone: 'neutral',
     profile,
     isCustom,
-    inboxCount,
     icon: idleIcon,
     iconKind: profile,
     label: profileLbl,
     tightLabel: profileLbl,
-    badgeText: inboxCount > 0 ? String(inboxCount) : '',
-    tip: `${tr('自治档位', 'Autonomy Profile')}: ${profileLbl}${customSuffix}${
-      inboxCount > 0 ? ` · ${tr(`${inboxCount} 项待决策`, `${inboxCount} pending`)}` : ''
-    }`,
+    badgeText: '',
+    tip: `${tr('自治档位', 'Autonomy Profile')}: ${profileLbl}${customSuffix}`,
     canDismiss: false,
     dismissTarget: '',
     reviewing: false,
@@ -291,8 +302,7 @@ export function createAutonomyPillRuntime({
   reviewController,
   compactController,
   handoffController,
-  getInboxCount,
-  onOpenInbox,
+  verifyLandController,
   onPillVisualChange,
 } = {}) {
   const PILL_ID = AUTONOMY_PILL_ID;
@@ -303,7 +313,6 @@ export function createAutonomyPillRuntime({
   let menuEl = null;
   let menuParts = null;
   let prevCid = '';
-  let localInboxCount = 0;
   let lastViewModel = null;
   let lastMenuSnap = null;
   let lastCardsSig = '';
@@ -325,26 +334,6 @@ export function createAutonomyPillRuntime({
   let fxCachedH = 28;
   let fxFrameCounter = 0;
   let fxMediaReduced = false;
-
-  function readInboxCount() {
-    if (typeof getInboxCount === 'function') {
-      try {
-        return normalizeInboxCount(getInboxCount());
-      } catch {}
-    }
-    return localInboxCount;
-  }
-
-  function setInboxCount(next) {
-    const norm = normalizeInboxCount(next);
-    const changedLocal = norm !== localInboxCount;
-    localInboxCount = norm;
-    if (!disposed && (changedLocal || typeof getInboxCount === 'function')) {
-      const pillChanged = sync();
-      if (pillChanged) onPillVisualChange?.();
-    }
-    return norm;
-  }
 
   function isLightTheme() {
     if (typeof document !== 'object' || !document.documentElement) return false;
@@ -619,21 +608,6 @@ export function createAutonomyPillRuntime({
     syncActivatedPlugins(prev, studioPrefs?.get?.() || {});
   }
 
-  function openInboxTrigger() {
-    closeMenu();
-    if (typeof onOpenInbox === 'function') {
-      try {
-        onOpenInbox();
-        return;
-      } catch {}
-    }
-    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-      try {
-        window.dispatchEvent(new CustomEvent('agy:open-decision-inbox'));
-      } catch {}
-    }
-  }
-
   function readWinTopBarPx() {
     if (typeof document === 'undefined' || !document.documentElement) return 0;
     const inlineVal = document.documentElement.style?.getPropertyValue?.('--ag-win-top-bar');
@@ -735,6 +709,15 @@ export function createAutonomyPillRuntime({
         reviewController?.dismissProposal?.(cid, review?.proposal || null);
         renderMenuContents({ force: true });
         return;
+      case 'open-verify-land':
+        closeMenu();
+        verifyLandController?.openLandMenu?.(cid);
+        return;
+      case 'dismiss-verify-land':
+        verifyLandController?.dismiss?.(cid);
+        if (sync()) onPillVisualChange?.();
+        renderMenuContents({ force: true });
+        return;
       case 'compact':
         closeMenu();
         void Promise.resolve(compactController?.triggerCompact?.(cid, compact?.request || null)).then((ok) => {
@@ -809,9 +792,6 @@ export function createAutonomyPillRuntime({
         } else {
           document.getElementById('agy-maga-settings-trigger')?.click?.();
         }
-        return;
-      case 'open-inbox':
-        openInboxTrigger();
         return;
       default:
         return;
@@ -949,12 +929,7 @@ export function createAutonomyPillRuntime({
     settingsBtn.setAttribute('data-agy-auto-action', 'open-settings');
     footRow.append(manualRevBtn, manualCarbonRevBtn, manualAcBtn, settingsBtn);
 
-    // 6. Decision Inbox Button
-    const inboxBtn = makeEl('button', 'agy-am-inbox-btn agy-am-inbox-note', '');
-    inboxBtn.type = 'button';
-    inboxBtn.setAttribute('data-agy-auto-action', 'open-inbox');
-
-    menuEl.append(hdr, actionsWrap, profSection, revSection, footRow, inboxBtn);
+    menuEl.append(hdr, actionsWrap, profSection, revSection, footRow);
 
     if (!menuEl.__agyAutonomyBound) {
       menuEl.__agyAutonomyBound = true;
@@ -1009,7 +984,6 @@ export function createAutonomyPillRuntime({
       manualAcBtn,
       manualAcLblEl,
       settingsBtn,
-      inboxBtn,
     };
 
     return menuEl;
@@ -1022,7 +996,7 @@ export function createAutonomyPillRuntime({
     const review = reviewController?.getSignal?.(cid) || null;
     const compact = compactController?.getSignal?.(cid) || null;
     const handoff = handoffController?.getSignal?.(cid) || null;
-    const inboxCount = readInboxCount();
+    const verifyLand = verifyLandController?.getSignal?.(cid) || null;
     const isZh = isZhUi();
     const isRunning = isRunningArg !== undefined ? Boolean(isRunningArg) : isComposerRunning();
     const isBusy = isBusyArg !== undefined ? Boolean(isBusyArg || isRunning) : isConversationBusy(cid, { isRunning });
@@ -1030,7 +1004,6 @@ export function createAutonomyPillRuntime({
       cid,
       prefs,
       profileState,
-      inboxCount,
       isZh,
       isRunning,
       isBusy,
@@ -1038,8 +1011,9 @@ export function createAutonomyPillRuntime({
       review,
       compact,
       handoff,
+      verifyLand,
     });
-    return { cid, prefs, profileState, resume, review, compact, handoff, inboxCount, isZh, isRunning, isBusy, vm };
+    return { cid, prefs, profileState, resume, review, compact, handoff, verifyLand, isZh, isRunning, isBusy, vm };
   }
 
   function makeEl(tag, className, text = null) {
@@ -1049,7 +1023,7 @@ export function createAutonomyPillRuntime({
     return el;
   }
 
-  function computeContextCardsSig({ cid, isZh, isRunning, isBusy, selectedModel, livePool, resume, review, compact, handoff }) {
+  function computeContextCardsSig({ cid, isZh, isRunning, isBusy, selectedModel, livePool, resume, review, compact, handoff, verifyLand }) {
     const ar = review?.activeReview;
     const prop = !isBusy ? review?.proposal : null;
     return [
@@ -1064,6 +1038,9 @@ export function createAutonomyPillRuntime({
       ar ? `ar:${ar.id || ''}:${ar.model || ''}:${ar.tip || ''}` : '',
       !isBusy && resume?.available ? `res:${resume.lastIdx ?? ''}:${resume.reasonText || ''}` : '',
       prop ? `rev:${prop.key || prop.diffHash || prop.ts || ''}:${prop.kind || ''}:${prop.kindLabel || ''}:${prop.formattedReason || prop.reason || ''}` : '',
+      !isBusy && verifyLand?.active
+        ? `vl:${verifyLand.statusKind || ''}:${verifyLand.branch || ''}:${verifyLand.ahead ?? 0}:${verifyLand.collisionCount ?? 0}:${verifyLand.headline || ''}`
+        : '',
       !isBusy && compact?.available && compact.request
         ? `cmp:${compact.request.id || ''}:${compact.label || ''}:${compact.tip || ''}:${compact.inFlight ? 1 : 0}`
         : '',
@@ -1073,7 +1050,7 @@ export function createAutonomyPillRuntime({
   }
 
   function rebuildContextCards(actionsWrap, snap, livePool, selectedModel) {
-    const { cid, resume, review, compact, handoff, isZh, isRunning, isBusy } = snap;
+    const { cid, resume, review, compact, handoff, verifyLand, isZh, isRunning, isBusy } = snap;
     const tr = (zh, en) => (isZh ? zh : en);
     const frag = document.createDocumentFragment();
 
@@ -1181,6 +1158,28 @@ export function createAutonomyPillRuntime({
       frag.appendChild(card);
     }
 
+    // 2c-bis. Worktree Verify & Land Signal (only when settled on user input)
+    if (!isBusy && verifyLand?.active) {
+      const cardTone = verifyLand.statusKind === 'ready' ? 'is-ready' : verifyLand.hasConflict ? 'is-danger' : 'is-warn';
+      const card = makeEl('div', `agy-am-card ${cardTone}`);
+      const hdr = makeEl('div', 'agy-am-card-hdr');
+      hdr.append(
+        makeEl('div', 'agy-am-card-title', verifyLand.headline || tr('工作树验收就绪', 'Verify & Land Ready')),
+        makeEl('span', 'agy-am-card-badge', verifyLand.badgeText || tr('合入', 'Land'))
+      );
+      card.append(hdr, makeEl('div', 'agy-am-card-desc', verifyLand.summary || ''));
+      const row = makeEl('div', 'agy-am-btn-row');
+      const openBtn = makeEl('button', 'agy-am-btn is-primary', tr('打开验收并合入', 'Open Verify & Land'));
+      openBtn.type = 'button';
+      openBtn.setAttribute('data-agy-auto-action', 'open-verify-land');
+      const disBtn = makeEl('button', 'agy-am-btn is-ghost', tr('忽略', 'Dismiss'));
+      disBtn.type = 'button';
+      disBtn.setAttribute('data-agy-auto-action', 'dismiss-verify-land');
+      row.append(openBtn, disBtn);
+      card.appendChild(row);
+      frag.appendChild(card);
+    }
+
     // 2d. Pending Auto-Compact (only when model waits for user input)
     if (!isBusy && compact?.available && compact.request) {
       const card = makeEl('div', 'agy-am-card is-compact');
@@ -1270,6 +1269,7 @@ export function createAutonomyPillRuntime({
       review,
       compact,
       handoff: snap.handoff,
+      verifyLand: snap.verifyLand,
     });
     let cardsRebuilt = false;
     if (force || cardsSig !== lastCardsSig) {
@@ -1390,17 +1390,6 @@ export function createAutonomyPillRuntime({
 
     setLeafText(parts.settingsBtn, tr('设置…', 'Settings…'));
 
-    // 6. Decision Inbox Button (persistent button, in-place class + leaf text)
-    const isMac = typeof navigator !== 'undefined' && /mac|darwin/i.test(navigator.platform || navigator.userAgent || '');
-    const kbdHint = isMac ? '⌘J' : 'Ctrl+J';
-    parts.inboxBtn.classList.toggle('has-items', vm.inboxCount > 0);
-    setLeafText(
-      parts.inboxBtn,
-      vm.inboxCount > 0
-        ? tr(`打开决策收件箱 · ${vm.inboxCount} 项 (${kbdHint})`, `Open Decision Inbox · ${vm.inboxCount} pending (${kbdHint})`)
-        : tr(`打开决策收件箱 (${kbdHint})`, `Open Decision Inbox (${kbdHint})`)
-    );
-
     return cardsRebuilt;
   }
 
@@ -1435,6 +1424,8 @@ export function createAutonomyPillRuntime({
       reviewController?.dismissProposal?.(cid, vm.dismissPayload || null);
     } else if (vm.dismissTarget === 'compact') {
       compactController?.dismissCompact?.(cid, vm.dismissPayload || null, { persist: true });
+    } else if (vm.dismissTarget === 'verify_land') {
+      verifyLandController?.dismiss?.(cid);
     }
     const pillChanged = sync();
     if (pillChanged) onPillVisualChange?.();
@@ -1482,24 +1473,6 @@ export function createAutonomyPillRuntime({
       setLeafText(dismissBtn, '×');
 
       pill.append(canvas, mainBtn, dismissBtn);
-
-      badge.addEventListener('click', (e) => {
-        if (lastViewModel?.reviewing || readInboxCount() <= 0) return;
-        e.preventDefault();
-        e.stopPropagation();
-        closeMenu();
-        if (typeof onOpenInbox === 'function') {
-          try {
-            onOpenInbox();
-            return;
-          } catch {}
-        }
-        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-          try {
-            window.dispatchEvent(new CustomEvent('agy:open-decision-inbox'));
-          } catch {}
-        }
-      });
 
       mainBtn.addEventListener('click', (e) => {
         e.preventDefault();
@@ -1581,7 +1554,6 @@ export function createAutonomyPillRuntime({
       vm.label,
       vm.tightLabel,
       vm.badgeText,
-      vm.inboxCount,
       vm.reviewing ? '1' : '0',
       vm.reviewerModel,
       vm.quotaBlocked ? '1' : '0',
@@ -1600,8 +1572,6 @@ export function createAutonomyPillRuntime({
       setAttr(pill, 'data-reviewer-model', vm.reviewerModel);
       setAttr(pill, 'data-quota-blocked', vm.quotaBlocked ? '1' : '0');
       setAttr(pill, 'data-linked-open', vm.linkedOpen ? '1' : '0');
-      setAttr(pill, 'data-has-inbox', vm.inboxCount > 0 ? '1' : '0');
-      setAttr(pill, 'data-inbox-count', String(vm.inboxCount));
 
       const icoEl = pill.querySelector('.agy-auto-ico');
       const lblEl = pill.querySelector('.agy-auto-label');
@@ -1655,9 +1625,7 @@ export function createAutonomyPillRuntime({
   const isHigherModalOpen = () =>
     Boolean(
       typeof document !== 'undefined' &&
-        document.querySelector?.(
-          '#agy-decision-inbox[data-open="true"], #agy-receipt-drawer[data-open="true"], #agy-fork-race-modal[data-open="true"]'
-        )
+        document.querySelector?.('#agy-fork-race-modal[data-open="true"]')
     );
 
   const onDocClick = (e) => {
@@ -1697,13 +1665,6 @@ export function createAutonomyPillRuntime({
       if (pill) positionMenu(pill);
     });
   };
-  const onInboxEvent = (e) => {
-    if (disposed) return;
-    setInboxCount(e?.detail?.count ?? e?.detail ?? 0);
-  };
-  const onExternalOpenInbox = () => {
-    if (menuOpen) closeMenu();
-  };
   const onVisibilityChange = () => {
     if (disposed) return;
     if (document.hidden) {
@@ -1740,8 +1701,6 @@ export function createAutonomyPillRuntime({
     window.addEventListener('mouseup', onWinPointerRelease, true);
     window.addEventListener('blur', onWinPointerRelease);
     window.addEventListener('resize', onWinResize, { passive: true });
-    window.addEventListener('agy:autonomy-inbox-count', onInboxEvent);
-    window.addEventListener('agy:open-decision-inbox', onExternalOpenInbox);
   }
 
   const offStudioPrefs = studioPrefs?.subscribe?.(() => {
@@ -1795,8 +1754,6 @@ export function createAutonomyPillRuntime({
       window.removeEventListener('mouseup', onWinPointerRelease, true);
       window.removeEventListener('blur', onWinPointerRelease);
       window.removeEventListener('resize', onWinResize);
-      window.removeEventListener('agy:autonomy-inbox-count', onInboxEvent);
-      window.removeEventListener('agy:open-decision-inbox', onExternalOpenInbox);
     }
     menuEl = null;
     menuParts = null;
@@ -1814,8 +1771,6 @@ export function createAutonomyPillRuntime({
     dispose,
     openMenu,
     closeMenu,
-    setInboxCount,
-    getInboxCount: readInboxCount,
     getViewModel: () => lastViewModel || collectSignals(getActiveRouteCid()).vm,
   };
 }

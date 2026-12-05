@@ -8,16 +8,19 @@ export const AUTONOMY_PROFILE_PRESETS = Object.freeze({
     opusGateMode: 'off',
     autoCompactMode: 'semi',
     autoCompactTriggers: Object.freeze({ longTimer: true, modelRequest: false, highWater: false }),
+    fleetVerifyMode: 'off',
   }),
   guarded: Object.freeze({
     opusGateMode: 'semi',
     autoCompactMode: 'semi',
     autoCompactTriggers: Object.freeze({ longTimer: true, modelRequest: true, highWater: false }),
+    fleetVerifyMode: 'semi',
   }),
   fleet: Object.freeze({
     opusGateMode: 'semi',
     autoCompactMode: 'auto',
     autoCompactTriggers: Object.freeze({ longTimer: true, modelRequest: true, highWater: true }),
+    fleetVerifyMode: 'auto',
   }),
 });
 
@@ -25,6 +28,7 @@ export const AUTONOMY_PROFILE_KEYS = Object.freeze([
   'opusGateMode',
   'autoCompactMode',
   'autoCompactTriggers',
+  'fleetVerifyMode',
 ]);
 
 export const DEFAULT_STUDIO_PREFS = Object.freeze({
@@ -76,6 +80,8 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: false },
   // Compaction Handoff & Deterministic Locks
   anchorsMode: 'semi',
+  // Fleet Verify & Land Signal
+  fleetVerifyMode: 'semi',
   // Appearance & Motion
   motionLevel: 'full',
   effortMotion: 'full',
@@ -97,6 +103,7 @@ export const STUDIO_PREFS_ENUMS = {
   opusGateModel: new Set(['carbon', 'opus']),
   autoCompactMode: new Set(['off', 'semi', 'auto']),
   anchorsMode: new Set(['off', 'semi']),
+  fleetVerifyMode: new Set(['off', 'semi', 'auto']),
   motionLevel: new Set(['full', 'reduced', 'off']),
   effortMotion: new Set(['fast', 'full']),
 };
@@ -166,6 +173,7 @@ export function buildAutonomyProfilePatch(profile, currentPrefs = null) {
     opusGateMode: preset.opusGateMode,
     autoCompactMode: preset.autoCompactMode,
     autoCompactTriggers: { ...preset.autoCompactTriggers },
+    fleetVerifyMode: preset.fleetVerifyMode,
   };
   if (key === 'fleet' && Number(currentPrefs?.autoCompactHighWaterPct || 0) <= 0) {
     patch.autoCompactHighWaterPct = 80;
@@ -204,8 +212,12 @@ export function diffAutonomyProfileOverrides(prefs, baseProfileArg = null) {
 }
 
 export function inferLegacyAutonomyProfile(sanitizedFields) {
+  const hasFleetVerify = STUDIO_PREFS_ENUMS.fleetVerifyMode.has(sanitizedFields?.fleetVerifyMode);
   for (const candidate of ['guarded', 'solo', 'fleet']) {
-    if (diffAutonomyProfileOverrides(sanitizedFields, candidate).length === 0) {
+    const candidateFields = hasFleetVerify
+      ? sanitizedFields
+      : { ...sanitizedFields, fleetVerifyMode: AUTONOMY_PROFILE_PRESETS[candidate].fleetVerifyMode };
+    if (diffAutonomyProfileOverrides(candidateFields, candidate).length === 0) {
       return candidate;
     }
   }
@@ -277,6 +289,7 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
   const autoCompactMode = enumOr('autoCompactMode', def.autoCompactMode);
   const autoCompactTriggers = sanitizeAutoCompactTriggers(src.autoCompactTriggers, def);
   const anchorsMode = enumOr('anchorsMode', def.anchorsMode ?? 'semi');
+  const hasExplicitFleetVerify = STUDIO_PREFS_ENUMS.fleetVerifyMode.has(src.fleetVerifyMode);
 
   const autonomyProfile = STUDIO_PREFS_ENUMS.autonomyProfile.has(src.autonomyProfile)
     ? src.autonomyProfile
@@ -286,7 +299,15 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
         autoCompactMode,
         autoCompactTriggers,
         anchorsMode,
+        ...(hasExplicitFleetVerify ? { fleetVerifyMode: src.fleetVerifyMode } : {}),
       });
+
+  // Seed missing `fleetVerifyMode` for legacy persisted prefs from the matched/inferred profile preset
+  const fleetVerifyMode = hasExplicitFleetVerify
+    ? src.fleetVerifyMode
+    : def.fleetVerifyMode && def.fleetVerifyMode !== DEFAULT_STUDIO_PREFS.fleetVerifyMode
+      ? def.fleetVerifyMode
+      : AUTONOMY_PROFILE_PRESETS[autonomyProfile]?.fleetVerifyMode || def.fleetVerifyMode || 'semi';
 
   // One-time migration for persisted v2.0 `schema: 1` `fleet` configs (`opusGateMode: 'auto'`) -> non-blocking `'semi'`.
   // Once at `schema: 2`, an explicit user override to `'auto'` under `fleet` is respected and persisted cleanly.
@@ -341,6 +362,7 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     autoCompactHighWaterPct: sanitizeHighWaterPct(src.autoCompactHighWaterPct, def.autoCompactHighWaterPct),
     autoCompactTriggers,
     anchorsMode,
+    fleetVerifyMode,
     motionLevel: enumOr('motionLevel', def.motionLevel),
     effortMotion: enumOr('effortMotion', def.effortMotion),
   };

@@ -887,7 +887,17 @@ export async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
           const { invalidateInboxGitCache } = await import('../../studio/daemon/inbox-service.mjs');
           invalidateInboxGitCache(result.repoRoot);
         } catch {}
+        try {
+          const { invalidateVerifyLandCache } = await import('../../studio/daemon/verify-land-service.mjs');
+          invalidateVerifyLandCache(result.repoRoot);
+        } catch {}
       }
+      return { reqId, result };
+    }
+    if (action === 'getTopbarVerifyLandStatus') {
+      const { handleVerifyLandRpc } = await import('../../studio/daemon/verify-land-service.mjs');
+      const convDir = callerEntry?.endpoint?.conversationsDir;
+      const result = await handleVerifyLandRpc(action, payload, convDir ? { conversationsDir: convDir } : {});
       return { reqId, result };
     }
     if (action === 'getDecisionInbox' || action === 'dismissInboxItem') {

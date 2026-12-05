@@ -23,7 +23,7 @@ after(cleanSuiteEnv);
 const { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } = await import('../core/daemon/prefs-bundle.mjs');
 const { createStudioPrefsRuntime } = await import('../studio/modules/studio-prefs.mjs');
 const { renderL3OpusGate } = await import('../studio/modules/settings/views.mjs');
-const { buildOpusScalpelBrief } = await import('../studio/daemon/gold-receipt.mjs');
+const { buildOpusScalpelBrief } = await import('../studio/daemon/opus-budget.mjs');
 const {
   GATE_DEFAULT_PREFS,
   evaluateHookEvent,
@@ -42,7 +42,6 @@ const {
   formatReceiptMarkdown,
   sanitizeReceiptForRemote,
 } = await import('../studio/daemon/receipt-service.mjs');
-const { RECEIPT_DRAWER_ID, createReceiptDrawerRuntime } = await import('../studio/modules/receipt-drawer.mjs');
 const { prepareForkAndRace, pruneRace } = await import('../studio/daemon/race-service.mjs');
 const { FORK_RACE_MODAL_ID, createForkRaceRuntime } = await import('../studio/modules/fork-race.mjs');
 
@@ -477,46 +476,17 @@ test('Receipt Service + JSDOM Receipt Drawer surface antiCheat alerts, remote re
     );
     assert.match(md, /\*\*执行模型\*\*: `Gemini 4 Neon \(High\)`/);
     assert.match(md, /\*\*测试防作弊\*\*: ❌/);
-
-    await withDom('<!doctype html><html data-ag-ux-lang="zh-CN"><body></body></html>', 'http://127.0.0.1/', async (dom) => {
-      const mockReceipt = {
-        ...receipt,
-        verificationState: 'passed',
-        executionModel: 'Gemini 4 Neon (High)',
-        reviewVerdict: {
-          status: 'audited',
-          reviewer: 'gemini-4-carbon-high',
-          history: [
-            { kind: 'plan', reviewer: 'gemini-4-carbon-high', verdict: 'APPROVE', ts: 1 },
-            { kind: 'stop', reviewer: 'gemini-4-carbon-high', verdict: 'APPROVE', ts: 2 },
-          ],
-        },
-        landEligibility: { canLand: true, reasons: [], recommendedMode: 'merge', hasPreCommitMainGuard: false },
-      };
-
-      const drawer = createReceiptDrawerRuntime({
-        rpcCall: async (action) => (action === 'getEvidenceReceipt' ? mockReceipt : { ok: false }),
-      });
-      try {
-        drawer.open({ cid, repoRoot: repoDir, worktreePath: wtDir });
-        await new Promise((r) => setTimeout(r, 20));
-        const host = dom.window.document.getElementById(RECEIPT_DRAWER_ID);
-        assert.ok(host);
-        assert.ok(host.querySelector('[data-agy-rcpt-anticheat="failed"]'));
-        assert.ok(host.querySelector('[data-agy-rcpt-anticheat-list="1"]'));
-        const prov = host.querySelector('[data-agy-rcpt-provenance="1"]');
-        assert.ok(prov);
-        assert.match(prov.textContent || '', /Gemini 4 Neon \(High\)/);
-        assert.match(prov.textContent || '', /gemini-4-carbon-high/);
-        assert.ok(prov.querySelector('[data-agy-rcpt-cross-model="1"]'));
-        assert.match(prov.textContent || '', /2 轮审查/);
-
-        host.querySelector('[data-agy-rcpt-land-open]')?.click();
-        assert.ok(host.querySelector('[data-agy-rcpt-confirm-anticheat="1"]'));
-      } finally {
-        drawer.dispose();
-      }
+    const sanitized = sanitizeReceiptForRemote({
+      ...receipt,
+      executionModel: 'Gemini 4 Neon (High)',
+      reviewVerdict: {
+        status: 'audited',
+        reviewer: 'gemini-4-carbon-high',
+        history: [{ kind: 'stop', reviewer: 'gemini-4-carbon-high', verdict: 'APPROVE', ts: 2 }],
+      },
     });
+    assert.equal(sanitized.executionModel, 'Gemini 4 Neon (High)');
+    assert.equal(sanitized.reviewVerdict.history.length, 1);
   } finally {
     dirs.cleanup();
   }

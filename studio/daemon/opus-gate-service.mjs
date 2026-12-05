@@ -16,7 +16,8 @@ import {
   readJsonOrFallback,
   writeAtomicUtf8,
 } from '../../core/daemon/env.mjs';
-import { auditTestDiffAntiCheat, checkOpusBudget } from './gold-receipt.mjs';
+import { checkOpusBudget } from './opus-budget.mjs';
+import { auditTestDiffAntiCheat } from './test-anticheat.mjs';
 import { parseProtoFieldsLast as parseProtoFields } from './lib/proto-wire.mjs';
 
 let DatabaseSync = null;

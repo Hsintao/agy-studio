@@ -213,6 +213,18 @@ export function renderAutonomyProfileSection(p, { state, L }) {
           ],
           p.anchorsMode || 'semi'
         )}
+        ${renderSegRow(
+          'fleetVerifyMode',
+          'studio',
+          L('工作树验收与合入提醒 (Verify & Land)', 'Worktree Verify & Land Signal'),
+          L('半自动在可安全合入或发现跨工作树冲突时于胶囊提示；全自动额外检查已提交未测试分支', 'Semi surfaces Ready-to-Land & Collision signals when settled; Auto also flags unverified committed branches'),
+          [
+            ['off', L('关闭', 'Off')],
+            ['semi', L('半自动', 'Semi')],
+            ['auto', L('全自动', 'Auto')],
+          ],
+          p.fleetVerifyMode || 'semi'
+        )}
         ${renderSwitchRow(
           'resumeBannerEnabled',
           'studio',
