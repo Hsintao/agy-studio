@@ -65,6 +65,31 @@ export function openNativeSettingsDialog() {
   }
 }
 
+export function syncNativeAppTheme(mode, palette) {
+  const b = getNativeBridge();
+  if (!b || typeof b.setAppTheme !== 'function') return false;
+  try {
+    const nativeMode = mode === 'auto' ? 'system' : String(mode || 'system');
+    b.setAppTheme(nativeMode, String(palette || 'default'));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function getNativeAppTheme() {
+  const b = getNativeBridge();
+  if (!b || typeof b.getAppTheme !== 'function') return null;
+  try {
+    const raw = String(b.getAppTheme() || '').trim();
+    if (!raw) return null;
+    const obj = JSON.parse(raw);
+    return obj && typeof obj === 'object' ? obj : null;
+  } catch {
+    return null;
+  }
+}
+
 export function getNativeAppVersion() {
   const b = getNativeBridge();
   if (!b || typeof b.getAppVersion !== 'function') return '';
@@ -252,6 +277,7 @@ export function bindNativeAndroidBridge({
   onNativeResume,
   onNativeNetworkChange,
   onNativeKeepAliveChanged,
+  onNativeThemeChanged,
 } = {}) {
   if (typeof window === 'undefined') return () => {};
   const native = getNativeBridge();
@@ -268,6 +294,15 @@ export function bindNativeAndroidBridge({
     lastKeepAliveStateJson = '';
     try {
       onNativeKeepAliveChanged?.(Boolean(enabled));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  window.__agyNativeThemeSync = (mode, palette) => {
+    try {
+      onNativeThemeChanged?.(mode, palette);
       return true;
     } catch {
       return false;
@@ -377,6 +412,7 @@ export function bindNativeAndroidBridge({
   return () => {
     delete window.__agyApplyNativeInsets;
     delete window.__agyNativeKeepAliveChanged;
+    delete window.__agyNativeThemeSync;
     delete window.__agyNativeResume;
     delete window.__agyNativeNetworkChange;
     delete window.__agyNativeBack;

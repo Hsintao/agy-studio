@@ -93,6 +93,12 @@ body {
 }
 
 button,
+a,
+[role="button"] {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button,
 input {
   font-family: inherit;
 }
@@ -182,7 +188,7 @@ input {
 .rc-btn.is-primary {
   background: var(--rc-accent);
   border-color: var(--rc-accent);
-  color: #ffffff;
+  color: var(--rc-accent-fg, #ffffff);
 }
 
 .rc-btn.is-primary:hover:not(:disabled) {
@@ -518,6 +524,21 @@ input {
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  touch-action: manipulation;
+  outline: none;
+}
+
+.rc-mobile-nav-btn:focus-visible {
+  outline: 2px solid var(--rc-accent);
+  outline-offset: -2px;
+}
+
+.rc-mobile-nav-btn:active:not([aria-pressed="true"]) {
+  background: var(--rc-hover);
 }
 
 .rc-mobile-nav-btn[aria-pressed="true"] {

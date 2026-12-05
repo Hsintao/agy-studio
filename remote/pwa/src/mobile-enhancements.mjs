@@ -7,6 +7,13 @@
  */
 import { appendNodes, clearNode, el, hasBackgroundTasks, isConversationTurnActive, isRunningStatus } from './ui-helpers.mjs';
 import {
+  DEFAULT_PALETTE_ID,
+  getPaletteMeta,
+  getThemeColorForPalette,
+  normalizePaletteId,
+  THEME_PALETTES,
+} from './theme-palettes.mjs';
+import {
   bindNativeAndroidBridge,
   checkNativeAppUpdate,
   getNativeAppVersion,
@@ -17,6 +24,7 @@ import {
   requestNativeNotificationPermission,
   sendNativeNotification,
   setNativeKeepAliveEnabled,
+  syncNativeAppTheme,
   syncNativeWatcherBinding,
   syncNativeWatcherConfig,
   updateNativeKeepAliveState,
@@ -24,6 +32,7 @@ import {
   vibrateNative,
 } from './native-bridge.mjs';
 export { bindNativeAndroidBridge, syncNativeWatcherBinding };
+export { DEFAULT_PALETTE_ID, getPaletteMeta, normalizePaletteId, THEME_PALETTES };
 
 const ALERTS_STORAGE_KEY = 'rc:alertsEnabled';
 const ALERTS_PROJECT_STORAGE_KEY = 'rc:alertsIncludeProject';
@@ -31,6 +40,7 @@ const ALERTS_PROJECT_STORAGE_KEY = 'rc:alertsIncludeProject';
 export const STORAGE_KEYS = {
   layoutPref: 'agy_remote_layout_mode',
   themePref: 'agy_remote_theme_v2',
+  palettePref: 'agy_remote_palette_v1',
   sidebarCollapsed: 'agy_remote_sidebar_collapsed',
   overviewCollapsed: 'agy_remote_overview_collapsed',
   sidebarWidth: 'agy_remote_sidebar_w',
@@ -216,7 +226,36 @@ export function resolveKeepAliveFocusTarget(state, target, unreadIds = []) {
   return ka.firstDefaultId;
 }
 
-export function applyThemePref(pref = 'auto') {
+export function applyPalettePref(palettePref = DEFAULT_PALETTE_ID) {
+  const normalized = normalizePaletteId(palettePref);
+  if (typeof document === 'undefined') return normalized;
+  const root = document.documentElement;
+  if (root) {
+    if (normalized === DEFAULT_PALETTE_ID) root.removeAttribute('data-palette');
+    else root.setAttribute('data-palette', normalized);
+  }
+  return normalized;
+}
+
+export function readInitialAppearancePrefs() {
+  const rawTheme = readStoredPref(STORAGE_KEYS.themePref, 'dark');
+  const themePref = rawTheme === 'light' || rawTheme === 'auto' ? rawTheme : 'dark';
+  const palettePref = normalizePaletteId(readStoredPref(STORAGE_KEYS.palettePref, DEFAULT_PALETTE_ID));
+  return { themePref, palettePref };
+}
+
+export function applyNativeThemeSync(state, mode, palette, onUpdated) {
+  const nextMode = mode === 'light' || mode === 'dark' ? mode : 'auto';
+  const nextPalette = normalizePaletteId(palette);
+  state.themePref = nextMode;
+  state.palettePref = nextPalette;
+  writeStoredPref(STORAGE_KEYS.themePref, nextMode);
+  writeStoredPref(STORAGE_KEYS.palettePref, nextPalette);
+  applyThemePref(nextMode, nextPalette);
+  onUpdated?.();
+}
+
+export function applyThemePref(pref = 'auto', palettePref = undefined) {
   if (typeof document === 'undefined') return 'auto';
   const normalized = pref === 'light' || pref === 'dark' ? pref : 'auto';
   const root = document.documentElement;
@@ -224,13 +263,17 @@ export function applyThemePref(pref = 'auto') {
     if (normalized === 'auto') root.removeAttribute('data-theme');
     else root.setAttribute('data-theme', normalized);
   }
+  const activePalette =
+    palettePref !== undefined
+      ? applyPalettePref(palettePref)
+      : normalizePaletteId(root?.getAttribute('data-palette') || DEFAULT_PALETTE_ID);
   try {
     const darkMql =
       typeof window !== 'undefined' && typeof window.matchMedia === 'function'
         ? window.matchMedia('(prefers-color-scheme: dark)')
         : null;
     const dark = normalized === 'dark' || (normalized === 'auto' && Boolean(darkMql?.matches));
-    const color = dark ? '#0c0c0e' : '#ffffff';
+    const color = getThemeColorForPalette(activePalette, dark);
     let liveMeta = document.getElementById('rc-theme-color-live');
     if (!liveMeta && document.head) {
       liveMeta = document.createElement('meta');
@@ -271,7 +314,10 @@ export function bindViewportHeightSync() {
   const darkMql =
     typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
   const syncThemeMeta = () => {
-    applyThemePref(readStoredPref(STORAGE_KEYS.themePref, 'dark'));
+    applyThemePref(
+      readStoredPref(STORAGE_KEYS.themePref, 'dark'),
+      readStoredPref(STORAGE_KEYS.palettePref, DEFAULT_PALETTE_ID)
+    );
   };
   apply();
   syncThemeMeta();
@@ -731,7 +777,7 @@ export function syncTurboConfirmBar(labelEl, checkboxEl, textEl, { writable = fa
   if (textEl) {
     textEl.textContent = confirmed
       ? 'TURBO 本会话已确认（点击可撤销）'
-      : 'TURBO 自动执行确认（勾选后本会话记住，远程发送将直接执行本机操作）';
+      : 'TURBO 模式：勾选允许本会话直接执行本机操作';
   }
 }
 
@@ -914,7 +960,7 @@ export function renderNewChatModal(
   dom.turboCheckbox.disabled = Boolean(busy);
   const nextTurboText = turboConfirmed
     ? 'TURBO 新会话已确认'
-    : 'TURBO 自动执行确认（启动新会话将直接执行本机操作）';
+    : 'TURBO 模式：勾选允许新会话直接执行本机操作';
   if (dom.turboText.textContent !== nextTurboText) {
     dom.turboText.textContent = nextTurboText;
   }
@@ -1516,6 +1562,7 @@ export function createMoreMenuController({
   layoutButtonLabel,
   themeButtonLabel = null,
   writeThemePref = null,
+  writePalettePref = null,
   getLayoutMode = null,
   onToggleDesktopOverview = null,
   onToggleSidebarGroupBy = null,
@@ -1539,6 +1586,14 @@ export function createMoreMenuController({
     const nativeVer = nativeMode ? getNativeAppVersion() : '';
     const keepAliveOn = nativeMode ? isNativeKeepAliveEnabled() : false;
     const canSwitchTheme = typeof themeButtonLabel === 'function' && typeof writeThemePref === 'function';
+    const canSwitchPalette = typeof writePalettePref === 'function';
+    const currentPalette = normalizePaletteId(state.palettePref || DEFAULT_PALETTE_ID);
+    const darkMql =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: dark)')
+        : null;
+    const isDarkTheme =
+      state.themePref === 'dark' || (state.themePref !== 'light' && Boolean(darkMql?.matches));
     const isDesktopMode = typeof getLayoutMode === 'function' && getLayoutMode() === 'desktop';
     renderMenu(getMenuEl(), {
       open: state.moreMenuOpen,
@@ -1575,6 +1630,10 @@ export function createMoreMenuController({
             : '新会话默认确认 TURBO: 关闭'
           : '',
       themeLabel: canSwitchTheme ? themeButtonLabel(state.themePref || 'auto') : '',
+      paletteId: currentPalette,
+      paletteLabel: canSwitchPalette ? getPaletteMeta(currentPalette).name : '',
+      palettePresets: canSwitchPalette ? THEME_PALETTES : [],
+      isDarkTheme,
       layoutLabel: layoutButtonLabel(state.layoutPref),
       overviewLabel: isDesktopMode
         ? state.overviewCollapsed
@@ -1675,9 +1734,21 @@ export function createMoreMenuController({
             const next = order[(order.indexOf(cur) + 1) % order.length];
             state.themePref = next;
             writeThemePref(next);
-            applyThemePref(next);
+            applyThemePref(next, currentPalette);
+            if (nativeMode) syncNativeAppTheme(next, currentPalette);
             render();
             setActionNotice(`已切换${themeButtonLabel(next)}`);
+          }
+        : null,
+      onSelectPalette: canSwitchPalette
+        ? (paletteId) => {
+            const next = normalizePaletteId(paletteId);
+            state.palettePref = next;
+            writePalettePref(next);
+            applyThemePref(state.themePref || 'auto', next);
+            if (nativeMode) syncNativeAppTheme(state.themePref || 'auto', next);
+            render();
+            setActionNotice(`已切换配色：${getPaletteMeta(next).name}`);
           }
         : null,
       onCycleLayout: () => {

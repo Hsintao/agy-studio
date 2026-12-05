@@ -7,6 +7,9 @@ object ServerPrefs {
     private const val PREF_NAME = "agy_remote_native"
     private const val KEY_SERVER_URL = "server_url"
     private const val KEY_KEEPALIVE_ENABLED = "keepalive_enabled"
+    private const val KEY_THEME_MODE = "theme_mode"
+    private const val KEY_THEME_PALETTE = "theme_palette"
+    private const val KEY_THEME_EXPLICIT = "theme_explicit"
     private const val KEY_DEVICE_ID = "watcher_device_id"
     private const val KEY_ALERTS_ENABLED = "watcher_alerts_enabled"
     private const val KEY_ALERT_INCLUDE_PROJECT = "watcher_alert_include_project"
@@ -54,6 +57,39 @@ object ServerPrefs {
     fun setKeepAliveEnabled(context: Context, enabled: Boolean) {
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         prefs.edit().putBoolean(KEY_KEEPALIVE_ENABLED, enabled).apply()
+    }
+
+    fun getThemeMode(context: Context): String {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        return AppTheme.normalizeMode(prefs.getString(KEY_THEME_MODE, AppTheme.MODE_SYSTEM))
+    }
+
+    fun setThemeMode(context: Context, mode: String) {
+        val normalized = AppTheme.normalizeMode(mode)
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(KEY_THEME_MODE, normalized)
+            .putBoolean(KEY_THEME_EXPLICIT, true)
+            .apply()
+    }
+
+    fun getThemePalette(context: Context): String {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        return AppTheme.normalizePalette(prefs.getString(KEY_THEME_PALETTE, AppTheme.PALETTE_MONOCHROME))
+    }
+
+    fun setThemePalette(context: Context, paletteId: String) {
+        val normalized = AppTheme.normalizePalette(paletteId)
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(KEY_THEME_PALETTE, normalized)
+            .putBoolean(KEY_THEME_EXPLICIT, true)
+            .apply()
+    }
+
+    fun hasExplicitTheme(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_THEME_EXPLICIT, false)
     }
 
     fun getDeviceId(context: Context): String {

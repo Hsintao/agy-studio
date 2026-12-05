@@ -23,6 +23,8 @@ class NativeBridge(
         fun onMarkConversationRead(cascadeId: String)
         fun onCheckForUpdate(silent: Boolean)
         fun onDownloadFile(url: String, fileName: String, mimeType: String): Boolean
+        fun onSetAppTheme(mode: String, palette: String)
+        fun onGetAppTheme(): String
     }
 
     @JavascriptInterface
@@ -115,4 +117,12 @@ class NativeBridge(
     fun reloadPage(clearCache: Boolean) {
         host.onReloadPage(clearCache)
     }
+
+    @JavascriptInterface
+    fun setAppTheme(mode: String?, palette: String?) {
+        host.onSetAppTheme(mode.orEmpty(), palette.orEmpty())
+    }
+
+    @JavascriptInterface
+    fun getAppTheme(): String = host.onGetAppTheme()
 }

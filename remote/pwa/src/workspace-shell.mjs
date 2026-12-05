@@ -450,7 +450,7 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
     checked: state.turboWriteConfirmed,
     onChange: (ev) => handlers.onToggleTurboWrite?.(Boolean(ev.target.checked)),
   });
-  const turboWriteText = el('span', { text: 'TURBO 自动执行确认（远程发送将直接执行本机操作）' });
+  const turboWriteText = el('span', { text: 'TURBO 模式：勾选允许本会话直接执行本机操作' });
   const turboWriteLabel = el(
     'label',
     { className: 'rc-turbo-inline rc-hidden', for: 'rc-turbo-write-ack' },

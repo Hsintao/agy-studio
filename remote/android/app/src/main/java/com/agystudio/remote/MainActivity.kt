@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -43,6 +44,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.FileProvider
@@ -78,6 +80,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     private var pageLoadedOnce: Boolean = false
     private var webReady: Boolean = false
     private var hasAutoCheckedUpdate: Boolean = false
+    private var pendingLauncherIconSync: Boolean = false
     private var pendingSharedMediaJson: String? = null
     private var pendingFocusCascadeId: String? = null
     private var pendingLaunchUrl: String? = null
@@ -175,11 +178,15 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         registerNetworkMonitor()
 
         handleIncomingIntent(intent)
+        pendingLauncherIconSync = true
         loadCurrentServer(clearCache = false)
     }
 
     private fun isNightMode(): Boolean =
-        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        AppTheme.isNight(this, ServerPrefs.getThemeMode(this))
+
+    private fun currentSurfaceColors(): AppTheme.SurfaceColors =
+        AppTheme.resolveColors(this, ServerPrefs.getThemeMode(this), ServerPrefs.getThemePalette(this))
 
     private fun applyEdgeToEdgeChrome() {
         enableEdgeToEdge(
@@ -204,18 +211,58 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     }
 
     private fun applyThemeSurfaceColors() {
-        val isDark = isNightMode()
-        val bgColor = if (isDark) Color.parseColor("#212120") else Color.parseColor("#FFFFFF")
-        val fgColor = if (isDark) Color.parseColor("#FAF9F5") else Color.parseColor("#1F1E1D")
+        val colors = currentSurfaceColors()
+        val bgColor = colors.bgColorInt()
+        val fgColor = colors.fgColorInt()
         rootContainer.setBackgroundColor(bgColor)
         webView.setBackgroundColor(bgColor)
         errorOverlay.setBackgroundColor(bgColor)
         errorDetailText.setTextColor(fgColor)
+        progressBar.progressTintList = ColorStateList.valueOf(colors.accentColorInt())
+    }
+
+    private fun pushTapFixToWeb() {
+        if (!isTrustedServerOrigin(extractOrigin(webView.url))) return
+        val script = AppTheme.webTapFixScript()
+        webView.post {
+            if (!isTrustedServerOrigin(extractOrigin(webView.url))) return@post
+            webView.evaluateJavascript(script, null)
+        }
+    }
+
+    private fun pushThemeToWeb() {
+        if (!isTrustedServerOrigin(extractOrigin(webView.url))) return
+        val mode = ServerPrefs.getThemeMode(this)
+        val palette = ServerPrefs.getThemePalette(this)
+        val night = AppTheme.isNight(this, mode)
+        val script = AppTheme.webThemeScript(night = night, paletteId = palette, mode = mode)
+        webView.post {
+            if (!isTrustedServerOrigin(extractOrigin(webView.url))) return@post
+            webView.evaluateJavascript(script, null)
+        }
+    }
+
+    private fun syncLauncherIconNow() {
+        val mode = ServerPrefs.getThemeMode(this)
+        LauncherIcon.sync(applicationContext, AppTheme.isNight(this, mode))
+    }
+
+    private fun applyAppTheme(mode: String, palette: String, pushToWeb: Boolean) {
+        val normMode = AppTheme.normalizeMode(mode)
+        val normPalette = AppTheme.normalizePalette(palette)
+        ServerPrefs.setThemeMode(this, normMode)
+        ServerPrefs.setThemePalette(this, normPalette)
+        AppCompatDelegate.setDefaultNightMode(AppTheme.nightModeFor(normMode))
+        syncSystemBarIconAppearance()
+        applyThemeSurfaceColors()
+        if (pushToWeb) {
+            pushThemeToWeb()
+        }
+        pendingLauncherIconSync = true
     }
 
     private fun createConfiguredWebViewInstance(): WebView {
-        val isDark = isNightMode()
-        val bgColor = if (isDark) Color.parseColor("#212120") else Color.parseColor("#FFFFFF")
+        val bgColor = currentSurfaceColors().bgColorInt()
         return WebView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -227,9 +274,9 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     }
 
     private fun buildContentView() {
-        val isDark = isNightMode()
-        val bgColor = if (isDark) Color.parseColor("#212120") else Color.parseColor("#FFFFFF")
-        val fgColor = if (isDark) Color.parseColor("#FAF9F5") else Color.parseColor("#1F1E1D")
+        val colors = currentSurfaceColors()
+        val bgColor = colors.bgColorInt()
+        val fgColor = colors.fgColorInt()
 
         rootContainer = FrameLayout(this).apply {
             layoutParams = ViewGroup.LayoutParams(
@@ -250,6 +297,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                 gravity = Gravity.TOP
             }
             max = 100
+            progressTintList = ColorStateList.valueOf(colors.accentColorInt())
             visibility = View.GONE
         }
 
@@ -483,6 +531,12 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                 errorOverlay.visibility = View.GONE
                 CookieManager.getInstance().flush()
                 pushLastInsetsToWeb()
+                if (isTrustedServerOrigin(origin)) {
+                    pushTapFixToWeb()
+                    if (ServerPrefs.hasExplicitTheme(this@MainActivity)) {
+                        pushThemeToWeb()
+                    }
+                }
                 if (webReady && isTrustedServerOrigin(origin)) {
                     flushPendingDispatches()
                 }
@@ -839,6 +893,10 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         super.onConfigurationChanged(newConfig)
         syncSystemBarIconAppearance()
         applyThemeSurfaceColors()
+        if (ServerPrefs.hasExplicitTheme(this) && ServerPrefs.getThemeMode(this) == AppTheme.MODE_SYSTEM) {
+            pushThemeToWeb()
+        }
+        pendingLauncherIconSync = true
         ViewCompat.requestApplyInsets(rootContainer)
     }
 
@@ -872,6 +930,14 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         CookieManager.getInstance().flush()
     }
 
+    override fun onStop() {
+        super.onStop()
+        if (pendingLauncherIconSync) {
+            pendingLauncherIconSync = false
+            syncLauncherIconNow()
+        }
+    }
+
     override fun onDestroy() {
         KeepAliveService.onStoppedListener = null
         AppUpdater.onActivityDestroyed(this)
@@ -888,7 +954,8 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
             onServerUrlUpdated = { _ -> loadCurrentServer(clearCache = false) },
             onForceReload = { clear -> loadCurrentServer(clearCache = clear) },
             onKeepAliveToggled = { enabled -> applyKeepAliveToggle(enabled) },
-            onCheckForUpdate = { AppUpdater.checkForUpdate(this, false) }
+            onCheckForUpdate = { AppUpdater.checkForUpdate(this, false) },
+            onThemeUpdated = { mode, palette -> applyAppTheme(mode, palette, pushToWeb = true) }
         )
     }
 
@@ -939,6 +1006,23 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         }
     }
 
+    override fun onSetAppTheme(mode: String, palette: String) {
+        if (!isTrustedServerOrigin()) return
+        runOnUiThread {
+            if (!isTrustedServerOrigin(extractOrigin(webView.url))) return@runOnUiThread
+            applyAppTheme(mode, palette, pushToWeb = false)
+        }
+    }
+
+    override fun onGetAppTheme(): String {
+        if (!isTrustedServerOrigin()) return ""
+        return JSONObject()
+            .put("mode", ServerPrefs.getThemeMode(this))
+            .put("palette", ServerPrefs.getThemePalette(this))
+            .put("explicit", ServerPrefs.hasExplicitTheme(this))
+            .toString()
+    }
+
     override fun onWebReady() {
         runOnUiThread {
             val liveOrigin = extractOrigin(webView.url)
@@ -947,6 +1031,10 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
             webReady = true
             pushLastInsetsToWeb()
             pushLastNetworkToWeb()
+            pushTapFixToWeb()
+            if (ServerPrefs.hasExplicitTheme(this)) {
+                pushThemeToWeb()
+            }
             flushPendingDispatches()
             if (!hasAutoCheckedUpdate) {
                 hasAutoCheckedUpdate = true

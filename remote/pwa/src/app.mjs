@@ -34,7 +34,7 @@ import {
 } from './studio-panel.mjs';
 import {
   STORAGE_KEYS,
-  applyThemePref,
+  applyNativeThemeSync, applyThemePref, normalizePaletteId, readInitialAppearancePrefs,
   bindNativeAndroidBridge,
   bindViewportHeightSync,
   createAlertManager,
@@ -92,9 +92,7 @@ import { createIdempotencyKey, createRemoteWsClient } from './ws-client.mjs';
 const storedLayoutPref = readStoredPref(STORAGE_KEYS.layoutPref, 'auto');
 const initialLayoutPref =
   storedLayoutPref === 'desktop' || storedLayoutPref === 'mobile' ? storedLayoutPref : 'auto';
-const storedThemePref = readStoredPref(STORAGE_KEYS.themePref, 'dark');
-const initialThemePref =
-  storedThemePref === 'light' || storedThemePref === 'auto' ? storedThemePref : 'dark';
+const { themePref: initialThemePref, palettePref: initialPalettePref } = readInitialAppearancePrefs();
 const storedGroupBy = readStoredPref(STORAGE_KEYS.sidebarGroupBy, 'auto');
 const storedOverviewCol = readStoredPref(STORAGE_KEYS.overviewCollapsed, '');
 
@@ -127,6 +125,7 @@ const state = {
   mobileTab: 'chats', // chats | approvals | overview
   layoutPref: initialLayoutPref, // auto | desktop | mobile
   themePref: initialThemePref, // auto | light | dark
+  palettePref: initialPalettePref,
   sidebarCollapsed: readStoredPref(STORAGE_KEYS.sidebarCollapsed, 'false') === 'true',
   overviewCollapsed:
     storedOverviewCol === 'true' || storedOverviewCol === 'false'
@@ -250,7 +249,7 @@ function syncPaneAriaValues(viewportWidth, sbRes, ovRes) {
 
 function applyLayoutAttrs() {
   if (!rootEl) return;
-  applyThemePref(state.themePref);
+  applyThemePref(state.themePref, state.palettePref);
   const resolvedMode = getResolvedLayoutMode();
   lastResolvedLayoutMode = resolvedMode;
   const vw = typeof window !== 'undefined' ? Number(window.innerWidth || DESKTOP_BREAKPOINT_PX) : DESKTOP_BREAKPOINT_PX;
@@ -490,6 +489,7 @@ const moreMenuCtrl = createMoreMenuController({
   layoutButtonLabel,
   themeButtonLabel,
   writeThemePref: (v) => writeStoredPref(STORAGE_KEYS.themePref, v),
+  writePalettePref: (v) => writeStoredPref(STORAGE_KEYS.palettePref, normalizePaletteId(v)),
   getLayoutMode: getResolvedLayoutMode,
   onToggleDesktopOverview: () => {
     state.overviewCollapsed = !state.overviewCollapsed;
@@ -1906,7 +1906,7 @@ function focusConversationTarget(target) {
 }
 
 async function boot() {
-  applyThemePref(state.themePref);
+  applyThemePref(state.themePref, state.palettePref);
   bindViewportHeightSync();
   bindNativeAndroidBridge({
     state,
@@ -1934,6 +1934,7 @@ async function boot() {
         renderTopStatus();
       }
     },
+    onNativeThemeChanged: (mode, palette) => applyNativeThemeSync(state, mode, palette, () => state.identity && renderMoreMenu()),
   });
   if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
     const hadController = Boolean(navigator.serviceWorker.controller);

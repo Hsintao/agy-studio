@@ -238,7 +238,7 @@
   font-size: 10.5px;
   font-weight: 600;
   background: var(--rc-accent);
-  color: #ffffff;
+  color: var(--rc-accent-fg, #ffffff);
 }
 
 .rc-inbox-card .is-mono {
