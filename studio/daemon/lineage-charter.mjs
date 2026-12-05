@@ -30,9 +30,14 @@ import {
   sanitizeUntrustedSummaryBlock,
 } from './handoff-transcript.mjs';
 import {
-  DEFAULT_GEMINI_BASE_URL,
-  DEFAULT_SUGGESTIONS_MODEL,
-  buildThinkingConfig,
+  CHARTER_DISTILL_VERSION,
+  buildCleanFallbackCharter,
+  cleanCharterSnippet,
+  collectChainDistillEvidence,
+  distillCharterWithFlash,
+  isNoiseUserTurn,
+} from './charter-distill.mjs';
+import {
   loadProjectSuggestionsConfig,
 } from './project-suggestions.mjs';
 
@@ -91,6 +96,8 @@ const ASSISTANT_PENDING_PROPOSAL_RE =
 const DOC_CANDIDATE_REL_PATHS = ['AGENTS.md', 'ENV.md', 'GEMINI.md', 'docs/ENV.md'];
 
 const inFlightDistillations = new Set();
+const distillCooldowns = new Map(); // charterFile -> { ts, hash }
+const DISTILL_FAIL_COOLDOWN_MS = 30_000;
 
 function getSafeCid(raw) {
   const s = typeof raw === 'string' ? raw.trim() : '';
@@ -368,6 +375,11 @@ function scanHopTranscriptSignals(cid, transcriptPath, { startOffset = 0, isRoot
           stepIdx,
           text: redactedVerdict,
         };
+
+        // Filter polling/continue nudges from entering durable Charter decisions/milestones
+        if (isNoiseUserTurn(cleanReq)) {
+          continue;
+        }
 
         const needsAnchor =
           SHORT_APPROVAL_RE.test(cleanReq) ||
@@ -690,97 +702,58 @@ export function applyApprovedDocDriftPatches(gitRoots, drifts = [], approvedIds 
   return { ok: true, applied, skipped };
 }
 
-function maybeScheduleAsyncCharterDistillation(charterFile, doc, opts = {}) {
+function scheduleBackgroundCharterDistill(charterFile, doc, evidence, opts = {}) {
   const cfg = loadProjectSuggestionsConfig(opts);
   const fetchImpl = opts.charterFetchImpl || null;
-  // Never fire network requests during hermetic unit tests unless explicitly injected via charterFetchImpl
-  if (!cfg?.apiKey || (!fetchImpl && process.env.NODE_TEST_CONTEXT)) return;
-  const fn = fetchImpl || globalThis.fetch;
-  if (typeof fn !== 'function') return;
-  if (inFlightDistillations.has(charterFile)) return;
-  if (Number(doc.derivedSummary?.derivedDecisionCount || 0) >= doc.decisions.length) return;
+  if (!cfg?.apiKey) return { scheduled: false, reason: 'no_api_key' };
+  if (!fetchImpl && process.env.NODE_TEST_CONTEXT) return { scheduled: false, reason: 'test_guard' };
+  if (inFlightDistillations.has(charterFile)) return { scheduled: false, reason: 'in_flight' };
+  if (!evidence?.hops?.length) return { scheduled: false, reason: 'empty_evidence' };
+
+  const curDerived = doc.derivedSummary;
+  if (
+    !opts.forceDistill &&
+    curDerived?.distillVersion === CHARTER_DISTILL_VERSION &&
+    curDerived?.evidenceHash === evidence.evidenceHash
+  ) {
+    return { scheduled: false, reason: 'already_fresh' };
+  }
+
+  const cd = distillCooldowns.get(charterFile);
+  if (!opts.forceDistill && cd && cd.hash === evidence.evidenceHash && Date.now() - cd.ts < DISTILL_FAIL_COOLDOWN_MS) {
+    return { scheduled: false, reason: 'cooldown' };
+  }
+
+  // Ensure charter JSON exists on disk before async distill completes
+  try {
+    if (!fs.existsSync(charterFile)) {
+      fs.mkdirSync(path.dirname(charterFile), { recursive: true });
+      writeAtomicUtf8(charterFile, `${JSON.stringify(doc, null, 2)}\n`);
+    }
+  } catch {}
 
   inFlightDistillations.add(charterFile);
-  const cleanModel = cfg.model || DEFAULT_SUGGESTIONS_MODEL;
-  const cleanBase = cfg.baseUrl || DEFAULT_GEMINI_BASE_URL;
-  const url = `${cleanBase}/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`;
-  const payloadDecisions = doc.decisions.slice(-14).map((d) => ({
-    hop: d.hopCid.slice(0, 8),
-    step: d.stepIdx,
-    proposal: d.proposalAnchor,
-    verdict: d.userVerdict,
-    supersededBy: d.supersededBy || undefined,
-  }));
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4500);
-  if (typeof timer?.unref === 'function') timer.unref();
-
-  const generationConfig = {
-    temperature: 0.1,
-    maxOutputTokens: 320,
-    responseMimeType: 'application/json',
-    responseSchema: {
-      type: 'OBJECT',
-      required: ['activeInvariants', 'tombstones'],
-      properties: {
-        activeInvariants: { type: 'ARRAY', items: { type: 'STRING' } },
-        tombstones: { type: 'ARRAY', items: { type: 'STRING' } },
-      },
-    },
-  };
-  const thinkingConfig = buildThinkingConfig(cleanModel);
-  if (thinkingConfig) generationConfig.thinkingConfig = thinkingConfig;
-
-  Promise.resolve(
-    fn(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.apiKey },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [
-            {
-              text: 'Distill active user invariants and falsified dead-ends (tombstones) concisely (<= 5 items each, <= 90 chars per item). Never drop core method names or active dataset locks.',
-            },
-          ],
-        },
-        contents: [{ role: 'user', parts: [{ text: JSON.stringify({ rootGoal: doc.rootUserGoal, decisions: payloadDecisions, guardrails: doc.guardrails }) }] }],
-        generationConfig,
-      }),
-      signal: controller.signal,
+  void distillCharterWithFlash(evidence, opts)
+    .then((res) => {
+      if (!res?.ok || !res.distilled) {
+        distillCooldowns.set(charterFile, { ts: Date.now(), hash: evidence.evidenceHash });
+        return;
+      }
+      distillCooldowns.delete(charterFile);
+      const latestRaw = readJsonOrFallback(charterFile, null);
+      const latestDoc = normalizeStoredCharterDoc(latestRaw || doc, doc.rootCid);
+      if (!latestDoc.rootUserGoal && doc.rootUserGoal) latestDoc.rootUserGoal = doc.rootUserGoal;
+      latestDoc.derivedSummary = res.distilled;
+      latestDoc.updatedAtMs = Date.now();
+      writeAtomicUtf8(charterFile, `${JSON.stringify(latestDoc, null, 2)}\n`);
     })
-  )
-    .then(async (res) => {
-      if (!res?.ok) return;
-      const body = await res.json();
-      const rawText =
-        body?.candidates?.[0]?.content?.parts
-          ?.filter((p) => p && p.thought !== true && typeof p.text === 'string')
-          .map((p) => p.text)
-          .join('') || '';
-      if (!rawText) return;
-      const parsed = JSON.parse(rawText);
-      const latest = readJsonOrFallback(charterFile, null);
-      if (!latest || typeof latest !== 'object') return;
-      latest.derivedSummary = {
-        derivedAtMs: Date.now(),
-        derivedDecisionCount: doc.decisions.length,
-        activeInvariants: (Array.isArray(parsed?.activeInvariants) ? parsed.activeInvariants : [])
-          .map((s) => sanitizeUntrustedSummaryBlock(redactSensitiveText(String(s || '')), 140))
-          .filter(Boolean)
-          .slice(0, 5),
-        tombstones: (Array.isArray(parsed?.tombstones) ? parsed.tombstones : [])
-          .map((s) => sanitizeUntrustedSummaryBlock(redactSensitiveText(String(s || '')), 140))
-          .filter(Boolean)
-          .slice(0, 5),
-      };
-      writeAtomicUtf8(charterFile, `${JSON.stringify(latest, null, 2)}\n`);
+    .catch(() => {
+      distillCooldowns.set(charterFile, { ts: Date.now(), hash: evidence.evidenceHash });
     })
-    .catch(() => {})
     .finally(() => {
-      clearTimeout(timer);
       inFlightDistillations.delete(charterFile);
     });
+  return { scheduled: true, reason: 'started' };
 }
 
 function normalizeCharterText(raw, maxLen = 200) {
@@ -796,12 +769,14 @@ function normalizeMilestoneEntry(raw) {
   const text = normalizeCharterText(raw.text, 160);
   if (!id || !text) return null;
   const status = VALID_MILESTONE_STATUSES.has(raw.status) ? raw.status : 'pending';
+  const stage = typeof raw.stage === 'string' ? raw.stage.trim().slice(0, 16) : '';
   return {
     id,
+    ...(stage ? { stage } : {}),
     text,
     status,
     hopIndex: Number.isFinite(Number(raw.hopIndex)) ? Math.max(0, Math.floor(Number(raw.hopIndex))) : 0,
-    source: raw.source === 'user' ? 'user' : 'auto',
+    source: raw.source === 'user' ? 'user' : raw.source === 'distilled' ? 'distilled' : 'auto',
     updatedAtMs: Number(raw.updatedAtMs) > 0 ? Math.floor(Number(raw.updatedAtMs)) : 0,
   };
 }
@@ -883,67 +858,53 @@ function buildHopNodes(cid, ancestorNodes, lineage, currentTitle = '', opts = {}
   return nodes;
 }
 
-function deriveAutoMilestones({ hopNodes, decisions, effectiveGoal, dismissedSet }) {
-  const currentHopIdx = Math.max(0, hopNodes.length - 1);
-  const hopIdxByCid = new Map(hopNodes.map((n) => [n.cid, n.hopIndex]));
-  const activeDecisions = decisions.filter(
-    (d) => !d.supersededBy && !dismissedSet.has(`dec:${d.hopCid}#${d.stepIdx}`)
-  );
-  const auto = [];
-  for (const node of hopNodes) {
-    const hopDecs = activeDecisions.filter((d) => d.hopCid === node.cid).slice(-2);
-    if (hopDecs.length > 0) {
-      hopDecs.forEach((d, idx) => {
-        const id = `ms:dec:${d.hopCid}#${d.stepIdx}`;
-        if (dismissedSet.has(id)) return;
-        const rawText = d.proposalAnchor
-          ? `${d.proposalAnchor.slice(0, 56)} -> ${d.userVerdict}`
-          : d.userVerdict;
-        const isLatestTail = node.hopIndex === currentHopIdx && idx === hopDecs.length - 1;
-        auto.push({
-          id,
-          text: normalizeCharterText(rawText, 120),
-          status: node.hopIndex < currentHopIdx ? 'done' : isLatestTail ? 'active' : 'done',
-          hopIndex: hopIdxByCid.get(d.hopCid) ?? node.hopIndex,
-          source: 'auto',
-          updatedAtMs: 0,
-        });
-      });
-    } else if (node.hopIndex < currentHopIdx || (node.hopIndex === 0 && effectiveGoal)) {
-      const id = `ms:hop:${node.cid}`;
-      if (!dismissedSet.has(id)) {
-        const txt = node.hopIndex === 0 && effectiveGoal ? effectiveGoal : node.title;
-        auto.push({
-          id,
-          text: normalizeCharterText(txt, 120),
-          status: node.hopIndex < currentHopIdx ? 'done' : 'active',
-          hopIndex: node.hopIndex,
-          source: 'auto',
-          updatedAtMs: 0,
-        });
-      }
-    }
-  }
-  return auto.filter((m) => m.text);
-}
+function resolveCharterMilestones({ doc, hopNodes, evidence, dismissedSet }) {
+  const hasV2 = doc.derivedSummary?.distillVersion === CHARTER_DISTILL_VERSION;
+  const baseList = hasV2 && Array.isArray(doc.derivedSummary.milestones) && doc.derivedSummary.milestones.length > 0
+    ? doc.derivedSummary.milestones
+    : buildCleanFallbackCharter({
+        hopNodes,
+        evidence,
+        rootUserGoal: doc.userGoalOverride || doc.rootUserGoal,
+        dismissedSet,
+      }).milestones;
 
-function mergeCharterMilestones(storedMilestones, autoMilestones, dismissedSet) {
-  const byId = new Map();
-  const ordered = [];
-  for (const m of storedMilestones) {
+  const storedList = Array.isArray(doc.milestones) ? doc.milestones : [];
+  const storedById = new Map();
+  const userCustom = [];
+  for (const m of storedList) {
     if (!m || dismissedSet.has(m.id)) continue;
-    if (!byId.has(m.id)) {
-      byId.set(m.id, m);
-      ordered.push(m);
+    storedById.set(m.id, m);
+    if (m.source === 'user') {
+      userCustom.push(m);
     }
   }
-  const appended = [];
-  for (const m of autoMilestones) {
-    if (!m || dismissedSet.has(m.id) || byId.has(m.id)) continue;
-    byId.set(m.id, m);
-    appended.push(m);
+
+  const ordered = [];
+  const seenIds = new Set();
+  for (const m of baseList) {
+    if (!m || !m.id || dismissedSet.has(m.id) || seenIds.has(m.id)) continue;
+    seenIds.add(m.id);
+    const override = storedById.get(m.id);
+    ordered.push(
+      override
+        ? {
+            ...m,
+            status: override.status,
+            updatedAtMs: override.updatedAtMs || m.updatedAtMs || 0,
+          }
+        : {
+            ...m,
+            stage: m.stage || `H${m.hopIndex ?? 0}`,
+          }
+    );
   }
-  return [...ordered, ...appended].slice(-MAX_STORED_MILESTONES);
+  for (const u of userCustom) {
+    if (seenIds.has(u.id)) continue;
+    seenIds.add(u.id);
+    ordered.push(u);
+  }
+  return ordered.slice(-MAX_STORED_MILESTONES);
 }
 
 function buildMergedGuardrails(doc, dismissedSet) {
@@ -959,13 +920,24 @@ function buildMergedGuardrails(doc, dismissedSet) {
   for (const g of doc.userGuardrails || []) {
     pushUnique({ id: g.id, rule: g.rule, source: 'user', createdAtMs: g.createdAtMs || 0 });
   }
+  const hasV2 = doc.derivedSummary?.distillVersion === CHARTER_DISTILL_VERSION;
+  if (hasV2) {
+    const v2Guards = Array.isArray(doc.derivedSummary.guardrails)
+      ? doc.derivedSummary.guardrails
+      : doc.derivedSummary.activeInvariants || [];
+    for (const s of v2Guards) {
+      const clean = normalizeCharterText(s, 140);
+      if (clean) pushUnique({ id: `dgrd:${sha1Short(clean)}`, rule: clean, source: 'distilled' });
+    }
+    return out;
+  }
   for (const s of doc.derivedSummary?.activeInvariants || []) {
-    const clean = normalizeCharterText(s, 200);
+    const clean = normalizeCharterText(s, 160);
     if (clean) pushUnique({ id: `inv:${sha1Short(s)}`, rule: clean, source: 'derived' });
   }
   for (const g of doc.guardrails || []) {
     const id = `grd:${g.hopCid}#${g.stepIdx}`;
-    pushUnique({ id, rule: normalizeCharterText(g.rule, 240), source: 'auto', hopCid: g.hopCid, stepIdx: g.stepIdx });
+    pushUnique({ id, rule: cleanCharterSnippet(g.rule, 160, { stripUuid: true }), source: 'auto', hopCid: g.hopCid, stepIdx: g.stepIdx });
   }
   return out;
 }
@@ -984,14 +956,17 @@ function buildMergedTombstones(doc, dismissedSet) {
     pushUnique({ id: t.id, text: t.text, source: 'user', createdAtMs: t.createdAtMs || 0 });
   }
   for (const t of doc.derivedSummary?.tombstones || []) {
-    const clean = normalizeCharterText(t, 200);
-    if (clean) pushUnique({ id: `dtomb:${sha1Short(t)}`, text: clean, source: 'derived' });
+    const clean = normalizeCharterText(t, 140);
+    if (clean) pushUnique({ id: `dtomb:${sha1Short(clean)}`, text: clean, source: 'distilled' });
   }
-  for (const d of doc.decisions || []) {
-    if (!d?.supersededBy) continue;
-    const id = `sup:${d.hopCid}#${d.stepIdx}`;
-    const txt = normalizeCharterText(`${d.userVerdict} (superseded by ${d.supersededBy})`, 200);
-    pushUnique({ id, text: txt, source: 'auto', hopCid: d.hopCid, stepIdx: d.stepIdx, supersededBy: d.supersededBy });
+  const hasV2 = doc.derivedSummary?.distillVersion === CHARTER_DISTILL_VERSION && (doc.derivedSummary?.tombstones?.length || 0) > 0;
+  if (!hasV2) {
+    for (const d of doc.decisions || []) {
+      if (!d?.supersededBy) continue;
+      const id = `sup:${d.hopCid}#${d.stepIdx}`;
+      const txt = normalizeCharterText(`${d.userVerdict} (superseded by ${d.supersededBy})`, 160);
+      pushUnique({ id, text: txt, source: 'auto', hopCid: d.hopCid, stepIdx: d.stepIdx, supersededBy: d.supersededBy });
+    }
   }
   return out;
 }
@@ -1029,6 +1004,9 @@ export function syncAndBuildLineageCharter(
       docDrifts: [],
       lastUserEditSummary: '',
       hasUserEdits: false,
+      currentState: '',
+      distillStatus: 'fallback',
+      distilledAtMs: 0,
       charterMarkdown: '',
     };
   }
@@ -1117,9 +1095,31 @@ export function syncAndBuildLineageCharter(
     try {
       fs.mkdirSync(path.dirname(charterFile), { recursive: true });
       writeAtomicUtf8(charterFile, `${JSON.stringify(doc, null, 2)}\n`);
-      maybeScheduleAsyncCharterDistillation(charterFile, doc, opts);
     } catch {}
   }
+
+  const evidence = collectChainDistillEvidence(hopNodes, paths);
+  const hasV2 = doc.derivedSummary?.distillVersion === CHARTER_DISTILL_VERSION;
+  const isV2Fresh = Boolean(hasV2 && doc.derivedSummary?.evidenceHash === evidence.evidenceHash);
+  const hasStoredCharter = Boolean(stored) || fs.existsSync(charterFile);
+  const shouldDistill = Boolean(
+    !opts.skipDistill &&
+      (opts.triggerDistill || hopChainCids.length >= 2 || hasStoredCharter || doc.decisions.length >= 2)
+  );
+  let scheduledDistillNow = false;
+  if (shouldDistill && !isV2Fresh && (!process.env.NODE_TEST_CONTEXT || opts.charterFetchImpl)) {
+    const sched = scheduleBackgroundCharterDistill(charterFile, doc, evidence, opts);
+    scheduledDistillNow = sched.scheduled;
+  }
+  const hasApiKey = Boolean(loadProjectSuggestionsConfig(opts)?.apiKey);
+  const distillStatus =
+    inFlightDistillations.has(charterFile) || scheduledDistillNow
+      ? 'distilling'
+      : hasV2
+        ? 'ready'
+        : !hasApiKey
+          ? 'no_api_key'
+          : 'fallback';
 
   // Discover real active sub-worktree (conv-worktrees binding OR recent tool paths inside a linked worktree)
   let activeSubWorktree = null;
@@ -1139,15 +1139,28 @@ export function syncAndBuildLineageCharter(
   }
 
   const dismissedSet = new Set(doc.dismissedIds);
-  const effectiveGoal = doc.userGoalOverride || doc.rootUserGoal;
-  const activeDecisions = doc.decisions.filter((d) => !dismissedSet.has(`dec:${d.hopCid}#${d.stepIdx}`));
-  const autoMilestones = deriveAutoMilestones({
+  const fallbackInfo = buildCleanFallbackCharter({
     hopNodes,
-    decisions: doc.decisions,
-    effectiveGoal,
+    evidence,
+    rootUserGoal: doc.rootUserGoal,
     dismissedSet,
   });
-  const milestones = mergeCharterMilestones(doc.milestones, autoMilestones, dismissedSet);
+  const effectiveGoal =
+    doc.userGoalOverride ||
+    (hasV2 && doc.derivedSummary?.goal) ||
+    fallbackInfo.goal ||
+    cleanCharterSnippet(doc.rootUserGoal, 200, { stripUuid: true });
+  const currentState =
+    (hasV2 && doc.derivedSummary?.currentState) ||
+    fallbackInfo.currentState ||
+    '';
+  const activeDecisions = doc.decisions.filter((d) => !dismissedSet.has(`dec:${d.hopCid}#${d.stepIdx}`));
+  const milestones = resolveCharterMilestones({
+    doc,
+    hopNodes,
+    evidence,
+    dismissedSet,
+  });
   const mergedGuardrails = buildMergedGuardrails(doc, dismissedSet);
   const tombstones = buildMergedTombstones(doc, dismissedSet);
 
@@ -1180,8 +1193,14 @@ export function syncAndBuildLineageCharter(
   }
   if (milestones.length > 0) {
     const msGlyph = { done: '✓', active: '▶', pending: '○' };
-    const msLines = milestones.slice(-10).map((m) => `  - [${msGlyph[m.status] || '○'}] ${m.text}`);
+    const msLines = milestones.slice(-10).map((m) => {
+      const stagePrefix = m.stage ? `[${m.stage}] ` : '';
+      return `  - [${msGlyph[m.status] || '○'}] ${stagePrefix}${m.text}`;
+    });
     charterSections.push(`- **Execution Path / Milestones**:\n${msLines.join('\n')}`);
+  }
+  if (currentState) {
+    charterSections.push(`- **Current State**: ${currentState}`);
   }
   if (docDrifts.length > 0) {
     const driftBullets = docDrifts
@@ -1228,6 +1247,9 @@ export function syncAndBuildLineageCharter(
     rawDocDrifts: docDrifts,
     lastUserEditSummary: doc.lastUserEditSummary,
     hasUserEdits,
+    currentState,
+    distillStatus,
+    distilledAtMs: Number(doc.derivedSummary?.derivedAtMs || 0),
     charterMarkdown: charterSections.join('\n').slice(0, 6000),
   };
   res.summary = charterResultToSummaryAndView(cid, res, gitRoots).summary;
@@ -1253,6 +1275,9 @@ function charterResultToSummaryAndView(cid, c, gitRoots = null) {
     artifactCount: c.chainArtifacts.length,
     phase: c.phase || 'EXECUTING',
     hasUserEdits: Boolean(c.hasUserEdits),
+    currentState: c.currentState || '',
+    distillStatus: c.distillStatus || 'fallback',
+    distilledAtMs: Number(c.distilledAtMs || 0),
   };
   const view = {
     rootCid: c.rootCid,
@@ -1262,6 +1287,9 @@ function charterResultToSummaryAndView(cid, c, gitRoots = null) {
     hopNodes: c.hopNodes || [],
     rootGoal: c.rootUserGoal || '',
     effectiveGoal: rootGoalText,
+    currentState: c.currentState || '',
+    distillStatus: c.distillStatus || 'fallback',
+    distilledAtMs: Number(c.distilledAtMs || 0),
     phase: c.phase || 'EXECUTING',
     activeWorktreeRoot: c.activeSubWorktree?.topLevel || gitRoots?.topLevel || '',
     milestones: c.milestones,
@@ -1277,7 +1305,12 @@ function charterResultToSummaryAndView(cid, c, gitRoots = null) {
 
 export function buildCharterViewModel(cidRaw, paths, { gitRoots = null, currentTitle = '', opts = {} } = {}) {
   const cid = getSafeCid(cidRaw);
-  const built = syncAndBuildLineageCharter(cid, paths, { gitRoots, persist: false, currentTitle, opts });
+  const built = syncAndBuildLineageCharter(cid, paths, {
+    gitRoots,
+    persist: false,
+    currentTitle,
+    opts: { triggerDistill: true, ...opts },
+  });
   return charterResultToSummaryAndView(cid, built, gitRoots);
 }
 
@@ -1415,7 +1448,69 @@ export function updateLineageCharter(payload = {}, paths, opts = {}) {
   const { summary, view } = buildCharterViewModel(cid, paths, {
     gitRoots: opts.gitRoots || null,
     currentTitle: payload.currentTitle || '',
-    opts,
+    opts: { ...opts, skipDistill: true },
   });
   return { ok: true, revision: doc.revision, summary, view };
+}
+
+export async function redistillLineageCharter(payload = {}, paths, opts = {}) {
+  const cid = getSafeCid(payload.cascadeId || payload.cid);
+  if (!cid || !paths?.stateDir || !paths?.brainDir) {
+    return { ok: false, error: 'invalid_charter_context' };
+  }
+  const baseline = syncAndBuildLineageCharter(cid, paths, {
+    gitRoots: opts.gitRoots || null,
+    persist: true,
+    currentTitle: payload.currentTitle || '',
+    opts: { ...opts, skipDistill: true },
+  });
+  const rootCid = baseline.rootCid || cid;
+  const charterFile = getCharterFilePath(paths.stateDir, rootCid);
+  const stored = readJsonOrFallback(charterFile, null);
+  const doc = normalizeStoredCharterDoc(stored, rootCid);
+  if (!doc.rootUserGoal && baseline.rootUserGoal) {
+    doc.rootUserGoal = baseline.rootUserGoal;
+  }
+  if (!fs.existsSync(charterFile)) {
+    fs.mkdirSync(path.dirname(charterFile), { recursive: true });
+    writeAtomicUtf8(charterFile, `${JSON.stringify(doc, null, 2)}\n`);
+  }
+
+  const evidence = collectChainDistillEvidence(baseline.hopNodes || [], paths);
+  inFlightDistillations.add(charterFile);
+  let distillRes;
+  try {
+    distillRes = await distillCharterWithFlash(evidence, opts);
+  } finally {
+    inFlightDistillations.delete(charterFile);
+  }
+
+  if (distillRes?.ok && distillRes.distilled) {
+    distillCooldowns.delete(charterFile);
+    const latestRaw = readJsonOrFallback(charterFile, null);
+    const latestDoc = normalizeStoredCharterDoc(latestRaw || doc, rootCid);
+    if (!latestDoc.rootUserGoal && baseline.rootUserGoal) {
+      latestDoc.rootUserGoal = baseline.rootUserGoal;
+    }
+    latestDoc.derivedSummary = distillRes.distilled;
+    latestDoc.updatedAtMs = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+    writeAtomicUtf8(charterFile, `${JSON.stringify(latestDoc, null, 2)}\n`);
+  } else {
+    distillCooldowns.set(charterFile, { ts: Date.now(), hash: evidence.evidenceHash });
+  }
+
+  const { summary, view } = buildCharterViewModel(cid, paths, {
+    gitRoots: opts.gitRoots || null,
+    currentTitle: payload.currentTitle || '',
+    opts: { ...opts, skipDistill: true },
+  });
+  return {
+    ok: true,
+    distilled: Boolean(distillRes?.ok && distillRes.distilled),
+    ...(distillRes?.ok ? {} : { distillError: distillRes?.reason || 'distill_failed' }),
+    revision: summary.revision || 0,
+    distillStatus: view.distillStatus,
+    summary,
+    view,
+  };
 }

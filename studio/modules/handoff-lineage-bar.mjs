@@ -394,7 +394,7 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
     const langTag = isZh ? 'zh' : 'en';
     const modeAttr = forwardTarget?.cid ? 'forward' : isAncestorMode ? 'ancestor' : 'charter';
     const csSig = cs
-      ? `${cs.revision || 0}:${cs.milestoneDone || 0}/${cs.milestoneTotal || 0}:${cs.guardrailCount || 0}:${cs.tombstoneCount || 0}:${cs.phase || ''}:${cs.rootGoal || ''}`
+      ? `${cs.revision || 0}:${cs.milestoneDone || 0}/${cs.milestoneTotal || 0}:${cs.guardrailCount || 0}:${cs.tombstoneCount || 0}:${cs.phase || ''}:${cs.distillStatus || ''}:${cs.distilledAtMs || 0}:${cs.rootGoal || ''}`
       : '';
     const sig = `${cid}|${modeAttr}:${hopNum}|${activeTarget?.cid || ''}|${title}|${langTag}|${handoff.handedOff ? 1 : 0}|${expanded ? 1 : 0}|${csSig}`;
     if (bar.getAttribute('data-sig') !== sig) {

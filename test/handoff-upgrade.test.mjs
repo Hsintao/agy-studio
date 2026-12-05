@@ -29,8 +29,11 @@ const {
   registerPendingHandoffNonce,
   resolveHandoffLineageForCid,
 } = await import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'handoff-lineage.mjs')).href);
-const { buildCharterViewModel, syncAndBuildLineageCharter, updateLineageCharter } = await import(
+const { buildCharterViewModel, redistillLineageCharter, syncAndBuildLineageCharter, updateLineageCharter } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'lineage-charter.mjs')).href
+);
+const { isNoiseUserTurn } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'charter-distill.mjs')).href
 );
 
 function createTempHandoffEnv(prefix = 'agy-handoff-up-') {
@@ -1376,6 +1379,227 @@ test('Live Lineage Charter UI: expandable 5-section bar, inline input focus pres
     globalThis.location = prevLoc;
     if (prevLsDesc) Object.defineProperty(globalThis, 'localStorage', prevLsDesc);
     else delete globalThis.localStorage;
+    dom.window.close();
+  }
+});
+
+test('Charter distillation filters polling/table/timestamp noise and extracts CHECKPOINT & update_steps in clean fallback', async () => {
+  clearPendingHandoffNonces();
+  const { root, stateDir, brainDir, conversationsDir } = createTempHandoffEnv('agy-charter-clean-');
+  const opts = { stateDir, brainDir, conversationsDir };
+  const paths = { stateDir, brainDir, conversationsDir };
+  const writeTx = (cid, steps) => {
+    const dir = path.join(brainDir, cid, '.system_generated', 'logs');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'transcript_full.jsonl'), `${steps.map((s) => JSON.stringify(s)).join('\n')}\n`, 'utf8');
+  };
+
+  try {
+    assert.equal(isNoiseUserTurn('进度如何了'), true);
+    assert.equal(isNoiseUserTurn('汇报进度'), true);
+    assert.equal(isNoiseUserTurn('继续推进'), true);
+    assert.equal(isNoiseUserTurn('冻结 S1.5 并切换 64 卡训练 S2'), false);
+
+    writeTx('hop-c0', [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>统一监控多实验训练与评测进度，推进 BASE-A2 S1.5 到 S2 冻结与 LeVi S0 冲刺</USER_REQUEST>' },
+      { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', content: '`13:32:35 CST` 已拉起任务\n| 实验 | 进度 |\n| **P1 (主力冲高) ** | **Wave 2** |' },
+      { step_index: 3, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>进度如何了</USER_REQUEST>' },
+      { step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', content: '`MME-RealWorld full` 已 `70/70` 落盘 (`30.89 GB`)' },
+      { step_index: 5, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>汇报进度</USER_REQUEST>' },
+      { step_index: 6, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>继续推进</USER_REQUEST>' },
+      {
+        step_index: 7,
+        source: 'SYSTEM',
+        type: 'CHECKPOINT',
+        content: '## Progress\n- 完成 MME-RealWorld full 70/70 完整校验\n## Next Steps\n- 冻结 S1.5 配置并开启 64 卡 S2',
+      },
+    ]);
+    registerPendingHandoffNonce({ nonce: 'c1112223', fromCid: 'hop-c0', compactionCount: 2 });
+    recordHandoffLineage({ fromCid: 'hop-c0', toCid: 'hop-c1', nonce: 'c1112223', fromTitle: 'Monitor Exp', title: 'Monitor Exp · 续' }, opts);
+    writeTx('hop-c1', [
+      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST># Milestone Continuation\n## Next Instruction\ncontinue</USER_REQUEST>' },
+      {
+        step_index: 2,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        content: '`19:07 CST` 巡检正常\n| run | lr |\n| S2 | 1e-5 |',
+        tool_calls: [
+          {
+            name: 'update_steps',
+            args: {
+              steps: [
+                { title: '冻结 BASE-A2 S1.5', status: 'done' },
+                { title: '推进 64 卡 S2 训练', status: 'in_progress' },
+              ],
+            },
+          },
+        ],
+      },
+    ]);
+
+    const res = buildCharterViewModel('hop-c1', paths, { opts: { ...opts, skipDistill: true } });
+    const texts = res.view.milestones.map((m) => m.text);
+    const joined = texts.join('\n');
+    assert.doesNotMatch(joined, /->/, 'must never synthesize broken arrow-concatenated chat scraps');
+    assert.doesNotMatch(joined, /进度如何|汇报进度|继续推进|13:32:35|\|\s*\*\*P1/, 'noise polls, timestamps, and table pipes must be excluded');
+    assert.ok(texts.some((t) => t.includes('MME-RealWorld full')), 'preserves clean CHECKPOINT progress from H0');
+    assert.ok(texts.some((t) => t.includes('推进 64 卡 S2 训练')), 'preserves live update_steps from current hop');
+  } finally {
+    clearPendingHandoffNonces();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Charter Flash v2 distillation switches view via background & redistill while keeping user edits and dismissedIds', async () => {
+  clearPendingHandoffNonces();
+  const { root, stateDir, brainDir, conversationsDir } = createTempHandoffEnv('agy-charter-flash-');
+  const configFile = path.join(root, 'suggestions-cfg.json');
+  fs.writeFileSync(configFile, JSON.stringify({ apiKey: 'test-flash-key-1234', model: 'gemini-3.8-flash' }), 'utf8');
+
+  let fetchCount = 0;
+  let flashVersion = 1;
+  const charterFetchImpl = async () => {
+    fetchCount += 1;
+    const payload =
+      flashVersion === 1
+        ? {
+            goal: '统一监控多实验训练，冻结 S1/S2 Baseline 并冲刺 LeVi S0 与 GranViT 融合',
+            currentState: '64 卡已完成 S1.5 到 S2 切换且 0 报错，正在补充实验配置表',
+            milestones: [
+              { stage: 'H0', title: '完成 MME-RealWorld full 全量下载与校验', status: 'done' },
+              { stage: 'H1', title: '冻结 BASE-A2 S1.5 配置并启动 64 卡 S2 训练', status: 'active' },
+              { stage: 'Next', title: '调研 GranViT 并开展 LeVi S0 主力冲刺', status: 'pending' },
+            ],
+            guardrails: ['保持 S1-S2 配置冻结不变，仅推进 S0', '精简监控表格浮夸字段'],
+            tombstones: ['放弃 S1.5 前继续迭代 baseline 参数'],
+          }
+        : {
+            goal: 'Second distilled goal should NOT overwrite user override',
+            currentState: 'S2 收尾评测中，准备切换到 S0',
+            milestones: [
+              { stage: 'H0', title: '完成 MME-RealWorld full 全量下载与校验', status: 'done' },
+              { stage: 'H1', title: 'S2 评测收尾并准备 S0 冲刺', status: 'active' },
+            ],
+            guardrails: ['严格冻结 S1-S2 配置'],
+            tombstones: ['旧监控表高噪字段'],
+          };
+    return {
+      ok: true,
+      json: async () => ({
+        candidates: [{ content: { parts: [{ text: JSON.stringify(payload) }] } }],
+      }),
+    };
+  };
+
+  const opts = { stateDir, brainDir, conversationsDir, configFile, charterFetchImpl };
+  const paths = { stateDir, brainDir, conversationsDir };
+  const writeTx = (cid, steps) => {
+    const dir = path.join(brainDir, cid, '.system_generated', 'logs');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'transcript_full.jsonl'), `${steps.map((s) => JSON.stringify(s)).join('\n')}\n`, 'utf8');
+  };
+
+  try {
+    writeTx('hop-f0', [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>原始冗长口述需求一段</USER_REQUEST>' },
+    ]);
+    registerPendingHandoffNonce({ nonce: 'f1112223', fromCid: 'hop-f0', compactionCount: 2 });
+    recordHandoffLineage({ fromCid: 'hop-f0', toCid: 'hop-f1', nonce: 'f1112223', fromTitle: 'Root', title: 'Root · 续' }, opts);
+    writeTx('hop-f1', [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>冻结 S1-S2 配置，接下来跑 S0</USER_REQUEST>' },
+    ]);
+
+    // 1. Opening Charter kicks off async Flash distillation -> transitions to `ready`
+    const first = buildCharterViewModel('hop-f1', paths, { opts });
+    assert.equal(first.view.distillStatus, 'distilling');
+    assert.equal(fetchCount, 1);
+
+    await new Promise((r) => setTimeout(r, 30));
+    const afterReady = buildCharterViewModel('hop-f1', paths, { opts });
+    assert.equal(afterReady.view.distillStatus, 'ready');
+    assert.match(afterReady.view.effectiveGoal, /统一监控多实验训练/);
+    assert.match(afterReady.view.currentState, /64 卡已完成/);
+    assert.equal(afterReady.view.milestones[0].stage, 'H0');
+    assert.equal(afterReady.view.milestones[2].stage, 'Next');
+    assert.equal(fetchCount, 1, 'identical evidenceHash hits cached v2 distilled charter without re-fetching');
+
+    // 2. User edits goal override and dismisses H0 milestone, then runs explicit `redistillLineageCharter`
+    updateLineageCharter({ cascadeId: 'hop-f1', op: 'setGoal', text: '用户锁定的权威目标' }, paths, opts);
+    const msH0 = afterReady.view.milestones[0];
+    updateLineageCharter({ cascadeId: 'hop-f1', op: 'removeMilestone', id: msH0.id }, paths, opts);
+
+    flashVersion = 2;
+    const red = await redistillLineageCharter({ cascadeId: 'hop-f1' }, paths, opts);
+    assert.equal(red.ok, true);
+    assert.equal(red.distilled, true);
+    assert.equal(red.distillStatus, 'ready');
+    assert.equal(fetchCount, 2);
+    assert.equal(red.view.effectiveGoal, '用户锁定的权威目标', 'explicit userGoalOverride must outrank distilled goal');
+    assert.equal(red.view.milestones.some((m) => m.id === msH0.id), false, 'dismissed distilled milestone stays dismissed');
+    assert.ok(red.view.milestones.some((m) => m.text.includes('S2 评测收尾')));
+  } finally {
+    clearPendingHandoffNonces();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Live Lineage Charter Card UI renders distill badge, currentState strip, stage pills & redistill button', async () => {
+  const { JSDOM } = await import('jsdom');
+  const { createLineageCharterCardView } = await import(
+    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'lineage-charter-card.mjs')).href
+  );
+
+  const dom = new JSDOM('<!DOCTYPE html><body></body>');
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+
+  try {
+    const ops = [];
+    const card = createLineageCharterCardView({
+      onMutate: async (patch) => {
+        ops.push(patch);
+        return true;
+      },
+    });
+    dom.window.document.body.appendChild(card.el);
+    card.render({
+      cid: 'ui-distill-1',
+      expanded: true,
+      loading: false,
+      isZh: true,
+      view: {
+        rootCid: 'ui-distill-0',
+        cid: 'ui-distill-1',
+        revision: 0,
+        hopIndex: 1,
+        hopNodes: [
+          { hopIndex: 0, cid: 'ui-distill-0', title: 'Root', isCurrent: false },
+          { hopIndex: 1, cid: 'ui-distill-1', title: 'Now', isCurrent: true },
+        ],
+        rootGoal: 'Raw goal',
+        effectiveGoal: '提炼后的清晰主线目标',
+        currentState: '已完成 S1.5 冻结，正在推进 64 卡 S2 训练',
+        distillStatus: 'ready',
+        distilledAtMs: 123456,
+        milestones: [{ id: 'dms:1', stage: 'H1', text: '冻结 S1.5 配置并拉起 S2', status: 'active' }],
+        guardrails: [{ id: 'dgrd:1', rule: '保持 S1-S2 冻结' }],
+        tombstones: [],
+        chainArtifacts: [],
+      },
+    });
+
+    assert.equal(card.el.querySelector('.agy-hlb-distill-pill')?.textContent, '✦ AI 提炼');
+    assert.match(card.el.querySelector('.agy-hlb-state-line')?.textContent || '', /当前进展：已完成 S1\.5 冻结/);
+    assert.equal(card.el.querySelector('.agy-hlb-ms-stage')?.textContent, 'H1');
+
+    card.el.querySelector('.agy-hlb-redistill-btn')?.click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(ops, [{ op: 'redistill' }]);
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
     dom.window.close();
   }
 });
