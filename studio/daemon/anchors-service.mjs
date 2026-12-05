@@ -44,6 +44,7 @@ import {
 import {
   applyApprovedDocDriftPatches,
   buildCharterViewModel,
+  redistillLineageCharter,
   syncAndBuildLineageCharter,
   updateLineageCharter,
 } from './lineage-charter.mjs';
@@ -293,11 +294,14 @@ export function getLineageCharter(payload = {}, opts = {}) {
   return { ok: true, ...result };
 }
 
-export function updateLineageCharterRpc(payload = {}, opts = {}) {
+export async function updateLineageCharterRpc(payload = {}, opts = {}) {
   const paths = resolveAnchorPaths(opts);
   const cid = getSafeCid(payload.cascadeId || payload.cid);
   if (!cid) return { ok: false, error: 'invalid_cascade_id' };
   const { gitRoots } = resolveCharterGitRoots(cid, payload.repoRoot, paths);
+  if (String(payload.op || '').trim() === 'redistill') {
+    return redistillLineageCharter(payload, paths, { ...opts, gitRoots });
+  }
   return updateLineageCharter(payload, paths, { ...opts, gitRoots });
 }
 
@@ -850,7 +854,7 @@ export async function handleAnchorsRpc(action, payload = {}, opts = {}) {
     case 'getLineageCharter':
       return getLineageCharter(payload, opts);
     case 'updateLineageCharter':
-      return updateLineageCharterRpc(payload, opts);
+      return await updateLineageCharterRpc(payload, opts);
     case 'createMilestoneHandoff':
       return createMilestoneHandoff(payload, opts);
     case 'recordHandoffLineage': {

@@ -30,6 +30,16 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   let handoffFeedback = { cid: '', tone: '', text: '' };
   let handoffFeedbackTimer = 0;
   let lastEmittedSignalSig = '';
+  let distillPoll = { cid: '', attempts: 0, timerId: 0 };
+
+  function clearDistillPoll(onlyCid = '') {
+    if (onlyCid && distillPoll.cid !== onlyCid) return;
+    if (distillPoll.timerId) {
+      clearTimeout(distillPoll.timerId);
+      activeTimers.delete(distillPoll.timerId);
+    }
+    distillPoll = { cid: '', attempts: 0, timerId: 0 };
+  }
 
   const dismissedStripKeys = new Set();
   try {
@@ -103,7 +113,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
       ? `${sig.handoffMeta.approxKb || 0}:${sig.handoffMeta.hasCheckpoint ? 1 : 0}:${sig.handoffMeta.postTurnCount || 0}`
       : '';
     const cs = sig.charterSummary
-      ? `${sig.charterSummary.revision || 0}:${sig.charterSummary.milestoneDone || 0}/${sig.charterSummary.milestoneTotal || 0}:${sig.charterSummary.guardrailCount || 0}:${sig.charterSummary.tombstoneCount || 0}:${sig.charterSummary.rootGoal || ''}`
+      ? `${sig.charterSummary.revision || 0}:${sig.charterSummary.milestoneDone || 0}/${sig.charterSummary.milestoneTotal || 0}:${sig.charterSummary.guardrailCount || 0}:${sig.charterSummary.tombstoneCount || 0}:${sig.charterSummary.distillStatus || ''}:${sig.charterSummary.distilledAtMs || 0}:${sig.charterSummary.rootGoal || ''}`
       : '';
     return `${sig.enabled ? 1 : 0}|${sig.cid}|${sig.compactionCount}|${sig.recommended ? 1 : 0}|${sig.handedOff ? 1 : 0}|${sig.phase || ''}|${tgt}|${anc}|${drifts}|${schedCnt}|${optSig}|${sig.parentModelLabel || ''}|${sig.activeWorktreeRoot || ''}|${sig.stripDismissed ? 1 : 0}|${meta}|${sig.repoRoot}|${sig.projectName}|${sig.composerDraft}|${sig.inFlight ? 1 : 0}|${fb}|${sig.legacyAnchorsFile || ''}|${cs}|${sig.charterLoading ? 1 : 0}|${sig.charterForceVisible ? 1 : 0}|${sig.charterStripDismissed ? 1 : 0}|${sig.charterSaveNotice || ''}|${pendingExpandCharterCid === sig.cid ? 1 : 0}`;
   }
@@ -651,6 +661,22 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
         if (statusCache.cid === cid && statusCache.data && res.summary) {
           statusCache.data = { ...statusCache.data, charterSummary: res.summary };
         }
+        if (res.view.distillStatus === 'distilling') {
+          const prevAttempts = distillPoll.cid === cid ? distillPoll.attempts : 0;
+          if (prevAttempts < 5 && !distillPoll.timerId) {
+            const tid = setTimeout(() => {
+              activeTimers.delete(tid);
+              if (distillPoll.timerId === tid) distillPoll.timerId = 0;
+              if (!disposed && getActiveRouteCid() === cid) {
+                void fetchCharterView(cid, true);
+              }
+            }, 2000);
+            activeTimers.add(tid);
+            distillPoll = { cid, attempts: prevAttempts + 1, timerId: tid };
+          }
+        } else {
+          clearDistillPoll(cid);
+        }
         emitChange(true);
         return res;
       }
@@ -670,23 +696,29 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     const hCtx = resolveHandoffContext(cid);
     const cached = statusCache.cid === cid ? statusCache.data : null;
     const repoRoot = cached?.repoRoot || hCtx.repoRoot || '';
+    const isRedistill = patch?.op === 'redistill';
+    const timeoutMs = isRedistill ? 20_000 : 4000;
     try {
       const res = await window.__agProjectCall(
         'updateLineageCharter',
         { cascadeId: cid, repoRoot, currentTitle: hCtx.title || '', ...patch },
-        4000
+        timeoutMs
       );
       if (disposed) return false;
       if (res?.ok && res.view) {
+        if (isRedistill) clearDistillPoll(cid);
         const cur = getCharterState(cid);
         if (cur.saveTimer) {
           clearTimeout(cur.saveTimer);
           activeTimers.delete(cur.saveTimer);
         }
-        const notice = L(
-          `已保存 · rev ${res.revision || 1} · 下轮同步模型`,
-          `Saved · rev ${res.revision || 1} · Synced next turn`
-        );
+        const notice = isRedistill
+          ? res.distilled
+            ? L('已重新提炼谱系', 'Lineage distilled')
+            : res.view?.distillStatus === 'no_api_key'
+              ? L('未配置 Flash Key · 保留基础视图', 'No API key · Basic view')
+              : L('提炼未完成 · 保留基础视图', 'Distill unavailable · Basic view')
+          : L(`已保存 · rev ${res.revision || 1} · 下轮同步模型`, `Saved · rev ${res.revision || 1} · Synced next turn`);
         const timerId = setTimeout(() => {
           activeTimers.delete(timerId);
           const latest = charterViewByCid.get(cid);
@@ -883,6 +915,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     const busy = plan.busy !== undefined ? Boolean(plan.busy || running) : isConversationBusy(cid, { isRunning: running });
     if (cid !== prevCid) {
       prevCid = cid;
+      clearDistillPoll();
       if (settleTimer) {
         clearTimeout(settleTimer);
         settleTimer = 0;
@@ -918,6 +951,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     pendingExpandCharterCid = '';
     handoffFeedback = { cid: '', tone: '', text: '' };
     if (handoffFeedbackTimer) clearTimeout(handoffFeedbackTimer);
+    clearDistillPoll();
     if (settleTimer) clearTimeout(settleTimer);
     for (const tid of activeTimers) clearTimeout(tid);
     activeTimers.clear();

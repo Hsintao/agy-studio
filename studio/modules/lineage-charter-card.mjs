@@ -67,17 +67,23 @@ export function createLineageCharterCardView({ onOpenHop, onMutate } = {}) {
   loadingEl.hidden = true;
   drawerEl.appendChild(loadingEl);
 
-  // 1. Lineage Hop Breadcrumb + Worktree
+  // 1. Lineage Hop Breadcrumb + Worktree + Distill controls
   const secHops = makeEl('div', 'agy-hlb-sec agy-hlb-sec-hops');
   const hopsHdr = makeEl('div', 'agy-hlb-sec-hdr');
   const hopsLbl = makeEl('span', 'agy-hlb-sec-title', '');
+  const hopsHdrRight = makeEl('div', 'agy-hlb-hdr-right');
+  const distillPill = makeEl('span', 'agy-hlb-distill-pill', '');
+  distillPill.hidden = true;
+  const redistillBtn = makeEl('button', 'agy-hlb-redistill-btn', '');
+  redistillBtn.type = 'button';
   const wtBadge = makeEl('span', 'agy-hlb-wt-pill', '');
   wtBadge.hidden = true;
-  hopsHdr.append(hopsLbl, wtBadge);
+  hopsHdrRight.append(distillPill, redistillBtn, wtBadge);
+  hopsHdr.append(hopsLbl, hopsHdrRight);
   const hopsTrail = makeEl('div', 'agy-hlb-hops-trail');
   secHops.append(hopsHdr, hopsTrail);
 
-  // 2. Hop-0 Root Goal (inline edit)
+  // 2. Hop-0 Root Goal (inline edit) & Live Current State
   const secGoal = makeEl('div', 'agy-hlb-sec agy-hlb-sec-goal');
   const goalHdr = makeEl('div', 'agy-hlb-sec-hdr');
   const goalLbl = makeEl('span', 'agy-hlb-sec-title', '');
@@ -97,7 +103,9 @@ export function createLineageCharterCardView({ onOpenHop, onMutate } = {}) {
   const goalCancelBtn = makeEl('button', 'agy-hlb-mini-btn', '');
   goalCancelBtn.type = 'button';
   goalEditWrap.append(goalInp, goalSaveBtn, goalCancelBtn);
-  secGoal.append(goalHdr, goalTextEl, goalEditWrap);
+  const stateLineEl = makeEl('div', 'agy-hlb-state-line', '');
+  stateLineEl.hidden = true;
+  secGoal.append(goalHdr, goalTextEl, goalEditWrap, stateLineEl);
 
   // 3. Execution Path / Milestones
   const secMs = makeEl('div', 'agy-hlb-sec agy-hlb-sec-ms');
@@ -153,7 +161,22 @@ export function createLineageCharterCardView({ onOpenHop, onMutate } = {}) {
   let activeCid = '';
   let currentView = null;
   let goalEditing = false;
+  let redistillBusy = false;
   let lastRenderSig = '';
+
+  redistillBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (redistillBusy) return;
+    redistillBusy = true;
+    redistillBtn.disabled = true;
+    setLeafText(redistillBtn, redistillBtn.getAttribute('data-busy-lbl') || '…');
+    void Promise.resolve(onMutate?.({ op: 'redistill' })).finally(() => {
+      redistillBusy = false;
+      redistillBtn.disabled = false;
+      setLeafText(redistillBtn, redistillBtn.getAttribute('data-idle-lbl') || '↺');
+    });
+  });
 
   function syncGoalEditVisibility() {
     goalTextEl.hidden = goalEditing;
@@ -261,14 +284,44 @@ export function createLineageCharterCardView({ onOpenHop, onMutate } = {}) {
       syncPill.hidden = true;
     }
 
+    const dStatus = view.distillStatus || 'fallback';
+    const dAt = Number(view.distilledAtMs || 0);
+    const curState = String(view.currentState || '').trim();
+    const isDistillingUi = redistillBusy || dStatus === 'distilling';
+    const idleRedistillLbl = tr('重新提炼', 'Redistill');
+    const busyRedistillLbl = tr('提炼中…', 'Distilling…');
+    redistillBtn.setAttribute('data-idle-lbl', idleRedistillLbl);
+    redistillBtn.setAttribute('data-busy-lbl', busyRedistillLbl);
+    redistillBtn.disabled = isDistillingUi;
+    setLeafText(redistillBtn, isDistillingUi ? busyRedistillLbl : idleRedistillLbl);
+    redistillBtn.title = tr('使用 Flash 模型从跨跳 CHECKPOINT 与关键指令重新提炼轨迹', 'Re-distill trajectory from checkpoints & directives');
+
+    distillPill.hidden = false;
+    distillPill.classList.toggle('is-ready', dStatus === 'ready' && !isDistillingUi);
+    distillPill.classList.toggle('is-distilling', isDistillingUi);
+    distillPill.classList.toggle('is-fallback', dStatus !== 'ready' && !isDistillingUi);
+    setLeafText(
+      distillPill,
+      isDistillingUi
+        ? tr('✦ 提炼轨迹中…', '✦ Distilling…')
+        : dStatus === 'ready'
+          ? tr('✦ AI 提炼', '✦ Distilled')
+          : dStatus === 'no_api_key'
+            ? tr('基础提取 (未配 Key)', 'Basic (No Key)')
+            : tr('基础提取', 'Basic')
+    );
+
     const viewSig = JSON.stringify({
       cid,
       isZh,
       rev,
+      dStatus,
+      dAt,
+      curState,
       goal: view.effectiveGoal || '',
       wt: view.activeWorktreeRoot || '',
       hops: (view.hopNodes || []).map((n) => `${n.hopIndex}:${n.cid}:${n.title}`),
-      ms: (view.milestones || []).map((m) => `${m.id}:${m.status}:${m.text}`),
+      ms: (view.milestones || []).map((m) => `${m.id}:${m.stage || ''}:${m.status}:${m.text}`),
       grd: (view.guardrails || []).map((g) => `${g.id}:${g.rule}`),
       tomb: (view.tombstones || []).map((t) => `${t.id}:${t.text}`),
       art: (view.chainArtifacts || []).map((a) => `${a.name}:${a.hopIndex}`),
@@ -311,11 +364,17 @@ export function createLineageCharterCardView({ onOpenHop, onMutate } = {}) {
       hopsTrail.appendChild(chip);
     });
 
-    // 2. Goal text (never overwrite while user edits goalInp)
+    // 2. Goal text & Live currentState (never overwrite while user edits goalInp)
     if (!goalEditing) {
       const gTxt = view.effectiveGoal || view.rootGoal || tr('（尚未提取到根目标，可点右侧编辑补充）', '(No root goal extracted yet — click Edit to set)');
       setLeafText(goalTextEl, gTxt);
       goalTextEl.classList.toggle('is-empty', !(view.effectiveGoal || view.rootGoal));
+    }
+    if (curState) {
+      stateLineEl.hidden = false;
+      setLeafText(stateLineEl, tr(`当前进展：${curState}`, `Current: ${curState}`));
+    } else {
+      stateLineEl.hidden = true;
     }
 
     // 3. Milestones list
@@ -334,6 +393,7 @@ export function createLineageCharterCardView({ onOpenHop, onMutate } = {}) {
           e.stopPropagation();
           void onMutate?.({ op: 'toggleMilestone', id: m.id });
         });
+        const stageTag = m.stage ? makeEl('span', 'agy-hlb-ms-stage', m.stage) : null;
         const txt = makeEl('span', 'agy-hlb-item-text', m.text);
         const rmBtn = makeEl('button', 'agy-hlb-item-rm', '×');
         rmBtn.type = 'button';
@@ -343,7 +403,8 @@ export function createLineageCharterCardView({ onOpenHop, onMutate } = {}) {
           e.stopPropagation();
           void onMutate?.({ op: 'removeMilestone', id: m.id });
         });
-        row.append(stBtn, txt, rmBtn);
+        if (stageTag) row.append(stBtn, stageTag, txt, rmBtn);
+        else row.append(stBtn, txt, rmBtn);
         msList.appendChild(row);
       }
     }
