@@ -13,11 +13,18 @@ const realpathNative = fs.realpathSync.native || fs.realpathSync;
 const {
   evaluateActionLoopPostToolUse,
   evaluateLocksPreToolUse,
+  evaluatePreInvocationCharterSync,
   evaluateStopBoundary,
   redactSensitiveText,
   scanTranscriptTailForCheckpoints,
 } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'studio', 'plugin', 'maga-anchors', 'hooks', 'anchor-guard.mjs')).href
+);
+const { updateLineageCharter } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'lineage-charter.mjs')).href
+);
+const { recordHandoffLineage, registerPendingHandoffNonce, clearPendingHandoffNonces } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'handoff-lineage.mjs')).href
 );
 
 const {
@@ -1357,5 +1364,86 @@ test('anchors-service resolves primary repos, nested subdirs, and linked worktre
     fs.rmSync(stateDir, { recursive: true, force: true });
     fs.rmSync(wtParent, { recursive: true, force: true });
     fs.rmSync(nonGitDir, { recursive: true, force: true });
+  }
+});
+
+test('PreInvocation charter sync: injects once per charter revision on lineage hops, skips rev=0 & subagents, and stays standalone', () => {
+  const hooksCfg = JSON.parse(
+    fs.readFileSync(path.join(REPO_ROOT, 'studio', 'plugin', 'maga-anchors', 'hooks.json'), 'utf8')
+  );
+  assert.ok(Array.isArray(hooksCfg['maga-anchors']?.PreInvocation), 'hooks.json must register PreInvocation');
+  assert.equal(hooksCfg['maga-anchors'].PreInvocation[0]?.hooks?.[0]?.command, 'node ./hooks/anchor-guard.mjs');
+
+  const guardSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'studio', 'plugin', 'maga-anchors', 'hooks', 'anchor-guard.mjs'),
+    'utf8'
+  );
+  assert.equal(/from\s+['"]\.\.?\//.test(guardSrc), false, 'anchor-guard.mjs must have zero external relative imports');
+
+  clearPendingHandoffNonces();
+  const stateDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-preinv-state-')));
+  const brainDir = path.join(stateDir, 'brain');
+  const conversationsDir = path.join(stateDir, 'conversations');
+  const opts = { stateDir, brainDir, conversationsDir };
+  const paths = { stateDir, brainDir, conversationsDir };
+
+  try {
+    fs.mkdirSync(path.join(brainDir, 'root-0', '.system_generated', 'logs'), { recursive: true });
+    fs.mkdirSync(path.join(brainDir, 'child-1', '.system_generated', 'logs'), { recursive: true });
+    fs.writeFileSync(
+      path.join(brainDir, 'root-0', '.system_generated', 'logs', 'transcript_full.jsonl'),
+      `${JSON.stringify({ step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Initial goal</USER_REQUEST>' })}\n`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(brainDir, 'child-1', '.system_generated', 'logs', 'transcript_full.jsonl'),
+      `${JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST># Milestone Continuation</USER_REQUEST>' })}\n`,
+      'utf8'
+    );
+    registerPendingHandoffNonce({ nonce: '11223344', fromCid: 'root-0', compactionCount: 2 });
+    recordHandoffLineage({ fromCid: 'root-0', toCid: 'child-1', nonce: '11223344', title: 'Child' }, opts);
+
+    // rev 0 -> zero injection
+    assert.deepEqual(
+      evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: 'child-1' }, opts),
+      {}
+    );
+
+    // User edits charter -> rev 1 -> 2 -> 3
+    updateLineageCharter({ cascadeId: 'child-1', op: 'setGoal', text: 'Updated root objective' }, paths, opts);
+    updateLineageCharter({ cascadeId: 'child-1', op: 'addMilestone', text: 'Verify PreInvocation hook' }, paths, opts);
+    updateLineageCharter({ cascadeId: 'child-1', op: 'addGuardrail', text: 'Never bypass worktree isolation' }, paths, opts);
+
+    const inj1 = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: 'child-1' }, opts);
+    const msg1 = inj1?.injectSteps?.[0]?.systemMessage?.systemMessage || '';
+    assert.match(msg1, /rev 3/);
+    assert.match(msg1, /Updated root objective/);
+    assert.match(msg1, /Verify PreInvocation hook/);
+    assert.match(msg1, /Never bypass worktree isolation/);
+
+    // Same revision must NOT re-inject
+    assert.deepEqual(
+      evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: 'child-1' }, opts),
+      {}
+    );
+
+    // Subagents are skipped
+    assert.deepEqual(
+      evaluatePreInvocationCharterSync(
+        { hookEventName: 'PreInvocation', conversationId: 'sub-9', parentConversationId: 'child-1', isSubagent: true },
+        opts
+      ),
+      {}
+    );
+
+    // New edit (rev 4) injects delta
+    updateLineageCharter({ cascadeId: 'child-1', op: 'addTombstone', text: 'Avoid sync git scans' }, paths, opts);
+    const inj2 = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: 'child-1' }, opts);
+    const msg2 = inj2?.injectSteps?.[0]?.systemMessage?.systemMessage || '';
+    assert.match(msg2, /rev 4/);
+    assert.match(msg2, /Avoid sync git scans/);
+  } finally {
+    clearPendingHandoffNonces();
+    fs.rmSync(stateDir, { recursive: true, force: true });
   }
 });

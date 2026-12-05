@@ -768,6 +768,10 @@ export function createAutonomyPillRuntime({
       case 'handoff-copy':
         void handoffController?.executeHandoff?.({ cid, copyOnly: true });
         return;
+      case 'handoff-inspect-charter':
+        closeMenu();
+        handoffController?.requestExpandCharter?.(cid);
+        return;
       case 'cleanup-legacy-anchors':
         btn.disabled = true;
         void Promise.resolve(handoffController?.cleanupLegacyAnchors?.(cid)).finally(() => {

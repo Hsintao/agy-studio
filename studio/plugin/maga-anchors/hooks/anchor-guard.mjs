@@ -992,6 +992,135 @@ export function isChildConversation(cid, payload = null, opts = {}) {
   }
 }
 
+function resolveRootCidForCharter(cid, stateDir) {
+  const safeCid = getSafeCid(cid);
+  if (!safeCid || !stateDir) return safeCid;
+  const lineage = readJsonSafe(path.join(stateDir, 'handoff-lineage.json'), null);
+  const byTo = lineage?.byTo && typeof lineage.byTo === 'object' ? lineage.byTo : null;
+  if (!byTo) return safeCid;
+  let cursor = safeCid;
+  const visited = new Set([safeCid]);
+  for (let depth = 0; depth < 16; depth += 1) {
+    const parentCid = getSafeCid(byTo[cursor]?.fromCid);
+    if (!parentCid || visited.has(parentCid)) break;
+    visited.add(parentCid);
+    cursor = parentCid;
+  }
+  return cursor;
+}
+
+function buildIncrementalCharterSyncMessage(charter) {
+  const rev = Number(charter.revision) || 0;
+  const dismissed = new Set(Array.isArray(charter.dismissedIds) ? charter.dismissedIds : []);
+  const cleanLine = (raw, maxLen = 160) =>
+    redactSensitiveText(String(raw || ''))
+      .replace(/[\x00-\x1F\x7F]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, maxLen);
+
+  const lines = [`[AGY Studio Live Lineage Charter Update · rev ${rev}]`];
+  if (charter.lastUserEditSummary) {
+    lines.push(`Recent Edit: ${cleanLine(charter.lastUserEditSummary, 180)}`);
+  }
+  const goal = cleanLine(charter.userGoalOverride || charter.rootUserGoal || '', 260);
+  if (goal) lines.push(`Goal: ${goal}`);
+  if (charter.phaseOverride) {
+    lines.push(`Phase: ${cleanLine(charter.phaseOverride, 40)}`);
+  }
+
+  const msGlyph = { done: '✓', active: '▶', pending: '○' };
+  const msItems = (Array.isArray(charter.milestones) ? charter.milestones : [])
+    .filter((m) => m && m.id && !dismissed.has(m.id) && m.text)
+    .slice(-8);
+  if (msItems.length > 0) {
+    lines.push('Execution Path:');
+    for (const m of msItems) {
+      lines.push(`- [${msGlyph[m.status] || '○'}] ${cleanLine(m.text, 120)}`);
+    }
+  }
+
+  const guardItems = [];
+  const seenGuard = new Set();
+  const pushGuard = (id, text) => {
+    const clean = cleanLine(text, 160);
+    if (!id || !clean || dismissed.has(id)) return;
+    const key = clean.toLowerCase();
+    if (seenGuard.has(key)) return;
+    seenGuard.add(key);
+    guardItems.push(clean);
+  };
+  for (const g of Array.isArray(charter.userGuardrails) ? charter.userGuardrails : []) {
+    pushGuard(g?.id, g?.rule);
+  }
+  for (const inv of Array.isArray(charter.derivedSummary?.activeInvariants) ? charter.derivedSummary.activeInvariants : []) {
+    pushGuard(`inv:${sha1Short(inv)}`, inv);
+  }
+  for (const g of Array.isArray(charter.guardrails) ? charter.guardrails : []) {
+    pushGuard(`grd:${g?.hopCid}#${g?.stepIdx}`, g?.rule);
+  }
+  if (guardItems.length > 0) {
+    lines.push('Active Guardrails:');
+    for (const rule of guardItems.slice(0, 8)) lines.push(`- ${rule}`);
+  }
+
+  const tombItems = [];
+  const seenTomb = new Set();
+  const pushTomb = (id, text) => {
+    const clean = cleanLine(text, 160);
+    if (!id || !clean || dismissed.has(id)) return;
+    const key = clean.toLowerCase();
+    if (seenTomb.has(key)) return;
+    seenTomb.add(key);
+    tombItems.push(clean);
+  };
+  for (const t of Array.isArray(charter.userTombstones) ? charter.userTombstones : []) {
+    pushTomb(t?.id, t?.text);
+  }
+  for (const t of Array.isArray(charter.derivedSummary?.tombstones) ? charter.derivedSummary.tombstones : []) {
+    pushTomb(`dtomb:${sha1Short(t)}`, t);
+  }
+  for (const d of Array.isArray(charter.decisions) ? charter.decisions : []) {
+    if (d?.supersededBy) pushTomb(`sup:${d.hopCid}#${d.stepIdx}`, `${d.userVerdict} (superseded by ${d.supersededBy})`);
+  }
+  if (tombItems.length > 0) {
+    lines.push('Falsified Dead-Ends (Do NOT Repeat):');
+    for (const tomb of tombItems.slice(0, 6)) lines.push(`- ${tomb}`);
+  }
+
+  lines.push('Follow these user-updated charter rules and execution order over any earlier conflicting context.');
+  const msg = lines.join('\n');
+  return msg.length > 1800 ? `${msg.slice(0, 1797)}...` : msg;
+}
+
+export function evaluatePreInvocationCharterSync(payload, opts = {}) {
+  const paths = resolveAnchorPaths(opts);
+  if (!isAnchorsEnabled(paths.prefsFile)) return {};
+
+  const cid = getSafeCid(payload?.conversationId);
+  if (!cid || isChildConversation(cid, payload, opts)) return {};
+
+  const rootCid = resolveRootCidForCharter(cid, paths.stateDir);
+  if (!rootCid) return {};
+
+  const charterFile = path.join(paths.stateDir, 'lineage-charter', `${rootCid}.json`);
+  const charter = readJsonSafe(charterFile, null);
+  const rev = Number(charter?.revision || 0);
+  if (!charter || typeof charter !== 'object' || rev <= 0) return {};
+
+  const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid);
+  if (Number(state.injectedCharterRevision || 0) >= rev) return {};
+
+  const msg = buildIncrementalCharterSyncMessage(charter);
+  if (!msg) return {};
+
+  state.injectedCharterRevision = rev;
+  writeAtomicJson(stateFile, state);
+  return {
+    injectSteps: [{ systemMessage: { systemMessage: msg } }],
+  };
+}
+
 export function evaluateStopBoundary(payload, opts = {}) {
   const paths = resolveAnchorPaths(opts);
   if (!isAnchorsEnabled(paths.prefsFile)) return {};
@@ -1058,6 +1187,10 @@ export function runAnchorGuardCli(opts = {}) {
     }
     if (ev === 'PostToolUse') {
       process.stdout.write(`${JSON.stringify(evaluateActionLoopPostToolUse(payload, opts))}\n`);
+      return;
+    }
+    if (ev === 'PreInvocation') {
+      process.stdout.write(`${JSON.stringify(evaluatePreInvocationCharterSync(payload, opts))}\n`);
       return;
     }
     if (ev === 'Stop') {

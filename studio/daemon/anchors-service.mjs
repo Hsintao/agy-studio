@@ -43,7 +43,9 @@ import {
 } from './handoff-transcript.mjs';
 import {
   applyApprovedDocDriftPatches,
+  buildCharterViewModel,
   syncAndBuildLineageCharter,
+  updateLineageCharter,
 } from './lineage-charter.mjs';
 
 const PLUGIN_NAME = 'maga-anchors';
@@ -65,6 +67,8 @@ export const ANCHORS_ACTIONS = new Set([
   'recordHandoffLineage',
   'generateHandoffTitle',
   'syncAnchorsPlugin',
+  'getLineageCharter',
+  'updateLineageCharter',
 ]);
 
 const RETIRED_PROPOSAL_ACTIONS = new Set([
@@ -212,6 +216,19 @@ function readJsonSafeOrNull(filePath) {
   return readJsonOrFallback(filePath, null);
 }
 
+function resolveCharterGitRoots(cid, rawRepoRoot, paths) {
+  let inferredRepoRoot = typeof rawRepoRoot === 'string' ? rawRepoRoot.trim() : '';
+  if (cid && !inferredRepoRoot) {
+    const convWt = readJsonSafeOrNull(path.join(paths.stateDir, 'conv-worktrees', `${cid}.json`));
+    if (convWt?.mainRoot || convWt?.worktreePath) {
+      inferredRepoRoot = convWt.mainRoot || convWt.worktreePath;
+    }
+  }
+  const gitRoots = inferredRepoRoot ? resolveRepoGitRoots(inferredRepoRoot) : null;
+  const canonicalRepo = gitRoots?.mainRoot || gitRoots?.topLevel || inferredRepoRoot;
+  return { inferredRepoRoot, gitRoots, canonicalRepo };
+}
+
 export function getAnchorsStatus(payload = {}, opts = {}) {
   const paths = resolveAnchorPaths(opts);
   const cid = getSafeCid(payload.cascadeId || payload.cid);
@@ -221,20 +238,15 @@ export function getAnchorsStatus(payload = {}, opts = {}) {
     ? Math.max(readCompactionGenerationCount(cid, opts), Number(convState?.transcriptCheckpoints) || 0)
     : 0;
 
-  let inferredRepoRoot = typeof payload.repoRoot === 'string' ? payload.repoRoot.trim() : '';
-  if (cid && !inferredRepoRoot) {
-    const convWt = readJsonSafeOrNull(path.join(paths.stateDir, 'conv-worktrees', `${cid}.json`));
-    if (convWt?.mainRoot || convWt?.worktreePath) {
-      inferredRepoRoot = convWt.mainRoot || convWt.worktreePath;
-    }
-  }
-
-  const gitRoots = inferredRepoRoot ? resolveRepoGitRoots(inferredRepoRoot) : null;
-  const canonicalRepo = gitRoots?.mainRoot || gitRoots?.topLevel || inferredRepoRoot;
+  const { gitRoots, canonicalRepo } = resolveCharterGitRoots(cid, payload.repoRoot, paths);
   const legacyAnchorsFile = canonicalRepo ? inspectLegacyLocalAnchorsFile(canonicalRepo) : '';
   const handoffLineage = cid ? resolveHandoffLineageForCid(cid, opts) : null;
+  const charterRootCid = handoffLineage?.rootCid || cid;
+  const hasStoredCharter = Boolean(
+    charterRootCid && fs.existsSync(path.join(paths.stateDir, 'lineage-charter', `${charterRootCid}.json`))
+  );
   const shouldInspectHandoffContext = Boolean(
-    cid && (compactionCount >= 1 || handoffLineage?.chainTip || handoffLineage?.handedOffFrom)
+    cid && (compactionCount >= 1 || handoffLineage?.chainTip || handoffLineage?.handedOffFrom || hasStoredCharter)
   );
   const handoffSummaryMeta = shouldInspectHandoffContext ? getCachedHandoffSummaryMeta(cid, paths) : null;
   const charterPreview = shouldInspectHandoffContext
@@ -258,6 +270,7 @@ export function getAnchorsStatus(payload = {}, opts = {}) {
     handoffSummaryMeta,
     handoffPhase: charterPreview?.phase || 'EXECUTING',
     docDrifts: charterPreview?.docDrifts || [],
+    charterSummary: charterPreview?.summary || null,
     activeParentSchedules,
     activeWorktreeRoot: charterPreview?.activeSubWorktree?.topLevel || gitRoots?.topLevel || '',
     repoRoot: canonicalRepo || '',
@@ -265,6 +278,27 @@ export function getAnchorsStatus(payload = {}, opts = {}) {
     proposals: [],
     ...(legacyAnchorsFile ? { legacyAnchorsFile } : {}),
   };
+}
+
+export function getLineageCharter(payload = {}, opts = {}) {
+  const paths = resolveAnchorPaths(opts);
+  const cid = getSafeCid(payload.cascadeId || payload.cid);
+  if (!cid) return { ok: false, error: 'invalid_cascade_id' };
+  const { gitRoots } = resolveCharterGitRoots(cid, payload.repoRoot, paths);
+  const result = buildCharterViewModel(cid, paths, {
+    gitRoots,
+    currentTitle: payload.currentTitle || payload.title || '',
+    opts,
+  });
+  return { ok: true, ...result };
+}
+
+export function updateLineageCharterRpc(payload = {}, opts = {}) {
+  const paths = resolveAnchorPaths(opts);
+  const cid = getSafeCid(payload.cascadeId || payload.cid);
+  if (!cid) return { ok: false, error: 'invalid_cascade_id' };
+  const { gitRoots } = resolveCharterGitRoots(cid, payload.repoRoot, paths);
+  return updateLineageCharter(payload, paths, { ...opts, gitRoots });
 }
 
 function sanitizeControlChars(rawText, maxLen = 2000) {
@@ -575,7 +609,7 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
     });
   }
 
-  const rootGoalText = charter.rootUserGoal || txCtx.firstUserGoal;
+  const rootGoalText = charter.effectiveGoal || charter.rootUserGoal || txCtx.firstUserGoal;
   const untrustedSections = [];
   if (rootGoalText) {
     untrustedSections.push(`### Initial User Goal (Root Hop)\n${rootGoalText}`);
@@ -813,6 +847,10 @@ export async function handleAnchorsRpc(action, payload = {}, opts = {}) {
   switch (action) {
     case 'getAnchorsStatus':
       return getAnchorsStatus(payload, opts);
+    case 'getLineageCharter':
+      return getLineageCharter(payload, opts);
+    case 'updateLineageCharter':
+      return updateLineageCharterRpc(payload, opts);
     case 'createMilestoneHandoff':
       return createMilestoneHandoff(payload, opts);
     case 'recordHandoffLineage': {

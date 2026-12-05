@@ -1,13 +1,14 @@
 /**
- * Old-Conversation Composer-Top Handoff Lineage Strip (`#agy-handoff-lineage-bar`):
+ * Composer-Top Handoff Lineage & Live Charter Bar (`#agy-handoff-lineage-bar`):
  * - Single-observer MagaKernel citizen (`data-maga-own="1"` + `OWN_HOST_IDS`).
- * - Appears above the main composer when the active conversation has a verified live
- *   continuation target (`handoffTarget.cid`) and has not been dismissed by the user.
+ * - Renders `forward` (old chat handed off), `ancestor` (new multi-hop chat with expandable
+ *   Live Lineage Charter), and `charter` (Hop-0 user-edited charter) modes above main composer.
  * - Uses leaf-text updates and signature gating for zero DOM churn.
  */
 import { markOwn, setAttr, setLeafText } from '../core/dom.mjs';
 import { getActiveRouteCid, isZhUi, L } from '../core/env.mjs';
 import { createAutonomyIconSvg, renderAutonomyIconInto } from '../shared/autonomy-icons.mjs';
+import { createLineageCharterCardView } from './lineage-charter-card.mjs';
 
 export const HANDOFF_LINEAGE_BAR_ID = 'agy-handoff-lineage-bar';
 
@@ -47,19 +48,30 @@ function isMotionReduced() {
 export function createHandoffLineageBarRuntime({ handoffController } = {}) {
   let disposed = false;
   let barEl = null;
+  let topRowEl = null;
   let icoEl = null;
   let textEl = null;
   let tagEl = null;
   let prefixEl = null;
   let targetEl = null;
+  let chipsWrapEl = null;
+  let msChipEl = null;
+  let grdChipEl = null;
+  let tombChipEl = null;
+  let phaseChipEl = null;
+  let expandBtn = null;
   let jumpBtn = null;
   let jumpLblEl = null;
   let dismissBtn = null;
+  let charterCardView = null;
   let linkedBox = null;
   let dismissTimer = 0;
   let dismissingCid = '';
   let currentCid = '';
   let currentTargetCid = '';
+  let lastLangZh = true;
+  let lastRenderedPlan = null;
+  const expandedByCid = new Map();
 
   function setLinkedBox(nextBox) {
     if (linkedBox && linkedBox !== nextBox) {
@@ -85,20 +97,47 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
   }
 
   function ensureBarEl() {
-    if (barEl && barEl.isConnected) return barEl;
+    if (barEl && barEl.isConnected && charterCardView) return barEl;
     const existing = typeof document !== 'undefined' ? document.getElementById(HANDOFF_LINEAGE_BAR_ID) : null;
     if (existing) {
       markOwn(existing);
       barEl = existing;
+      topRowEl = existing.querySelector('.agy-hlb-top');
       icoEl = existing.querySelector('.agy-hlb-ico');
       textEl = existing.querySelector('.agy-hlb-text');
       tagEl = existing.querySelector('.agy-hlb-tag');
       prefixEl = existing.querySelector('.agy-hlb-prefix');
       targetEl = existing.querySelector('.agy-hlb-target');
+      chipsWrapEl = existing.querySelector('.agy-hlb-chips');
+      msChipEl = existing.querySelector('.agy-hlb-chip-ms');
+      grdChipEl = existing.querySelector('.agy-hlb-chip-grd');
+      tombChipEl = existing.querySelector('.agy-hlb-chip-tomb');
+      phaseChipEl = existing.querySelector('.agy-hlb-chip-phase');
+      expandBtn = existing.querySelector('.agy-hlb-expand');
       jumpBtn = existing.querySelector('.agy-hlb-jump');
       jumpLblEl = existing.querySelector('.agy-hlb-jump-lbl');
       dismissBtn = existing.querySelector('.agy-hlb-dismiss');
-      if (icoEl && textEl && tagEl && prefixEl && targetEl && jumpBtn && jumpLblEl && dismissBtn) return barEl;
+      if (
+        topRowEl &&
+        icoEl &&
+        textEl &&
+        tagEl &&
+        prefixEl &&
+        targetEl &&
+        chipsWrapEl &&
+        msChipEl &&
+        grdChipEl &&
+        tombChipEl &&
+        phaseChipEl &&
+        expandBtn &&
+        jumpBtn &&
+        jumpLblEl &&
+        dismissBtn &&
+        charterCardView &&
+        charterCardView.el.parentElement === existing
+      ) {
+        return barEl;
+      }
     }
 
     barEl = existing || document.createElement('div');
@@ -110,43 +149,97 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
     barEl.setAttribute('data-no-drag', '');
     barEl.replaceChildren();
 
+    topRowEl = document.createElement('div');
+    topRowEl.className = 'agy-hlb-top';
+    markOwn(topRowEl);
+
     const left = document.createElement('div');
     left.className = 'agy-hlb-left';
+    markOwn(left);
     icoEl = document.createElement('span');
     icoEl.className = 'agy-hlb-ico';
+    markOwn(icoEl);
     icoEl.setAttribute('aria-hidden', 'true');
     renderAutonomyIconInto(icoEl, 'handed_off', { size: 12, className: 'agy-hlb-svg' });
 
     textEl = document.createElement('span');
     textEl.className = 'agy-hlb-text';
+    markOwn(textEl);
     tagEl = document.createElement('span');
     tagEl.className = 'agy-hlb-tag';
+    markOwn(tagEl);
     prefixEl = document.createElement('span');
     prefixEl.className = 'agy-hlb-prefix';
+    markOwn(prefixEl);
     targetEl = document.createElement('span');
     targetEl.className = 'agy-hlb-target';
+    markOwn(targetEl);
     textEl.append(tagEl, prefixEl, targetEl);
-    left.append(icoEl, textEl);
+
+    chipsWrapEl = document.createElement('span');
+    chipsWrapEl.className = 'agy-hlb-chips';
+    markOwn(chipsWrapEl);
+    chipsWrapEl.hidden = true;
+    const mkChip = (cls) => {
+      const sp = document.createElement('span');
+      sp.className = `agy-hlb-chip ${cls}`;
+      markOwn(sp);
+      return sp;
+    };
+    msChipEl = mkChip('agy-hlb-chip-ms');
+    grdChipEl = mkChip('agy-hlb-chip-grd');
+    tombChipEl = mkChip('agy-hlb-chip-tomb');
+    phaseChipEl = mkChip('agy-hlb-chip-phase');
+    chipsWrapEl.append(msChipEl, grdChipEl, tombChipEl, phaseChipEl);
+
+    left.append(icoEl, textEl, chipsWrapEl);
 
     const actions = document.createElement('div');
     actions.className = 'agy-hlb-actions';
+    markOwn(actions);
+
+    expandBtn = document.createElement('button');
+    expandBtn.type = 'button';
+    expandBtn.className = 'agy-hlb-expand';
+    markOwn(expandBtn);
+    expandBtn.hidden = true;
+    expandBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (disposed || !currentCid) return;
+      const nextExpanded = !Boolean(expandedByCid.get(currentCid));
+      expandedByCid.set(currentCid, nextExpanded);
+      if (nextExpanded) {
+        void handoffController?.fetchCharterView?.(currentCid, false);
+      }
+      const livePlan = read(null);
+      if (livePlan?.cid === currentCid) {
+        write(null, livePlan);
+      } else if (lastRenderedPlan && lastRenderedPlan.cid === currentCid) {
+        const freshHandoff = handoffController?.getSignal?.(currentCid) || lastRenderedPlan.handoff;
+        write(null, { ...lastRenderedPlan, handoff: freshHandoff });
+      }
+    });
 
     jumpBtn = document.createElement('button');
     jumpBtn.type = 'button';
     jumpBtn.className = 'agy-hlb-jump';
+    markOwn(jumpBtn);
     jumpLblEl = document.createElement('span');
     jumpLblEl.className = 'agy-hlb-jump-lbl';
+    markOwn(jumpLblEl);
     const chevSvg = createAutonomyIconSvg('chevron_right', {
       size: 11,
       className: 'agy-hlb-chev',
       doc: jumpBtn.ownerDocument,
     });
-    jumpBtn.append(jumpLblEl, ...(chevSvg ? [chevSvg] : []));
+    jumpBtn.append(jumpLblEl);
+    if (chevSvg) jumpBtn.appendChild(chevSvg);
     jumpBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
       const navCid = barEl?.getAttribute?.('data-target-cid') || currentTargetCid.replace(/^anc:/, '');
-      if (!disposed && navCid) {
+      if (!disposed && navCid && navCid !== 'charter') {
         handoffController?.openHandoffTarget?.(navCid);
       }
     });
@@ -154,6 +247,7 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
     dismissBtn = document.createElement('button');
     dismissBtn.type = 'button';
     dismissBtn.className = 'agy-hlb-dismiss';
+    markOwn(dismissBtn);
     dismissBtn.setAttribute('aria-label', L('隐藏交接提示', 'Dismiss handoff notice'));
     const closeSvg = createAutonomyIconSvg('close', {
       size: 12,
@@ -190,8 +284,20 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
       }
     });
 
-    actions.append(jumpBtn, dismissBtn);
-    barEl.append(left, actions);
+    actions.append(expandBtn, jumpBtn, dismissBtn);
+    topRowEl.append(left, actions);
+
+    charterCardView = createLineageCharterCardView({
+      onOpenHop: (hopCid) => {
+        if (!disposed && hopCid) handoffController?.openHandoffTarget?.(hopCid);
+      },
+      onMutate: async (patch) => {
+        if (disposed || !currentCid || typeof handoffController?.updateCharter !== 'function') return false;
+        return handoffController.updateCharter(currentCid, patch);
+      },
+    });
+
+    barEl.append(topRowEl, charterCardView.el);
     return barEl;
   }
 
@@ -226,14 +332,26 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
     if (!plan) return false;
 
     const { cid, isZh, mainBox, handoff } = plan;
+    lastLangZh = isZh;
     const forwardTarget = handoff?.handoffTarget || null;
     const ancestors = Array.isArray(handoff?.ancestors) ? handoff.ancestors : [];
     const parentTarget = !forwardTarget?.cid && ancestors.length > 0 ? ancestors[ancestors.length - 1] : null;
     const isAncestorMode = Boolean(!forwardTarget?.cid && parentTarget?.cid);
+    const hasHop0Charter = Boolean(
+      !forwardTarget?.cid &&
+        !isAncestorMode &&
+        (handoff?.charterSummary?.hasUserEdits || handoff?.charterForceVisible)
+    );
+    const isCharterMode = isAncestorMode || hasHop0Charter;
     const activeTarget = forwardTarget?.cid ? forwardTarget : parentTarget;
-    const dismissKeyTarget = isAncestorMode && activeTarget ? `anc:${activeTarget.cid}` : activeTarget?.cid || '';
-    const isDismissed = isAncestorMode ? Boolean(handoff?.ancestorStripDismissed) : Boolean(handoff?.stripDismissed);
-    const visible = Boolean(cid && mainBox && handoff?.enabled && activeTarget?.cid && !isDismissed);
+    const dismissKeyTarget =
+      isAncestorMode && activeTarget ? `anc:${activeTarget.cid}` : hasHop0Charter ? 'charter' : activeTarget?.cid || '';
+    const isDismissed = isAncestorMode
+      ? Boolean(handoff?.ancestorStripDismissed)
+      : hasHop0Charter
+        ? Boolean(handoff?.charterStripDismissed)
+        : Boolean(handoff?.stripDismissed);
+    const visible = Boolean(cid && mainBox && handoff?.enabled && (activeTarget?.cid || hasHop0Charter) && !isDismissed);
 
     if (!visible) {
       setLinkedBox(null);
@@ -255,42 +373,89 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
     clearDismissAnim();
     currentCid = cid;
     currentTargetCid = dismissKeyTarget;
+    lastRenderedPlan = { cid, isZh, mainBox, handoff };
+
+    if (isCharterMode && handoffController?.consumeExpandCharterRequest?.(cid)) {
+      expandedByCid.set(cid, true);
+    }
+    const expanded = isCharterMode && Boolean(expandedByCid.get(cid));
+    if (expanded && !handoff?.charterView && !handoff?.charterLoading) {
+      void handoffController?.fetchCharterView?.(cid, false);
+    }
 
     const bar = ensureBarEl();
     mountBarNearBox(bar, mainBox);
     setLinkedBox(mainBox);
     if (bar.hidden) bar.hidden = false;
 
-    const title = String(activeTarget.title || activeTarget.cid.slice(0, 8));
+    const title = activeTarget ? String(activeTarget.title || activeTarget.cid.slice(0, 8)) : '';
     const hopNum = Number(handoff?.hopIndex || ancestors.length || 1);
+    const cs = handoff?.charterSummary || null;
     const langTag = isZh ? 'zh' : 'en';
-    const modeTag = isAncestorMode ? `anc:${hopNum}` : 'fwd';
-    const sig = `${cid}|${modeTag}|${activeTarget.cid}|${title}|${langTag}|${handoff.handedOff ? 1 : 0}`;
+    const modeAttr = forwardTarget?.cid ? 'forward' : isAncestorMode ? 'ancestor' : 'charter';
+    const csSig = cs
+      ? `${cs.revision || 0}:${cs.milestoneDone || 0}/${cs.milestoneTotal || 0}:${cs.guardrailCount || 0}:${cs.tombstoneCount || 0}:${cs.phase || ''}:${cs.rootGoal || ''}`
+      : '';
+    const sig = `${cid}|${modeAttr}:${hopNum}|${activeTarget?.cid || ''}|${title}|${langTag}|${handoff.handedOff ? 1 : 0}|${expanded ? 1 : 0}|${csSig}`;
     if (bar.getAttribute('data-sig') !== sig) {
       setAttr(bar, 'data-sig', sig);
-      setAttr(bar, 'data-target-cid', activeTarget.cid);
-      setAttr(bar, 'data-lineage-mode', isAncestorMode ? 'ancestor' : 'forward');
+      setAttr(bar, 'data-target-cid', activeTarget?.cid || 'charter');
+      setAttr(bar, 'data-lineage-mode', modeAttr);
+      if (isCharterMode) {
+        setAttr(bar, 'data-agy-charter', '1');
+        setAttr(bar, 'data-expanded', expanded ? '1' : '0');
+      } else {
+        bar.removeAttribute('data-agy-charter');
+        bar.removeAttribute('data-expanded');
+      }
+
+      const hasSummaryGoal = Boolean(isCharterMode && cs?.rootGoal);
       const tagTxt = isAncestorMode
         ? isZh
           ? `谱系 H${hopNum}`
           : `Hop ${hopNum}`
-        : isZh
-          ? '旧会话'
-          : 'Handed off';
-      const prefixTxt = isAncestorMode
-        ? isZh
-          ? '续自'
-          : 'From'
+        : hasHop0Charter
+          ? isZh
+            ? '任务宪章'
+            : 'Charter'
+          : isZh
+            ? '旧会话'
+            : 'Handed off';
+      const prefixTxt = isCharterMode
+        ? hasSummaryGoal
+          ? isZh
+            ? '目标'
+            : 'Goal'
+          : isAncestorMode
+            ? isZh
+              ? '续自'
+              : 'From'
+            : isZh
+              ? '目标'
+              : 'Goal'
         : isZh
           ? '已在'
           : 'Continued in';
+      const displayTarget = isCharterMode
+        ? hasSummaryGoal
+          ? cs.rootGoal
+          : isAncestorMode
+            ? title
+            : isZh
+              ? '点击展开查看 / 编辑任务宪章'
+              : 'Expand to inspect / edit charter'
+        : title;
       const fullTitle = isAncestorMode
         ? isZh
-          ? `谱系第 ${hopNum} 跳 · 续自「${title}」（点击回看上一跳旧窗口）`
+          ? `谱系第 ${hopNum} 跳 · 续自「${title}」（点击展开查看活态宪章或回看上跳）`
           : `Lineage Hop ${hopNum} · Continued from "${title}"`
-        : isZh
-          ? `旧会话 · 已在 ${title} 中继续`
-          : `Continued in ${title}`;
+        : hasHop0Charter
+          ? isZh
+            ? '活态谱系宪章 · 可展开编辑目标、推进顺序、铁律与死路'
+            : 'Live Lineage Charter · Expand to edit goal, milestones, guardrails & dead-ends'
+          : isZh
+            ? `旧会话 · 已在 ${title} 中继续`
+            : `Continued in ${title}`;
       const jumpLbl = isAncestorMode
         ? isZh
           ? '回看上跳'
@@ -301,13 +466,50 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
       const dismissTitle = isZh ? '隐藏谱系提示' : 'Dismiss lineage notice';
       setLeafText(tagEl, tagTxt);
       setLeafText(prefixEl, prefixTxt);
-      setLeafText(targetEl, title);
+      setLeafText(targetEl, displayTarget);
       if (textEl && textEl.title !== fullTitle) textEl.title = fullTitle;
-      setLeafText(jumpLblEl, jumpLbl);
+
+      if (isCharterMode && cs) {
+        chipsWrapEl.hidden = false;
+        setLeafText(
+          msChipEl,
+          isZh ? `路线 ${cs.milestoneDone || 0}/${cs.milestoneTotal || 0}` : `Path ${cs.milestoneDone || 0}/${cs.milestoneTotal || 0}`
+        );
+        setLeafText(grdChipEl, isZh ? `${cs.guardrailCount || 0} 铁律` : `${cs.guardrailCount || 0} rules`);
+        setLeafText(tombChipEl, isZh ? `${cs.tombstoneCount || 0} 死路` : `${cs.tombstoneCount || 0} dead`);
+        const isDiscuss = (cs.phase || handoff.phase) === 'DISCUSS_PENDING';
+        setLeafText(phaseChipEl, isDiscuss ? (isZh ? '待拍板' : 'Discuss') : isZh ? '执行中' : 'Exec');
+        phaseChipEl.classList.toggle('is-discuss', isDiscuss);
+      } else {
+        chipsWrapEl.hidden = true;
+      }
+
+      if (expandBtn) {
+        expandBtn.hidden = !isCharterMode;
+        if (isCharterMode) {
+          setLeafText(expandBtn, expanded ? (isZh ? '收起 ▴' : 'Hide ▴') : isZh ? '展开 ▾' : 'Charter ▾');
+          expandBtn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+        }
+      }
+      if (jumpBtn) {
+        jumpBtn.hidden = !activeTarget?.cid;
+        setLeafText(jumpLblEl, jumpLbl);
+      }
       if (dismissBtn) {
         if (dismissBtn.title !== dismissTitle) dismissBtn.title = dismissTitle;
         setAttr(dismissBtn, 'aria-label', dismissTitle);
       }
+    }
+
+    if (charterCardView) {
+      charterCardView.render({
+        cid,
+        expanded,
+        loading: Boolean(handoff?.charterLoading),
+        view: handoff?.charterView || null,
+        isZh: lastLangZh,
+        saveNotice: handoff?.charterSaveNotice || '',
+      });
     }
     return true;
   }
@@ -322,18 +524,28 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
     disposed = true;
     clearDismissAnim();
     setLinkedBox(null);
+    expandedByCid.clear();
     if (typeof document !== 'undefined') {
       (barEl || document.getElementById(HANDOFF_LINEAGE_BAR_ID))?.remove();
     }
     barEl = null;
+    topRowEl = null;
     icoEl = null;
     textEl = null;
     tagEl = null;
     prefixEl = null;
     targetEl = null;
+    chipsWrapEl = null;
+    msChipEl = null;
+    grdChipEl = null;
+    tombChipEl = null;
+    phaseChipEl = null;
+    expandBtn = null;
     jumpBtn = null;
     jumpLblEl = null;
     dismissBtn = null;
+    charterCardView = null;
+    lastRenderedPlan = null;
     currentCid = '';
     currentTargetCid = '';
   }

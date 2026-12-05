@@ -29,6 +29,9 @@ const {
   registerPendingHandoffNonce,
   resolveHandoffLineageForCid,
 } = await import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'handoff-lineage.mjs')).href);
+const { buildCharterViewModel, syncAndBuildLineageCharter, updateLineageCharter } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'lineage-charter.mjs')).href
+);
 
 function createTempHandoffEnv(prefix = 'agy-handoff-up-') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -1127,5 +1130,252 @@ test('Lineage Charter v2: 4-hop root-goal preservation, superseded_by pivots, pr
   } finally {
     clearPendingHandoffNonces();
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Live Lineage Charter backend: buildCharterViewModel, updateLineageCharter edits, dismissedIds anti-resurrection & milestone markdown', async () => {
+  clearPendingHandoffNonces();
+  const { root, stateDir, brainDir, conversationsDir } = createTempHandoffEnv('agy-charter-edit-');
+  const opts = { stateDir, brainDir, conversationsDir };
+  const paths = { stateDir, brainDir, conversationsDir };
+
+  const writeTx = (cid, steps) => {
+    const dir = path.join(brainDir, cid, '.system_generated', 'logs');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'transcript_full.jsonl'), `${steps.map((s) => JSON.stringify(s)).join('\n')}\n`, 'utf8');
+  };
+
+  try {
+    fs.mkdirSync(path.join(brainDir, 'hop-a'), { recursive: true });
+    fs.writeFileSync(path.join(brainDir, 'hop-a', 'spec.md'), '# Spec\n', 'utf8');
+    writeTx('hop-a', [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Initial goal A</USER_REQUEST>' },
+      { step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>必须保留双端兼容，改为 GBS=128</USER_REQUEST>' },
+    ]);
+    registerPendingHandoffNonce({ nonce: 'abcd1234', fromCid: 'hop-a', compactionCount: 2 });
+    recordHandoffLineage({ fromCid: 'hop-a', toCid: 'hop-b', nonce: 'abcd1234', fromTitle: 'Root Task', title: 'Root Task · 续' }, opts);
+    writeTx('hop-b', [
+      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST># Milestone Continuation\n## Next Instruction\ncontinue</USER_REQUEST>' },
+      { step_index: 3, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>切换为 GBS=256</USER_REQUEST>' },
+    ]);
+
+    const initial = buildCharterViewModel('hop-b', paths, { currentTitle: 'Root Task · 续', opts });
+    assert.equal(initial.summary.revision, 0);
+    assert.equal(initial.summary.hasUserEdits, false);
+    assert.equal(initial.view.hopNodes.length, 2);
+    assert.equal(initial.view.hopNodes[0].title, 'Root Task');
+    assert.equal(initial.view.hopNodes[1].isCurrent, true);
+    assert.ok(initial.view.guardrails.some((g) => g.rule.includes('双端兼容')));
+    assert.ok(initial.view.tombstones.some((t) => t.text.includes('GBS=128')));
+    assert.ok(initial.view.chainArtifacts.some((a) => a.name === 'spec.md'));
+
+    // Edit goal (with secret redaction), add & toggle milestones, dismiss auto guardrail & add user guardrail/tombstone
+    const fakeTok = ['sk', 'secret1234567890abcdef'].join('-');
+    const r1 = updateLineageCharter({ cascadeId: 'hop-b', op: 'setGoal', text: `New goal with ${fakeTok}` }, paths, opts);
+    assert.equal(r1.ok, true);
+    assert.equal(r1.revision, 1);
+    assert.match(r1.view.effectiveGoal, /\[REDACTED_TOKEN\]/);
+    assert.equal(r1.summary.hasUserEdits, true);
+
+    const r2 = updateLineageCharter({ cascadeId: 'hop-b', op: 'addMilestone', text: 'Ship Wave 1 UI' }, paths, opts);
+    assert.equal(r2.revision, 2);
+    const addedMs = r2.view.milestones.find((m) => m.text === 'Ship Wave 1 UI');
+    assert.equal(addedMs.status, 'pending');
+
+    const r3 = updateLineageCharter({ cascadeId: 'hop-b', op: 'toggleMilestone', id: addedMs.id }, paths, opts);
+    assert.equal(r3.view.milestones.find((m) => m.id === addedMs.id).status, 'active');
+    const r4 = updateLineageCharter({ cascadeId: 'hop-b', op: 'toggleMilestone', id: addedMs.id }, paths, opts);
+    assert.equal(r4.view.milestones.find((m) => m.id === addedMs.id).status, 'done');
+
+    const autoGrd = r4.view.guardrails.find((g) => g.source === 'auto');
+    const r5 = updateLineageCharter({ cascadeId: 'hop-b', op: 'removeGuardrail', id: autoGrd.id }, paths, opts);
+    assert.equal(r5.view.guardrails.some((g) => g.id === autoGrd.id), false);
+
+    updateLineageCharter({ cascadeId: 'hop-b', op: 'addGuardrail', text: 'Zero CSS :has()' }, paths, opts);
+    const r7 = updateLineageCharter({ cascadeId: 'hop-b', op: 'addTombstone', text: 'Do not block main thread' }, paths, opts);
+    assert.equal(r7.revision, 7);
+    assert.ok(r7.view.guardrails.some((g) => g.rule === 'Zero CSS :has()'));
+    assert.ok(r7.view.tombstones.some((t) => t.text === 'Do not block main thread'));
+
+    // Re-syncing transcript must NOT clobber userGoalOverride or resurrect dismissed auto guardrail
+    writeTx('hop-b', [
+      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST># Milestone Continuation\n</USER_REQUEST>' },
+      { step_index: 3, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>切换为 GBS=256</USER_REQUEST>' },
+      { step_index: 4, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>继续执行</USER_REQUEST>' },
+    ]);
+    const synced = syncAndBuildLineageCharter('hop-b', paths, { persist: true, opts });
+    assert.match(synced.effectiveGoal, /^New goal with/);
+    assert.equal(synced.mergedGuardrails.some((g) => g.id === autoGrd.id), false);
+    assert.match(synced.charterMarkdown, /Execution Path \/ Milestones/);
+    assert.match(synced.charterMarkdown, /\[✓\] Ship Wave 1 UI/);
+    assert.match(synced.charterMarkdown, /Zero CSS :has\(\)/);
+    assert.match(synced.charterMarkdown, /Do not block main thread/);
+  } finally {
+    clearPendingHandoffNonces();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Live Lineage Charter UI: expandable 5-section bar, inline input focus preservation & Autonomy popover inspect trigger', async () => {
+  const { JSDOM } = await import('jsdom');
+  const { createAnchorsPillRuntime } = await import(
+    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'anchors-pill.mjs')).href
+  );
+  const { createAutonomyPillRuntime } = await import(
+    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'autonomy-pill.mjs')).href
+  );
+  const { createHandoffLineageBarRuntime } = await import(
+    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'handoff-lineage-bar.mjs')).href
+  );
+
+  const dom = new JSDOM(
+    '<!DOCTYPE html><html data-ag-ux-lang="zh-CN"><body><div class="chat-col"><div id="antigravity.agentSidePanelInputBox"><div data-lexical-editor="true"></div><div class="agy-composer-footer"><div><button type="button">+</button></div></div></div></div></body></html>',
+    { url: 'http://localhost/c/hop-ui-1' }
+  );
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  const prevLsDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.location = dom.window.location;
+  Object.defineProperty(globalThis, 'localStorage', { value: dom.window.localStorage, configurable: true, writable: true });
+
+  try {
+    let rev = 1;
+    const viewState = {
+      rootCid: 'hop-ui-0',
+      cid: 'hop-ui-1',
+      revision: 1,
+      hopIndex: 1,
+      hopNodes: [
+        { hopIndex: 0, cid: 'hop-ui-0', title: '初始会话', isCurrent: false },
+        { hopIndex: 1, cid: 'hop-ui-1', title: '当前会话', isCurrent: true },
+      ],
+      rootGoal: 'Build live charter card',
+      effectiveGoal: 'Build live charter card',
+      phase: 'EXECUTING',
+      activeWorktreeRoot: '/tmp/wt-live',
+      milestones: [{ id: 'ms:1', text: 'Backend model', status: 'done' }],
+      guardrails: [{ id: 'grd:1', rule: 'Zero :has()' }],
+      tombstones: [{ id: 'sup:1', text: 'Old single link bar' }],
+      chainArtifacts: [{ name: 'plan.md', path: '/tmp/plan.md', hopIndex: 0 }],
+    };
+    const makeSummary = () => ({
+      rootCid: 'hop-ui-0',
+      cid: 'hop-ui-1',
+      revision: rev,
+      hopIndex: 1,
+      hopCount: 2,
+      rootGoal: viewState.effectiveGoal,
+      milestoneDone: viewState.milestones.filter((m) => m.status === 'done').length,
+      milestoneTotal: viewState.milestones.length,
+      guardrailCount: viewState.guardrails.length,
+      tombstoneCount: viewState.tombstones.length,
+      artifactCount: 1,
+      phase: viewState.phase,
+      hasUserEdits: true,
+    });
+
+    const mutations = [];
+    dom.window.__ag_last_metrics = { cascadeId: 'hop-ui-1', metrics: { compactionCount: 2 } };
+    dom.window.__agProjectCall = async (action, payload) => {
+      if (action === 'getAnchorsStatus') {
+        return {
+          ok: true,
+          compactionCount: 2,
+          handoffRecommended: true,
+          handoffLineage: { ancestors: [{ cid: 'hop-ui-0', title: '初始会话', hopIndex: 0 }], hopIndex: 1, rootCid: 'hop-ui-0' },
+          charterSummary: makeSummary(),
+          repoRoot: '/tmp/repo',
+        };
+      }
+      if (action === 'getLineageCharter') {
+        return { ok: true, summary: makeSummary(), view: { ...viewState, revision: rev } };
+      }
+      if (action === 'updateLineageCharter') {
+        mutations.push(payload);
+        rev += 1;
+        if (payload.op === 'addGuardrail') {
+          viewState.guardrails = [...viewState.guardrails, { id: `grd:u:${rev}`, rule: payload.text }];
+        }
+        return { ok: true, revision: rev, summary: makeSummary(), view: { ...viewState, revision: rev } };
+      }
+      return { ok: false };
+    };
+    dom.window.__agClaudeUxBridge = {
+      resolveActiveConversationContext: (cid) => ({ cid, projectId: 'p1', projectName: 'MAGA', repoRoot: '/tmp/repo', title: '当前会话' }),
+      getConversationInfo: () => ({ storeReady: true, exists: true, archived: false, title: '初始会话' }),
+    };
+
+    const prefsStub = { get: () => ({ autonomyProfile: 'guarded', anchorsMode: 'semi' }) };
+    let autoRt = null;
+    let barRt = null;
+    const anchorsRt = createAnchorsPillRuntime({
+      studioPrefs: prefsStub,
+      onStateChange: () => {
+        autoRt?.sync?.();
+        barRt?.sync?.();
+      },
+    });
+    barRt = createHandoffLineageBarRuntime({ handoffController: anchorsRt });
+    autoRt = createAutonomyPillRuntime({ studioPrefs: prefsStub, handoffController: anchorsRt });
+
+    try {
+      anchorsRt.sync();
+      await new Promise((r) => setTimeout(r, 25));
+      autoRt.sync();
+      barRt.sync();
+
+      const bar = dom.window.document.getElementById('agy-handoff-lineage-bar');
+      assert.equal(bar.getAttribute('data-lineage-mode'), 'ancestor');
+      assert.equal(bar.getAttribute('data-agy-charter'), '1');
+      assert.match(bar.querySelector('.agy-hlb-chip-ms')?.textContent || '', /1\/1/);
+
+      // Open Autonomy popover -> verify charter preview & click Inspect/Edit triggers expansion
+      const pill = dom.window.document.getElementById('agy-autonomy-pill');
+      pill.getBoundingClientRect = () => ({ left: 40, top: 600, right: 160, bottom: 628, width: 120, height: 28 });
+      pill.querySelector('.agy-auto-main').click();
+      const menu = dom.window.document.getElementById('agy-autonomy-menu');
+      const inspectBtn = menu.querySelector('[data-agy-auto-action="handoff-inspect-charter"]');
+      assert.ok(inspectBtn);
+      inspectBtn.click();
+      await new Promise((r) => setTimeout(r, 30));
+
+      assert.equal(menu.hasAttribute('data-open'), false);
+      assert.equal(bar.getAttribute('data-expanded'), '1');
+      const drawer = bar.querySelector('.agy-hlb-drawer');
+      assert.equal(drawer.hidden, false);
+      assert.match(drawer.textContent, /Build live charter card/);
+      assert.match(drawer.textContent, /Zero :has\(\)/);
+      assert.match(drawer.textContent, /Old single link bar/);
+
+      // Typing in guardrail input survives background sync without losing focus or value
+      const inputs = drawer.querySelectorAll('.agy-hlb-inline-add input.agy-hlb-add-input');
+      const grdInput = inputs[1];
+      grdInput.focus();
+      grdInput.value = 'Keep Pure DOM';
+      barRt.sync();
+      assert.equal(dom.window.document.activeElement, grdInput);
+      assert.equal(grdInput.value, 'Keep Pure DOM');
+
+      // Press Enter to submit guardrail mutation
+      grdInput.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(mutations.some((m) => m.op === 'addGuardrail' && m.text === 'Keep Pure DOM'), true);
+      assert.match(drawer.textContent, /Keep Pure DOM/);
+      assert.match(drawer.querySelector('.agy-hlb-sync-pill')?.textContent || '', /rev 2/);
+    } finally {
+      autoRt.dispose();
+      barRt.dispose();
+      anchorsRt.dispose();
+    }
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+    if (prevLsDesc) Object.defineProperty(globalThis, 'localStorage', prevLsDesc);
+    else delete globalThis.localStorage;
+    dom.window.close();
   }
 });

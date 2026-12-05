@@ -8,6 +8,7 @@
  */
 import { markOwn, setAttr } from '../core/dom.mjs';
 import { createAutonomyIconSvg } from '../shared/autonomy-icons.mjs';
+import { appendCharterPreviewToHandoffCard } from './lineage-charter-card.mjs';
 
 function makeEl(tag, className, text) {
   const el = document.createElement(tag);
@@ -54,6 +55,10 @@ export function computeHandoffCardSig(handoff) {
     .map((d) => `${d.id}:${d.canApplyInPlace ? 1 : 0}`)
     .join(',');
   const schedCount = Array.isArray(handoff.activeParentSchedules) ? handoff.activeParentSchedules.length : 0;
+  const cs = handoff.charterSummary || null;
+  const csSig = cs
+    ? `${cs.revision || 0}:${cs.milestoneDone || 0}/${cs.milestoneTotal || 0}:${cs.guardrailCount || 0}:${cs.tombstoneCount || 0}:${cs.rootGoal || ''}`
+    : '';
   return [
     'ho',
     genCount,
@@ -66,6 +71,7 @@ export function computeHandoffCardSig(handoff) {
     driftSig,
     schedCount,
     optSig,
+    csSig,
     handoff.parentModelLabel || '',
     handoff.activeWorktreeRoot || '',
     metaSig,
@@ -294,6 +300,18 @@ export function appendHandoffCardsToFragment(frag, { cid, handoff, isZh, isRunni
     if (metaParts.length > 0) {
       card.appendChild(makeEl('div', 'agy-am-trust-meta', metaParts.join(' · ')));
     }
+
+    appendCharterPreviewToHandoffCard(card, {
+      charterSummary: handoff.charterSummary || {
+        revision: 0,
+        milestoneDone: 0,
+        milestoneTotal: 0,
+        guardrailCount: 0,
+        tombstoneCount: 0,
+        rootGoal: '',
+      },
+      isZh,
+    });
 
     if (handoff.composerDraft && handoff.composerDraft !== String(handoff.nextStep || '').trim()) {
       const draftChip = makeEl('button', 'agy-am-draft-chip', tr('带入当前草稿', 'Use unsent draft'));
