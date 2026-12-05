@@ -224,19 +224,29 @@ export function resolvePaths(opts = {}) {
  */
 export function withReadOnlySqliteImmutable(dbPath, fn, { timeout = 30 } = {}) {
   if (!DatabaseSync || !dbPath || !fs.existsSync(dbPath)) return undefined;
-  const hasWalOrShm = fs.existsSync(`${dbPath}-wal`) || fs.existsSync(`${dbPath}-shm`);
-  let location = dbPath;
-  if (!hasWalOrShm) {
-    location = pathToFileURL(dbPath);
-    location.searchParams.set('immutable', '1');
-  }
-  let db = null;
-  try {
-    db = new DatabaseSync(location, { readOnly: true, timeout });
-    return fn(db);
-  } finally {
+  const hasSidecar =
+    fs.existsSync(`${dbPath}-wal`) ||
+    fs.existsSync(`${dbPath}-shm`) ||
+    fs.existsSync(`${dbPath}-journal`);
+  const runOnce = (location) => {
+    let db = null;
     try {
-      db?.close();
-    } catch {}
+      db = new DatabaseSync(location, { readOnly: true, timeout });
+      return fn(db);
+    } finally {
+      try {
+        db?.close();
+      } catch {}
+    }
+  };
+  if (!hasSidecar) {
+    const immLoc = pathToFileURL(dbPath);
+    immLoc.searchParams.set('immutable', '1');
+    try {
+      return runOnce(immLoc);
+    } catch {
+      return runOnce(dbPath);
+    }
   }
+  return runOnce(dbPath);
 }
