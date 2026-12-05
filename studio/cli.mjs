@@ -15,7 +15,7 @@
  *   node studio/cli.mjs remote <subcmd> Manage AGY Studio Remote gateway & paired devices (on|off|status|pair|devices|revoke)
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -180,6 +180,57 @@ function sameNormalizedPath(aPath, bPath) {
   }
 }
 
+function defaultIsPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+/**
+ * Inspects `hub_*.json` discovery files under `~/.gemini/antigravity/daemon`
+ * to flag split-brain conflicts when multiple host apps (e.g. Antigravity.app + Gemini.app)
+ * share the same app-data directory concurrently.
+ */
+export function collectLiveHubDiagnostics(
+  daemonDir = path.join(path.dirname(STATE_DIR), 'daemon'),
+  { isPidAliveFn = defaultIsPidAlive } = {}
+) {
+  const empty = { liveHubs: [], staleHubs: [], dualHubConflict: false, warning: null };
+  if (!daemonDir || !existsSync(daemonDir)) return empty;
+  let files = [];
+  try {
+    files = readdirSync(daemonDir).filter((f) => /^hub_.*\.json$/i.test(f)).sort();
+  } catch {
+    return empty;
+  }
+  const liveHubs = [];
+  const staleHubs = [];
+  for (const file of files) {
+    const parsed = readJsonSafe(path.join(daemonDir, file));
+    const pid = Number(parsed?.pid || 0);
+    const entry = {
+      file,
+      pid: Number.isInteger(pid) && pid > 0 ? pid : 0,
+      httpPort: Number(parsed?.httpPort || 0) || null,
+      lsVersion: typeof parsed?.lsVersion === 'string' ? parsed.lsVersion : null,
+    };
+    if (entry.pid > 0 && isPidAliveFn(entry.pid)) {
+      liveHubs.push(entry);
+    } else {
+      staleHubs.push(entry);
+    }
+  }
+  const dualHubConflict = liveHubs.length > 1;
+  const warning = dualHubConflict
+    ? `Multiple live language server hubs (${liveHubs.length}) share ~/.gemini/antigravity (${liveHubs.map((h) => `pid=${h.pid}/v${h.lsVersion || 'unknown'}`).join(', ')}), causing concurrent turn races and un-dismissable 'input not registered' approval popups. Quit the extra host app (e.g. Gemini.app) when running Antigravity unattended.`
+    : null;
+  return { liveHubs, staleHubs, dualHubConflict, warning };
+}
+
 export async function runDoctor() {
   let baseDoctor = null;
   try {
@@ -321,6 +372,7 @@ export async function runDoctor() {
         }
       : {}),
     gitWorkflowStaleProjects: findStalePolicyProjects(loadGitWorkflowPolicy()),
+    hubDiagnostics: collectLiveHubDiagnostics(),
     proxyDiagnostics: collectProxyDiagnostics(),
     usageSummary: {
       daysCount: usage.days.length,
