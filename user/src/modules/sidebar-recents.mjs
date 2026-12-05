@@ -69,6 +69,7 @@ export function createSidebarRecentsModule(rt) {
   rtState.recentLastSig = '';
   let recentItemsById = new Map();
   let recentLastDragEndTs = 0;
+  let lastRecentActiveId = '';
 
   const recentRowMenu = createSidebarRecentRowMenu(rt, {
     icons: {
@@ -970,6 +971,7 @@ export function createSidebarRecentsModule(rt) {
     const el = document.getElementById('ag-claude-recent-section');
     if (el) el.remove();
     rtState.recentLastSig = '';
+    lastRecentActiveId = '';
   }
 
   function syncRecentSection(bindings, state, activeId, hasFocus) {
@@ -1183,14 +1185,17 @@ export function createSidebarRecentsModule(rt) {
       );
       sbGrand.insertBefore(sec, desiredRef);
       rtState.recentLastSig = '';
+      lastRecentActiveId = '';
     } else if (wrongPosition) {
       sbGrand.insertBefore(sec, desiredRef);
       rtState.recentLastSig = '';
+      lastRecentActiveId = '';
     }
 
     if (sec.getAttribute('data-mode') !== mode) {
       sec.setAttribute('data-mode', mode);
       rtState.recentLastSig = '';
+      lastRecentActiveId = '';
     }
 
     const curRenamingId = getRecentRenamingId();
@@ -1204,14 +1209,24 @@ export function createSidebarRecentsModule(rt) {
     } else if (sec.hasAttribute('data-collapsed')) {
       sec.removeAttribute('data-collapsed');
     }
-    const sig = `${mode}|${FEAT.i18n ? 1 : 0}|${isCollapsed ? 1 : 0}|${isUnified ? recentPageLimit : recentExpanded ? 1 : 0}|${curRenamingId}|${activeId}|${total}|${items
+    const sig = `${mode}|${FEAT.i18n ? 1 : 0}|${isCollapsed ? 1 : 0}|${isUnified ? recentPageLimit : recentExpanded ? 1 : 0}|${curRenamingId}|${total}|${items
       .map((it) => {
         const ageSig = it.status && it.status.kind !== 'unread' ? '' : formatRelativeAge(it.updatedAt, nowSec);
         return `${it.id}:${it.title}:${it.project}:${hooks.getConversationBranchBadge?.(it.id) || ''}:${it.status ? `${it.status.kind}-${it.status.subkind}-${it.status.detail || ''}` : 'idle'}:${ageSig}`;
       })
       .join(';')}`;
-    if (sig === rtState.recentLastSig) return;
+    if (sig === rtState.recentLastSig) {
+      if (activeId !== lastRecentActiveId) {
+        sec.querySelectorAll('.ag-recent-row[data-ag-recent-id]').forEach((row) => {
+          const want = row.getAttribute('data-ag-recent-id') === activeId ? 'true' : 'false';
+          if (row.getAttribute('data-active') !== want) row.setAttribute('data-active', want);
+        });
+        lastRecentActiveId = activeId;
+      }
+      return;
+    }
     rtState.recentLastSig = sig;
+    lastRecentActiveId = activeId;
     sec.setAttribute('aria-label', L('最近对话', 'Recents'));
 
     const headerHtml = isUnified

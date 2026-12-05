@@ -67,6 +67,7 @@ export function createConvProjectTopbar(ctx) {
   let menuOpen = false;
   let menuDocBound = false;
   let lastSig = '';
+  let lastTopbarCid = '';
   const warmedDirs = new Set();
   const warmedGovDirs = new Set();
   let verifyListenersBound = false;
@@ -428,6 +429,7 @@ export function createConvProjectTopbar(ctx) {
     worktreeUi?.closeWorktreeMenu?.();
     clearHiddenNativeProjCrumbs();
     lastSig = '';
+    lastTopbarCid = '';
     const el = document.getElementById(BAR_ID);
     if (el) el.remove();
   }
@@ -533,6 +535,11 @@ export function createConvProjectTopbar(ctx) {
     }
 
     const { project, allProjects, curCid, isDraft } = resolved;
+    if (curCid !== lastTopbarCid) {
+      lastTopbarCid = curCid;
+      closeMenu();
+      worktreeUi?.closeWorktreeMenu?.();
+    }
     if (project.dirPath) {
       maybeWarmProjectContext(project.dirPath);
       maybeWarmGovernanceStatus(project.dirPath);

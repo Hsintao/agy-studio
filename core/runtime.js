@@ -525,12 +525,39 @@
   const MIDDLE_ENTER_BOTTOM_PX = 165;
   const MIDDLE_EXIT_BOTTOM_PX = 180;
 
+  if (!IS_SWARM_PLUGIN_FRAME) {
+    if (!(window.__ag_metrics_by_cid instanceof Map)) {
+      window.__ag_metrics_by_cid = new Map();
+    }
+  }
+  function getMetricsCacheMap() {
+    if (!(window.__ag_metrics_by_cid instanceof Map)) {
+      window.__ag_metrics_by_cid = new Map();
+    }
+    return window.__ag_metrics_by_cid;
+  }
+  function cacheMetricsByCid(cid, payload) {
+    if (!cid || !payload) return;
+    const map = getMetricsCacheMap();
+    if (map.has(cid)) map.delete(cid);
+    map.set(cid, payload);
+    if (map.size > 64) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+  }
+  function getCachedMetricsByCid(cid) {
+    if (!cid) return null;
+    return getMetricsCacheMap().get(cid) || null;
+  }
+
   function extractCascadeId() {
     try {
       const m = window.location.pathname.match(/\/c\/([0-9a-f-]{36})/i);
       if (m) return m[1];
       const q = new URLSearchParams(window.location.search).get('cascadeId');
       if (q && /^[0-9a-f-]{36}$/i.test(q)) return q;
+      if (window.location.pathname === '/' || window.location.pathname === '') return '';
       const selected = document.querySelector('[data-testid="conversation-row-sidebar"][data-selected="true"]');
       if (selected) {
         const cid = selected.getAttribute('data-cascade-id');
@@ -764,8 +791,14 @@
   window.__ag_render_metrics = function (payload) {
     try {
       if (runtimeDisposed || !ENABLED || !MODULES.metrics) return;
-      window.__ag_last_metrics = payload;
+      if (payload && payload.cascadeId && (payload.hasData || payload.latestStepPlan)) {
+        cacheMetricsByCid(payload.cascadeId, payload);
+      }
       const currentId = extractCascadeId();
+      if (payload && payload.cascadeId && currentId && payload.cascadeId !== currentId) {
+        return;
+      }
+      window.__ag_last_metrics = payload;
       const hasStudioRenderer = typeof window.__agyStudioMetricsRenderer === 'function';
       const pill = invokeEnsureMetricsPill(false);
       const ttEl = ensureMetricsTooltip();
@@ -857,8 +890,17 @@
       if (cid !== window.__ag_watched_cascade_id) {
         window.__ag_watched_cascade_id = cid;
         window.__ag_last_metrics_layout_sig = '';
+        const ttEl = document.getElementById('ag-live-metrics-tooltip');
+        if (ttEl) {
+          ttEl.removeAttribute('data-visible');
+          ttEl.removeAttribute('data-ag-pinned');
+        }
         const pill = invokeEnsureMetricsPill(true, true);
-        if (pill && (!window.__ag_last_metrics || window.__ag_last_metrics.cascadeId !== cid)) {
+        const cached = getCachedMetricsByCid(cid);
+        if (cached && typeof window.__ag_render_metrics === 'function') {
+          window.__ag_last_metrics = cached;
+          window.__ag_render_metrics(cached);
+        } else if (pill && (!window.__ag_last_metrics || window.__ag_last_metrics.cascadeId !== cid)) {
           pill.style.display = 'none';
         }
         if (typeof window.__agRequestMetrics === 'function') {
@@ -878,6 +920,11 @@
   if (!IS_SWARM_PLUGIN_FRAME && !window.__ag_history_hook_installed) {
     window.__ag_history_hook_installed = true;
     const triggerRouteCheck = () => {
+      if (typeof queueMicrotask === 'function') {
+        queueMicrotask(() => {
+          if (typeof window.__ag_check_route_fn === 'function') window.__ag_check_route_fn();
+        });
+      }
       requestAnimationFrame(() => {
         setTimeout(() => {
           if (typeof window.__ag_check_route_fn === 'function') window.__ag_check_route_fn();

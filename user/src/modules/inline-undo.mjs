@@ -14,6 +14,15 @@ export function createInlineUndoModule(rt) {
   rtState.activeInlineEdit = null;
   let inlineUndoBusy = false;
 
+  function resolveLiveCid() {
+    if (typeof hooks.getActiveCascadeId === 'function') {
+      const id = hooks.getActiveCascadeId();
+      if (id) return id;
+    }
+    const m = typeof window !== 'undefined' ? (window.location?.pathname || '').match(/\/c\/([0-9a-f-]+)/i) : null;
+    return m ? m[1] : '';
+  }
+
   function activeReactFiber(el) {
     if (!el) return null;
     const fk = Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
@@ -336,6 +345,10 @@ export function createInlineUndoModule(rt) {
       }
       await performNativeRevert(current);
       if (rtState.disposed || rtState.activeInlineEdit !== stObj) return;
+      if (stObj.originCid && resolveLiveCid() && resolveLiveCid() !== stObj.originCid) {
+        closeInlineEdit(false);
+        return;
+      }
       const textUnchanged = stObj.draftText === (stObj.target.text || '');
       const rebuiltRichItems =
         shouldSubmit && current.hasRichItems ? buildRebuiltRichItems(current.rawItems, stObj.draftText) : null;
@@ -346,7 +359,12 @@ export function createInlineUndoModule(rt) {
         closeInlineEdit(false);
         await new Promise((r) => setTimeout(r, 360));
         if (rtState.disposed) return;
+        if (stObj.originCid && resolveLiveCid() && resolveLiveCid() !== stObj.originCid) return;
         await agentPropsForRich.handleSubmit(rebuiltRichItems, Array.isArray(media) ? media : [], () => {});
+        return;
+      }
+      if (stObj.originCid && resolveLiveCid() && resolveLiveCid() !== stObj.originCid) {
+        closeInlineEdit(false);
         return;
       }
       /* Preserve rich Lexical mention/slash/skill nodes restored by native revert when text was not modified */
@@ -355,7 +373,9 @@ export function createInlineUndoModule(rt) {
       }
       closeInlineEdit(false);
       if (shouldSubmit) {
-        await submitComposerAfterRevert(current.context, composerEl);
+        if (!stObj.originCid || !resolveLiveCid() || resolveLiveCid() === stObj.originCid) {
+          await submitComposerAfterRevert(current.context, composerEl);
+        }
       } else {
         const nextRoot = getComposerLexicalRoot(current.context);
         if (nextRoot && typeof nextRoot.focus === 'function') nextRoot.focus();
@@ -399,6 +419,7 @@ export function createInlineUndoModule(rt) {
 
     const convOnly = Boolean(target.state && target.state.conversationOnly);
     const stObj = {
+      originCid: resolveLiveCid() || String(target.session || ''),
       button,
       target,
       bubble,
@@ -505,13 +526,27 @@ export function createInlineUndoModule(rt) {
     }
   };
 
+  const onInlineRouteChange = () => {
+    if (rtState.disposed || !rtState.activeInlineEdit || inlineUndoBusy) return;
+    const liveCid = resolveLiveCid();
+    if (rtState.activeInlineEdit.originCid && liveCid !== rtState.activeInlineEdit.originCid) {
+      closeInlineEdit(false);
+    }
+  };
+
   document.addEventListener('click', onRevertButtonClick, true);
   document.addEventListener('keydown', onInlineEditDocKeyDown, true);
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('agy:route-change', onInlineRouteChange);
+  }
 
 
   function dispose() {
     document.removeEventListener('click', onRevertButtonClick, true);
     document.removeEventListener('keydown', onInlineEditDocKeyDown, true);
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('agy:route-change', onInlineRouteChange);
+    }
     closeInlineEdit(false);
   }
 

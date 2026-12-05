@@ -129,8 +129,11 @@ export function createCompactController(rt, deps = {}) {
     );
   }
 
-  function currentCtxStaleSig() {
+  function currentCtxStaleSig(curCid) {
     if (!rtState.latestCtxState.hasData) return '';
+    if (curCid && rtState.latestCtxState.cascadeId && rtState.latestCtxState.cascadeId !== curCid) {
+      return '';
+    }
     return `${rtState.latestCtxState.ratioText}|${rtState.latestCtxState.outText}|${rtState.latestCtxState.pct}`;
   }
 
@@ -174,7 +177,7 @@ export function createCompactController(rt, deps = {}) {
     const agentProps = discoverAgentInputProps();
     const running = isPaneCurrentlyRunning(agentProps);
     const cidKey = curCid || '__active__';
-    const curSig = currentCtxStaleSig();
+    const curSig = currentCtxStaleSig(curCid);
 
     const viewports = document.querySelectorAll('[data-testid="autoscroll-viewport"], .overflow-y-auto');
     for (const vp of viewports) {
@@ -184,7 +187,7 @@ export function createCompactController(rt, deps = {}) {
         const p = f.memoizedProps;
         const slice = p && p.trajectorySlice;
         if (!slice || !Array.isArray(slice.stepsInSlice)) continue;
-        if (curCid && slice.conversationId && slice.conversationId !== curCid) break;
+        if (curCid && slice.conversationId && slice.conversationId !== curCid) continue;
 
         const arr = slice.stepsInSlice;
         let lastCompactUserIdx = -1;
@@ -210,7 +213,9 @@ export function createCompactController(rt, deps = {}) {
 
         const anchorIdx = Math.max(lastCompactUserIdx, lastCheckpointIdx);
         if (anchorIdx >= 0 && lastRegularUserIdx < anchorIdx && lastPlannerIdx < anchorIdx) {
-          rtState.manualCompactPending = { cascadeId: '', startedAt: 0 };
+          if (!rtState.manualCompactPending.cascadeId || rtState.manualCompactPending.cascadeId === curCid) {
+            rtState.manualCompactPending = { cascadeId: '', startedAt: 0 };
+          }
           const cpStatus = lastCheckpointStep ? lastCheckpointStep.status : undefined;
           const cpFailed = Boolean(
             (lastCheckpointStep && lastCheckpointStep.step && lastCheckpointStep.step.value && lastCheckpointStep.step.value.modelSummarizationFailed) ||
@@ -272,7 +277,9 @@ export function createCompactController(rt, deps = {}) {
         .slice(lastUserFlowIdx + 1)
         .some((el) => el.getAttribute('data-testid') === 'agent-response' && domTurnHasAssistantContent(el));
       if (!hasReplyAfter) {
-        rtState.manualCompactPending = { cascadeId: '', startedAt: 0 };
+        if (!rtState.manualCompactPending.cascadeId || rtState.manualCompactPending.cascadeId === curCid) {
+          rtState.manualCompactPending = { cascadeId: '', startedAt: 0 };
+        }
         if (running) return 'compacting';
         if (curSig) compactedStaleSigByCid.set(cidKey, curSig);
         return 'compacted';

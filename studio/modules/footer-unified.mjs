@@ -119,6 +119,7 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
   }
 
   let lastRatioText = '';
+  let lastCtxCid = '';
   const onQuotaPopRendered = () => {
     if (disposed || !lastRatioText) return;
     const pop = document.getElementById('ag-claude-quota-popover');
@@ -381,6 +382,7 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
       ring,
       pop,
       ovCtxCard,
+      activeCid,
       ratioText,
       isCompacting,
       compactingAttr: isCompacting ? '1' : '0',
@@ -395,8 +397,12 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
 
   function writeContextData(ctx) {
     if (!ctx || !ctx.ring) return;
-    const { ring, pop, ovCtxCard, ratioText, isCompacting, compactingAttr, fullText, tightText, hasRatio, hasTight, tier, compactionCount } = ctx;
+    const { ring, pop, ovCtxCard, activeCid, ratioText, isCompacting, compactingAttr, fullText, tightText, hasRatio, hasTight, tier, compactionCount } = ctx;
     markOwn(ring);
+    if (activeCid !== lastCtxCid) {
+      lastCtxCid = activeCid;
+      lastRatioText = '';
+    }
     lastRatioText = ratioText;
 
     let ratioSpan = ring.querySelector('.agy-ctx-ratio');
@@ -548,18 +554,22 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
     const { pill, textEl, cid, running, isZh, now, payload } = speedData;
     const { parsed } = renderSpeedSlots(pill, textEl, payload, { cid, running, isZh });
 
-    if (!parsed) {
+    if (cid !== speedActivity.lastCid) {
+      speedActivity.lastCid = cid;
+      speedActivity.coolUntil = 0;
+      speedActivity.lastMetricsText = '';
+      speedActivity.running = running;
       const tt = document.getElementById('ag-live-metrics-tooltip');
       if (tt) {
         tt.removeAttribute('data-visible');
         tt.removeAttribute('data-ag-pinned');
       }
-    }
-
-    if (cid !== speedActivity.lastCid) {
-      speedActivity.lastCid = cid;
-      speedActivity.coolUntil = 0;
-      speedActivity.lastMetricsText = '';
+    } else if (!parsed) {
+      const tt = document.getElementById('ag-live-metrics-tooltip');
+      if (tt) {
+        tt.removeAttribute('data-visible');
+        tt.removeAttribute('data-ag-pinned');
+      }
     }
 
     const currentText = parsed?.fullText || '';

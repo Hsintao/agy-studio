@@ -575,6 +575,30 @@ test('step-plan-bar deduplicates inline step-plan, docks as single-line monochro
     assert.equal(bar.hidden, false);
     assert.equal(doc.documentElement.getAttribute('data-agy-step-plan-docked'), '1');
 
+    // Switching A -> B -> A while __ag_last_metrics still points at B serves cached planByCid and preserves expansion
+    dom.window.__ag_last_metrics = { cascadeId: cid1, hasData: true, latestStepPlan: activePlan };
+    dom.window.history.replaceState({}, '', `/c/${cid1}`);
+    rt.sync();
+    assert.equal(bar.hidden, false);
+    bar.querySelector('.agy-spb-head').click();
+    assert.equal(bar.getAttribute('data-expanded'), '1');
+
+    dom.window.history.replaceState({}, '', `/c/${cid2}`);
+    dom.window.__ag_last_metrics = {
+      cascadeId: cid2,
+      hasData: true,
+      latestStepPlan: { stepIdx: 30, hasLaterUserTurn: false, items: [{ title: 'Chat 2 step', status: 'in_progress' }] },
+    };
+    rt.sync();
+    assert.equal(bar.getAttribute('data-expanded'), '0');
+
+    // Return to cid1 before daemon updates __ag_last_metrics (still holding cid2)
+    dom.window.history.replaceState({}, '', `/c/${cid1}`);
+    rt.sync();
+    assert.equal(bar.hidden, false, 'serves cached planByCid immediately on switch back');
+    assert.equal(bar.getAttribute('data-expanded'), '1', 'preserves expanded state across lagging metrics frame');
+    assert.equal(doc.documentElement.getAttribute('data-agy-step-plan-docked'), '1', 'does not un-dock native card while metrics lag');
+
     rt.dispose();
     assert.equal(doc.getElementById(STEP_PLAN_BAR_ID), null);
     assert.equal(doc.documentElement.hasAttribute('data-agy-step-plan-docked'), false);

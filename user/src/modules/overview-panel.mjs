@@ -367,6 +367,8 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     }
   }
 
+  let lastOvPaneCid = '';
+
   function renderOverviewPanel(force = false) {
     if (rtState.disposed || !FEAT.overviewPanel) return;
     const sectionsEl = document.getElementById('ag-claude-ov-sections');
@@ -380,10 +382,15 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     const stats = hasCtx ? rawM.stats : null;
     const compactStatus = getOverviewCompactStatus(curCid, force);
     const paneRunning = isPaneCurrentlyRunning();
-    if (rtState.wasOvPaneGenerating && !paneRunning) {
+    if (curCid !== lastOvPaneCid) {
+      lastOvPaneCid = curCid;
+      rtState.wasOvPaneGenerating = paneRunning;
+    } else if (rtState.wasOvPaneGenerating && !paneRunning) {
       scheduleAutoQuotaRefresh(500, 3000);
+      rtState.wasOvPaneGenerating = paneRunning;
+    } else {
+      rtState.wasOvPaneGenerating = paneRunning;
     }
-    rtState.wasOvPaneGenerating = paneRunning;
     const { preUsed, limitLabel, summaryLabel, summaryPct } = extractCompactLabels(rtState.latestCtxState, curCid);
 
     const groups = rtState.cachedQuotaGroups || [];

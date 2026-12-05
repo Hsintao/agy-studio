@@ -34,7 +34,7 @@ function isMotionReduced() {
   return false;
 }
 
-export function createHandoffLineageBarRuntime({ handoffController } = {}) {
+export function createHandoffLineageBarRuntime({ handoffController, onVisibilityChange } = {}) {
   let disposed = false;
   let barEl = null;
   let topRowEl = null;
@@ -251,6 +251,7 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
       if (disposed || !currentCid || !currentTargetCid) return;
       const cidToDismiss = currentCid;
       const targetToDismiss = currentTargetCid;
+      expandedByCid.delete(cidToDismiss);
       const shouldAnimate = Boolean(!isMotionReduced() && barEl && !barEl.hidden);
       if (shouldAnimate) {
         clearDismissAnim();
@@ -267,9 +268,11 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
             barEl.removeAttribute('data-dismissing');
             barEl.hidden = true;
           }
+          onVisibilityChange?.();
         }, 120);
       } else if (barEl && !barEl.hidden) {
         barEl.hidden = true;
+        onVisibilityChange?.();
       }
     });
 
@@ -329,6 +332,7 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
     const hasHop0Charter = Boolean(
       !forwardTarget?.cid &&
         !isAncestorMode &&
+        handoff?.statusReady !== false &&
         (handoff?.charterSummary?.hasUserEdits || handoff?.charterForceVisible)
     );
     const isCharterMode = isAncestorMode || hasHop0Charter;
@@ -341,6 +345,8 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
         ? Boolean(handoff?.charterStripDismissed)
         : Boolean(handoff?.stripDismissed);
     const visible = Boolean(cid && mainBox && handoff?.enabled && (activeTarget?.cid || hasHop0Charter) && !isDismissed);
+    const existingBar = barEl || document.getElementById(HANDOFF_LINEAGE_BAR_ID);
+    const wasVisible = Boolean(existingBar && !existingBar.hidden);
 
     if (!visible) {
       setLinkedBox(null);
@@ -350,13 +356,23 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
         return false;
       }
       clearDismissAnim();
-      const existing = barEl || document.getElementById(HANDOFF_LINEAGE_BAR_ID);
-      if (existing && !existing.hidden) {
-        existing.hidden = true;
+      if (existingBar && !existingBar.hidden) {
+        existingBar.hidden = true;
+      }
+      if (charterCardView) {
+        charterCardView.render({
+          cid: cid || '',
+          expanded: false,
+          loading: false,
+          view: null,
+          isZh: lastLangZh,
+          saveNotice: '',
+        });
       }
       currentCid = cid || '';
       currentTargetCid = '';
-      return false;
+      if (wasVisible && !snapshot) onVisibilityChange?.();
+      return wasVisible;
     }
 
     clearDismissAnim();
@@ -375,6 +391,7 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
     const bar = ensureBarEl();
     mountBarNearBox(bar, mainBox);
     setLinkedBox(mainBox);
+    const becameVisible = Boolean(bar.hidden || !wasVisible);
     if (bar.hidden) bar.hidden = false;
 
     const title = activeTarget ? String(activeTarget.title || activeTarget.cid.slice(0, 8)) : '';
@@ -500,6 +517,7 @@ export function createHandoffLineageBarRuntime({ handoffController } = {}) {
         saveNotice: handoff?.charterSaveNotice || '',
       });
     }
+    if (becameVisible && !snapshot) onVisibilityChange?.();
     return true;
   }
 

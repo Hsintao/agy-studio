@@ -95,11 +95,15 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   const forkRace = createForkRaceRuntime();
   let autonomyPill = null;
   let handoffLineageBar = null;
+  let stepPlanBar = null;
   const onAutonomySignalChange = () => {
     const pillVisualChanged = Boolean(autonomyPill?.sync?.());
     const barChanged = Boolean(handoffLineageBar?.sync?.());
+    if (barChanged) {
+      stepPlanBar?.sync?.();
+    }
     if (pillVisualChanged || barChanged) {
-      kernel.markDirty('composer', false);
+      kernel.markDirty('composer', barChanged);
     }
   };
   const resumeBanner = createResumeBannerRuntime({ studioPrefs, onStateChange: onAutonomySignalChange });
@@ -114,8 +118,14 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   const autoCompact = createAutoCompactRuntime({ studioPrefs, onStateChange: onAutonomySignalChange });
   const anchorsPill = createAnchorsPillRuntime({ studioPrefs, onStateChange: onAutonomySignalChange });
   const verifyLandSignal = createVerifyLandSignalRuntime({ studioPrefs, onStateChange: onAutonomySignalChange });
-  handoffLineageBar = createHandoffLineageBarRuntime({ handoffController: anchorsPill });
-  const stepPlanBar = createStepPlanBarRuntime({ studioPrefs });
+  handoffLineageBar = createHandoffLineageBarRuntime({
+    handoffController: anchorsPill,
+    onVisibilityChange: () => {
+      stepPlanBar?.sync?.();
+      kernel.markDirty('composer', true);
+    },
+  });
+  stepPlanBar = createStepPlanBarRuntime({ studioPrefs });
   autonomyPill = createAutonomyPillRuntime({
     studioPrefs,
     motionThemes,

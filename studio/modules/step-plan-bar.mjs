@@ -232,6 +232,7 @@ export function createStepPlanBarRuntime({ studioPrefs } = {}) {
   const expandedByCid = new Map();
   const lastDomSigByCid = new Map();
   const lastRefreshAtByCid = new Map();
+  const planByCid = new Map();
 
   function makeEl(tag, className, text = '') {
     const el = document.createElement(tag);
@@ -365,10 +366,11 @@ export function createStepPlanBarRuntime({ studioPrefs } = {}) {
 
     const { cid, isZh, mainBox, metrics, now, enabled, domSig } = plan;
 
-    if (enabled && cid && domSig) {
+    if (enabled && cid && (domSig || (cid !== currentCid && (!metrics || metrics.cascadeId !== cid)))) {
       const prevDomSig = lastDomSigByCid.get(cid) || '';
-      if (prevDomSig !== domSig) {
-        setBounded(lastDomSigByCid, cid, domSig);
+      const needSwitchRefresh = cid !== currentCid && (!metrics || metrics.cascadeId !== cid);
+      if (prevDomSig !== domSig || needSwitchRefresh) {
+        if (domSig) setBounded(lastDomSigByCid, cid, domSig);
         const lastReqAt = lastRefreshAtByCid.get(cid) || 0;
         if (now - lastReqAt >= REFRESH_THROTTLE_MS && typeof window !== 'undefined' && typeof window.__agRequestMetrics === 'function') {
           setBounded(lastRefreshAtByCid, cid, now);
@@ -379,12 +381,20 @@ export function createStepPlanBarRuntime({ studioPrefs } = {}) {
       }
     }
 
-    const rawPlan = cid && metrics && metrics.cascadeId === cid ? metrics.latestStepPlan : null;
+    const hasAuthoritativeMetrics = Boolean(cid && metrics && metrics.cascadeId === cid);
+    if (hasAuthoritativeMetrics) {
+      setBounded(planByCid, cid, metrics.latestStepPlan || null);
+    }
+    const rawPlan = hasAuthoritativeMetrics
+      ? metrics.latestStepPlan
+      : cid && planByCid.has(cid)
+        ? planByCid.get(cid)
+        : null;
     const summary = enabled && mainBox ? buildStepPlanSummary(rawPlan) : null;
     const shouldHideNative = Boolean(enabled && mainBox && summary);
     setNativePlanDocked(shouldHideNative);
 
-    if (cid && (!summary || summary.allDone)) {
+    if (cid && hasAuthoritativeMetrics && (!summary || summary.allDone)) {
       expandedByCid.delete(cid);
     }
 
@@ -487,6 +497,7 @@ export function createStepPlanBarRuntime({ studioPrefs } = {}) {
     expandedByCid.clear();
     lastDomSigByCid.clear();
     lastRefreshAtByCid.clear();
+    planByCid.clear();
     if (typeof document !== 'undefined') {
       (barEl || document.getElementById(STEP_PLAN_BAR_ID))?.remove();
     }

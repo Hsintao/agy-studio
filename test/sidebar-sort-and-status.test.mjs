@@ -714,9 +714,85 @@ test('built user/custom.js enforces sidebar anti-jump sort controls and 5-state 
     assert.ok(ov.querySelector('.ag-pd-chat-status[data-subkind="timer"] .ag-run-ico-timer svg'));
     assert.ok(ov.querySelector('.ag-pd-chat-status[data-subkind="bg-wait"] .ag-run-bg-dot'));
 
+    // 6. Switching activeId updates data-active in-place without recreating sidebar row DOM nodes
+    const rowOrbitBefore = sbSec.querySelector(`[data-ag-sbp-id="${cidOrbit}"]`);
+    const rowCmdBefore = sbSec.querySelector(`[data-ag-sbp-id="${cidCmd}"]`);
+    assert.ok(rowOrbitBefore && rowCmdBefore);
+    window.history.pushState({}, '', `/c/${cidOrbit}`);
+    window.dispatchEvent(new window.PopStateEvent('popstate'));
+    await waitFor(() => rowOrbitBefore.getAttribute('data-active') === 'true');
+    assert.equal(sbSec.querySelector(`[data-ag-sbp-id="${cidOrbit}"]`), rowOrbitBefore, 'sidebar project row node is preserved in-place across activeId switch');
+    assert.equal(rowCmdBefore.getAttribute('data-active'), 'false');
+
+    window.history.pushState({}, '', `/c/${cidCmd}`);
+    window.dispatchEvent(new window.PopStateEvent('popstate'));
+    await waitFor(() => rowCmdBefore.getAttribute('data-active') === 'true');
+    assert.equal(sbSec.querySelector(`[data-ag-sbp-id="${cidCmd}"]`), rowCmdBefore, 'switching activeId back keeps exact row node without SVG animation restart');
+    assert.equal(rowOrbitBefore.getAttribute('data-active'), 'false');
+
     window.__agClaudeUxDispose();
     assert.equal(doc.getElementById('ag-claude-sidebar-projects'), null);
     assert.equal(doc.getElementById('ag-sbp-sort-menu'), null);
+  });
+});
+
+test('Unified Recents sidebar updates data-active in-place across conversation switches without innerHTML rebuild', async () => {
+  const { JSDOM } = await import('jsdom');
+  const customJsSrc = fs.readFileSync(path.join(REPO, 'user', 'custom.js'), 'utf8');
+  const nowSec = Math.floor(Date.now() / 1000);
+  const c1 = '33333333-3333-4333-8333-333333333333';
+  const c2 = '44444444-4444-4444-8444-444444444444';
+
+  const dom = new JSDOM(
+    `<!DOCTYPE html><html><body>
+      <div data-testid="conversation-list-sidebar"><div id="sb-inner"><div id="anchor"></div></div></div>
+    </body></html>`,
+    { url: `https://127.0.0.1/c/${c1}`, runScripts: 'outside-only' }
+  );
+
+  await withDomGlobals(dom, async () => {
+    const { window } = dom;
+    const doc = window.document;
+    const storeState = {
+      sidebarProjects: { projects: [] },
+      trajectorySummaries: {
+        summaries: {
+          [c1]: { summary: 'Chat One', status: 2, stepCount: 3, lastModifiedTime: { seconds: String(nowSec - 10) }, trajectoryMetadata: {} },
+          [c2]: { summary: 'Chat Two', status: 1, stepCount: 5, lastModifiedTime: { seconds: String(nowSec - 40) }, annotations: { lastUserViewTime: { seconds: String(nowSec) } }, trajectoryMetadata: {} },
+        },
+        indexes: {},
+      },
+    };
+    const store = { getState: () => storeState, subscribe: () => () => {}, dispatch: () => {} };
+    doc.querySelector('[data-testid="conversation-list-sidebar"]').firstElementChild.__reactFiber$rec = {
+      memoizedProps: { sidebarStore: store, sidebarRouter: { state: { location: { pathname: `/c/${c1}` } }, navigate: () => {} }, sidebarActions: {} },
+    };
+
+    const waitFor = async (cond, timeoutMs = 1200) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (cond()) return true;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      return Boolean(cond());
+    };
+
+    window.ctx = { modules: { i18n: true, claudeUxHideSidebarProjects: true, claudeUxRecentSection: true }, onCleanup: () => {} };
+    window.eval(customJsSrc);
+
+    await waitFor(() => Boolean(doc.querySelector(`#ag-claude-recent-section [data-ag-recent-id="${c1}"]`)));
+    const row1 = doc.querySelector(`#ag-claude-recent-section [data-ag-recent-id="${c1}"]`);
+    const row2 = doc.querySelector(`#ag-claude-recent-section [data-ag-recent-id="${c2}"]`);
+    assert.equal(row1.getAttribute('data-active'), 'true');
+    assert.equal(row2.getAttribute('data-active'), 'false');
+
+    window.history.pushState({}, '', `/c/${c2}`);
+    window.dispatchEvent(new window.PopStateEvent('popstate'));
+    await waitFor(() => row2.getAttribute('data-active') === 'true');
+    assert.equal(doc.querySelector(`#ag-claude-recent-section [data-ag-recent-id="${c2}"]`), row2, 'recent row node preserved in-place');
+    assert.equal(row1.getAttribute('data-active'), 'false');
+
+    window.__agClaudeUxDispose();
   });
 });
 

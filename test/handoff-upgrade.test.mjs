@@ -1733,3 +1733,216 @@ test('anchors-pill fetches getAnchorsStatus on route switch and mounts #agy-hand
     dom.window.close();
   }
 });
+
+test('Switching back to dismissed expanded multi-hop charter never flashes charter bar; non-dismissed lineage bar stays warm via SWR & dismiss notifies step-plan stacking', async () => {
+  const { JSDOM } = await import('jsdom');
+  const { createAnchorsPillRuntime } = await import(
+    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'anchors-pill.mjs')).href
+  );
+  const { createHandoffLineageBarRuntime } = await import(
+    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'handoff-lineage-bar.mjs')).href
+  );
+
+  const cidA = 'hop-dismissed-7';
+  const cidB = 'hop-other-1';
+  const dom = new JSDOM(
+    `<!DOCTYPE html><html data-ag-ux-lang="zh-CN"><body>
+      <div class="chat-col">
+        <div id="antigravity.agentSidePanelInputBox">
+          <div data-lexical-editor="true"></div>
+          <div class="agy-composer-footer"><div><button type="button">+</button></div></div>
+        </div>
+      </div>
+    </body></html>`,
+    { url: `http://localhost/c/${cidA}` }
+  );
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  const prevLsDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.location = dom.window.location;
+  Object.defineProperty(globalThis, 'localStorage', { value: dom.window.localStorage, configurable: true, writable: true });
+
+  try {
+    let resolvePendingStatusA = null;
+    let delayNextStatusA = false;
+    const statusPayloadA = {
+      ok: true,
+      compactionCount: 3,
+      handoffRecommended: true,
+      handoffLineage: {
+        ancestors: [{ cid: 'hop-dismissed-6', title: 'Parent Hop 6', hopIndex: 6 }],
+        hopIndex: 7,
+        rootCid: 'hop-dismissed-0',
+      },
+      charterSummary: {
+        rootCid: 'hop-dismissed-0',
+        cid: cidA,
+        revision: 2,
+        hopIndex: 7,
+        hopCount: 8,
+        rootGoal: 'Keep multi-hop charter hidden after dismiss',
+        milestoneDone: 7,
+        milestoneTotal: 8,
+        guardrailCount: 5,
+        tombstoneCount: 3,
+        phase: 'EXECUTING',
+        hasUserEdits: true,
+      },
+      repoRoot: '/tmp/repo',
+    };
+
+    dom.window.__agProjectCall = (action, payload) => {
+      if (action === 'getAnchorsStatus') {
+        if (payload?.cascadeId === cidA) {
+          if (delayNextStatusA) {
+            return new Promise((resolve) => {
+              resolvePendingStatusA = () => resolve(statusPayloadA);
+            });
+          }
+          return Promise.resolve(statusPayloadA);
+        }
+        return Promise.resolve({ ok: true, compactionCount: 0, handoffLineage: null, repoRoot: '/tmp/repo' });
+      }
+      if (action === 'getLineageCharter') {
+        return Promise.resolve({
+          ok: true,
+          summary: statusPayloadA.charterSummary,
+          view: {
+            rootCid: 'hop-dismissed-0',
+            cid: cidA,
+            revision: 2,
+            hopIndex: 7,
+            hopNodes: [
+              { hopIndex: 6, cid: 'hop-dismissed-6', title: 'Parent Hop 6', isCurrent: false },
+              { hopIndex: 7, cid: cidA, title: 'Current Hop 7', isCurrent: true },
+            ],
+            rootGoal: 'Keep multi-hop charter hidden after dismiss',
+            effectiveGoal: 'Keep multi-hop charter hidden after dismiss',
+            phase: 'EXECUTING',
+            milestones: [{ id: 'ms:1', text: 'Step 1', status: 'done' }],
+            guardrails: [],
+            tombstones: [],
+            chainArtifacts: [],
+          },
+        });
+      }
+      return Promise.resolve({ ok: false });
+    };
+    dom.window.__agClaudeUxBridge = {
+      resolveActiveConversationContext: (id) => ({ cid: id, repoRoot: '/tmp/repo', title: 'Hop' }),
+      getConversationInfo: () => ({ storeReady: true, exists: true, archived: false, title: 'Parent Hop 6' }),
+    };
+
+    const prefsStub = { get: () => ({ autonomyProfile: 'guarded', anchorsMode: 'semi' }) };
+    let visNotifications = 0;
+    let barRt = null;
+    const anchorsRt = createAnchorsPillRuntime({
+      studioPrefs: prefsStub,
+      onStateChange: () => barRt?.sync?.(),
+    });
+    barRt = createHandoffLineageBarRuntime({
+      handoffController: anchorsRt,
+      onVisibilityChange: () => {
+        visNotifications += 1;
+      },
+    });
+
+    try {
+      // 1. Open Hop-7, expand Live Lineage Charter drawer, then dismiss it via ×
+      anchorsRt.sync();
+      await new Promise((r) => setTimeout(r, 25));
+      barRt.sync();
+      const bar = dom.window.document.getElementById('agy-handoff-lineage-bar');
+      assert.ok(bar && !bar.hidden);
+      assert.equal(bar.getAttribute('data-lineage-mode'), 'ancestor');
+
+      bar.querySelector('.agy-hlb-expand').click();
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(bar.getAttribute('data-expanded'), '1');
+      assert.equal(bar.querySelector('.agy-hlb-drawer').hidden, false);
+
+      const visBeforeDismiss = visNotifications;
+      bar.querySelector('.agy-hlb-dismiss').click();
+      await new Promise((r) => setTimeout(r, 150));
+      assert.equal(bar.hidden, true);
+      assert.ok(visNotifications > visBeforeDismiss, 'dismiss notifies stacking listeners after hiding');
+
+      // 2. Switch to chat B, then switch back to chat A while getAnchorsStatus is still pending:
+      //    charter bar MUST stay hidden (no 任务宪章 flash, no drawer re-expansion).
+      dom.window.history.replaceState({}, '', `/c/${cidB}`);
+      anchorsRt.sync();
+      barRt.sync();
+      await new Promise((r) => setTimeout(r, 15));
+
+      delayNextStatusA = true;
+      dom.window.history.replaceState({}, '', `/c/${cidA}`);
+      anchorsRt.sync();
+      barRt.sync();
+      assert.equal(bar.hidden, true, 'must NOT flash charter bar while status RPC is pending');
+      assert.equal(bar.querySelector('.agy-hlb-drawer').hidden, true, 'drawer must stay hidden after prior dismiss');
+
+      resolvePendingStatusA?.();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(bar.hidden, true, 'remains hidden once ancestor status resolves');
+
+      // 3. For a non-dismissed lineage chat (cidC), SWR keeps the bar visible without hide-then-pop-in flash on A->B->A
+      const cidC = 'hop-active-2';
+      dom.window.__agProjectCall = (action, payload) => {
+        if (action === 'getAnchorsStatus' && payload?.cascadeId === cidC) {
+          if (delayNextStatusA) {
+            return new Promise((resolve) => {
+              resolvePendingStatusA = () =>
+                resolve({
+                  ok: true,
+                  compactionCount: 2,
+                  handoffLineage: { ancestors: [{ cid: 'hop-active-1', title: 'Hop 1', hopIndex: 1 }], hopIndex: 2 },
+                  charterSummary: { rootGoal: 'Active SWR goal', milestoneDone: 1, milestoneTotal: 2 },
+                  repoRoot: '/tmp/repo',
+                });
+            });
+          }
+          return Promise.resolve({
+            ok: true,
+            compactionCount: 2,
+            handoffLineage: { ancestors: [{ cid: 'hop-active-1', title: 'Hop 1', hopIndex: 1 }], hopIndex: 2 },
+            charterSummary: { rootGoal: 'Active SWR goal', milestoneDone: 1, milestoneTotal: 2 },
+            repoRoot: '/tmp/repo',
+          });
+        }
+        return Promise.resolve({ ok: true, compactionCount: 0, handoffLineage: null, repoRoot: '/tmp/repo' });
+      };
+
+      delayNextStatusA = false;
+      dom.window.history.replaceState({}, '', `/c/${cidC}`);
+      anchorsRt.sync();
+      await new Promise((r) => setTimeout(r, 25));
+      barRt.sync();
+      assert.equal(bar.hidden, false);
+
+      dom.window.history.replaceState({}, '', `/c/${cidB}`);
+      anchorsRt.sync();
+      barRt.sync();
+      assert.equal(bar.hidden, true);
+
+      delayNextStatusA = true;
+      dom.window.history.replaceState({}, '', `/c/${cidC}`);
+      anchorsRt.sync();
+      barRt.sync();
+      assert.equal(bar.hidden, false, 'SWR keeps visited lineage bar immediately visible without hiding while revalidating');
+      resolvePendingStatusA?.();
+    } finally {
+      barRt.dispose();
+      anchorsRt.dispose();
+    }
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+    if (prevLsDesc) Object.defineProperty(globalThis, 'localStorage', prevLsDesc);
+    else delete globalThis.localStorage;
+    dom.window.close();
+  }
+});
