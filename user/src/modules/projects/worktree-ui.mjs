@@ -43,6 +43,7 @@ export function createWorktreeUiController(ctx) {
   let menuOpen = false;
   let menuDocBound = false;
   let activeMenuContext = null;
+  let lastMenuPos = null;
   const verifyLandCache = new Map();
   const verifyLandInFlight = new Set();
   const verifyLandSigs = new Map();
@@ -333,9 +334,15 @@ export function createWorktreeUiController(ctx) {
     };
   }
 
+  function resolveLiveAnchorEl(anchorEl) {
+    if (anchorEl && anchorEl.isConnected) return anchorEl;
+    return document.querySelector('#agy-conv-project-bar [data-ag-cpb-act="open-wt-menu"]') || null;
+  }
+
   function closeWorktreeMenu() {
     menuOpen = false;
     activeMenuContext = null;
+    lastMenuPos = null;
     const menu = document.getElementById(WT_MENU_ID);
     if (menu) menu.remove();
     if (menuDocBound) {
@@ -388,13 +395,32 @@ export function createWorktreeUiController(ctx) {
         warmConvWorktreeMap(true);
         warmRepoWorktrees(projectDir, { includeStats: true, force: true });
         onAfterChange?.();
+        if (
+          menuOpen &&
+          activeMenuContext &&
+          normPathKey(activeMenuContext.project?.dirPath) === normPathKey(projectDir)
+        ) {
+          renderTopbarWorktreeMenu(activeMenuContext.anchorEl, activeMenuContext);
+          const nextDisplay = resolveConvWorktreeDisplay(projectDir, cid);
+          if (nextDisplay.isWorktree) {
+            warmVerifyLandStatus(projectDir, nextDisplay.worktreePath, cid, { force: true });
+          }
+        }
       })
       .catch(() => {});
   }
 
   function renderTopbarWorktreeMenu(anchorEl, opts) {
-    const { project, curCid, onAfterChange } = opts;
-    if (!anchorEl || !project?.dirPath || !document.body) {
+    const { project, curCid } = opts;
+    if (!project?.dirPath || !document.body) {
+      closeWorktreeMenu();
+      return;
+    }
+    const liveAnchor = resolveLiveAnchorEl(anchorEl);
+    if (liveAnchor && activeMenuContext) {
+      activeMenuContext.anchorEl = liveAnchor;
+    }
+    if (!liveAnchor && !lastMenuPos) {
       closeWorktreeMenu();
       return;
     }
@@ -543,7 +569,6 @@ export function createWorktreeUiController(ctx) {
         if (autoBtn) {
           ev.preventDefault();
           ev.stopPropagation();
-          closeWorktreeMenu();
           bindConvToWorktree(curProj.dirPath, curConvId, '', curOnAfter);
           return;
         }
@@ -577,7 +602,6 @@ export function createWorktreeUiController(ctx) {
           ev.preventDefault();
           ev.stopPropagation();
           const targetPath = pickBtn.getAttribute('data-ag-wt-bind') || '';
-          closeWorktreeMenu();
           if (targetPath && curConvId) {
             bindConvToWorktree(curProj.dirPath, curConvId, targetPath, curOnAfter);
           }
@@ -636,13 +660,22 @@ export function createWorktreeUiController(ctx) {
     const formatVerifyReason = (code) => {
       const map = {
         dirty_worktree: L('工作区有未提交修改', 'Uncommitted changes in worktree'),
+        worktree_dirty: L('工作区有未提交修改', 'Uncommitted changes in worktree'),
+        main_worktree_dirty: L('主工作区有未提交修改', 'Uncommitted changes in main worktree'),
         stale_tests: L('测试后存在新修改', 'Edited after last tests'),
         failed_tests: L('最近测试未通过', 'Last test run failed'),
         anticheat_violation: L('测试完整性拦截', 'Test anti-cheat blocked'),
         behind_base: L('落后基准分支，需先同步', 'Behind base branch'),
         protected_branch: L('受保护分支禁止直接合入', 'Protected branch'),
+        not_linked_worktree: L('非独立 Worktree 无法直接合入', 'Not a linked worktree'),
         main_worktree_not_landable: L('主工作区无需合入', 'Main worktree'),
         zero_ahead_commits: L('无领先提交可合入', 'No commits ahead to land'),
+        nothing_to_land: L('暂无领先提交可合入', 'No commits ahead to land'),
+        same_branch: L('当前分支与目标基准相同', 'Same branch as base'),
+        detached_head: L('当前处于游离 HEAD 状态', 'Detached HEAD'),
+        main_detached_head: L('主仓处于游离 HEAD 状态', 'Main repo in detached HEAD'),
+        git_status_failed: L('工作区 Git 状态检查失败', 'Git status check failed'),
+        main_git_status_failed: L('主工作区 Git 状态检查失败', 'Main git status check failed'),
       };
       return map[code] || code;
     };
@@ -680,6 +713,7 @@ export function createWorktreeUiController(ctx) {
         const testLabels = {
           passed: L('测试通过', 'Tests passed'),
           stale: L('测后有新改', 'Tests stale'),
+          unverified_after_edit: L('测后有新改', 'Edited after tests'),
           failed: L('测试失败', 'Tests failed'),
           no_tests: L('无测试记录', 'No tests'),
         };
@@ -691,7 +725,7 @@ export function createWorktreeUiController(ctx) {
             : L(`反作弊告警 (${st.antiCheatViolations?.length || 1})`, `Integrity flagged (${st.antiCheatViolations?.length || 1})`);
 
         const checkChips = [
-          `<span class="ag-wt-v-chip" data-kind="${st.verificationState === 'passed' ? 'ok' : st.verificationState === 'failed' || st.verificationState === 'stale' ? 'warn' : 'muted'}">${escapeHtml(testLabel)}</span>`,
+          `<span class="ag-wt-v-chip" data-kind="${st.verificationState === 'passed' ? 'ok' : st.verificationState === 'failed' || st.verificationState === 'stale' || st.verificationState === 'unverified_after_edit' ? 'warn' : 'muted'}">${escapeHtml(testLabel)}</span>`,
         ];
         if (antiLabel) {
           checkChips.push(
@@ -760,12 +794,18 @@ export function createWorktreeUiController(ctx) {
       `<div class="ag-cpb-menu-sep"></div>` +
       `<button type="button" class="ag-cpb-menu-footer" data-ag-wt-cockpit="true">${escapeHtml(L('在项目驾驶舱管理 Worktrees…', 'Manage in Project Cockpit…'))}</button>`;
 
-    const r = anchorEl.getBoundingClientRect();
-    const vw = window.innerWidth || 1200;
-    const left = Math.min(Math.max(8, r.left), Math.max(8, vw - 350));
-    const top = Math.max(38, Math.round(r.bottom + 6));
-    menu.style.left = `${Math.round(left)}px`;
-    menu.style.top = `${top}px`;
+    const r = liveAnchor?.getBoundingClientRect?.() || null;
+    const hasValidRect = Boolean(r && (r.width > 0 || r.height > 0 || r.left > 0 || r.top > 0));
+    if (hasValidRect) {
+      const vw = window.innerWidth || 1200;
+      const menuW = Math.max(menu.offsetWidth || 0, 340);
+      const left = Math.round(Math.min(Math.max(8, r.left), Math.max(8, vw - menuW - 8)));
+      const top = Math.max(38, Math.round(r.bottom + 6));
+      lastMenuPos = { left, top };
+    }
+    const pos = lastMenuPos || { left: 8, top: 38 };
+    menu.style.left = `${pos.left}px`;
+    menu.style.top = `${pos.top}px`;
 
     if (!menuDocBound) {
       document.addEventListener('mousedown', onDocMouseDown, true);
@@ -777,7 +817,7 @@ export function createWorktreeUiController(ctx) {
 
   function openTopbarWorktreeMenu(anchorEl, opts) {
     if (!anchorEl || !opts?.project?.dirPath) return;
-    if (menuOpen && activeMenuContext?.anchorEl === anchorEl && !opts?.keepOpen) {
+    if (menuOpen && !opts?.keepOpen) {
       closeWorktreeMenu();
       return;
     }
