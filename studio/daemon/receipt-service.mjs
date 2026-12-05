@@ -52,7 +52,7 @@ import {
   normalizeRealPath,
   resolveCommonGitDirAsync,
 } from '../plugin/maga-git-workflow/lib/worktree-core.mjs';
-import { auditTestDiffAntiCheat } from './gold-receipt.mjs';
+import { auditTestDiffAntiCheat } from './test-anticheat.mjs';
 import {
   MAX_RECEIPT_COMMANDS,
   analyzeShellCommand,
@@ -1203,6 +1203,7 @@ export async function landWorktreeFromReceipt(
     commitMessage = '',
     deleteBranch = true,
     removeWorktree = true,
+    pushOrigin = false,
     cid = '',
     expectedHeadSha = '',
     activeConversationCids = undefined,
@@ -1600,6 +1601,20 @@ export async function landWorktreeFromReceipt(
       }
     }
 
+    let pushed = false;
+    let pushError = '';
+    if (pushOrigin === true) {
+      const pushRes = await gitExec(mainReal, ['push', 'origin', baseBranch], {
+        timeoutMs: landTimeoutMs,
+        optionalLocks: false,
+      });
+      if (pushRes.ok) {
+        pushed = true;
+      } else {
+        pushError = (pushRes.stderr || pushRes.stdout || '').trim().slice(0, 400) || 'git_push_failed';
+      }
+    }
+
     invalidateWorktreeListCache(mainReal);
     invalidateOverviewGitCache(mainReal);
     invalidateOverviewGitCache(targetReal);
@@ -1617,6 +1632,8 @@ export async function landWorktreeFromReceipt(
       landedShortSha: landedSha.slice(0, 7),
       worktreeRemoved,
       branchDeleted,
+      pushed,
+      ...(pushError ? { pushError } : {}),
       ...(cleanupWarning ? { cleanupWarning } : {}),
       indexLocked: hasIndexLock(gitCtx.commonDir),
     };
@@ -1663,6 +1680,7 @@ export async function handleReceiptRpc(action, payload = {}, opts = {}) {
         commitMessage: payload?.commitMessage || '',
         deleteBranch: payload?.deleteBranch !== false,
         removeWorktree: payload?.removeWorktree !== false,
+        pushOrigin: payload?.pushOrigin === true,
         cid: payload?.cid || payload?.cascadeId || '',
         expectedHeadSha: payload?.expectedHeadSha || '',
         activeConversationCids: Array.isArray(payload?.activeConversationCids) ? payload.activeConversationCids : undefined,

@@ -97,6 +97,17 @@ export const AUTONOMY_ICON_SPECS = Object.freeze({
     ]),
   }),
 
+  // Contextual: Verify & Land ready / collision branch merge glyph
+  verify_land: Object.freeze({
+    strokeWidth: '1.5',
+    shapes: Object.freeze([
+      Object.freeze(['circle', Object.freeze({ cx: '4.5', cy: '3.8', r: '1.5' })]),
+      Object.freeze(['circle', Object.freeze({ cx: '4.5', cy: '12.2', r: '1.5' })]),
+      Object.freeze(['circle', Object.freeze({ cx: '11.8', cy: '5.2', r: '1.5' })]),
+      Object.freeze(['path', Object.freeze({ d: 'M4.5 5.3v5.4M11.8 6.7c0 2.3-2.4 2.6-7.3 2.9' })]),
+    ]),
+  }),
+
   // Contextual: Dismiss X icon
   close: Object.freeze({
     strokeWidth: '1.5',

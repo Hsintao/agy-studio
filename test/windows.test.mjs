@@ -1301,8 +1301,6 @@ test('Windows WinForms file/folder picker PowerShell scripts host dialogs under 
 test('Windows 30px top-bar clearance applies to all fixed fullscreen drawers and modals without :has()', async () => {
   const { JSDOM } = await import('jsdom');
   const styleFiles = [
-    'studio/styles/receipt-drawer.css',
-    'studio/styles/decision-inbox.css',
     'studio/styles/fork-race.css',
     'studio/styles/studio-settings.css',
   ];
@@ -1318,8 +1316,6 @@ test('Windows 30px top-bar clearance applies to all fixed fullscreen drawers and
   };
 
   for (const [rel, selectors] of [
-    ['studio/styles/receipt-drawer.css', ['#agy-receipt-drawer', '#agy-receipt-drawer .agy-rcpt-backdrop']],
-    ['studio/styles/decision-inbox.css', ['#agy-decision-inbox', '#agy-decision-inbox .agy-inbox-backdrop']],
     ['studio/styles/fork-race.css', ['#agy-fork-race-modal', '#agy-fork-race-modal .agy-race-backdrop']],
   ]) {
     for (const sel of selectors) {
@@ -1328,10 +1324,6 @@ test('Windows 30px top-bar clearance applies to all fixed fullscreen drawers and
       assert.match(block, /top:\s*var\(--ag-win-top-bar,\s*0px\)\s*!important/, `${sel} must offset top by --ag-win-top-bar`);
     }
   }
-  assert.match(
-    extractRuleBlock(cssByRel['studio/styles/decision-inbox.css'], '#agy-decision-inbox .agy-inbox-modal'),
-    /--ag-win-top-bar/
-  );
   assert.match(
     extractRuleBlock(cssByRel['studio/styles/fork-race.css'], '#agy-fork-race-modal .agy-race-dialog'),
     /--ag-win-top-bar/
@@ -1342,8 +1334,6 @@ test('Windows 30px top-bar clearance applies to all fixed fullscreen drawers and
     `<!doctype html><html data-agy-platform="win32" style="--ag-win-top-bar: 30px">
       <head><style>${styleFiles.map((f) => cssByRel[f]).join('\n')}</style></head>
       <body>
-        <div id="agy-receipt-drawer" data-open="true"><div class="agy-rcpt-backdrop"><div class="agy-rcpt-sheet"></div></div></div>
-        <div id="agy-decision-inbox" data-open="true"><div class="agy-inbox-backdrop"><div class="agy-inbox-modal"></div></div></div>
         <div id="agy-fork-race-modal" data-open="true"><div class="agy-race-backdrop"><div class="agy-race-dialog"></div></div></div>
         <div id="agy-maga-settings-drawer" data-open="1"></div>
       </body>
@@ -1352,10 +1342,6 @@ test('Windows 30px top-bar clearance applies to all fixed fullscreen drawers and
   );
   const { document, getComputedStyle } = dom.window;
   for (const sel of [
-    '#agy-receipt-drawer',
-    '#agy-receipt-drawer .agy-rcpt-backdrop',
-    '#agy-decision-inbox',
-    '#agy-decision-inbox .agy-inbox-backdrop',
     '#agy-fork-race-modal',
     '#agy-fork-race-modal .agy-race-backdrop',
     '#agy-maga-settings-drawer',

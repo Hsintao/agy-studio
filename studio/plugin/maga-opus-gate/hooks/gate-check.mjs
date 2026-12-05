@@ -645,6 +645,26 @@ function applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginDataDir,
   persistConvState(convFile, conv, touchLogFile, pluginDataDir);
 }
 
+function detectDiscussPendingMarker(stateDir, cid, conv) {
+  const lineage = stateDir ? readJsonSafe(path.join(stateDir, 'handoff-lineage.json'), null) : null;
+  const edges = Array.isArray(lineage?.edges) ? lineage.edges : [];
+  const match = edges.find((e) => e && (e.toCid === cid || e.fromCid === cid));
+  const rootCid = getSafeCid(match?.rootCid || match?.fromCid || '') || cid;
+  const charter = rootCid && stateDir ? readJsonSafe(path.join(stateDir, 'lineage-charter', `${rootCid}.json`), null) : null;
+  if (match?.phase === 'DISCUSS_PENDING' || charter?.phaseOverride === 'DISCUSS_PENDING' || charter?.phase === 'DISCUSS_PENDING') {
+    const rev = charter?.revision ?? match?.ts ?? 1;
+    return { hash: sha1Short(`discuss:charter:${rootCid}:${rev}`), reason: 'DISCUSS_PENDING marker in Lineage Charter awaiting confirmation' };
+  }
+  const latestPlan = conv.lastPlanFile || conv.planFiles?.[conv.planFiles.length - 1] || '';
+  if (latestPlan && fs.existsSync(latestPlan)) {
+    try {
+      const txt = fs.readFileSync(latestPlan, 'utf8').slice(0, 8000);
+      if (/\bDISCUSS_PENDING\b/.test(txt)) return { hash: sha1Short(`discuss:plan:${txt}`), reason: 'Plan artifact marked DISCUSS_PENDING awaiting confirmation' };
+    } catch {}
+  }
+  return null;
+}
+
 /**
  * Evaluate a single Antigravity lifecycle hook payload synchronously.
  * Accepts optional path/clock overrides via `opts` for isolated unit tests.
@@ -906,7 +926,7 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
       if (errText) {
         conv.consecutiveErrors += 1;
         conv.lastErrorSig = sanitizePromptText(errText.split(/\r?\n/)[0], 160);
-        if (prefs.opusGateCheckpoints.debug && conv.consecutiveErrors >= 2) {
+        if (prefs.opusGateCheckpoints.debug && conv.consecutiveErrors >= 3) {
           const qp = evaluateQuotaPolicy(prefs, quota, { currentModelName: payload.modelName });
           const gitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
           writeProposalFile(
@@ -1087,6 +1107,12 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
       return {};
     }
 
+    const discussMarker = prefs.opusGateCheckpoints.plan ? detectDiscussPendingMarker(stateDir, cid, conv) : null;
+    if (discussMarker && !conv.pendingPlanHash) {
+      conv.pendingPlanHash = discussMarker.hash;
+      conv.pendingPlanReason = discussMarker.reason;
+    }
+
     const planPending = Boolean(conv.pendingPlanHash);
     const existingSemiPlan =
       prefs.opusGateMode === 'semi' ? readJsonSafe(getProposalPath(proposalsDir, cid), null) : null;
@@ -1105,16 +1131,12 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
     const riskEligible =
       prefs.opusGateCheckpoints.risk && attr.stopFiles > 0 && attr.highRiskRel.length > 0 && riskNotSeen;
 
-    const prevStopFiles = prefs.opusGateMode === 'auto' ? conv.lastAuditedStopFiles : conv.lastSuggestedStopFiles;
-    const prevStopLines = prefs.opusGateMode === 'auto' ? conv.lastAuditedStopLines : conv.lastSuggestedStopLines;
-    const stopEligible =
-      prefs.opusGateCheckpoints.stop &&
-      attr.stopFiles > 0 &&
-      (attr.stopFiles - prevStopFiles >= 3 || attr.stopLines - prevStopLines >= 120);
+    // Mechanical line-count stop trigger retired; use semantic plan/DISCUSS_PENDING, high-risk, or >=3 error loop triggers.
+    const stopEligible = false;
 
     let kind = '';
     let reason = '';
-    if (prefs.opusGateCheckpoints.debug && conv.consecutiveErrors >= 2) {
+    if (prefs.opusGateCheckpoints.debug && conv.consecutiveErrors >= 3) {
       kind = 'debug';
       reason = `Consecutive command failures (${conv.consecutiveErrors})`;
     } else if (planEligible) {
@@ -1132,7 +1154,7 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
       dismissProposalIfActive(proposalsDir, cid, (p) => {
         if (p.source !== 'hook') return false;
         if (p.kind === 'risk' || p.kind === 'stop') return true;
-        if (p.kind === 'debug') return conv.consecutiveErrors < 2;
+        if (p.kind === 'debug') return conv.consecutiveErrors < 3;
         if (p.kind === 'plan') return !hadLog;
         return false;
       });

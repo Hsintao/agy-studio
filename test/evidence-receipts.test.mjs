@@ -19,9 +19,14 @@ import {
   sanitizeReceiptForRemote,
   withAsyncFileLock,
 } from '../studio/daemon/receipt-service.mjs';
+import {
+  getTopbarVerifyLandStatus,
+  handleVerifyLandRpc,
+  invalidateVerifyLandCache,
+  resetVerifyLandCache,
+} from '../studio/daemon/verify-land-service.mjs';
 import { getRemoteConversationReceipt } from '../core/daemon/remote/studio-bridge.mjs';
 import { OWN_HOST_IDS } from '../studio/core/dom.mjs';
-import { createReceiptDrawerRuntime, RECEIPT_DRAWER_ID } from '../studio/modules/receipt-drawer.mjs';
 import { createInitialViewerState, renderViewerDrawer } from '../remote/pwa/src/viewer-drawer.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -832,8 +837,9 @@ test('Remote boundary: convo.receipt is strictly read-only and ws-server blocks 
   }
 });
 
-test('Desktop Receipt Drawer & Remote Viewer Receipt Tab support inline confirmation and read-only view', async () => {
-  // JSDOM test for Desktop Receipt Drawer inline confirmation flow
+test('Remote Viewer Receipt Tab renders read-only receipt view & desktop drawer host IDs are retired', async () => {
+  assert.equal(OWN_HOST_IDS.has('agy-receipt-drawer'), false);
+  assert.equal(OWN_HOST_IDS.has('agy-decision-inbox'), false);
   const dom = new JSDOM('<!doctype html><html data-ag-ux-lang="zh"><body></body></html>', { url: 'http://localhost/' });
   const prevWin = globalThis.window;
   const prevDoc = globalThis.document;
@@ -843,7 +849,6 @@ test('Desktop Receipt Drawer & Remote Viewer Receipt Tab support inline confirma
   globalThis.CustomEvent = dom.window.CustomEvent;
 
   try {
-    const rpcCalls = [];
     const mockReceipt = {
       ok: true,
       schema: 1,
@@ -872,49 +877,6 @@ test('Desktop Receipt Drawer & Remote Viewer Receipt Tab support inline confirma
       landEligibility: { canLand: true, reasons: [], recommendedMode: 'merge', hasPreCommitMainGuard: true },
     };
 
-    const drawer = createReceiptDrawerRuntime({
-      rpcCall: async (action, payload) => {
-        rpcCalls.push({ action, payload });
-        if (action === 'getEvidenceReceipt') return mockReceipt;
-        if (action === 'exportReceiptMarkdown') return { ok: true, markdown: '## Evidence Receipt\n' };
-        if (action === 'landWorktreeFromReceipt') {
-          return { ok: true, mode: payload.mode, baseBranch: 'main', landedShortSha: 'ccccccc', worktreeRemoved: true, branchDeleted: true };
-        }
-        return { ok: false };
-      },
-    });
-
-    drawer.open({ cid: mockReceipt.cid, repoRoot: mockReceipt.repoRoot, worktreePath: mockReceipt.worktreePath });
-    await new Promise((r) => setTimeout(r, 15));
-
-    const host = dom.window.document.getElementById(RECEIPT_DRAWER_ID);
-    assert.ok(host);
-    assert.equal(host.getAttribute('data-maga-own'), '1');
-    assert.equal(host.getAttribute('data-open'), 'true');
-    assert.ok(host.textContent.includes('改后未复测'));
-
-    // Clicking Land opens inline confirmation panel (does not land immediately!)
-    const landOpenBtn = host.querySelector('[data-agy-rcpt-land-open]');
-    landOpenBtn.click();
-    assert.equal(rpcCalls.some((c) => c.action === 'landWorktreeFromReceipt'), false);
-    const confirmPanel = host.querySelector('[data-agy-rcpt-confirm]');
-    assert.ok(confirmPanel, 'Inline confirmation panel must render before landing');
-    assert.ok(confirmPanel.textContent.includes('+42 / -7'));
-    assert.ok(confirmPanel.textContent.includes('改后未复测'));
-
-    // Confirm triggers landWorktreeFromReceipt with pinned expectedHeadSha
-    confirmPanel.querySelector('[data-agy-rcpt-land-exec]').click();
-    await new Promise((r) => setTimeout(r, 15));
-    const landCall = rpcCalls.find((c) => c.action === 'landWorktreeFromReceipt');
-    assert.ok(landCall);
-    assert.equal(landCall.payload.expectedHeadSha, mockReceipt.headSha);
-    assert.equal(landCall.payload.mode, 'merge');
-    assert.ok(host.querySelector('[data-agy-rcpt-landed]'));
-
-    drawer.dispose();
-    assert.equal(dom.window.document.getElementById(RECEIPT_DRAWER_ID), null);
-
-    // JSDOM test for Remote PWA Viewer Receipt tab
     const remoteHost = dom.window.document.createElement('div');
     dom.window.document.body.appendChild(remoteHost);
     const viewer = {
@@ -943,97 +905,6 @@ test('handleReceiptRpc exports valid Markdown and rejects unknown actions', asyn
   const badCid = await handleReceiptRpc('getEvidenceReceipt', { cid: '../etc/passwd' });
   assert.equal(badCid.ok, false);
   assert.equal(badCid.error, 'invalid_cascade_id');
-});
-
-test('Receipt Drawer blocks drag-out backdrop close and blocks Escape mid-landing', async () => {
-  const dom = new JSDOM('<!doctype html><html data-ag-ux-lang="zh-CN"><body></body></html>', {
-    url: 'http://127.0.0.1/',
-  });
-  const prevWin = globalThis.window;
-  const prevDoc = globalThis.document;
-  const prevCE = globalThis.CustomEvent;
-  globalThis.window = dom.window;
-  globalThis.document = dom.window.document;
-  globalThis.CustomEvent = dom.window.CustomEvent;
-
-  try {
-    let resolveLand = null;
-    const mockReceipt = {
-      ok: true,
-      schema: RECEIPT_SCHEMA_VERSION,
-      cid: 'conv-drawer-guard',
-      repoRoot: '/tmp/repo',
-      worktreePath: '/tmp/repo-wt/feat-g',
-      isLinkedWorktree: true,
-      branch: 'feat/guard',
-      baseBranch: 'main',
-      headSha: 'a'.repeat(40),
-      headShortSha: 'aaaaaaa',
-      ahead: 1,
-      behind: 0,
-      dirtyCount: 0,
-      dirtyFiles: [],
-      diffStat: { scope: 'branch_only', filesChanged: 1, added: 5, deleted: 1, files: [{ path: 'a.mjs', added: 5, deleted: 1 }] },
-      commands: [],
-      commandStats: { total: 0, testRuns: 0, passedTests: 0, failedTests: 0, lastTestCommand: '' },
-      verificationState: 'passed',
-      editedAfterLastTest: false,
-      warnings: [],
-      cost: { available: false },
-      reviewVerdict: { status: 'none' },
-      compactionGen: 0,
-      landEligibility: { canLand: true, reasons: [], recommendedMode: 'merge', hasPreCommitMainGuard: false },
-    };
-
-    const drawer = createReceiptDrawerRuntime({
-      rpcCall: (action) => {
-        if (action === 'getEvidenceReceipt') return Promise.resolve(mockReceipt);
-        if (action === 'landWorktreeFromReceipt') {
-          return new Promise((resolve) => {
-            resolveLand = resolve;
-          });
-        }
-        return Promise.resolve({ ok: false });
-      },
-    });
-
-    drawer.open({ cid: mockReceipt.cid, repoRoot: mockReceipt.repoRoot, worktreePath: mockReceipt.worktreePath });
-    await new Promise((r) => setTimeout(r, 15));
-
-    const host = dom.window.document.getElementById(RECEIPT_DRAWER_ID);
-    const backdrop = host.querySelector('.agy-rcpt-backdrop');
-    const sheet = host.querySelector('.agy-rcpt-sheet');
-    assert.ok(backdrop && sheet);
-
-    // 1. Drag-out from sheet onto backdrop must NOT close the drawer
-    sheet.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }));
-    backdrop.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
-    assert.equal(dom.window.__agyReceiptDrawer.isOpen(), true, 'drag-out from sheet to backdrop must not close receipt drawer');
-
-    // 2. Escape mid-landing must NOT close the drawer (even when confirm panel is open)
-    host.querySelector('[data-agy-rcpt-land-open]').click();
-    host.querySelector('[data-agy-rcpt-land-exec]').click();
-    await new Promise((r) => setTimeout(r, 5));
-    dom.window.document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    assert.equal(dom.window.__agyReceiptDrawer.isOpen(), true, 'Escape must not close receipt drawer while landing is in flight');
-
-    // Resolve landing -> normal backdrop click closes cleanly
-    resolveLand({ ok: true, mode: 'merge', baseBranch: 'main', landedShortSha: 'bbbbbbb', worktreeRemoved: true, branchDeleted: true });
-    await new Promise((r) => setTimeout(r, 15));
-    assert.ok(host.querySelector('[data-agy-rcpt-landed]'));
-
-    const backdropAfter = host.querySelector('.agy-rcpt-backdrop');
-    backdropAfter.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true, button: 0 }));
-    backdropAfter.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
-    assert.equal(dom.window.__agyReceiptDrawer.isOpen(), false, 'direct backdrop click closes drawer once landing completes');
-
-    drawer.dispose();
-  } finally {
-    globalThis.window = prevWin;
-    globalThis.document = prevDoc;
-    globalThis.CustomEvent = prevCE;
-    dom.window.close();
-  }
 });
 
 test('withAsyncFileLock recovers expired lock on live foreign PID reuse while protecting active & self locks', async () => {
@@ -1117,6 +988,209 @@ process.exit(1);
     assert.equal(fs.existsSync(path.join(sb.repoDir, 'feature.txt')), false, 'squash feature file rolled back');
     assert.equal(fs.readFileSync(path.join(sb.repoDir, 'README.md'), 'utf8'), 'user-wip-during-hook\n', 'unrelated modified file preserved');
     assert.equal(fs.readFileSync(path.join(sb.repoDir, 'untracked-wip.txt'), 'utf8'), 'keep-me\n', 'untracked file preserved');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('getTopbarVerifyLandStatus caches with 15s TTL, invalidates by repoRoot, and surfaces cross-worktree Collision Radar', async () => {
+  const tmp = mkTmp('agy-verify-land-status-');
+  resetVerifyLandCache();
+  try {
+    const sb = setupSandboxRepoWithWorktree(tmp, { branch: 'feat/wt-a' });
+    const wtBDir = fs.realpathSync.native
+      ? path.join(path.dirname(sb.wtDir), 'demo-wt-b')
+      : path.join(path.dirname(sb.wtDir), 'demo-wt-b');
+    gitSync(sb.repoDir, ['worktree', 'add', '-b', 'feat/wt-b', wtBDir, 'main']);
+    const wtBReal = fs.realpathSync(wtBDir);
+
+    const stateDir = path.join(tmp, 'state');
+    const brainDir = path.join(tmp, 'brain');
+    const convWtDir = path.join(stateDir, 'conv-worktrees');
+    const nativeProjectsDir = path.join(tmp, 'native-projects');
+    const conversationsDir = path.join(tmp, 'conversations');
+    fs.mkdirSync(convWtDir, { recursive: true });
+    fs.mkdirSync(nativeProjectsDir, { recursive: true });
+    fs.mkdirSync(conversationsDir, { recursive: true });
+
+    // Both sibling worktrees commit edits to app.mjs so Collision Radar detects overlap
+    fs.writeFileSync(path.join(sb.wtDir, 'app.mjs'), 'export const v = 2; // branch A\n', 'utf8');
+    gitSync(sb.wtDir, ['add', 'app.mjs']);
+    gitSync(sb.wtDir, ['commit', '-m', 'feat: wt-a change']);
+
+    fs.writeFileSync(path.join(wtBReal, 'app.mjs'), 'export const v = 3; // branch B conflict\n', 'utf8');
+    gitSync(wtBReal, ['add', 'app.mjs']);
+    gitSync(wtBReal, ['commit', '-m', 'feat: wt-b conflicting change']);
+
+    const cidA = '88888888-8888-4888-8888-888888888881';
+    const cidB = '88888888-8888-4888-8888-888888888882';
+    fs.writeFileSync(
+      path.join(convWtDir, `${cidA}.json`),
+      JSON.stringify({ worktreePath: sb.wtDir, repoRoot: sb.repoDir, branch: 'feat/wt-a', updatedAt: Date.now() }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(convWtDir, `${cidB}.json`),
+      JSON.stringify({ worktreePath: wtBReal, repoRoot: sb.repoDir, branch: 'feat/wt-b', updatedAt: Date.now() }),
+      'utf8'
+    );
+    writeTranscript(brainDir, cidA, [
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        source: 'MODEL',
+        status: 'DONE',
+        created_at: '2026-12-01T10:00:00Z',
+        tool_calls: [{ name: 'edit_file', args: { Path: path.join(sb.wtDir, 'app.mjs') } }],
+      },
+      {
+        step_index: 2,
+        type: 'PLANNER_RESPONSE',
+        source: 'MODEL',
+        status: 'DONE',
+        created_at: '2026-12-01T10:01:00Z',
+        tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test', Cwd: sb.wtDir } }],
+      },
+      {
+        step_index: 3,
+        type: 'GENERIC',
+        source: 'MODEL',
+        status: 'DONE',
+        created_at: '2026-12-01T10:01:02Z',
+        content: 'Command exited with code 0.\nAll green',
+      },
+    ]);
+
+    const t0 = Date.now();
+    const callOpts = {
+      stateDir,
+      brainDir,
+      convWtDir,
+      nativeProjectsDir,
+      conversationsDir,
+      authorizedDirs: [sb.repoDir],
+      allowUnregistered: true,
+      now: t0,
+    };
+
+    const res1 = await getTopbarVerifyLandStatus(
+      { cid: cidA, repoRoot: sb.repoDir, worktreePath: sb.wtDir },
+      callOpts
+    );
+    assert.equal(res1.ok, true);
+    assert.equal(res1.fromCache, false);
+    assert.equal(res1.isLinkedWorktree, true);
+    assert.equal(res1.verificationState, 'passed');
+    assert.equal(res1.canLand, true);
+    assert.ok(
+      res1.collisions.some((c) => c.otherBranch === 'feat/wt-b' && c.files.includes('app.mjs')),
+      'collision radar reports feat/wt-b overlapping app.mjs'
+    );
+
+    const res2 = await getTopbarVerifyLandStatus(
+      { cid: cidA, repoRoot: sb.repoDir, worktreePath: sb.wtDir },
+      { ...callOpts, now: t0 + 5000 }
+    );
+    assert.equal(res2.fromCache, true);
+
+    invalidateVerifyLandCache(sb.repoDir);
+    const res3 = await handleVerifyLandRpc(
+      'getTopbarVerifyLandStatus',
+      { cid: cidA, repoRoot: sb.repoDir, worktreePath: sb.wtDir },
+      { ...callOpts, now: t0 + 6000 }
+    );
+    assert.equal(res3.fromCache, false);
+
+    const unknownRes = await handleVerifyLandRpc('nonExistentVerifyAction', {}, callOpts);
+    assert.equal(unknownRes.ok, false);
+  } finally {
+    resetVerifyLandCache();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('landWorktreeFromReceipt respects pushOrigin false default, pushes to origin when true, and keeps local merge on push failure', async () => {
+  const tmp = mkTmp('agy-land-push-');
+  try {
+    const bareDir = path.join(tmp, 'remote-origin.git');
+    gitSync(tmp, ['init', '--bare', bareDir]);
+    const sb = setupSandboxRepoWithWorktree(tmp, { branch: 'feat/no-push' });
+    gitSync(sb.repoDir, ['remote', 'add', 'origin', bareDir]);
+    gitSync(sb.repoDir, ['push', '-u', 'origin', 'main']);
+    const initialOriginMain = gitSync(bareDir, ['rev-parse', 'refs/heads/main']);
+
+    const stateDir = path.join(tmp, 'state');
+    fs.mkdirSync(stateDir, { recursive: true });
+    const callOpts = { stateDir, authorizedDirs: [sb.repoDir], allowUnregistered: true, activeConversationCids: [] };
+
+    // 1. Default pushOrigin=false merges locally without touching origin/main
+    fs.writeFileSync(path.join(sb.wtDir, 'local-only.txt'), 'local\n', 'utf8');
+    gitSync(sb.wtDir, ['add', 'local-only.txt']);
+    gitSync(sb.wtDir, ['commit', '-m', 'feat: local only land']);
+    const landNoPush = await landWorktreeFromReceipt(
+      {
+        repoRoot: sb.repoDir,
+        worktreePath: sb.wtDir,
+        mode: 'merge',
+        expectedHeadSha: gitSync(sb.wtDir, ['rev-parse', 'HEAD']),
+      },
+      callOpts
+    );
+    assert.equal(landNoPush.ok, true, landNoPush.error);
+    assert.equal(landNoPush.pushed, false);
+    assert.equal(gitSync(bareDir, ['rev-parse', 'refs/heads/main']), initialOriginMain);
+
+    // 2. pushOrigin=true pushes main to origin after landing
+    const wtPushDir = path.join(path.dirname(sb.wtDir), 'wt-push-true');
+    gitSync(sb.repoDir, ['worktree', 'add', '-b', 'feat/with-push', wtPushDir, 'main']);
+    fs.writeFileSync(path.join(wtPushDir, 'pushed.txt'), 'pushed\n', 'utf8');
+    gitSync(wtPushDir, ['add', 'pushed.txt']);
+    gitSync(wtPushDir, ['commit', '-m', 'feat: land and push']);
+    const landWithPush = await landWorktreeFromReceipt(
+      {
+        repoRoot: sb.repoDir,
+        worktreePath: wtPushDir,
+        mode: 'merge',
+        pushOrigin: true,
+        expectedHeadSha: gitSync(wtPushDir, ['rev-parse', 'HEAD']),
+      },
+      callOpts
+    );
+    assert.equal(landWithPush.ok, true, landWithPush.error);
+    assert.equal(landWithPush.pushed, true);
+    assert.equal(landWithPush.pushError, undefined);
+    assert.equal(gitSync(bareDir, ['rev-parse', 'refs/heads/main']), landWithPush.landedSha);
+
+    // 3. Push failure (divergent origin/main) reports pushError while keeping local main merged cleanly
+    const peerClone = path.join(tmp, 'peer-clone');
+    gitSync(tmp, ['clone', bareDir, peerClone]);
+    gitSync(peerClone, ['config', 'user.email', 'peer@example.com']);
+    gitSync(peerClone, ['config', 'user.name', 'Peer']);
+    gitSync(peerClone, ['checkout', 'main']);
+    fs.writeFileSync(path.join(peerClone, 'upstream.txt'), 'upstream\n', 'utf8');
+    gitSync(peerClone, ['add', 'upstream.txt']);
+    gitSync(peerClone, ['commit', '-m', 'chore: upstream advance']);
+    gitSync(peerClone, ['push', 'origin', 'main']);
+
+    const wtDivDir = path.join(path.dirname(sb.wtDir), 'wt-push-fail');
+    gitSync(sb.repoDir, ['worktree', 'add', '-b', 'feat/push-fail', wtDivDir, 'main']);
+    fs.writeFileSync(path.join(wtDivDir, 'local-div.txt'), 'div\n', 'utf8');
+    gitSync(wtDivDir, ['add', 'local-div.txt']);
+    gitSync(wtDivDir, ['commit', '-m', 'feat: local diverged land']);
+    const landPushFail = await landWorktreeFromReceipt(
+      {
+        repoRoot: sb.repoDir,
+        worktreePath: wtDivDir,
+        mode: 'merge',
+        pushOrigin: true,
+        expectedHeadSha: gitSync(wtDivDir, ['rev-parse', 'HEAD']),
+      },
+      callOpts
+    );
+    assert.equal(landPushFail.ok, true, landPushFail.error);
+    assert.equal(landPushFail.pushed, false);
+    assert.ok(landPushFail.pushError && landPushFail.pushError.length > 0, 'surfaces push error without rolling back local merge');
+    assert.equal(gitSync(sb.repoDir, ['rev-parse', 'main']), landPushFail.landedSha);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

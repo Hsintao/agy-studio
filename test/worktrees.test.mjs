@@ -675,6 +675,42 @@ test('worktree UI (Topbar, #agy-wt-menu, Cockpit strip, chat badges) & compiled 
         worktreeList = worktreeList.filter((x) => x.realPath !== payload.worktreePath);
         return { ok: true, removedPath: payload.worktreePath, branch: 'feat/wt-2', branchDeleted: false };
       }
+      if (action === 'getTopbarVerifyLandStatus') {
+        return {
+          ok: true,
+          cid: payload.cid || '',
+          isLinkedWorktree: true,
+          repoRoot: mainPath,
+          worktreePath: payload.worktreePath || wt2Path,
+          branch: 'feat/wt-2',
+          baseBranch: 'main',
+          headSha: 'deadbeef123456',
+          headShortSha: 'deadbee',
+          dirtyCount: 0,
+          ahead: 2,
+          behind: 0,
+          filesChanged: 1,
+          added: 10,
+          deleted: 2,
+          verificationState: 'passed',
+          editedAfterLastTest: false,
+          antiCheatAvailable: true,
+          antiCheatPassed: true,
+          antiCheatViolations: [],
+          canLand: true,
+          recommendedMode: 'merge',
+          blockReasons: [],
+          collisions: [{ otherBranch: 'feat/wt-1', worktreePath: wt1Path, files: ['app.mjs'], hasMergeConflict: false }],
+        };
+      }
+      if (action === 'exportReceiptMarkdown') {
+        return { ok: true, markdown: '# PR Summary\n- branch: feat/wt-2' };
+      }
+      if (action === 'landWorktreeFromReceipt') {
+        worktreeList = worktreeList.filter((x) => x.realPath !== payload.worktreePath);
+        delete convMap[payload.cid];
+        return { ok: true, landedSha: 'cafebabe123', landedShortSha: 'cafebab', baseBranch: 'main', pushed: Boolean(payload.pushOrigin) };
+      }
       if (action === 'readContext') {
         return { ok: true, dirPath: payload.dirPath, gitBranch: 'main', instructions: '# Rules', files: [], extraFolders: [], scheduledTasks: [] };
       }
@@ -760,12 +796,34 @@ test('worktree UI (Topbar, #agy-wt-menu, Cockpit strip, chat badges) & compiled 
     assert.equal(gitBtnAfterBind.hasAttribute('data-collision'), false);
     assert.equal(projMod.getConversationBranchBadge(cid), 'feat/wt-2');
 
-    // Re-opening menu after manual pin exposes Auto tracking reset button
+    // Re-opening menu after manual pin exposes Auto tracking reset button + Topbar Verify & Land + Collision Radar + Push Toggle
     gitBtnAfterBind.click();
+    await settle(30);
     const wtMenu2 = d.getElementById('agy-wt-menu');
     assert.ok(wtMenu2.querySelector('[data-ag-wt-auto]'), 'manual pin shows Auto reset button');
-    d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    assert.ok(wtMenu2.querySelector('.ag-wt-verify[data-state="collision"]'), 'renders Verify & Land card with Collision Radar');
+    assert.match(wtMenu2.querySelector('.ag-wt-radar')?.textContent || '', /feat\/wt-1.*app\.mjs/);
+    assert.equal(wtMenu2.querySelector('[data-ag-wt-land]')?.textContent?.trim(), 'Land → main');
+    const pushToggle = wtMenu2.querySelector('[data-ag-wt-push-toggle]');
+    assert.ok(pushToggle);
+    pushToggle.checked = true;
+    pushToggle.dispatchEvent(new w.Event('change', { bubbles: true }));
+    assert.equal(wtMenu2.querySelector('[data-ag-wt-land]')?.textContent?.trim(), 'Land → main + Push');
+    wtMenu2.querySelector('[data-ag-wt-pr-summary]')?.click();
+    await settle(15);
+    assert.ok(rpcCalls.some((c) => c.action === 'exportReceiptMarkdown'));
+    wtMenu2.querySelector('[data-ag-wt-land]')?.click();
+    await settle(30);
+    const landCall = rpcCalls.find((c) => c.action === 'landWorktreeFromReceipt');
+    assert.ok(landCall && landCall.payload?.pushOrigin === true, 'dispatches landWorktreeFromReceipt with pushOrigin=true');
     assert.equal(d.getElementById('agy-wt-menu'), null);
+    // Re-bind convMap back to wt2 so subsequent Cockpit tests remain identical
+    convMap[cid] = { cid, worktreePath: wt2Path, branch: 'feat/wt-2', repoRoot: mainPath, source: 'manual', updatedAt: Date.now() };
+    worktreeList = [
+      worktreeList[0],
+      worktreeList[1],
+      { path: wt2Path, realPath: wt2Path, branch: 'feat/wt-2', isMain: false, isProtected: false, boundCids: [], collisionCids: [], git: { branch: 'feat/wt-2', changedFiles: 0, added: 0, deleted: 0 }, ahead: 0 },
+    ];
 
     // Open Projects Cockpit: check Active Worktrees strip, workflow policy selector, parallel nudge, switch chip, create & 2-step clean, chat branch badge
     projMod.openProjectsView('proj-maga');
