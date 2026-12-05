@@ -896,10 +896,13 @@ export function createSidebarProjectsModule(rt) {
     }
     for (const c of standaloneChats) itemsById.set(c.id, c);
 
-    const nowBucket = Math.floor(Date.now() / 30000);
     const nowSec = Math.floor(Date.now() / 1000);
     const projSecCollapsed = collapsedSections.has('projects');
     const convSecCollapsed = collapsedSections.has('conversations');
+    const rowAgeSig = (c) =>
+      c.status && c.status.kind !== 'unread'
+        ? ''
+        : (hooks.formatRelativeAge ? hooks.formatRelativeAge(c.updatedAt, nowSec) : '');
 
     const sig = [
       FEAT.i18n ? 1 : 0,
@@ -913,16 +916,15 @@ export function createSidebarProjectsModule(rt) {
       standaloneLimit,
       renamingId,
       activeId,
-      nowBucket,
       allocated.items
         .map((p) =>
           `${p.id}:${p.name}:${p.collapsed ? 1 : 0}:${p.expandedOverride ? 1 : 0}:${p.hiddenCount}:${p.visibleChats
-            .map((c) => `${c.id}:${c.title}:${hooks.getConversationBranchBadge?.(c.id) || ''}:${c.status ? `${c.status.kind}-${c.status.subkind}-${c.status.detail || ''}` : 'idle'}:${Math.floor(c.updatedAt / 60)}`)
+            .map((c) => `${c.id}:${c.title}:${hooks.getConversationBranchBadge?.(c.id) || ''}:${c.status ? `${c.status.kind}-${c.status.subkind}-${c.status.detail || ''}` : 'idle'}:${rowAgeSig(c)}`)
             .join(',')}`
         )
         .join('|'),
       `${standaloneChats.length}:${standaloneShown
-        .map((c) => `${c.id}:${c.title}:${hooks.getConversationBranchBadge?.(c.id) || ''}:${c.status ? `${c.status.kind}-${c.status.subkind}-${c.status.detail || ''}` : 'idle'}:${Math.floor(c.updatedAt / 60)}`)
+        .map((c) => `${c.id}:${c.title}:${hooks.getConversationBranchBadge?.(c.id) || ''}:${c.status ? `${c.status.kind}-${c.status.subkind}-${c.status.detail || ''}` : 'idle'}:${rowAgeSig(c)}`)
         .join(',')}`,
     ].join('||');
 

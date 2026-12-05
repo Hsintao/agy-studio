@@ -1196,6 +1196,122 @@ test('createVerifyLandSignalRuntime settles on busy->idle, enforces fleetVerifyM
   });
 });
 
+test('createVerifyLandSignalRuntime discards stale in-flight refresh after invalidation and re-runs queued force refresh', { skip: skipDom }, async () => {
+  const dom = new JSDOM(
+    `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
+      <div id="antigravity.agentSidePanelInputBox">
+        <div class="agy-composer-footer"><div class="left-group"></div><div class="right-group"></div></div>
+      </div>
+    </body></html>`,
+    { url: 'http://127.0.0.1/c/conv-vl-race' }
+  );
+
+  await withMockDom(dom, async () => {
+    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: buildAutonomyProfilePatch('fleet') });
+    let releaseFirstStatus = null;
+    let firstStatusDone = false;
+    let statusCalls = 0;
+    let worktreeLinked = true;
+    const emittedSignals = [];
+    window.addEventListener('agy:verify-land-status', (ev) => {
+      if (ev.detail?.source === 'signal') emittedSignals.push(ev.detail.status);
+    });
+
+    const vl = createVerifyLandSignalRuntime({
+      studioPrefs,
+      callProject: async (action) => {
+        if (action === 'getConvWorktreeMap') {
+          return {
+            ok: true,
+            entries: worktreeLinked
+              ? { 'conv-vl-race': { cid: 'conv-vl-race', worktreePath: '/tmp/repo-wt/feat-race', repoRoot: '/tmp/repo', branch: 'feat/race' } }
+              : {},
+          };
+        }
+        if (action === 'getTopbarVerifyLandStatus') {
+          statusCalls += 1;
+          if (statusCalls === 1) {
+            await new Promise((resolve) => {
+              releaseFirstStatus = resolve;
+            });
+            firstStatusDone = true;
+            return {
+              ok: true,
+              isLinkedWorktree: true,
+              repoRoot: '/tmp/repo',
+              worktreePath: '/tmp/repo-wt/feat-race',
+              branch: 'feat/race',
+              baseBranch: 'main',
+              headShortSha: 'aaaa111',
+              dirtyCount: 0,
+              ahead: 1,
+              canLand: true,
+              verificationState: 'passed',
+              collisions: [],
+            };
+          }
+          return {
+            ok: true,
+            isLinkedWorktree: true,
+            repoRoot: '/tmp/repo',
+            worktreePath: '/tmp/repo-wt/feat-race',
+            branch: 'feat/race',
+            baseBranch: 'main',
+            headShortSha: 'bbbb222',
+            dirtyCount: 0,
+            ahead: 2,
+            canLand: true,
+            verificationState: 'passed',
+            collisions: [],
+          };
+        }
+        return { ok: false };
+      },
+    });
+
+    try {
+      // Case 1: In-flight refresh resolves AFTER external null invalidation -> must discard stale pre-land result
+      const pendingFirst = vl.refreshForCid('conv-vl-race', { force: true });
+      while (!releaseFirstStatus) {
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      worktreeLinked = false;
+      window.dispatchEvent(
+        new window.CustomEvent('agy:verify-land-status', {
+          detail: { cid: 'conv-vl-race', worktreePath: '/tmp/repo-wt/feat-race', status: null, source: 'topbar' },
+        })
+      );
+      releaseFirstStatus();
+      const firstResult = await pendingFirst;
+      assert.equal(firstStatusDone, true);
+      assert.equal(firstResult, null, 'stale in-flight result after null invalidation must be discarded');
+      assert.equal(vl.getSignal('conv-vl-race').active, false, 'post-land signal must remain inactive');
+      assert.equal(emittedSignals.length, 0, 'stale signal event must not be emitted');
+
+      // Case 2: force refresh while another call is in flight queues and executes cleanly in finally
+      statusCalls = 0;
+      releaseFirstStatus = null;
+      worktreeLinked = true;
+      const inFlightCall = vl.refreshForCid('conv-vl-race', { force: true });
+      while (!releaseFirstStatus) {
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      const queuedResult = await vl.refreshForCid('conv-vl-race', { force: true });
+      assert.equal(queuedResult, null);
+      releaseFirstStatus();
+      await inFlightCall;
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(statusCalls, 2, 'queued force refresh must re-run in finally');
+      assert.equal(emittedSignals.length, 2, 'uninvalidated first and queued follow-up refreshes emit signals');
+      assert.equal(emittedSignals.at(-1)?.headShortSha, 'bbbb222', 'latest emitted signal reflects queued follow-up');
+      assert.equal(vl.getSignal('conv-vl-race').active, true);
+    } finally {
+      vl.dispose();
+      studioPrefs.dispose();
+    }
+  });
+});
+
 test('Autonomy Pill & Menu render verify_land card, trigger open-verify-land, and support dismiss', { skip: skipDom }, async () => {
   const dom = new JSDOM(
     `<!doctype html><html data-ag-ux-lang="zh-CN"><body>

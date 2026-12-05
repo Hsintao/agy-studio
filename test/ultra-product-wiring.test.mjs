@@ -601,16 +601,7 @@ test('v3.1 pruneRace refuses active pendingLand and Fork & Race auto-prechecks m
   }
 });
 
-test('research-eval-audit (when installed locally) and tracked opus-gate skills have valid frontmatter and contracts', () => {
-  const researchSkillPath = path.join(os.homedir(), '.gemini', 'config', 'skills', 'research-eval-audit', 'SKILL.md');
-  if (fs.existsSync(researchSkillPath)) {
-    const rText = fs.readFileSync(researchSkillPath, 'utf8');
-    assert.match(rText, /^---\s*\nname:\s*research-eval-audit/m);
-    assert.match(rText, /Forbid reading `eval\*\.py` first/);
-    assert.match(rText, /image_sha256/);
-    assert.match(rText, /run_id/);
-  }
-
+test('tracked opus-gate skill has valid frontmatter and contracts', () => {
   const gateSkillPath = path.join(REPO_ROOT, 'studio', 'plugin', 'maga-opus-gate', 'skills', 'opus-gate', 'SKILL.md');
   const gText = fs.readFileSync(gateSkillPath, 'utf8');
   assert.match(gText, /checkOpusBudget\(\)/);

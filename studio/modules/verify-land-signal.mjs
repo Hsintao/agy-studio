@@ -56,9 +56,18 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
   let convMapCache = { ts: 0, promise: null, entries: {} };
   const statusByCid = new Map(); // cid -> { ts, data }
   const inFlightCids = new Set();
+  const genByCid = new Map(); // cid -> number
+  const pendingForceCids = new Set();
   const dismissedKeyByCid = new Map(); // cid -> string
   let lastEmittedSig = '';
   let listenerBound = false;
+
+  function bumpCidGen(cid) {
+    if (!cid) return 0;
+    const next = (genByCid.get(cid) || 0) + 1;
+    genByCid.set(cid, next);
+    return next;
+  }
 
   const getMode = () => {
     const m = studioPrefs?.get?.()?.fleetVerifyMode;
@@ -112,11 +121,16 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
     if (!force && cached && nowFn() - cached.ts < STATUS_TTL_MS) {
       return cached.data;
     }
-    if (inFlightCids.has(cid)) return null;
+    if (inFlightCids.has(cid)) {
+      if (force) pendingForceCids.add(cid);
+      return null;
+    }
+    const reqGen = genByCid.get(cid) || 0;
     inFlightCids.add(cid);
     try {
       const rec = await resolveConvWorktree(cid, { force });
-      if (disposed || !isLinkedWorktreeRecord(rec)) {
+      if (disposed || (genByCid.get(cid) || 0) !== reqGen) return null;
+      if (!isLinkedWorktreeRecord(rec)) {
         statusByCid.delete(cid);
         emitChange();
         return null;
@@ -132,7 +146,7 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
         },
         8000
       );
-      if (disposed) return null;
+      if (disposed || (genByCid.get(cid) || 0) !== reqGen) return null;
       if (!res?.ok || !res.isLinkedWorktree) {
         statusByCid.delete(cid);
         emitChange();
@@ -155,6 +169,10 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
       return res;
     } finally {
       inFlightCids.delete(cid);
+      if (!disposed && pendingForceCids.has(cid)) {
+        pendingForceCids.delete(cid);
+        void refreshForCid(cid, { force: true });
+      }
     }
   }
 
@@ -164,11 +182,17 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
     if (!detail || detail.source === 'signal') return;
     const targetCid = String(detail.cid || prevCid || getActiveRouteCid() || '').trim();
     if (detail.status === null) {
-      if (targetCid) statusByCid.delete(targetCid);
+      if (targetCid) {
+        bumpCidGen(targetCid);
+        statusByCid.delete(targetCid);
+      }
       if (detail.worktreePath) {
         const wtNorm = normPathKey(detail.worktreePath);
         for (const [k, entry] of statusByCid.entries()) {
-          if (normPathKey(entry?.data?.worktreePath) === wtNorm) statusByCid.delete(k);
+          if (normPathKey(entry?.data?.worktreePath) === wtNorm) {
+            bumpCidGen(k);
+            statusByCid.delete(k);
+          }
         }
       }
       convMapCache.ts = 0;
@@ -176,6 +200,7 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
       return;
     }
     if (detail.status?.ok && targetCid) {
+      bumpCidGen(targetCid);
       statusByCid.set(targetCid, { ts: nowFn(), data: detail.status });
       emitChange();
     }
@@ -356,6 +381,8 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
     }
     statusByCid.clear();
     inFlightCids.clear();
+    genByCid.clear();
+    pendingForceCids.clear();
     dismissedKeyByCid.clear();
   }
 

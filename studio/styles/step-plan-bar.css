@@ -1,6 +1,6 @@
 /* ==========================================================================
  * Composer-Top Pinned Step Plan Bar (#agy-step-plan-bar)
- * Pure flat selectors; zero CSS :has(); zero backdrop-filter (Win32 parity).
+ * Pure flat selectors; zero CSS pseudo-has rules; zero backdrop-filter (Win32 parity).
  * ========================================================================== */
 
 @keyframes agySpbIn {

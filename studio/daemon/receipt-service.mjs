@@ -1161,15 +1161,21 @@ export async function withAsyncFileLock(lockFile, fn, opts = {}) {
       try {
         const st = fs.statSync(lockPath, { throwIfNoEntry: false });
         if (st) {
+          let raw = '';
           let holderPid = 0;
           try {
-            const raw = fs.readFileSync(lockPath, 'utf8').trim();
+            raw = fs.readFileSync(lockPath, 'utf8').trim();
             holderPid = Number.parseInt(raw.split(':')[0] || '', 10);
           } catch {}
           const deadPid = Number.isInteger(holderPid) && holderPid > 0 && !isPidAlive(holderPid);
           const expired = Date.now() - st.mtimeMs > staleMs && holderPid !== process.pid;
           if (deadPid || expired) {
-            fs.rmSync(lockPath, { force: true });
+            try {
+              const latestRaw = fs.readFileSync(lockPath, 'utf8').trim();
+              if (latestRaw === raw) {
+                fs.rmSync(lockPath, { force: true });
+              }
+            } catch {}
             continue;
           }
         }

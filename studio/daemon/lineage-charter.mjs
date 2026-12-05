@@ -732,6 +732,7 @@ function scheduleBackgroundCharterDistill(charterFile, doc, evidence, opts = {})
     }
   } catch {}
 
+  const startedAtMs = Date.now();
   inFlightDistillations.add(charterFile);
   void distillCharterWithFlash(evidence, opts)
     .then((res) => {
@@ -742,6 +743,15 @@ function scheduleBackgroundCharterDistill(charterFile, doc, evidence, opts = {})
       distillCooldowns.delete(charterFile);
       const latestRaw = readJsonOrFallback(charterFile, null);
       const latestDoc = normalizeStoredCharterDoc(latestRaw || doc, doc.rootCid);
+      const latestDerived = latestDoc.derivedSummary;
+      const latestDerivedTs = Number(latestDerived?.derivedAtMs || latestDerived?.distilledAtMs || 0);
+      if (
+        latestDerived &&
+        latestDerivedTs > startedAtMs &&
+        latestDerived.evidenceHash !== evidence.evidenceHash
+      ) {
+        return;
+      }
       if (!latestDoc.rootUserGoal && doc.rootUserGoal) latestDoc.rootUserGoal = doc.rootUserGoal;
       latestDoc.derivedSummary = res.distilled;
       latestDoc.updatedAtMs = Date.now();
