@@ -9,7 +9,7 @@
  * - Intentionally retained under this filename/kernel ID as a headless state controller;
  *   legacy Row-1 pill DOM cleanup is owned centrally by `cleanupLegacyRow1Pills` in `autonomy-pill.mjs`.
  */
-import { getActiveRouteCid, isComposerRunning, isZhUi, L } from '../core/env.mjs';
+import { getActiveRouteCid, isComposerRunning, isConversationBusy, isZhUi, L } from '../core/env.mjs';
 
 export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   const STRIP_DISMISS_STORAGE_KEY = 'agy_studio_handoff_strip_dismissed_v1';
@@ -17,7 +17,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
 
   let disposed = false;
   let prevCid = '';
-  let prevRunning = null;
+  let prevBusy = null;
   let settleTimer = 0;
   let statusCache = { cid: '', ts: 0, inFlight: false, data: null };
   let handoffInFlight = false;
@@ -871,7 +871,8 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   function read(snapshot) {
     const cid = snapshot ? snapshot.cid : getActiveRouteCid();
     const running = snapshot ? snapshot.isRunning : isComposerRunning();
-    return { cid, running };
+    const busy = snapshot ? Boolean(snapshot.isBusy || running) : isConversationBusy(cid, { isRunning: running });
+    return { cid, running, busy };
   }
 
   function write(snapshot, planArg) {
@@ -879,21 +880,22 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     const plan = planArg !== undefined ? planArg : read(snapshot);
     if (!plan) return;
     const { cid, running } = plan;
+    const busy = plan.busy !== undefined ? Boolean(plan.busy || running) : isConversationBusy(cid, { isRunning: running });
     if (cid !== prevCid) {
       prevCid = cid;
       if (settleTimer) {
         clearTimeout(settleTimer);
         settleTimer = 0;
       }
-      if (cid && isEnabled()) fetchStatus(cid, true);
-    } else if (prevRunning === true && running === false && cid && isEnabled()) {
+      if (cid && !busy && isEnabled()) fetchStatus(cid, true);
+    } else if (prevBusy === true && busy === false && cid && isEnabled()) {
       if (settleTimer) clearTimeout(settleTimer);
       settleTimer = setTimeout(() => {
         settleTimer = 0;
-        if (!disposed && isEnabled()) fetchStatus(cid, true);
+        if (!disposed && isEnabled() && !isConversationBusy(cid)) fetchStatus(cid, true);
       }, 450);
     }
-    prevRunning = running;
+    prevBusy = busy;
     const nextSig = computeSignalSig(getSignal(cid));
     if (snapshot) lastEmittedSignalSig = nextSig;
     else emitChange(false, nextSig);
@@ -922,7 +924,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   }
 
   return {
-    topics: ['composer', 'metrics', 'route', 'prefs'],
+    topics: ['composer', 'metrics', 'route', 'prefs', 'subagent'],
     read,
     write,
     sync,

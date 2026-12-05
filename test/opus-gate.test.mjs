@@ -2891,3 +2891,73 @@ test('resolveEffectiveGateMode unifies hook and preflight precedence across lega
     dirs.cleanup();
   }
 });
+
+test('opus-gate-pill & autonomy-pill hold pending review proposals until subagents/agent finish and wait for user input', { skip: skipDom }, async () => {
+  const cid = 'conv_busy_hold_777';
+  const dom = new JSDOM(
+    `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
+      <div id="antigravity.agentSidePanelInputBox">
+        <div data-lexical-editor="true"></div>
+        <div class="agy-composer-footer">
+          <div class="left-group"><span>anchor</span></div>
+          <div class="right-group"></div>
+        </div>
+      </div>
+    </body></html>`,
+    { url: `http://127.0.0.1/c/${cid}` }
+  );
+
+  await withMockDom(dom, async () => {
+    let fetchedCount = 0;
+    window.__agProjectCall = async (action, payload) => {
+      if (action === 'getOpusGateStatus') {
+        if (payload?.cascadeId === cid) fetchedCount += 1;
+        return {
+          ok: true,
+          pluginInstalled: true,
+          quotaState: { claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 90 } },
+          proposal: payload?.cascadeId === cid ? { kind: 'risk', reason: 'High-risk file changes (kernel.mjs)', diffHash: 'bh1', ts: Date.now() } : null,
+        };
+      }
+      return { ok: false };
+    };
+    window.__ag_last_metrics = {
+      cascadeId: cid,
+      stats: { children: [{ id: 'sub-worker-1', agentName: 'research', running: true, killed: false }] },
+    };
+
+    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { opusGateMode: 'semi', opusGateModel: 'opus' } });
+    let autonomy = null;
+    const runtime = createOpusGatePillRuntime({
+      studioPrefs,
+      onStateChange: () => autonomy?.sync?.(),
+    });
+    autonomy = createAutonomyPillRuntime({ studioPrefs, reviewController: runtime });
+    try {
+      // Initial sync while background subagent is running: capsule stays calm idle, no premature review fetch
+      runtime.sync();
+      autonomy.sync();
+      await tick(30);
+      const pill = document.getElementById('agy-autonomy-pill');
+      assert.ok(pill);
+      assert.equal(pill.getAttribute('data-state'), 'idle');
+      assert.equal(runtime.getSignal(cid).proposal, null);
+      assert.equal(fetchedCount, 0);
+
+      // Subagent completes and agent waits for user input -> settle timer fetches & surfaces review prompt
+      window.__ag_last_metrics.stats.children = [
+        { id: 'sub-worker-1', agentName: 'research', running: false, killed: false },
+      ];
+      runtime.sync();
+      autonomy.sync();
+      await tick(720);
+      assert.equal(fetchedCount >= 1, true);
+      assert.equal(runtime.getSignal(cid).proposal?.kind, 'risk');
+      assert.equal(pill.getAttribute('data-state'), 'review');
+    } finally {
+      autonomy.dispose();
+      runtime.dispose();
+      studioPrefs.dispose();
+    }
+  });
+});

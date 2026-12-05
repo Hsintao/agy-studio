@@ -8,8 +8,17 @@
  *    store subscription, metrics change detection, and visibilitychange recovery.
  * 4. Silent submit & Style B timeline divider (`─── ▸ Resumed ───`).
  */
-import { isVisibleFast, setAttr } from '../core/dom.mjs';
-import { getActiveRouteCid, isComposerRunning, isZhUi, L } from '../core/env.mjs';
+import { setAttr } from '../core/dom.mjs';
+import {
+  findLiveTrajectoryStore,
+  getActiveRouteCid,
+  hasRunningSubagentFromMetrics,
+  hasVisibleIdleStatusText,
+  isComposerRunning,
+  isZhUi,
+  L,
+  readLiveSummaryFromStore,
+} from '../core/env.mjs';
 
 const ABNORMAL_TERM_REASONS = new Set([1, 2, 3, 6, 11]);
 
@@ -98,91 +107,11 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
   }
 
   function findLiveStore() {
-    if (typeof document === 'undefined') return null;
-    const rootEl = document.getElementById('root');
-    const anchors = [
-      document.querySelector?.('[data-testid="conversation-list-sidebar"]'),
-      document.querySelector?.('[data-testid="sidebar-navigation-items"]'),
-      document.querySelector?.('.bg-sidebar'),
-      rootEl?.firstElementChild || rootEl?.children?.[0],
-      document.body,
-    ].filter(Boolean);
-    for (const anchor of anchors) {
-      const fk = Object.keys(anchor).find(
-        (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactContainer$')
-      );
-      let f = fk ? anchor[fk] : null;
-      for (let i = 0; i < 40 && f; i++, f = f.return) {
-        const mp = f.memoizedProps;
-        const candStore = mp?.sidebarStore || mp?.store || mp?.value?.store;
-        if (candStore && typeof candStore.getState === 'function') {
-          try {
-            const st = candStore.getState();
-            if (st && st.trajectorySummaries && typeof st.trajectorySummaries.summaries === 'object') {
-              return candStore;
-            }
-          } catch {}
-        }
-      }
-    }
-    return null;
+    return findLiveTrajectoryStore();
   }
 
   function readSummaryFromStore(store, cid) {
-    if (!store || !cid) return null;
-    try {
-      const st = store.getState?.();
-      const sum = st?.trajectorySummaries?.summaries?.[cid];
-      if (!sum || typeof sum !== 'object') return null;
-      const status = Number(sum.status ?? 0);
-      const notFullyIdle = Boolean(sum.notFullyIdle);
-      const killed = Boolean(sum.killed);
-      const hasRunningSubagents = Boolean(sum.hasRunningSubagents);
-      const hasActiveChildren = Boolean(sum.hasActiveChildren);
-      const backgroundTaskCount = Number(sum.backgroundTaskCount || 0);
-      const waitingCount = Array.isArray(sum.waitingSteps) ? sum.waitingSteps.length : 0;
-      const interrupted = Boolean(sum.interrupted);
-      const termReason = Number(sum.latestExecutorTerminationReason ?? 0);
-      const stepCount = Number(sum.stepCount ?? 0);
-      const isBusy = Boolean(
-        !killed &&
-          (status === 2 ||
-            status === 3 ||
-            status === 4 ||
-            notFullyIdle ||
-            hasRunningSubagents ||
-            hasActiveChildren ||
-            backgroundTaskCount > 0 ||
-            waitingCount > 0)
-      );
-      const isFullyIdle = Boolean(
-        !killed &&
-          status === 1 &&
-          !notFullyIdle &&
-          !hasRunningSubagents &&
-          !hasActiveChildren &&
-          backgroundTaskCount === 0 &&
-          waitingCount === 0
-      );
-      const sig = `${status}|${notFullyIdle ? 1 : 0}|${killed ? 1 : 0}|${hasRunningSubagents ? 1 : 0}|${hasActiveChildren ? 1 : 0}|${backgroundTaskCount}|${waitingCount}|${interrupted ? 1 : 0}|${termReason}|${stepCount}`;
-      return {
-        status,
-        notFullyIdle,
-        killed,
-        hasRunningSubagents,
-        hasActiveChildren,
-        backgroundTaskCount,
-        waitingCount,
-        interrupted,
-        termReason,
-        stepCount,
-        isBusy,
-        isFullyIdle,
-        sig,
-      };
-    } catch {
-      return null;
-    }
+    return readLiveSummaryFromStore(store, cid);
   }
 
   function readLiveConversationSummary(cid) {
@@ -215,24 +144,6 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
       });
       if (typeof maybeUnsub === 'function') unsubStore = maybeUnsub;
     } catch {}
-  }
-
-  function hasVisibleIdleStatusText() {
-    if (typeof document === 'undefined') return false;
-    const nodes = document.querySelectorAll?.('[data-testid="conversation-view"] [data-testid="idle-status-text"]') || [];
-    for (const el of nodes) {
-      if (isVisibleFast(el)) return true;
-    }
-    return false;
-  }
-
-  function hasRunningSubagentFromMetrics(cid) {
-    if (typeof window === 'undefined' || !cid) return false;
-    const m = window.__ag_last_metrics;
-    if (!m || (m.cascadeId && m.cascadeId !== cid)) return false;
-    const children = m?.stats?.children;
-    if (!Array.isArray(children) || !children.length) return false;
-    return children.some((c) => c && c.running && !c.killed);
   }
 
   function getMetricsSig(cid) {
