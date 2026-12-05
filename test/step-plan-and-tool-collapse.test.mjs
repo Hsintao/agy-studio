@@ -480,7 +480,7 @@ test('step-plan-bar deduplicates inline step-plan, docks as single-line monochro
     assert.equal(bar.querySelector('.agy-spb-count')?.textContent, '1/4');
     assert.equal(bar.querySelector('.agy-spb-headline')?.textContent, '执行终审复核');
     assert.ok(bar.querySelector('.agy-spb-status svg'), 'status glyph uses SVG');
-    assert.equal(bar.querySelector('.agy-spb-dismiss')?.hidden, true);
+    assert.equal(bar.querySelector('.agy-spb-dismiss'), null);
     assert.deepEqual(reqCids, [cid1], 'initial [data-testid="step-plan"] DOM observation triggers metrics refresh even when not running');
 
     // Hiding lineage bar transitions top-eave drawer to non-stacked integrated state
@@ -512,7 +512,7 @@ test('step-plan-bar deduplicates inline step-plan, docks as single-line monochro
     assert.equal(bar.hidden, true);
     assert.equal(doc.documentElement.hasAttribute('data-agy-step-plan-docked'), false);
 
-    // Active plan expanded in cid2 auto-collapses when transitioning to allDone
+    // Active plan expanded in cid2 auto-hides upon allDone while keeping inline step-plan deduplicated for that turn
     dom.window.__ag_last_metrics = { cascadeId: cid2, hasData: true, latestStepPlan: activePlan };
     rt.sync();
     bar.querySelector('.agy-spb-head')?.click();
@@ -531,15 +531,8 @@ test('step-plan-bar deduplicates inline step-plan, docks as single-line monochro
       },
     };
     rt.sync();
-    assert.equal(bar.hidden, false);
-    assert.equal(bar.querySelector('.agy-spb-count')?.textContent, '2/2');
-    assert.equal(bar.querySelector('.agy-spb-body')?.hidden, true, 'allDone state shifts key and auto-collapses');
-    assert.equal(bar.querySelector('.agy-spb-dismiss')?.hidden, false);
-
-    // Dismiss hides completed bar while keeping inline step-plan deduplicated on that turn
-    bar.querySelector('.agy-spb-dismiss')?.click();
-    assert.equal(bar.hidden, true);
-    assert.equal(doc.documentElement.getAttribute('data-agy-step-plan-docked'), '1');
+    assert.equal(bar.hidden, true, 'completed plan auto-hides bar immediately');
+    assert.equal(doc.documentElement.getAttribute('data-agy-step-plan-docked'), '1', 'completed turn still deduplicates inline step-plan until next turn');
 
     // Later user turn clears superseded plan and releases deduplication attribute
     dom.window.__ag_last_metrics = {
@@ -555,7 +548,7 @@ test('step-plan-bar deduplicates inline step-plan, docks as single-line monochro
     assert.equal(bar.hidden, true);
     assert.equal(doc.documentElement.hasAttribute('data-agy-step-plan-docked'), false);
 
-    // New active plan brings docked bar back; disabling pref restores native inline card cleanly
+    // New active plan starts fresh in collapsed single-line state; disabling pref restores native inline card cleanly
     dom.window.__ag_last_metrics = {
       cascadeId: cid2,
       hasData: true,
@@ -567,6 +560,8 @@ test('step-plan-bar deduplicates inline step-plan, docks as single-line monochro
     };
     rt.sync();
     assert.equal(bar.hidden, false);
+    assert.equal(bar.getAttribute('data-expanded'), '0', 'new plan starts fresh in collapsed single-line state');
+    assert.equal(bar.querySelector('.agy-spb-body')?.hidden, true);
     assert.equal(bar.querySelector('.agy-spb-count')?.textContent, '0/1');
     assert.equal(doc.documentElement.getAttribute('data-agy-step-plan-docked'), '1');
 
