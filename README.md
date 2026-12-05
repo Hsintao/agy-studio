@@ -5,7 +5,7 @@
 # AGY Studio
 
 **A local companion layer for Google Antigravity Desktop**  
-Monitor context and dual-pool quotas, coordinate parallel subagents and worktrees with verified test receipts, relay long threads without losing goals, and approve from your phone.
+Isolate multi-repo chats in Git worktrees, verify real command exit codes before merging, coordinate parallel subagents and long-thread handoffs, and approve from your phone.
 
 [![Latest Release](https://img.shields.io/github/v/release/LiWithDream/agy-studio?style=flat-square&color=4285F4)](https://github.com/LiWithDream/agy-studio/releases)
 [![Platform](https://img.shields.io/badge/macOS%20%7C%20Windows-10%2F11-1f2328?style=flat-square)](#boundaries-and-known-limitations)
@@ -13,28 +13,28 @@ Monitor context and dual-pool quotas, coordinate parallel subagents and worktree
 
 **English** · [简体中文](./README.zh-CN.md) · [Documentation](https://liwithdream.github.io/agy-studio/) · [Install Guide](./INSTALL.md)
 
-<img src="./docs/images/quota-pools-v2.png" alt="AGY Studio context bar and dual-pool quota pace" width="100%" />
+<img src="./docs/images/projects-hub-v2.png" alt="AGY Studio multi-repo workspace hub showing active Git worktrees, subagents, background commands, approval locks, and sidebar status" width="100%" />
 
 </div>
 
 ---
 
-When running coding agents across multiple repositories or long threads, cache hit rates, dual-pool reset pacing, and real command exit codes sit behind collapsed views. AGY Studio attaches via a local background daemon over CDP to surface those signals on desktop and mobile.
+Running coding agents across multiple Git repositories creates recurring coordination friction: shared checkouts accumulate conflicting edits, shell pipelines mask failed tests as green, long conversations lose original constraints across compactions, and blocking approvals wait on your desk. AGY Studio attaches via a local background daemon over CDP to add multi-repo isolation, verified merging, long-thread continuity, and mobile approvals without altering official application binaries.
 
 ## What It Covers
 
-**Desktop workspace:**
+**Multi-repo workflows, parallel agents & mobile:**
 
-- **Context, step dock & tool collapse**: Live Prompt Cache ratio, 5h/weekly Gemini and Claude/GPT quota pace, a pinned composer step-plan bar, and auto-collapsed running tool drawers — [Overview & dock](https://liwithdream.github.io/agy-studio/cockpit/overview-and-dock)
-- **Focused bottom bar & editing**: Unified Orchestrator toggle, per-family effort defaults, live `tok/s`, 5-state sidebar status, Chinese UI, and non-destructive prompt edits — [Overview & dock](https://liwithdream.github.io/agy-studio/cockpit/overview-and-dock)
-- **Worktrees & per-repo rules**: Per-chat Git worktrees, project-aware rule recommendations, offline history replay before tightening rules, and 10 rollback snapshots — [Worktrees & rules](https://liwithdream.github.io/agy-studio/projects/worktrees-and-governance)
-
-**Multi-repo workflows, long threads & mobile:**
-
-- **Verify & Land in the topbar**: Parses executed command exit codes (catching masked `|| true` failures), checks test edits, flags multi-worktree collisions, and merges to `main` after conflict pre-checks — [Verify & Land](https://liwithdream.github.io/agy-studio/workflows/verify-and-land)
+- **Verify & Land + Collision Radar**: Parses executed command exit codes from local transcripts (catching masked `|| true` failures), checks test edits, flags cross-worktree file collisions, and merges to `main` after conflict pre-checks — [Verify & Land](https://liwithdream.github.io/agy-studio/workflows/verify-and-land)
+- **Worktrees & per-repo governance**: Per-chat Git worktrees, project-aware guardrails, offline transcript replay before tightening rules, 10 rollback snapshots, `.agents/locks.json`, and cluster `remoteKill: dedicated` mode — [Worktrees & rules](https://liwithdream.github.io/agy-studio/projects/worktrees-and-governance)
 - **Parallel subagents & model races**: Ships `maga-fleet` (`scout` / `worker` / `verifier`), two-step failure escalation to `/boost`, and Fork & Race (`K×K` cross-tests + Test-Union) — [Fleet & Race](https://liwithdream.github.io/agy-studio/workflows/fleet-and-race)
-- **Unattended autonomy, handoffs & distillation**: Dropped-run resume, warm-cache compaction, Plan-Mode / Opus / Carbon review gates, `G >= 2` interactive Lineage Charters, and local rule distillation (`Distill`) — [Lineage & Learn](https://liwithdream.github.io/agy-studio/workflows/lineage-and-learn)
-- **Phone & browser access**: Loopback-bound PWA and Android client with background WebSocket notifications, 6 themes, remote project creation, and sandboxed file transfer — [Remote access](https://liwithdream.github.io/agy-studio/remote/remote-control)
+- **Long-thread autonomy, handoffs & mobile access**: Silent drop resume, warm-cache compaction, Plan-Mode / Opus / Carbon review gates, `G >= 2` interactive Lineage Charters, local `Distill` rule harvesting, plus a loopback PWA and Android watcher client — [Lineage & Learn](https://liwithdream.github.io/agy-studio/workflows/lineage-and-learn) · [Remote access](https://liwithdream.github.io/agy-studio/remote/remote-control)
+
+**Desktop workspace polish:**
+
+- **Pinned step dock & auto-collapsed tools**: Keeps `update_steps` plans pinned above the composer while leaving running tool drawers collapsed as compact single-line rows (honoring manual opens and approvals) — [Overview & dock](https://liwithdream.github.io/agy-studio/cockpit/overview-and-dock)
+- **Streamlined two-row dock & inline edits**: Unified Orchestrator toggle, per-family effort defaults, live `tok/s`, 5-state sidebar icons, Chinese UI, and non-destructive prompt editing — [Overview & dock](https://liwithdream.github.io/agy-studio/cockpit/overview-and-dock)
+- **Context & usage overview**: Live Prompt Cache hit rate alongside 5h/weekly Gemini and Claude/GPT pace markers in the right-hand Overview pane — [Overview & dock](https://liwithdream.github.io/agy-studio/cockpit/overview-and-dock)
 
 ---
 

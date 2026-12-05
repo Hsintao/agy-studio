@@ -22,7 +22,7 @@ export default defineConfig({
       label: 'English',
       lang: 'en-US',
       title: 'AGY Studio',
-      description: 'Local companion layer for Google Antigravity Desktop: live quotas, parallel subagents & worktrees, verified landing, long-session relay, and mobile approvals.',
+      description: 'Local companion layer for Google Antigravity Desktop: isolated Git worktrees, verified topbar merges, parallel subagents, long-thread relay, and mobile approvals.',
       themeConfig: {
         nav: [
           { text: 'Getting Started', link: '/guide/getting-started', activeMatch: '/guide/getting-started' },
@@ -105,7 +105,7 @@ export default defineConfig({
       lang: 'zh-CN',
       link: '/zh/',
       title: 'AGY Studio',
-      description: 'Google Antigravity Desktop 本地增强层：双池用量节奏、无感并行子代理、顶栏测试回执合入、长会话接力与手机远程审批。',
+      description: 'Google Antigravity Desktop 本地增强层：对话级 Git Worktree、顶栏测试回执合入、无感并行子代理、长会话接力与手机远程审批。',
       themeConfig: {
         nav: [
           { text: '快速开始', link: '/zh/guide/getting-started', activeMatch: '/zh/guide/getting-started' },
