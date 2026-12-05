@@ -5,7 +5,7 @@
 # AGY Studio
 
 **Google Antigravity Desktop 的本地增强层**  
-看得见上下文与双池消耗节奏，用并行子代理和实跑测试回执稳住多仓协作，长会话跨窗接力不丢目标，也能在手机上接着批。
+用按对话隔离的 Git Worktree、实跑测试退出码核验、并行子代理协同、长会话接力与手机远程审批，补齐多仓库并发工程工作流。
 
 [![Latest Release](https://img.shields.io/github/v/release/LiWithDream/agy-studio?style=flat-square&color=4285F4)](https://github.com/LiWithDream/agy-studio/releases)
 [![Platform](https://img.shields.io/badge/macOS%20%7C%20Windows-10%2F11-1f2328?style=flat-square)](#边界与已知限制)
@@ -13,28 +13,28 @@
 
 [English](./README.md) · **简体中文** · [文档站](https://liwithdream.github.io/agy-studio/zh/) · [安装说明](./INSTALL.md)
 
-<img src="./docs/images/zh/quota-pools-v2.png" alt="AGY Studio 上下文进度条与双池配额节奏" width="100%" />
+<img src="./docs/images/zh/projects-hub-v2.png" alt="AGY Studio 多仓库工作区中心：展示活跃 Git Worktree 分支、运行中子代理、后台命令、审批锁与侧栏状态" width="100%" />
 
 </div>
 
 ---
 
-在桌面端长时间同时推进多个仓库时，缓存命中率、双池重置进度和命令真实退出码常藏在折叠面板后面。AGY Studio 通过本机守护进程经由 CDP 在运行时挂载，把这些运行信号和协作流程放到桌面与手机上直接可控。
+在桌面端同时推进多个 Git 仓库和长任务时，共用工作区容易相互覆盖，Shell 管道会掩盖非零失败退出码，长对话压缩几次后也容易丢失初始边界，离桌时还会卡在审批阻塞上。AGY Studio 通过本机后台守护进程经由 CDP 运行时挂载，在不改动官方程序文件的前提下补齐这些工程链路。
 
 ## 它能做什么
 
-**桌面界面与日常工作区：**
-
-- **上下文、置顶步骤条与工具折叠**：查看 Prompt Cache 命中率与 Gemini / Claude 双池 `5h`・周用量节奏；在输入框上方置顶步骤计划进度条，并保持运行中的工具详情卡紧凑折叠 — [桌面驾驶舱](https://liwithdream.github.io/agy-studio/zh/cockpit/overview-and-dock)
-- **两行底栏与原气泡编辑**：菜单顶置 Orchestrator 开关、按家族设思考档位、实时 `tok/s`、5 态侧栏与简体中文；原气泡修改旧提问在重发前保留下方旧回复 — [桌面驾驶舱](https://liwithdream.github.io/agy-studio/zh/cockpit/overview-and-dock)
-- **工作树与项目规则**：按对话隔离 Git Worktree，按项目类型推荐护栏，支持本机历史日志试跑预览与 10 份策略快照撤销 — [工作树与规则](https://liwithdream.github.io/agy-studio/zh/projects/worktrees-and-governance)
-
-**多仓协作、长任务与远程接入：**
+**多仓协作、并行协同与远程接入：**
 
 - **顶栏核验合入与碰撞雷达**：在会话顶栏解析真实命令退出码（识别 `|| true` 掩码）、做测试防作弊核验与跨 Worktree 冲突预警，支持导出 PR 摘要并安全合入 `main` — [核验与合入](https://liwithdream.github.io/agy-studio/zh/workflows/verify-and-land)
+- **工作树隔离与项目规则**：按对话隔离 Git Worktree，按项目类型推荐护栏，支持本机历史日志离线试跑、10 份策略快照撤销、`.agents/locks.json` 与专机 `remoteKill: dedicated` 模式 — [工作树与规则](https://liwithdream.github.io/agy-studio/zh/projects/worktrees-and-governance)
 - **无感并行子代理与模型对比**：内置 `maga-fleet`（`scout` / `worker` / `verifier`）与 `/boost` 故障升级阶梯；支持带本地改动的 Fork & Race（`K×K` 交叉测试 + Test-Union） — [并行子代理与对比](https://liwithdream.github.io/agy-studio/zh/workflows/fleet-and-race)
-- **无人值守、接力与经验提炼**：覆盖断线续跑、等待前趁热压缩与 Plan/Opus/Carbon 审查门禁；压缩达 `G >= 2` 时启用交互式 Lineage v2 接力卡并同步文档漂移，本地提炼历史纠错（`Distill`） — [接力与提炼](https://liwithdream.github.io/agy-studio/zh/workflows/lineage-and-learn)
-- **手机与网页远程控制**：基于本地回环网关提供 PWA 与带后台通知的原生 Android 客户端，支持 6 套明暗主题、远程目录建项目与沙箱文件传输 — [远程控制](https://liwithdream.github.io/agy-studio/zh/remote/remote-control)
+- **无人值守、长会话接力与手机审批**：覆盖断线续跑、趁热压缩与 Plan/Opus/Carbon 审查门禁；压缩达 `G >= 2` 时启用交互式 Lineage v2 接力卡并本地提炼经验（`Distill`），配合本地回环 PWA 与原生 Android 后台通知完成远程审批和传文件 — [接力与提炼](https://liwithdream.github.io/agy-studio/zh/workflows/lineage-and-learn) · [远程控制](https://liwithdream.github.io/agy-studio/zh/remote/remote-control)
+
+**桌面驾驶舱与日常体验：**
+
+- **置顶步骤条与工具详情自动折叠**：将 `update_steps` 执行计划固定在输入框上方，并保持运行中的工具详情卡紧凑折叠（保留审批展开与手动点开） — [桌面驾驶舱](https://liwithdream.github.io/agy-studio/zh/cockpit/overview-and-dock)
+- **两行底栏与原气泡编辑**：菜单顶置 Orchestrator 开关、按家族设思考档位、实时 `tok/s`、5 态侧栏与简体中文；原气泡修改旧提问在重发前保留下方旧回复 — [桌面驾驶舱](https://liwithdream.github.io/agy-studio/zh/cockpit/overview-and-dock)
+- **上下文与双池消耗概览**：在右侧概览看板查看 Prompt Cache 命中率与 Gemini / Claude 双池 `5h`・周用量节奏刻度 — [桌面驾驶舱](https://liwithdream.github.io/agy-studio/zh/cockpit/overview-and-dock)
 
 ---
 

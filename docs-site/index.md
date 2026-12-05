@@ -3,8 +3,8 @@ layout: home
 
 hero:
   name: AGY Studio
-  text: Transparent workspace and multi-repo workflows for Antigravity Desktop.
-  tagline: Surface live context cache and dual-pool quota pace, run parallel subagent and worktree workflows with verified test receipts, relay long threads cleanly, and approve from your phone.
+  text: Multi-repo worktrees, verified merges, and mobile approvals for Antigravity Desktop.
+  tagline: Isolate parallel chats in Git worktrees, verify real command exit codes in the topbar, coordinate subagents and long-thread handoffs, and approve from your phone.
   image:
     src: /images/icons/hero-emblem.png
     alt: AGY Studio Emblem
@@ -13,27 +13,27 @@ hero:
       text: Get Started
       link: /guide/getting-started
     - theme: alt
-      text: Desktop Cockpit
-      link: /cockpit/overview-and-dock
+      text: Verify & Land
+      link: /workflows/verify-and-land
     - theme: alt
       text: GitHub Repository
       link: https://github.com/LiWithDream/agy-studio
 
 features:
-  - title: Overview, Step Dock & Tool Collapse
-    details: Replace the blank Overview pane with 3-segment context, Prompt Cache rate, 5h/weekly pool pace markers, a pinned composer step bar, and auto-collapsed running tool details.
-    link: /cockpit/overview-and-dock
-    linkText: Desktop Cockpit
-  - title: Topbar Verify & Land + Fleet Races
-    details: Check executed command exit codes and test edits in the topbar, flag cross-worktree collisions, orchestrate maga-fleet subagents, and compare 2–3 models with K×K cross-tests.
+  - title: Topbar Verify & Land + Worktree Rules
+    details: Check real command exit codes and test edits in the topbar, flag cross-worktree collisions, isolate chats by Git worktree, and replay guardrails against local history.
     link: /workflows/verify-and-land
     linkText: Verify & Land
+  - title: maga-fleet Subagents & Fork/Race
+    details: Dispatch read-only scouts and disjoint-file workers across active worktrees, escalate stuck loops to /boost, and compare 2–3 models with K×K cross-tests.
+    link: /workflows/fleet-and-race
+    linkText: Fleet & Race
   - title: Autonomy, Lineage v2 & Rule Distillation
-    details: Silent drop resume, warm-cache compaction, Plan-Mode / Opus / Carbon review gates, G >= 2 interactive continuation charters, and cross-session Learn distillation.
+    details: Silent drop resume, warm-cache compaction, Plan-Mode / Opus / Carbon review gates, G >= 2 interactive Lineage Charters, and cross-session Learn distillation.
     link: /workflows/lineage-and-learn
     linkText: Lineage & Learn
-  - title: Worktrees, Governance & Mobile Remote
-    details: Per-chat Git worktrees, project-aware rule suggestions with offline history replay, cluster-mode locks, and loopback-bound PWA + Android notifications.
+  - title: Mobile Remote & Desktop Cockpit
+    details: Loopback PWA + Android watcher notifications, composer-top Step Plan bar, auto-collapsed running tools, streamlined 2-row dock, and context/usage overview.
     link: /remote/remote-control
     linkText: Remote Control
 ---
@@ -44,9 +44,9 @@ import { withBase } from 'vitepress';
 
 <div class="agy-home-band">
   <div class="agy-showcase-card">
-    <img :src="withBase('/images/quota-pools-v2.png')" alt="AGY Studio context headroom bar, Prompt Cache ratio, and dual-pool quota pace" />
+    <img :src="withBase('/images/projects-hub-v2.png')" alt="AGY Studio multi-repo Projects Hub showing active Git worktrees, running subagents, background commands, approval locks, and sidebar status" />
     <p class="agy-showcase-caption">
-      <strong>Context &amp; Dual-Pool Quota Telemetry</strong>: live cache hit rate, 3-segment context usage, and 5h / weekly quota pacing across Gemini and Claude/GPT pools (demo dataset).
+      <strong>Multi-Repo Workspace Hub</strong>: track active Git worktrees, running subagents, background commands, approval locks, and per-project activity from one calm overview (demo dataset).
     </p>
   </div>
 </div>
@@ -89,14 +89,14 @@ Read https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md an
 <p>Jump straight to the workflow reference you need.</p>
 </div>
 <div class="agy-tour-grid">
-<a class="agy-tour-card" :href="withBase('/cockpit/overview-and-dock')">
+<a class="agy-tour-card" :href="withBase('/workflows/verify-and-land')">
 <div class="agy-tour-media">
-<img :src="withBase('/images/demo-model-menu-v2.webp')" alt="Streamlined model router with Orchestrator toggle and per-family effort controls" />
+<img :src="withBase('/images/demo-git-worktree-v2.webp')" alt="Per-chat Git worktree switching and Topbar Verify &amp; Land controls" />
 </div>
 <div class="agy-tour-body">
-<span class="agy-tour-tag">Desktop Cockpit</span>
-<h3 class="agy-tour-title">Two-Row Dock, Step Plan Bar &amp; Tool Auto-Collapse</h3>
-<p class="agy-tour-desc">Unified Orchestrator switch, live tok/s &amp; TTFT, pinned composer checklist, and compact running tool rows.</p>
+<span class="agy-tour-tag is-rose">Worktrees &amp; Landing</span>
+<h3 class="agy-tour-title">Per-Chat Worktrees, Verify &amp; Land &amp; Collision Radar</h3>
+<p class="agy-tour-desc">Isolate branches per thread, verify real shell exit codes from transcripts, catch file collisions, and merge cleanly to <code>main</code>.</p>
 </div>
 </a>
 <a class="agy-tour-card" :href="withBase('/workflows/fleet-and-race')">
@@ -109,14 +109,14 @@ Read https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md an
 <p class="agy-tour-desc">Dispatch read-only scouts and disjoint-file workers, escalate stuck loops to /boost, or race 2–3 models side-by-side.</p>
 </div>
 </a>
-<a class="agy-tour-card" :href="withBase('/projects/worktrees-and-governance')">
+<a class="agy-tour-card" :href="withBase('/cockpit/overview-and-dock')">
 <div class="agy-tour-media">
-<img :src="withBase('/images/projects-hub-v2.png')" alt="Projects Hub overview with active status badges and token breakdowns" />
+<img :src="withBase('/images/demo-model-menu-v2.webp')" alt="Streamlined model router with Orchestrator toggle, step dock, and context overview" />
 </div>
 <div class="agy-tour-body">
-<span class="agy-tour-tag is-rose">Projects &amp; Rules</span>
-<h3 class="agy-tour-title">Worktree Isolation, Adaptive Rules &amp; Cluster Mode</h3>
-<p class="agy-tour-desc">Offline transcript replay before tightening policies, 10 rollback snapshots, <code>.agents/locks.json</code>, and <code>remoteKill: dedicated</code>.</p>
+<span class="agy-tour-tag">Desktop Cockpit</span>
+<h3 class="agy-tour-title">Two-Row Dock, Step Plan Bar &amp; Context Overview</h3>
+<p class="agy-tour-desc">Unified Orchestrator switch, pinned step checklist, collapsed running tools, live tok/s, and dual-pool usage pace.</p>
 </div>
 </a>
 </div>

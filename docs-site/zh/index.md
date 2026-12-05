@@ -3,8 +3,8 @@ layout: home
 
 hero:
   name: AGY Studio
-  text: 给 Antigravity Desktop 装上透明仪表盘与多仓协作层。
-  tagline: 看清上下文缓存与双池配额消耗节奏，用并行子代理与实跑测试回执把住合入质量，长会话跨窗接力不丢目标，并在手机上随时审批。
+  text: 给 Antigravity Desktop 装上多仓协作与核验合入层。
+  tagline: 按对话隔离 Git Worktree、在顶栏按真实退出码核验合入、协调并行子代理与长会话接力，并在手机上完成远程审批。
   image:
     src: /images/icons/hero-emblem.png
     alt: AGY Studio 徽标
@@ -13,27 +13,27 @@ hero:
       text: 快速开始
       link: /zh/guide/getting-started
     - theme: alt
-      text: 桌面驾驶舱
-      link: /zh/cockpit/overview-and-dock
+      text: 核验与合入
+      link: /zh/workflows/verify-and-land
     - theme: alt
       text: GitHub 仓库
       link: https://github.com/LiWithDream/agy-studio
 
 features:
-  - title: 概览看板、置顶步骤条与工具折叠
-    details: 右侧概览展示 3 段上下文、Prompt Cache 命中与双池 5h/周时间窗刻度；输入框上方置顶步骤计划条，默认折叠运行中的工具详情。
-    link: /zh/cockpit/overview-and-dock
-    linkText: 桌面驾驶舱
-  - title: 顶栏核验合入与并行对比
-    details: 在会话顶栏按真实退出码核验测试、防作弊检查与多 Worktree 碰撞预警；配合 maga-fleet 子代理与 Fork & Race K×K 交叉测试安全合入。
+  - title: 顶栏核验合入与 Worktree 隔离
+    details: 按真实退出码校验测试与防作弊检查、提前扫描多 Worktree 文件碰撞、支持 5 类项目自适应护栏与离线历史试跑。
     link: /zh/workflows/verify-and-land
     linkText: 核验与合入
+  - title: maga-fleet 子代理与 Fork/Race
+    details: 分派只读 Scout 与不相交写集 Worker 并行推进，连续同错引导至 /boost，或拉起 2–3 路模型跑 K×K 交叉测试。
+    link: /zh/workflows/fleet-and-race
+    linkText: 并行协同
   - title: 自治兜底、长会话接力与经验提炼
-    details: 支持断线无痕续跑、等待前趁热压缩与 Plan/Opus/Carbon 审查门禁；G >= 2 启用交互式 Lineage v2 接力卡并支持本地历史经验提炼。
+    details: 支持断线无痕续跑、等待前趁热压缩与 Plan/Opus/Carbon 审查门禁；G >= 2 启用交互式 Lineage v2 接力卡并提炼历史经验。
     link: /zh/workflows/lineage-and-learn
     linkText: 接力与提炼
-  - title: 项目隔离规则与移动端远程控制
-    details: 对话级 Worktree、5 类项目自适应护栏与离线历史试跑、10 份策略快照、专机集群模式；以及 PWA + Android 原生后台通知控制。
+  - title: 手机远程审批与桌面驾驶舱
+    details: 回环 PWA 与原生 Android 后台通知审批，配合置顶步骤计划条、运行中工具自动折叠、两行底栏与上下文用量概览。
     link: /zh/remote/remote-control
     linkText: 远程控制
 ---
@@ -44,9 +44,9 @@ import { withBase } from 'vitepress';
 
 <div class="agy-home-band">
   <div class="agy-showcase-card">
-    <img :src="withBase('/images/zh/quota-pools-v2.png')" alt="AGY Studio 上下文占用条、Prompt Cache 命中率与双池额度进度" />
+    <img :src="withBase('/images/zh/projects-hub-v2.png')" alt="AGY Studio 多仓库工作区中心：展示活跃 Git Worktree 分支、运行中子代理、后台命令、审批锁与侧栏状态" />
     <p class="agy-showcase-caption">
-      <strong>上下文与双池额度可视化</strong>：实时呈现缓存命中率、三段上下文占比，以及 Gemini 与 Claude/GPT 双池 5 小时 / 每周消耗与重置刻度（画面数字为演示数据）。
+      <strong>多仓库工作区中心</strong>：在一页内总览活跃 Git Worktree 分支、运行中子代理、后台命令、待确认锁状态与项目用量占比（画面为演示数据）。
     </p>
   </div>
 </div>
@@ -89,14 +89,14 @@ import { withBase } from 'vitepress';
 <p>按工作流场景进入对应的操作说明与边界参考。</p>
 </div>
 <div class="agy-tour-grid">
-<a class="agy-tour-card" :href="withBase('/zh/cockpit/overview-and-dock')">
+<a class="agy-tour-card" :href="withBase('/zh/workflows/verify-and-land')">
 <div class="agy-tour-media">
-<img :src="withBase('/images/zh/demo-model-menu-v2.webp')" alt="精简模型路由、一键总开关与思考档位" />
+<img :src="withBase('/images/zh/demo-git-worktree-v2.webp')" alt="对话级 Git Worktree 切换与顶栏 Verify &amp; Land 核验合入" />
 </div>
 <div class="agy-tour-body">
-<span class="agy-tour-tag">桌面驾驶舱</span>
-<h3 class="agy-tour-title">两行底栏、置顶步骤条与工具折叠</h3>
-<p class="agy-tour-desc">顶置 Orchestrator 总开关、实时 tok/s 指标、输入框上方步骤进度条与自动折叠运行中工具卡片。</p>
+<span class="agy-tour-tag is-rose">隔离与合入</span>
+<h3 class="agy-tour-title">对话级 Worktree、Verify &amp; Land 与碰撞雷达</h3>
+<p class="agy-tour-desc">按对话隔离分支，读取真实命令退出码与防作弊状态，预警跨分支冲突后再安全合入 <code>main</code>。</p>
 </div>
 </a>
 <a class="agy-tour-card" :href="withBase('/zh/workflows/fleet-and-race')">
@@ -109,14 +109,14 @@ import { withBase } from 'vitepress';
 <p class="agy-tour-desc">只读 Scout 与不相交文件 Worker 并行推进，连续报错引导 /boost，或拉起 2–3 路模型跑 K×K 交叉测试。</p>
 </div>
 </a>
-<a class="agy-tour-card" :href="withBase('/zh/projects/worktrees-and-governance')">
+<a class="agy-tour-card" :href="withBase('/zh/cockpit/overview-and-dock')">
 <div class="agy-tour-media">
-<img :src="withBase('/images/zh/projects-hub-v2.png')" alt="Projects 中心墙与多仓库用量与活跃状态汇总" />
+<img :src="withBase('/images/zh/demo-model-menu-v2.webp')" alt="精简两行底栏、置顶步骤条与上下文配额概览" />
 </div>
 <div class="agy-tour-body">
-<span class="agy-tour-tag is-rose">项目与规则</span>
-<h3 class="agy-tour-title">Worktree 隔离、历史试跑与专机模式</h3>
-<p class="agy-tour-desc">调严规则前先用本机日志离线试跑，留存 10 份策略快照回滚，支持 <code>.agents/locks.json</code> 与专机 <code>remoteKill</code>。</p>
+<span class="agy-tour-tag">桌面驾驶舱</span>
+<h3 class="agy-tour-title">两行底栏、置顶步骤条与上下文概览</h3>
+<p class="agy-tour-desc">顶置 Orchestrator 开关、输入框置顶步骤条、折叠运行中工具卡，以及右侧上下文与双池消耗刻度。</p>
 </div>
 </a>
 </div>
