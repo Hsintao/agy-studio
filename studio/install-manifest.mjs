@@ -8,6 +8,7 @@ export const MANAGED_PLUGINS_DEFAULT = Object.freeze([
   'maga-auto-compact',
   'maga-git-workflow',
   'maga-anchors',
+  'maga-fleet',
 ]);
 
 export const MANAGED_PLUGINS_OPTIONAL = Object.freeze([
@@ -32,8 +33,8 @@ export const INSTALL_MANIFEST = Object.freeze({
       }),
       Object.freeze({
         id: 'managed-plugins',
-        path: '~/.gemini/config/plugins/maga-{opus-gate,auto-compact,git-workflow,anchors}/',
-        purpose: '4 managed Antigravity hook/skill plugins (synced idempotently)',
+        path: '~/.gemini/config/plugins/maga-{opus-gate,auto-compact,git-workflow,anchors,fleet}/',
+        purpose: '5 managed Antigravity hook/skill/agent plugins (synced idempotently)',
       }),
     ]),
     win32: Object.freeze([
@@ -49,8 +50,8 @@ export const INSTALL_MANIFEST = Object.freeze({
       }),
       Object.freeze({
         id: 'managed-plugins',
-        path: '%USERPROFILE%\\.gemini\\config\\plugins\\maga-{opus-gate,auto-compact,git-workflow,anchors}\\',
-        purpose: '4 managed Antigravity hook/skill plugins (synced idempotently)',
+        path: '%USERPROFILE%\\.gemini\\config\\plugins\\maga-{opus-gate,auto-compact,git-workflow,anchors,fleet}\\',
+        purpose: '5 managed Antigravity hook/skill/agent plugins (synced idempotently)',
       }),
       Object.freeze({
         id: 'start-menu-shortcut',

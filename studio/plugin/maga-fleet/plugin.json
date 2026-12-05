@@ -1,0 +1,5 @@
+{
+  "name": "maga-fleet",
+  "version": "1.0.0",
+  "description": "AGY Studio seamless Codex-style parallel subagent delegation (scout, worker, verifier)."
+}

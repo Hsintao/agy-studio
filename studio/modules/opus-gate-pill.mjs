@@ -9,6 +9,7 @@
  *   legacy Row-1 pill DOM cleanup is owned centrally by `cleanupLegacyRow1Pills` in `autonomy-pill.mjs`.
  */
 import { getActiveRouteCid, isComposerRunning, isConversationBusy, isZhUi, L } from '../core/env.mjs';
+import { dispatchNativeBoostSlash, hasNativeBoostSlashCommand } from './boost-escalate-card.mjs';
 
 export const REVIEWER_META = Object.freeze({
   opus: Object.freeze({
@@ -51,6 +52,7 @@ export function createOpusGatePillRuntime({
   let lastQuotaState = null;
   let lastEmittedSignalSig = '';
   let statusCache = { key: '', cid: '', ts: 0, inFlight: false, data: null };
+  let boostBriefCache = { key: '', cid: '', brief: '', loading: false, error: '', ts: 0 };
   let manualTriggerHandler = typeof onManualTrigger === 'function' ? onManualTrigger : null;
   const fallbackTimers = new Set();
 
@@ -75,11 +77,11 @@ export function createOpusGatePillRuntime({
     const prop = sig.proposal;
     const qs = sig.quotaState;
     const arSig = ar ? `${ar.id}|${ar.model}|${ar.calls}|${ar.outTok}|${ar.linkedOpen ? 1 : 0}` : '';
-    const propSig = prop ? `${prop.key}|${prop.kind}|${prop.quotaBlocked ? 1 : 0}|${prop.quotaText}|${prop.model}` : '';
+    const propSig = prop ? `${prop.key}|${prop.kind}|${prop.recommendBoost ? 1 : 0}|${prop.quotaBlocked ? 1 : 0}|${prop.quotaText}|${prop.model}` : '';
     const qSig = qs
       ? `${qs.claude?.fiveHourRemainingPct ?? ''}/${qs.claude?.weeklyRemainingPct ?? ''}|${qs.gemini?.fiveHourRemainingPct ?? ''}/${qs.gemini?.weeklyRemainingPct ?? ''}`
       : '';
-    return `${sig.enabled ? 1 : 0}|${sig.mode}|${sig.cid}|${sig.defaultModel}|${arSig}|${propSig}|${qSig}|${isZhUi() ? 'zh' : 'en'}`;
+    return `${sig.enabled ? 1 : 0}|${sig.mode}|${sig.cid}|${sig.defaultModel}|${sig.boostAvailable ? 1 : 0}|${arSig}|${propSig}|${qSig}|${isZhUi() ? 'zh' : 'en'}`;
   }
 
   function emitChange(force = false, precomputedSig = null) {
@@ -454,6 +456,70 @@ export function createOpusGatePillRuntime({
     return ok;
   }
 
+  async function fetchBoostBrief(cid = getActiveRouteCid(), { force = false } = {}) {
+    if (disposed || !cid || typeof window.__agProjectCall !== 'function') return null;
+    const curProp = statusCache.cid === cid ? statusCache.data?.proposal : null;
+    const cacheKey = `${cid}:${curProp?.diffHash || curProp?.ts || 0}`;
+    if (!force && boostBriefCache.key === cacheKey && (boostBriefCache.loading || boostBriefCache.brief)) {
+      return boostBriefCache;
+    }
+    boostBriefCache = { key: cacheKey, cid, brief: '', loading: true, error: '', ts: Date.now() };
+    try {
+      const res = await window.__agProjectCall(
+        'buildBoostHandoffBrief',
+        {
+          cascadeId: cid,
+          dirPath: resolveActiveDirPath(),
+          errorSig: curProp?.errorSig || curProp?.lastErrorSig || '',
+          errorSigCount: curProp?.errorSigCount || curProp?.consecutiveErrors || 0,
+        },
+        5000
+      );
+      if (disposed || boostBriefCache.key !== cacheKey) return null;
+      if (res?.ok && res.brief) {
+        boostBriefCache = { key: cacheKey, cid, brief: res.brief, loading: false, error: '', ts: Date.now() };
+      } else {
+        boostBriefCache = { key: cacheKey, cid, brief: '', loading: false, error: '', ts: Date.now() };
+      }
+    } catch {
+      if (!disposed && boostBriefCache.key === cacheKey) {
+        boostBriefCache = { key: cacheKey, cid, brief: '', loading: false, error: '', ts: Date.now() };
+      }
+    }
+    if (!disposed) emitChange(true);
+    return boostBriefCache;
+  }
+
+  async function runBoost(cidArg = getActiveRouteCid(), customBrief = '') {
+    const cid = cidArg || getActiveRouteCid();
+    const box = getMainBox();
+    if (!cid || !box || !hasNativeBoostSlashCommand(box)) return false;
+    const curProp = statusCache.cid === cid ? statusCache.data?.proposal : null;
+    let brief = String(customBrief || '').trim();
+    if (!brief) {
+      const cacheKey = `${cid}:${curProp?.diffHash || curProp?.ts || 0}`;
+      if (boostBriefCache.key === cacheKey && boostBriefCache.brief) {
+        brief = boostBriefCache.brief;
+      } else if (typeof window.__agProjectCall === 'function') {
+        const res = await window
+          .__agProjectCall('buildBoostHandoffBrief', { cascadeId: cid, dirPath: resolveActiveDirPath() }, 5000)
+          .catch(() => null);
+        if (disposed) return false;
+        if (res?.ok && res.brief) brief = res.brief;
+      }
+    }
+    if (!brief) {
+      const sig = curProp?.errorSig || curProp?.lastErrorSig || curProp?.reason || 'persistent failure';
+      brief = `Investigate and fix this persistent failure: ${sig}`;
+    }
+    const ok = dispatchNativeBoostSlash(box, brief);
+    if (ok) {
+      if (curProp) dismissCurrent(cid, curProp);
+      else dispatchDecisionStateChanged('run-boost', cid);
+    }
+    return ok;
+  }
+
   function openActiveReview(cid = getActiveRouteCid()) {
     const liveRev = findActiveReviewChild(cid);
     if (!liveRev) return false;
@@ -519,21 +585,24 @@ export function createOpusGatePillRuntime({
       (statusCache.cid === cid ? statusCache.data?.quotaState || null : null) ||
       statusCache.data?.quotaState ||
       lastQuotaState;
+    const box = plan ? plan.box : getMainBox();
+    const boostAvailable = hasNativeBoostSlashCommand(box);
     if (!cid) {
       return {
         enabled,
         mode,
         cid: '',
         defaultModel,
+        boostAvailable,
         activeReview: null,
         proposal: null,
+        boostBrief: null,
         quotaState,
         computePoolState: (modelKey) => computeLivePoolState(modelKey, quotaState, null),
       };
     }
 
     const activeReview = findActiveReviewChild(cid);
-    const box = plan ? plan.box : getMainBox();
     const running = plan ? plan.running : isComposerRunning();
     const busy =
       plan && plan.busy !== undefined
@@ -560,13 +629,18 @@ export function createOpusGatePillRuntime({
       }
     }
 
+    const briefKey = proposal ? `${cid}:${proposal.diffHash || proposal.ts || 0}` : '';
+    const boostBrief = briefKey && boostBriefCache.key === briefKey ? boostBriefCache : null;
+
     return {
       enabled,
       mode,
       cid,
       defaultModel,
+      boostAvailable,
       activeReview,
       proposal,
+      boostBrief,
       quotaState,
       computePoolState: (modelKey) => computeLivePoolState(modelKey, quotaState, rawProp),
     };
@@ -677,6 +751,8 @@ export function createOpusGatePillRuntime({
     dispose,
     getSignal,
     fetchStatus,
+    fetchBoostBrief,
+    runBoost,
     runReview,
     dismissProposal: dismissCurrent,
     openActiveReview,

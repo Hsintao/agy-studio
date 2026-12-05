@@ -24,6 +24,13 @@
         ]
       }
     ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/gate-check.mjs",
+        "timeout": 5
+      }
+    ],
     "Stop": [
       {
         "type": "command",

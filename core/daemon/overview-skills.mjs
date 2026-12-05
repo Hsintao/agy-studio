@@ -805,10 +805,15 @@ export async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
       action === 'getOpusGateStatus' ||
       action === 'dismissOpusGateProposal' ||
       action === 'buildOpusHandoffBrief' ||
+      action === 'buildBoostHandoffBrief' ||
       action === 'syncOpusGatePlugin'
     ) {
       const { handleOpusGateRpc } = await import('../../studio/daemon/opus-gate-service.mjs');
       return { reqId, result: await handleOpusGateRpc(action, payload) };
+    }
+    if (action === 'syncFleetPlugin') {
+      const { handleFleetRpc } = await import('../../studio/daemon/fleet-service.mjs');
+      return { reqId, result: await handleFleetRpc(action, payload) };
     }
     if (
       action === 'getAutoCompactStatus' ||

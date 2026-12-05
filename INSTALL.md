@@ -163,7 +163,7 @@ Preview every managed path and untouched host file with zero disk changes via `n
 - **Manages only**:
   - `~/.gemini/antigravity/anti-claude/` runtime bundles, prefs, and local state.
   - User-level background daemon: macOS `~/Library/LaunchAgents/com.antigravity.anti-claude.daemon.plist` / Windows Scheduled Task `AGYStudioDaemon` (running headlessly via `conhost.exe --headless`, with Startup `.vbs` fallback on restricted GPOs).
-  - 4 default managed plugins under `~/.gemini/config/plugins/`: `maga-opus-gate`, `maga-auto-compact`, `maga-git-workflow`, `maga-anchors`.
+  - 5 default managed plugins under `~/.gemini/config/plugins/`: `maga-opus-gate`, `maga-auto-compact`, `maga-git-workflow`, `maga-anchors`, `maga-fleet`.
   - Optional Windows Start Menu launcher `Antigravity (AGY Studio)` (`--remote-debugging-port=0`, skip via `-NoShortcut`).
 - **Never modifies**:
   - Official binaries (`/Applications/Antigravity.app`, `Antigravity.exe`, `app.asar` — `0 bytes` changed).

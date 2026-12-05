@@ -71,6 +71,7 @@ import {
   syncAnchorsPlugin,
   verifyAnchorsHookNodeRuntime,
 } from './daemon/anchors-service.mjs';
+import { isFleetPluginInstalled, syncFleetPlugin } from './daemon/fleet-service.mjs';
 import { collectWinProxyDiagnostics, inspectWinCoreDaemon } from '../core/daemon/win-service.mjs';
 import { evaluateDeployGuard, readDeployMeta } from './deploy-meta.mjs';
 import { readDaemonControlState, setPausedState, setSafeModeState } from './daemon/host-tripwire.mjs';
@@ -311,6 +312,7 @@ export async function runDoctor() {
     gitWorkflowHookNode: verifyGitWorkflowHookNodeRuntime(),
     anchorsPluginInstalled: isAnchorsPluginInstalled(),
     anchorsHookNode: verifyAnchorsHookNodeRuntime(),
+    fleetPluginInstalled: isFleetPluginInstalled(),
     ...(inspectLegacyLocalAnchorsFile(REPO_ROOT)
       ? {
           legacyLocalAnchorsFile: inspectLegacyLocalAnchorsFile(REPO_ROOT),
@@ -412,7 +414,8 @@ if (isMainModule) {
       const compactPluginRes = syncAutoCompactPlugin();
       const gitWorkflowPluginRes = syncGitWorkflowPlugin();
       const anchorsPluginRes = syncAnchorsPlugin();
-      console.log(JSON.stringify({ ok: true, command: 'install', deploy: deployRes, rules: rulesRes, fastIoPlugin: rulesRes, autoRelaunchEnabled: readAutoRelaunchEnabled(), opusGatePlugin: pluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes }, null, 2));
+      const fleetPluginRes = syncFleetPlugin();
+      console.log(JSON.stringify({ ok: true, command: 'install', deploy: deployRes, rules: rulesRes, fastIoPlugin: rulesRes, autoRelaunchEnabled: readAutoRelaunchEnabled(), opusGatePlugin: pluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes, fleetPlugin: fleetPluginRes }, null, 2));
     } else if (cmd === 'deploy') {
       const res = await deployStudio({ allowNonMain: allowNonMainDeploy });
       const shouldSyncPlugins = Boolean(res?.ok && !allowNonMainDeploy && !res?.deployedFrom?.preview);
@@ -431,7 +434,10 @@ if (isMainModule) {
       const anchorsPluginRes = shouldSyncPlugins
         ? syncAnchorsPlugin()
         : { ok: true, skipped: true, reason: 'preview_deploy' };
-      console.log(JSON.stringify({ ...res, fastIoPlugin: fastIoPluginRes, opusGatePlugin: opusGatePluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes }, null, 2));
+      const fleetPluginRes = shouldSyncPlugins
+        ? syncFleetPlugin()
+        : { ok: true, skipped: true, reason: 'preview_deploy' };
+      console.log(JSON.stringify({ ...res, fastIoPlugin: fastIoPluginRes, opusGatePlugin: opusGatePluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes, fleetPlugin: fleetPluginRes }, null, 2));
     } else if (cmd === 'sync-rules') {
       console.error('[AGY Studio] Note: sync-rules now installs the optional managed plugin "maga-fast-io" instead of editing ~/.gemini/AGENTS.md (prefer "install --with-rules").');
       const rulesRes = reconcileFastIoRules({ mode: skipRulesSync ? 'disable' : 'enable', agentsMdPath: AGENTS_MD });
@@ -439,7 +445,8 @@ if (isMainModule) {
       const compactPluginRes = syncAutoCompactPlugin();
       const gitWorkflowPluginRes = syncGitWorkflowPlugin();
       const anchorsPluginRes = syncAnchorsPlugin();
-      console.log(JSON.stringify({ ...rulesRes, fastIoPlugin: rulesRes, opusGatePlugin: pluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes }, null, 2));
+      const fleetPluginRes = syncFleetPlugin();
+      console.log(JSON.stringify({ ...rulesRes, fastIoPlugin: rulesRes, opusGatePlugin: pluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes, fleetPlugin: fleetPluginRes }, null, 2));
     } else if (cmd === 'doctor') {
       const report = await runDoctor();
       console.log(JSON.stringify(report, null, 2));
@@ -454,7 +461,8 @@ if (isMainModule) {
       const compactPluginRes = syncAutoCompactPlugin({ remove: true });
       const gitWorkflowPluginRes = syncGitWorkflowPlugin({ remove: true });
       const anchorsPluginRes = syncAnchorsPlugin({ remove: true });
-      console.log(JSON.stringify({ ...rollbackRes, rules: rulesRes, fastIoPlugin: rulesRes, opusGatePlugin: pluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes }, null, 2));
+      const fleetPluginRes = syncFleetPlugin({ remove: true });
+      console.log(JSON.stringify({ ...rollbackRes, rules: rulesRes, fastIoPlugin: rulesRes, opusGatePlugin: pluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes, fleetPlugin: fleetPluginRes }, null, 2));
     } else if (cmd === 'off') {
       const res = setPausedState(true);
       console.log(
