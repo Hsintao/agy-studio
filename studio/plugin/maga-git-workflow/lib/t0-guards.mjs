@@ -220,10 +220,52 @@ function isDisposableAncestorSegment(seg) {
   return DISPOSABLE_TEMP_PREFIX_RE.test(seg) || DISPOSABLE_TEMP_SUFFIX_RE.test(seg);
 }
 
+function collectRootPrefixes(dirs) {
+  const realpath = fs.realpathSync.native || fs.realpathSync;
+  const set = new Set();
+  for (const d of dirs) {
+    if (!d) continue;
+    const norm = normPathCmp(d).replace(/\/+$/, '');
+    if (norm && norm !== '/') set.add(norm);
+    try {
+      const realNorm = normPathCmp(realpath(d)).replace(/\/+$/, '');
+      if (realNorm && realNorm !== '/') set.add(realNorm);
+    } catch {}
+  }
+  return [...set].sort((a, b) => b.length - a.length);
+}
+
 function isSafeDisposableRmPath(resolvedPath, { isRemote = false, ownBrainDir = '' } = {}) {
   const cmp = isRemote ? normPosixCmp(resolvedPath) : normPathCmp(resolvedPath);
   const low = cmp.toLowerCase();
-  if (
+  if (!isRemote && ownBrainDir && isUnderDir(resolvedPath, path.join(ownBrainDir, 'scratch'))) {
+    return true;
+  }
+  const cleanTrimmed = cmp.replace(/\/+$/, '');
+  let segSource = cleanTrimmed;
+  if (!isRemote) {
+    const homePrefixes = collectRootPrefixes([os.homedir()]);
+    const tmpPrefixes = collectRootPrefixes([os.tmpdir()]);
+    if (homePrefixes.includes(cleanTrimmed) || tmpPrefixes.includes(cleanTrimmed)) {
+      return false;
+    }
+    const underHome = homePrefixes.some((p) => cleanTrimmed.startsWith(`${p}/`));
+    if (
+      !underHome &&
+      (low.startsWith('/tmp/') ||
+        low.startsWith('/private/tmp/') ||
+        low.startsWith('/var/tmp/') ||
+        low.startsWith('/dev/shm/'))
+    ) {
+      return true;
+    }
+    const rootPrefix = [...homePrefixes, ...tmpPrefixes]
+      .sort((a, b) => b.length - a.length)
+      .find((p) => cleanTrimmed.startsWith(`${p}/`));
+    if (rootPrefix) {
+      segSource = cleanTrimmed.slice(rootPrefix.length + 1);
+    }
+  } else if (
     low.startsWith('/tmp/') ||
     low.startsWith('/private/tmp/') ||
     low.startsWith('/var/tmp/') ||
@@ -231,13 +273,9 @@ function isSafeDisposableRmPath(resolvedPath, { isRemote = false, ownBrainDir = 
   ) {
     return true;
   }
-  if (!isRemote && ownBrainDir && isUnderDir(resolvedPath, path.join(ownBrainDir, 'scratch'))) {
-    return true;
-  }
-  const cleanTrimmed = cmp.replace(/\/+$/, '');
   const base = path.posix.basename(cleanTrimmed);
   if (isDisposableBasename(base)) return true;
-  const segs = cleanTrimmed.split('/').filter(Boolean);
+  const segs = segSource.split('/').filter(Boolean);
   if (segs.some(isDisposableAncestorSegment)) return true;
   if (!isRemote && /-wt\/[^/]+$/i.test(cleanTrimmed)) return true;
   return false;

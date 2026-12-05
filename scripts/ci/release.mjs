@@ -139,8 +139,96 @@ export function publishGitHubRelease({
   }
 }
 
+export function parseStableSemver(tag) {
+  const m = String(tag || '').trim().match(/^v(\d+)\.(\d+)\.(\d+)$/);
+  if (!m) return null;
+  return {
+    major: Number(m[1]),
+    minor: Number(m[2]),
+    patch: Number(m[3]),
+  };
+}
+
+export function selectSupersededPatchReleases(currentTag, releases = []) {
+  const cur = parseStableSemver(currentTag);
+  if (!cur || cur.patch !== 0) return [];
+  const candidates = [];
+  const seen = new Set();
+  for (const item of releases || []) {
+    const tagName = typeof item === 'string' ? item : String(item?.tagName || item?.tag_name || '').trim();
+    if (!tagName || seen.has(tagName)) continue;
+    if (typeof item === 'object' && item !== null && (item.isDraft || item.draft || item.isPrerelease || item.prerelease)) {
+      continue;
+    }
+    const ver = parseStableSemver(tagName);
+    if (!ver || ver.patch <= 0) continue;
+    if (ver.major < cur.major || (ver.major === cur.major && ver.minor < cur.minor)) {
+      seen.add(tagName);
+      candidates.push({ tagName, ver });
+    }
+  }
+  candidates.sort((a, b) => (
+    b.ver.major - a.ver.major ||
+    b.ver.minor - a.ver.minor ||
+    b.ver.patch - a.ver.patch
+  ));
+  return candidates.map((c) => c.tagName);
+}
+
+export function pruneSupersededPatchReleases({
+  tag,
+  repo = '',
+  dryRun = false,
+  runGh = defaultRunGh,
+} = {}) {
+  const cur = parseStableSemver(tag);
+  if (!cur || cur.patch !== 0) {
+    return { skipped: true, reason: 'not_minor_release', pruned: [], failed: [] };
+  }
+  const repoArgs = repo ? ['-R', String(repo).trim()] : [];
+  const listRes = runGh(
+    ['release', 'list', ...repoArgs, '--limit', '200', '--json', 'tagName,isDraft,isPrerelease'],
+    { allowFail: true }
+  );
+  if (listRes.status !== 0) {
+    return {
+      skipped: false,
+      dryRun,
+      pruned: [],
+      failed: [{ tag: '*', error: listRes.stderr || listRes.stdout || `gh release list exited ${listRes.status}` }],
+    };
+  }
+  let releases = [];
+  try {
+    releases = JSON.parse(listRes.stdout || '[]');
+  } catch (err) {
+    return {
+      skipped: false,
+      dryRun,
+      pruned: [],
+      failed: [{ tag: '*', error: `Invalid release list JSON: ${err?.message || err}` }],
+    };
+  }
+  const targets = selectSupersededPatchReleases(tag, releases);
+  if (dryRun) {
+    return { skipped: false, dryRun: true, wouldPrune: targets, pruned: [], failed: [] };
+  }
+  const pruned = [];
+  const failed = [];
+  for (const oldTag of targets) {
+    const delRes = runGh(['release', 'delete', oldTag, '--yes', ...repoArgs], { allowFail: true });
+    if (delRes.status === 0) {
+      pruned.push(oldTag);
+    } else {
+      failed.push({ tag: oldTag, error: delRes.stderr || delRes.stdout || `gh release delete exited ${delRes.status}` });
+    }
+  }
+  return { skipped: false, dryRun: false, pruned, failed };
+}
+
 export async function runRelease({
   tag = process.env.GITHUB_REF_NAME || '',
+  repo = '',
   repoRoot = REPO_ROOT,
   distDir = path.join(REPO_ROOT, 'dist'),
   dryRun = false,
@@ -165,17 +253,24 @@ export async function runRelease({
     changelogPath: path.join(repoRoot, 'CHANGELOG.md'),
     runGh,
   });
-  return { ok: true, ...published };
+  const prune = pruneSupersededPatchReleases({ tag, repo, dryRun: false, runGh });
+  return { ok: true, ...published, prune };
 }
 
 if (isDirectEntryExecution(import.meta.url)) {
   const args = process.argv.slice(2);
   let tag = process.env.GITHUB_REF_NAME || '';
+  let repo = '';
   let dryRun = false;
+  let pruneOnly = false;
   for (let i = 0; i < args.length; i += 1) {
     if (args[i] === '--tag' && args[i + 1]) tag = args[++i];
+    else if (args[i] === '--repo' && args[i + 1]) repo = args[++i];
     else if (args[i] === '--dry-run') dryRun = true;
+    else if (args[i] === '--prune-only') pruneOnly = true;
   }
-  const result = await runRelease({ tag, dryRun });
+  const result = pruneOnly
+    ? pruneSupersededPatchReleases({ tag, repo, dryRun })
+    : await runRelease({ tag, repo, dryRun });
   console.log(JSON.stringify(result));
 }
