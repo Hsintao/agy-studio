@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **`[cross]` Deduplicated Native-Monochrome Composer Top-Eave Step Plan Drawer (`studio/{modules/step-plan-bar,styles/step-plan-bar,modules/settings/views}.mjs`, `test/step-plan-and-tool-collapse.test.mjs`)**: Replaced the Remote-styled floating `#agy-step-plan-bar` card with a quiet, monochrome Desktop top-eave drawer integrated directly onto the main composer (recessing cleanly when `#agy-handoff-lineage-bar` is hidden), defaulted to a single-line summary strip with non-redundant expanded header copy and native crisp SVG status glyphs, added `html[data-agy-step-plan-docked="1"]` CSS deduplication to suppress the duplicate inline `[data-testid="step-plan"]` card whenever active, and expanded DOM watching to both `[data-testid="step-plan"]` and `button[data-testid="step-plan-chip"]` (`350ms` throttle).
+
 ## [2.4.0] - 2026-12-05
 
 Consolidates the Wave 2 Desktop Verification & Topbar Landing redesign, `maga-fleet` parallel subagents, `Lineage Charter v2`, Cross-Session `Learn` evidence harvesting, Remote Companion RPC & reverse proxy transport, cross-platform hot-path performance & module slimming, and a completely rebuilt bilingual Diátaxis documentation site.

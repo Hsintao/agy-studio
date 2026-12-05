@@ -402,7 +402,7 @@ test('parseConversationMetrics extracts latestStepPlan from SQLite (step_type 13
   assert.equal(metricsD.latestStepPlan, undefined);
 });
 
-test('step-plan-bar pins above composer & lineage bar, toggles, dismisses, and isolates per conversation', async () => {
+test('step-plan-bar deduplicates inline step-plan, docks as single-line monochrome top-eave drawer, toggles, dismisses, and isolates per conversation', async () => {
   const { STEP_PLAN_BAR_ID, buildStepPlanSummary, createStepPlanBarRuntime } = await import(
     pathToFileURL(path.join(REPO, 'studio', 'modules', 'step-plan-bar.mjs')).href
   );
@@ -417,13 +417,27 @@ test('step-plan-bar pins above composer & lineage bar, toggles, dismisses, and i
     null
   );
 
+  // Static CSS checks: deduplication rule, zero forbidden selectors/filters, and zero legacy Remote colors
+  const cssSrc = fs.readFileSync(path.join(REPO, 'studio', 'styles', 'step-plan-bar.css'), 'utf8');
+  assert.match(cssSrc, /html\[data-agy-step-plan-docked="1"\][^\n]*\[data-testid="step-plan"\]/);
+  assert.equal(cssSrc.includes(':has('), false);
+  assert.equal(/backdrop-filter/i.test(cssSrc), false);
+  for (const hex of ['#E07B53', '#C15F3C', '#2563EB', '#60A5FA']) {
+    assert.equal(cssSrc.includes(hex), false, `step-plan-bar.css must not keep Remote accent ${hex}`);
+  }
+
   const cid1 = '11111111-aaaa-4111-8111-111111111111';
   const cid2 = '22222222-bbbb-4222-8222-222222222222';
   const dom = new JSDOM(
     `<!doctype html><html data-ag-ux-lang="zh"><body>
-      <div id="input-wrap">
-        <div id="agy-handoff-lineage-bar"></div>
-        <div id="antigravity.agentSidePanelInputBox"></div>
+      <div data-testid="conversation-view">
+        <div data-testid="autoscroll-viewport">
+          <div data-testid="step-plan"><li data-testid="step-plan-item">执行终审复核进行中</li></div>
+        </div>
+        <div id="input-wrap" data-testid="agent-input-box">
+          <div id="agy-handoff-lineage-bar"></div>
+          <div id="antigravity.agentSidePanelInputBox"></div>
+        </div>
       </div>
     </body></html>`,
     { url: `http://127.0.0.1/c/${cid1}` }
@@ -431,7 +445,11 @@ test('step-plan-bar pins above composer & lineage bar, toggles, dismisses, and i
 
   await withDomGlobals(dom, async () => {
     const doc = dom.window.document;
+    Object.defineProperty(doc, 'hidden', { value: false, configurable: true });
     let dockEnabled = true;
+    const reqCids = [];
+    dom.window.__agRequestMetrics = (cid) => reqCids.push(cid);
+
     const rt = createStepPlanBarRuntime({
       studioPrefs: { get: () => ({ stepPlanDockEnabled: dockEnabled }) },
     });
@@ -455,25 +473,51 @@ test('step-plan-bar pins above composer & lineage bar, toggles, dismisses, and i
     assert.equal(bar.hidden, false);
     assert.equal(bar.getAttribute('data-maga-own'), '1');
     assert.equal(bar.nextElementSibling?.id, 'agy-handoff-lineage-bar', 'must mount above handoff-lineage-bar');
+    assert.equal(bar.getAttribute('data-agy-stacked'), '1', 'marks stacked when lineage bar is visible');
+    assert.equal(doc.documentElement.getAttribute('data-agy-step-plan-docked'), '1');
+    assert.equal(bar.getAttribute('data-expanded'), '0', 'active plan defaults to single-line collapsed');
+    assert.equal(bar.querySelector('.agy-spb-body')?.hidden, true);
     assert.equal(bar.querySelector('.agy-spb-count')?.textContent, '1/4');
     assert.equal(bar.querySelector('.agy-spb-headline')?.textContent, '执行终审复核');
-    assert.equal(bar.querySelector('.agy-spb-body')?.hidden, false, 'active plan defaults to expanded');
-    assert.equal(bar.querySelectorAll('.agy-spb-item').length, 4);
+    assert.ok(bar.querySelector('.agy-spb-status svg'), 'status glyph uses SVG');
     assert.equal(bar.querySelector('.agy-spb-dismiss')?.hidden, true);
+    assert.deepEqual(reqCids, [cid1], 'initial [data-testid="step-plan"] DOM observation triggers metrics refresh even when not running');
 
-    // Toggle collapse on header click
+    // Hiding lineage bar transitions top-eave drawer to non-stacked integrated state
+    doc.getElementById('agy-handoff-lineage-bar').hidden = true;
+    rt.sync();
+    assert.equal(bar.getAttribute('data-agy-stacked'), '0');
+
+    // Mutating [data-testid="step-plan"] DOM triggers throttled __agRequestMetrics without composer running
+    doc.querySelector('[data-testid="step-plan"]').textContent = '执行终审复核完成 合并部署推送进行中';
+    rt.write(null, rt.read({ cid: cid1, isZh: true, mainBox: doc.getElementById('antigravity.agentSidePanelInputBox'), metrics: dom.window.__ag_last_metrics, now: Date.now() + 500 }));
+    assert.equal(reqCids.length, 2);
+
+    // Toggle expand on header click -> non-redundant header copy + 4 SVG checklist rows
+    bar.querySelector('.agy-spb-head')?.click();
+    assert.equal(bar.getAttribute('data-expanded'), '1');
+    assert.equal(bar.querySelector('.agy-spb-body')?.hidden, false);
+    assert.equal(bar.querySelector('.agy-spb-headline')?.textContent, '步骤进度', 'expanded header omits duplicate active step title');
+    assert.equal(bar.querySelectorAll('.agy-spb-item').length, 4);
+    assert.equal(bar.querySelectorAll('.agy-spb-item .agy-spb-icon svg').length, 4);
+
+    // Clicking again collapses back to active title
     bar.querySelector('.agy-spb-head')?.click();
     assert.equal(bar.querySelector('.agy-spb-body')?.hidden, true);
-    bar.querySelector('.agy-spb-head')?.click();
-    assert.equal(bar.querySelector('.agy-spb-body')?.hidden, false);
+    assert.equal(bar.querySelector('.agy-spb-headline')?.textContent, '执行终审复核');
 
-    // Switch to another chat with stale metrics from cid1 -> zero cross-chat bleed
+    // Switch to another chat with stale metrics from cid1 -> hides bar and clears deduplication attribute
     dom.window.history.pushState({}, '', `/c/${cid2}`);
     rt.sync();
     assert.equal(bar.hidden, true);
+    assert.equal(doc.documentElement.hasAttribute('data-agy-step-plan-docked'), false);
 
-    // Switch back to cid1 with completed plan (after clearing user pref via new cid or fresh bar)
-    dom.window.history.pushState({}, '', `/c/${cid2}`);
+    // Active plan expanded in cid2 auto-collapses when transitioning to allDone
+    dom.window.__ag_last_metrics = { cascadeId: cid2, hasData: true, latestStepPlan: activePlan };
+    rt.sync();
+    bar.querySelector('.agy-spb-head')?.click();
+    assert.equal(bar.querySelector('.agy-spb-body')?.hidden, false);
+
     dom.window.__ag_last_metrics = {
       cascadeId: cid2,
       hasData: true,
@@ -489,13 +533,29 @@ test('step-plan-bar pins above composer & lineage bar, toggles, dismisses, and i
     rt.sync();
     assert.equal(bar.hidden, false);
     assert.equal(bar.querySelector('.agy-spb-count')?.textContent, '2/2');
-    assert.equal(bar.querySelector('.agy-spb-body')?.hidden, true, 'completed plan auto-collapses');
+    assert.equal(bar.querySelector('.agy-spb-body')?.hidden, true, 'allDone state shifts key and auto-collapses');
     assert.equal(bar.querySelector('.agy-spb-dismiss')?.hidden, false);
 
-    // Dismiss hides completed plan; new plan signature brings it back
+    // Dismiss hides completed bar while keeping inline step-plan deduplicated on that turn
     bar.querySelector('.agy-spb-dismiss')?.click();
     assert.equal(bar.hidden, true);
+    assert.equal(doc.documentElement.getAttribute('data-agy-step-plan-docked'), '1');
 
+    // Later user turn clears superseded plan and releases deduplication attribute
+    dom.window.__ag_last_metrics = {
+      cascadeId: cid2,
+      hasData: true,
+      latestStepPlan: {
+        stepIdx: 21,
+        hasLaterUserTurn: true,
+        items: [{ title: '阶段一', status: 'done' }],
+      },
+    };
+    rt.sync();
+    assert.equal(bar.hidden, true);
+    assert.equal(doc.documentElement.hasAttribute('data-agy-step-plan-docked'), false);
+
+    // New active plan brings docked bar back; disabling pref restores native inline card cleanly
     dom.window.__ag_last_metrics = {
       cascadeId: cid2,
       hasData: true,
@@ -508,17 +568,20 @@ test('step-plan-bar pins above composer & lineage bar, toggles, dismisses, and i
     rt.sync();
     assert.equal(bar.hidden, false);
     assert.equal(bar.querySelector('.agy-spb-count')?.textContent, '0/1');
+    assert.equal(doc.documentElement.getAttribute('data-agy-step-plan-docked'), '1');
 
-    // Disabling pref hides bar cleanly
     dockEnabled = false;
     rt.sync();
     assert.equal(bar.hidden, true);
+    assert.equal(doc.documentElement.hasAttribute('data-agy-step-plan-docked'), false);
 
     dockEnabled = true;
     rt.sync();
     assert.equal(bar.hidden, false);
+    assert.equal(doc.documentElement.getAttribute('data-agy-step-plan-docked'), '1');
 
     rt.dispose();
     assert.equal(doc.getElementById(STEP_PLAN_BAR_ID), null);
+    assert.equal(doc.documentElement.hasAttribute('data-agy-step-plan-docked'), false);
   });
 });
