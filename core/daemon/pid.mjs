@@ -45,18 +45,46 @@ function readProcessCommandLine(pid) {
   }
 }
 
+const PID_VERIFY_CACHE_TTL_MS = 15_000;
+const PID_VERIFY_CACHE_MAX = 64;
+const pidVerifyCache = new Map(); // pid -> { verified, ts }
+
+function setPidVerifyCache(pid, verified, ts) {
+  if (pidVerifyCache.has(pid)) pidVerifyCache.delete(pid);
+  if (pidVerifyCache.size >= PID_VERIFY_CACHE_MAX) {
+    const oldest = pidVerifyCache.keys().next().value;
+    if (oldest !== undefined) pidVerifyCache.delete(oldest);
+  }
+  pidVerifyCache.set(pid, { verified, ts });
+}
+
 export function isOwnDaemonProcess(pid, { commandReader = readProcessCommandLine, killProbe = process.kill } = {}) {
   const num = Number(pid);
   if (!Number.isInteger(num) || num <= 0) return false;
   if (num === process.pid) return true;
+  const useCache = commandReader === readProcessCommandLine && killProbe === process.kill;
   try {
     killProbe(num, 0);
   } catch {
+    if (useCache) pidVerifyCache.delete(num);
     return false;
   }
+  if (useCache) {
+    const cached = pidVerifyCache.get(num);
+    if (cached && cached.verified && Date.now() - cached.ts < PID_VERIFY_CACHE_TTL_MS) {
+      pidVerifyCache.delete(num);
+      pidVerifyCache.set(num, cached);
+      return true;
+    }
+  }
   const cmd = String(commandReader(num) || '');
-  if (!cmd) return false;
-  return /(?:^|[\\/ "'])daemon\.mjs(?:\s|$|["'])|anti-claude[\\/]+core[\\/]+daemon\.mjs/i.test(cmd);
+  const verified = Boolean(
+    cmd && /(?:^|[\\/ "'])daemon\.mjs(?:\s|$|["'])|anti-claude[\\/]+core[\\/]+daemon\.mjs/i.test(cmd)
+  );
+  if (useCache) {
+    setPidVerifyCache(num, verified, Date.now());
+  }
+  return verified;
 }
 
 let pidCleanupBound = false;

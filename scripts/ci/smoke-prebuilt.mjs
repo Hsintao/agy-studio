@@ -22,6 +22,7 @@ const PLUGIN_DOCTOR_KEY = Object.freeze({
   'maga-auto-compact': 'autoCompactPluginInstalled',
   'maga-git-workflow': 'gitWorkflowPluginInstalled',
   'maga-anchors': 'anchorsPluginInstalled',
+  'maga-fleet': 'fleetPluginInstalled',
   'maga-fast-io': 'fastIoPluginInstalled',
 });
 

@@ -1161,15 +1161,32 @@ export async function withAsyncFileLock(lockFile, fn, opts = {}) {
       try {
         const st = fs.statSync(lockPath, { throwIfNoEntry: false });
         if (st) {
+          let raw = '';
           let holderPid = 0;
           try {
-            const raw = fs.readFileSync(lockPath, 'utf8').trim();
+            raw = fs.readFileSync(lockPath, 'utf8').trim();
             holderPid = Number.parseInt(raw.split(':')[0] || '', 10);
           } catch {}
           const deadPid = Number.isInteger(holderPid) && holderPid > 0 && !isPidAlive(holderPid);
           const expired = Date.now() - st.mtimeMs > staleMs && holderPid !== process.pid;
           if (deadPid || expired) {
-            fs.rmSync(lockPath, { force: true });
+            const staleTmp = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+            try {
+              fs.renameSync(lockPath, staleTmp);
+              try {
+                const movedRaw = fs.readFileSync(staleTmp, 'utf8').trim();
+                if (movedRaw && movedRaw !== raw) {
+                  // Another claimant replaced the lock concurrently; restore if still absent
+                  if (!fs.existsSync(lockPath)) {
+                    try {
+                      fs.renameSync(staleTmp, lockPath);
+                    } catch {}
+                  }
+                }
+              } finally {
+                fs.rmSync(staleTmp, { force: true });
+              }
+            } catch {}
             continue;
           }
         }

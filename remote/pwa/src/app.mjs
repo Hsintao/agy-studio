@@ -16,7 +16,6 @@ import {
   clearDeviceIdentity,
   defaultDeviceName,
   loadDeviceIdentity,
-  saveDeviceIdentity,
 } from './crypto-store.mjs';
 import { renderOverviewPanel } from './overview-panel.mjs';
 import { computeRemoteInboxBadgeCount, renderDecisionInboxView } from './inbox-view.mjs';
@@ -45,25 +44,19 @@ import {
   defaultOverviewCollapsed,
   layoutButtonLabel,
   loadComposerFooterVis,
-  loadConversationDraft,
-  loadNewChatTurboDefault,
-  loadTurboConfirmedCids,
-  mergeStepsByIdx,
   readStoredJsonSet,
   readStoredPref,
   renderConnectionNoticeBar,
   renderSlashCommandBar,
-  resolveKeepAliveFocusTarget,
   saveConversationDraft,
   saveNewChatTurboDefault,
   saveTurboConfirmedCid,
-  syncNativeWatcherBinding,
   syncTurboConfirmBar,
   themeButtonLabel,
-  triggerGuardedAuthReload,
   writeStoredJsonSet,
   writeStoredPref,
 } from './mobile-enhancements.mjs';
+import { createTapSessionController } from './tap-session.mjs';
 import { renderDetailTimeline as renderTimelineView } from './timeline-view.mjs';
 import { createInitialViewerState, createViewerController } from './viewer-drawer.mjs';
 import {
@@ -78,7 +71,6 @@ import {
   isConversationTurnActive,
   isRunningStatus,
   isSafeNonTurboPreset,
-  mergeSummariesDelta,
   normalizeWsStatus,
   requiresTurboAck,
   resolveLayoutMode,
@@ -87,7 +79,7 @@ import {
   createWorkspaceShellDom,
   renderSidebarProjectsBar as renderSidebarProjectsBarView,
 } from './workspace-shell.mjs';
-import { createIdempotencyKey, createRemoteWsClient } from './ws-client.mjs';
+import { createIdempotencyKey } from './ws-client.mjs';
 
 const storedLayoutPref = readStoredPref(STORAGE_KEYS.layoutPref, 'auto');
 const initialLayoutPref =
@@ -189,14 +181,8 @@ const alertManager = createAlertManager({
   getActiveViewedCid: () => (getResolvedLayoutMode() === 'desktop' || state.mobileView === 'detail' ? state.selectedId || '' : ''),
 });
 
-let wsClient = null;
-let snapshotRefreshTimer = null;
-let pendingForceOverview = false;
-let studioOverviewSeq = 0;
 let inboxReqSeq = 0;
-let lastOverviewRefreshAt = 0;
 let modelReqSeq = 0;
-let studioOverviewRetryTimer = null;
 let actionNoticeTimer = null;
 let swReloading = false;
 let workspaceRefs = null;
@@ -218,13 +204,6 @@ function setActionNotice(msg) {
         syncComposerControls();
       }
     }, 3400);
-  }
-}
-
-function clearStudioOverviewRetry() {
-  if (studioOverviewRetryTimer) {
-    clearTimeout(studioOverviewRetryTimer);
-    studioOverviewRetryTimer = null;
   }
 }
 
@@ -421,15 +400,12 @@ const pairView = createPairViewController({
   state,
   rootEl,
   render,
-  onPaired: () => startWorkspaceSession(),
+  onPaired: () => tapSession.startWorkspaceSession(),
 });
 
 async function handleUnpairDevice() {
   state.moreMenuOpen = false;
-  if (wsClient) {
-    wsClient.dispose();
-    wsClient = null;
-  }
+  tapSession.dispose();
   await clearDeviceIdentity().catch(() => {});
   state.identity = null;
   state.conversations = [];
@@ -474,7 +450,6 @@ async function handleUnpairDevice() {
   state.modelSelectBusy = false;
   state.streamStartedAt = 0;
   setActionNotice('');
-  clearStudioOverviewRetry();
   resetCancelConfirm();
   workspaceRefs = null;
   pairView.loadHealthForPairing();
@@ -483,7 +458,7 @@ async function handleUnpairDevice() {
 const moreMenuCtrl = createMoreMenuController({
   state,
   getMenuEl: () => workspaceRefs?.moreMenu,
-  getWsClient: () => wsClient,
+  getWsClient: () => tapSession.getWsClient(),
   renderMenu: renderMobileMoreMenu,
   formatPresetBadge,
   layoutButtonLabel,
@@ -526,7 +501,7 @@ const moreMenuCtrl = createMoreMenuController({
   renderSidebarList,
   renderStudioPanels,
   syncComposerControls: () => syncComposerControls(),
-  refreshAllData,
+  refreshAllData: () => tapSession.refreshAllData(),
   handleUnpairDevice,
 });
 const renderMoreMenu = () => moreMenuCtrl.render();
@@ -599,7 +574,7 @@ function ensureWorkspaceShell() {
         resizerEl?.setAttribute('aria-valuenow', String(clamped.value));
         if (commit) writeStoredPref(storeKey, String(clamped.value));
       },
-      onRefreshAll: () => refreshAllData(),
+      onRefreshAll: () => tapSession.refreshAllData(),
       onUnpair: () => handleUnpairDevice(),
       onToggleMoreMenu: toggleMoreMenu,
       onSearchInput: (q) => {
@@ -620,8 +595,8 @@ function ensureWorkspaceShell() {
       onOpenReceipt: () => viewerCtrl.openReceipt(state.selectedId || ''),
       onRefreshSelectedSnapshot: () => {
         if (state.selectedId) {
-          fetchAndRenderSnapshot(state.selectedId);
-          refreshStudioOverview(state.selectedId);
+          tapSession.fetchAndRenderSnapshot(state.selectedId);
+          tapSession.refreshStudioOverview(state.selectedId);
         }
       },
       onOpenSelectedConvoActions: () => {
@@ -679,19 +654,19 @@ function canSteer() {
 }
 
 const handleDownloadFile = (cid, filePath) =>
-  downloadRemoteFile({ wsClient, cascadeId: cid || state.selectedId || '', filePath, setActionNotice, setActionError: (msg) => { state.actionError = msg; syncComposerControls(); } });
+  downloadRemoteFile({ wsClient: tapSession.getWsClient(), cascadeId: cid || state.selectedId || '', filePath, setActionNotice, setActionError: (msg) => { state.actionError = msg; syncComposerControls(); } });
 
 const openProjectCreator = () =>
   openNewProjectModal({
-    wsClient,
+    wsClient: tapSession.getWsClient(),
     canWrite: canSteer(),
-    onCreated: (proj) => { setActionNotice(proj?.name ? `已创建项目「${proj.name}」` : '项目已创建'); refreshAllData(); },
+    onCreated: (proj) => { setActionNotice(proj?.name ? `已创建项目「${proj.name}」` : '项目已创建'); tapSession.refreshAllData(); },
   });
 
 const viewerCtrl = createViewerController({
   state,
   getHostEl: () => workspaceRefs?.viewerDrawer || null,
-  getWsClient: () => wsClient,
+  getWsClient: () => tapSession.getWsClient(),
   canSteer,
   onEnterModal: () => mobileHistory.enterModal(),
   onLeaveModal: () => mobileHistory.leaveModal(),
@@ -708,14 +683,14 @@ const viewerCtrl = createViewerController({
 
 const convoActions = createConvoActionHandlers({
   state,
-  getWsClient: () => wsClient,
+  getWsClient: () => tapSession.getWsClient(),
   canSteer,
   createIdempotencyKey,
   setActionNotice,
   syncComposerControls: () => syncComposerControls(),
   renderDetailTimeline: () => renderDetailTimeline(),
-  fetchAndRenderSnapshot: (cid) => fetchAndRenderSnapshot(cid),
-  refreshAllData: () => refreshAllData(),
+  fetchAndRenderSnapshot: (cid) => tapSession.fetchAndRenderSnapshot(cid),
+  refreshAllData: () => tapSession.refreshAllData(),
   renderSidebar: () => {
     renderFilterChips();
     renderSidebarList();
@@ -755,14 +730,14 @@ const convoActionSheet = createConvoActionSheetController({
 const newChatCtrl = createNewChatController({
   state,
   getRefs: () => workspaceRefs,
-  getWsClient: () => wsClient,
+  getWsClient: () => tapSession.getWsClient(),
   canSteer,
   isTurboPreset: requiresTurboAck,
   createIdempotencyKey,
   uuidRe: UUID_RE,
   setActionNotice,
-  selectConversation,
-  refreshAllData,
+  selectConversation: (cid, opts) => tapSession.selectConversation(cid, opts),
+  refreshAllData: () => tapSession.refreshAllData(),
   onCreatedWithTurbo: (cid) => {
     if (!cid) return;
     state.turboConfirmedCids.add(cid);
@@ -782,7 +757,7 @@ const mobileHistory = createMobileHistoryController({
     syncComposerControls();
   },
   onNavigateToDetail: (cid) => {
-    if (cid && UUID_RE.test(cid)) selectConversation(cid, { skipHistoryPush: true });
+    if (cid && UUID_RE.test(cid)) tapSession.selectConversation(cid, { skipHistoryPush: true });
   },
   onCloseOverlays: () => {
     state.moreMenuOpen = state.modelPopoverOpen = state.contextPopoverOpen = false;
@@ -807,13 +782,14 @@ const mobileHistory = createMobileHistoryController({
 });
 
 function refreshModels(cascadeId = state.selectedId) {
-  if (!wsClient) return;
+  const ws = tapSession.getWsClient();
+  if (!ws) return;
   const seq = ++modelReqSeq;
   const reqCid = cascadeId || '';
-  wsClient
+  ws
     .fetchModels(reqCid)
     .then((res) => {
-      if (!res?.ok || !wsClient || seq !== modelReqSeq) return;
+      if (!res?.ok || !tapSession.getWsClient() || seq !== modelReqSeq) return;
       if (reqCid && state.selectedId !== reqCid) return;
       state.modelCatalog = res;
       if (Array.isArray(res.slashCommands) && res.slashCommands.length > 0) {
@@ -1113,15 +1089,15 @@ function syncComposerControls() {
 
 const opusGateActions = createOpusGateActions({
   state,
-  getWsClient: () => wsClient,
+  getWsClient: () => tapSession.getWsClient(),
   canSteer,
   requiresTurboAck,
   createIdempotencyKey,
   buildPrompt: buildOpusReviewPrompt,
   setActionNotice,
   syncComposerControls,
-  refreshStudioOverview,
-  refreshAllData,
+  refreshStudioOverview: (cid) => tapSession.refreshStudioOverview(cid),
+  refreshAllData: () => tapSession.refreshAllData(),
 });
 
 function renderTopStatus() {
@@ -1156,7 +1132,7 @@ function renderTopStatus() {
     state,
     alertManager,
     onRepair: () => handleUnpairDevice(),
-    onReconnect: () => wsClient?.reconnectNow?.(),
+    onReconnect: () => tapSession.getWsClient()?.reconnectNow?.(),
     onRelogin: () => {
       try {
         window.location.reload();
@@ -1185,8 +1161,9 @@ function renderFilterChips() {
       state.includeSubagents = !state.includeSubagents;
       renderFilterChips();
       renderSidebarList();
-      if (wsClient) {
-        wsClient.refreshList(state.includeSubagents).then(applyConvoListResult).catch(() => {});
+      const ws = tapSession.getWsClient();
+      if (ws) {
+        ws.refreshList(state.includeSubagents).then(tapSession.applyConvoListResult).catch(() => {});
       }
     },
     onSelectProject: (nextPid) => {
@@ -1223,7 +1200,7 @@ function renderDecisionInbox() {
     if (!target) return;
     state.inboxOpen = false;
     renderDecisionInbox();
-    selectConversation(target);
+    tapSession.selectConversation(target);
   };
   const receiptHandler = (cid) => {
     const target = cid && UUID_RE.test(cid) ? cid : '';
@@ -1264,15 +1241,16 @@ function renderDecisionInbox() {
 }
 
 function refreshDecisionInbox({ force = false } = {}) {
-  if (!wsClient || !state.identity) return;
+  const ws = tapSession.getWsClient();
+  if (!ws || !state.identity) return;
   const seq = ++inboxReqSeq;
   state.inboxLoading = true;
   state.inboxError = '';
   renderDecisionInbox();
-  wsClient
+  ws
     .fetchDecisionInbox({ force: Boolean(force), projectId: state.selectedProjectId || '' })
     .then((res) => {
-      if (!wsClient || seq !== inboxReqSeq) return;
+      if (!tapSession.getWsClient() || seq !== inboxReqSeq) return;
       state.inboxLoading = false;
       if (res && res.ok) {
         state.inboxData = res;
@@ -1288,7 +1266,7 @@ function refreshDecisionInbox({ force = false } = {}) {
       }
     })
     .catch((err) => {
-      if (!wsClient || seq !== inboxReqSeq) return;
+      if (!tapSession.getWsClient() || seq !== inboxReqSeq) return;
       state.inboxLoading = false;
       state.inboxError = String(err?.message || '获取决策收件箱失败');
       if (state.identity) {
@@ -1320,7 +1298,7 @@ function renderSidebarList() {
       onRefresh: () => refreshDecisionInbox({ force: true }),
       onJumpToConversation: (cid, parentCid) => {
         const target = cid && UUID_RE.test(cid) ? cid : parentCid && UUID_RE.test(parentCid) ? parentCid : '';
-        if (target) selectConversation(target);
+        if (target) tapSession.selectConversation(target);
       },
       onOpenReceipt: (cid) => {
         if (cid && UUID_RE.test(cid)) viewerCtrl.openReceipt(cid);
@@ -1332,7 +1310,7 @@ function renderSidebarList() {
     state,
     refs,
     resolvedLayoutMode: mode,
-    onSelectConversation: selectConversation,
+    onSelectConversation: (cid, opts) => tapSession.selectConversation(cid, opts),
     onToggleCollapsePinned: () => {
       state.pinnedCollapsed = !state.pinnedCollapsed;
       renderSidebarList();
@@ -1373,12 +1351,12 @@ function renderDetailTimeline() {
   renderTimelineView({
     state,
     refs: ensureWorkspaceShell(),
-    onSelectConversation: selectConversation,
+    onSelectConversation: (cid, opts) => tapSession.selectConversation(cid, opts),
     onApprove: handleApproveStep,
     onOpenArtifact: (cid, fileName) => viewerCtrl.openArtifacts(cid, fileName),
     onDownloadFile: (href) => handleDownloadFile(state.selectedId || '', href),
     onOpenGitDiff: ({ cascadeId, projectId }) => viewerCtrl.openGit({ cascadeId, projectId }),
-    onLoadOlder: handleLoadOlderMessages,
+    onLoadOlder: (cid, beforeIdx) => tapSession.handleLoadOlderMessages(cid, beforeIdx),
     loadingOlder: Boolean(state.selectedId && state.loadingOlderCid === state.selectedId),
     onTapConnStatus: toggleMoreMenu,
   });
@@ -1401,509 +1379,29 @@ function render() {
   }
 }
 
-function applyConvoListResult(result) {
-  if (!result || typeof result !== 'object') return;
-  if (result.source) state.source = result.source;
-  if (result.globalPreset !== undefined) updateGlobalPreset(result.globalPreset);
-  if (Array.isArray(result.projects) && result.projects.length > 0) {
-    state.tapProjects = result.projects;
-  }
-  if (typeof result.projectSortMode === 'string' && result.projectSortMode) {
-    state.tapProjectSortMode = result.projectSortMode;
-  }
-  if (Array.isArray(result.conversations)) {
-    state.conversations = result.conversations;
-    alertManager.observeConversations(state.conversations);
-    if (state.pendingFocusTarget && result.conversations.length > 0) {
-      const target = state.pendingFocusTarget;
-      state.pendingFocusTarget = '';
-      if (focusConversationTarget(target)) return;
-    }
-    if (!state.selectedId && result.conversations.length > 0 && getResolvedLayoutMode() === 'desktop') {
-      const firstTop = result.conversations.find((c) => !c.parentConversationId) || result.conversations[0];
-      if (firstTop && UUID_RE.test(firstTop.id)) {
-        selectConversation(firstTop.id);
-        return;
-      }
-    }
-  }
-  renderWorkspace();
-}
-
-function refreshStudioOverview(cascadeId = state.selectedId) {
-  if (!wsClient) return;
-  lastOverviewRefreshAt = Date.now();
-  const reqSeq = ++studioOverviewSeq;
-  const reqCid = cascadeId || '';
-  wsClient
-    .fetchStudioOverview(reqCid)
-    .then((ov) => {
-      if (!ov || !wsClient || reqSeq !== studioOverviewSeq) return;
-      if (reqCid && state.selectedId !== reqCid) return;
-      clearStudioOverviewRetry();
-      state.studioOverview = ov;
-      if (state.identity) {
-        renderStudioPanels();
-        renderFilterChips();
-        renderSidebarList();
-        renderDetailTimeline();
-        renderMoreMenu();
-        syncComposerControls();
-      }
-    })
-    .catch(() => {
-      if (!wsClient || !state.identity || state.studioOverview || state.wsStatus !== 'connected') return;
-      if (!studioOverviewRetryTimer) {
-        studioOverviewRetryTimer = setTimeout(() => {
-          studioOverviewRetryTimer = null;
-          if (wsClient && state.identity && state.wsStatus === 'connected') {
-            refreshStudioOverview(state.selectedId);
-          }
-        }, 2000);
-      }
-    });
-}
-
-function applySnapshot(cascadeId, snap) {
-  if (!cascadeId || !snap) return;
-  const prev = state.snapshots.get(cascadeId);
-  let nextSnap = snap;
-  if (
-    prev &&
-    Array.isArray(prev.steps) &&
-    prev.steps.length > 0 &&
-    Array.isArray(snap.steps) &&
-    snap.steps.length > 0
-  ) {
-    const prevMin = prev.steps[0]?.idx;
-    const nextMin = snap.steps[0]?.idx;
-    if (Number.isInteger(prevMin) && Number.isInteger(nextMin) && prevMin < nextMin) {
-      const mergedSteps = mergeStepsByIdx(
-        prev.steps.filter((s) => Number.isInteger(s?.idx) && s.idx < nextMin),
-        snap.steps
-      );
-      nextSnap = {
-        ...snap,
-        steps: mergedSteps,
-        hasMore: Boolean(prev.hasMore),
-        nextBeforeIdx: prev.hasMore ? prev.nextBeforeIdx : null,
-      };
-    }
-  }
-  state.snapshots.set(cascadeId, nextSnap);
-  if (state.selectedId === cascadeId) {
-    state.resumeState = nextSnap.resumeState ?? null;
-  }
-  if (isRunningStatus(nextSnap.status) && typeof nextSnap.streamingText === 'string' && nextSnap.streamingText) {
-    const steps = Array.isArray(nextSnap.steps) ? nextSnap.steps : [];
-    const lastIdx = steps.length > 0 ? steps[steps.length - 1].idx : 0;
-    state.streams.set(cascadeId, {
-      stepIdx: lastIdx,
-      text: nextSnap.streamingText,
-      thinkingText: '',
-      status: nextSnap.status || '',
-      stepCount: steps.length,
-      updatedAt: Date.now(),
-    });
-  } else {
-    state.streams.delete(cascadeId);
-  }
-}
-
-async function handleLoadOlderMessages(cascadeId, beforeIdx) {
-  if (!wsClient || !cascadeId || !Number.isInteger(beforeIdx) || beforeIdx <= 0) return;
-  if (state.loadingOlderCid === cascadeId) return;
-  state.loadingOlderCid = cascadeId;
-  if (state.selectedId === cascadeId) renderDetailTimeline();
-  try {
-    const older = await wsClient.fetchSnapshot(cascadeId, { beforeIdx });
-    if (state.selectedId !== cascadeId) return;
-    const cur = state.snapshots.get(cascadeId);
-    const refs = workspaceRefs;
-    const prevScrollHeight = refs?.timeline?.scrollHeight || 0;
-    const prevScrollTop = refs?.timeline?.scrollTop || 0;
-    const mergedSteps = mergeStepsByIdx(older?.steps, cur?.steps);
-    state.snapshots.set(cascadeId, {
-      ...(cur || older),
-      steps: mergedSteps,
-      hasMore: Boolean(older?.hasMore),
-      nextBeforeIdx: older?.hasMore && Number.isInteger(older?.nextBeforeIdx) ? older.nextBeforeIdx : null,
-    });
-    state.loadingOlderCid = '';
-    renderDetailTimeline();
-    if (refs?.timeline) {
-      const delta = Math.max(0, refs.timeline.scrollHeight - prevScrollHeight);
-      refs.timeline.scrollTop = prevScrollTop + delta;
-    }
-  } catch (err) {
-    if (state.selectedId === cascadeId) {
-      state.loadingOlderCid = '';
-      state.actionError = `加载更早消息失败：${err?.message || '请稍后重试'}`;
-      renderDetailTimeline();
-      syncComposerControls();
-    }
-  } finally {
-    if (state.loadingOlderCid === cascadeId) {
-      state.loadingOlderCid = '';
-      if (state.selectedId === cascadeId) renderDetailTimeline();
-    }
-  }
-}
-
-async function fetchAndRenderSnapshot(cascadeId) {
-  if (!wsClient || !cascadeId) return;
-  state.snapshotLoading = true;
-  state.snapshotError = '';
-  if (state.selectedId === cascadeId) renderDetailTimeline();
-  try {
-    const snap = await wsClient.fetchSnapshot(cascadeId);
-    applySnapshot(cascadeId, snap);
-  } catch (err) {
-    if (state.selectedId === cascadeId) {
-      state.snapshotError = String(err?.message || '获取会话快照失败');
-    }
-  } finally {
-    if (state.selectedId === cascadeId) {
-      state.snapshotLoading = false;
-      renderDetailTimeline();
-      renderStudioPanels();
-      syncComposerControls();
-    }
-  }
-}
-
-function scheduleSelectedSnapshotRefresh({ forceOverview = false } = {}) {
-  if (!state.selectedId) return;
-  if (forceOverview) pendingForceOverview = true;
-  if (snapshotRefreshTimer) return;
-  snapshotRefreshTimer = setTimeout(() => {
-    snapshotRefreshTimer = null;
-    const forceOv = pendingForceOverview;
-    pendingForceOverview = false;
-    if (state.selectedId && wsClient) {
-      const targetId = state.selectedId;
-      if (forceOv || Date.now() - lastOverviewRefreshAt > 1200) refreshStudioOverview(targetId);
-      wsClient
-        .fetchSnapshot(targetId)
-        .then((snap) => {
-          applySnapshot(targetId, snap);
-          if (state.selectedId === targetId) {
-            renderDetailTimeline();
-            syncComposerControls();
-          }
-        })
-        .catch(() => {});
-    }
-  }, 450);
-}
-
-async function selectConversation(cascadeId, { skipHistoryPush = false } = {}) {
-  if (!cascadeId || !UUID_RE.test(cascadeId)) return;
-  if (state.selectedId !== cascadeId) {
-    if (state.selectedId) {
-      saveConversationDraft(state.selectedId, state.draftText);
-      if (Array.isArray(state.draftMedia) && state.draftMedia.length > 0) {
-        state.draftMediaByCid.set(state.selectedId, state.draftMedia.slice(0, 4));
-      } else {
-        state.draftMediaByCid.delete(state.selectedId);
-      }
-    }
-    state.draftText = loadConversationDraft(cascadeId);
-    state.draftIdempotencyKey = createIdempotencyKey();
-    const restoredMedia = state.draftMediaByCid.get(cascadeId);
-    state.draftMedia = Array.isArray(restoredMedia) ? restoredMedia.slice(0, 4) : [];
-    state.loadingOlderCid = '';
-    state.turboWriteConfirmed = state.turboConfirmedCids.has(cascadeId);
-    state.resumeState = null;
-    state.modelPopoverOpen = false;
-    state.contextPopoverOpen = false;
-    state.streamStartedAt = 0;
-    state.actionError = '';
-    state.actionNotice = '';
-    resetCancelConfirm();
-  }
-  state.selectedId = cascadeId;
-  state.mobileView = 'detail';
-  alertManager.markRead(cascadeId);
-  if (!skipHistoryPush) mobileHistory.enterDetail(cascadeId);
-  state.snapshotError = '';
-  state.snapshotLoading = !state.snapshots.has(cascadeId);
-  renderWorkspace();
-
-  if (!wsClient) return;
-  refreshStudioOverview(cascadeId);
-  refreshModels(cascadeId);
-  wsClient
-    .fetchResumeState(cascadeId)
-    .then((rs) => {
-      if (state.selectedId === cascadeId && rs) {
-        state.resumeState = rs;
-        syncComposerControls();
-      }
-    })
-    .catch(() => {});
-  try {
-    const snap = await wsClient.watchConversation(cascadeId);
-    if (snap && state.selectedId === cascadeId) {
-      applySnapshot(cascadeId, snap);
-      state.snapshotLoading = false;
-      renderDetailTimeline();
-      syncComposerControls();
-    }
-  } catch (err) {
-    if (state.selectedId === cascadeId) {
-      state.snapshotLoading = false;
-      state.snapshotError = String(err?.message || '加载会话失败');
-      renderDetailTimeline();
-    }
-  }
-}
-
-function refreshAllData() {
-  if (!wsClient) return;
-  wsClient.refreshList(state.includeSubagents).then(applyConvoListResult).catch(() => {});
-  refreshStudioOverview(state.selectedId);
-  refreshDecisionInbox({ force: false });
-  refreshModels(state.selectedId);
-  if (state.selectedId) {
-    fetchAndRenderSnapshot(state.selectedId);
-  }
-}
-
-function handleTapDelta(delta) {
-  const { kind, data } = delta;
-  if (!data || typeof data !== 'object') return;
-
-  if (kind === 'host_status') {
-    const wasAttached = state.hostAttached;
-    if ('hostAttached' in data) state.hostAttached = Boolean(data.hostAttached);
-    if ('globalPreset' in data) updateGlobalPreset(data.globalPreset);
-    if ('capabilities' in data) state.capabilities = data.capabilities;
-    if ('source' in data) state.source = data.source;
-    renderTopStatus();
-    renderStudioPanels();
-    if (!wasAttached && state.hostAttached) {
-      refreshAllData();
-    }
-    return;
-  }
-
-  if (kind === 'summaries') {
-    if (data.globalPreset !== undefined) updateGlobalPreset(data.globalPreset);
-    if (data.source) state.source = data.source;
-    if (Array.isArray(data.projects) && data.projects.length > 0) state.tapProjects = data.projects;
-    if (typeof data.projectSortMode === 'string' && data.projectSortMode) state.tapProjectSortMode = data.projectSortMode;
-    state.conversations = mergeSummariesDelta(state.conversations, data);
-    alertManager.observeConversations(state.conversations);
-    renderTopStatus();
-    renderFilterChips();
-    renderSidebarProjectsBar();
-    renderSidebarList();
-    if (state.inboxOpen || (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals')) {
-      refreshDecisionInbox({ force: false });
-    } else {
-      renderDecisionInbox();
-    }
-    if (state.selectedId) {
-      const sel = state.selectedId;
-      const changedArr = Array.isArray(data.changed) ? data.changed : [];
-      const removedArr = Array.isArray(data.removed) ? data.removed : [];
-      const summariesObj = data.summaries && typeof data.summaries === 'object' ? data.summaries : null;
-      const affectsSelected =
-        changedArr.some((c) => c && (c.id === sel || c.parentConversationId === sel)) ||
-        removedArr.includes(sel) ||
-        Boolean(summariesObj && (sel in summariesObj || Object.values(summariesObj).some((p) => p?.parentConversationId === sel)));
-      if (affectsSelected) {
-        scheduleSelectedSnapshotRefresh();
-      }
-    }
-    return;
-  }
-
-  if (kind === 'stream') {
-    const cid = data.cascadeId;
-    if (!cid) return;
-    const prev = state.streams.get(cid);
-    const prevText = typeof prev === 'string' ? prev : prev?.text ?? prev?.streamingText ?? '';
-    const prevStepIdx = typeof prev === 'object' && prev ? prev.stepIdx : null;
-    const incomingStepIdx = Number.isInteger(data.stepIdx) ? data.stepIdx : prevStepIdx;
-    let nextText = prevText;
-    let gapDetected = false;
-
-    if (typeof data.chunk === 'string' && Number.isInteger(data.offset)) {
-      const sameStep = prevStepIdx !== null && prevStepIdx === incomingStepIdx;
-      if (data.reset || !sameStep) {
-        if (data.offset === 0) {
-          nextText = data.chunk;
-        } else {
-          nextText = data.chunk;
-          gapDetected = true;
-        }
-      } else if (data.offset === prevText.length) {
-        nextText = prevText + data.chunk;
-      } else if (data.offset >= 0 && data.offset < prevText.length) {
-        nextText = prevText.slice(0, data.offset) + data.chunk;
-      } else {
-        gapDetected = true;
-        nextText = prevText + data.chunk;
-      }
-    } else if (typeof data.streamingText === 'string') {
-      nextText = data.streamingText;
-    } else if (typeof data.text === 'string') {
-      nextText = data.text;
-    }
-
-    const nextThinking = typeof data.thinkingText === 'string' ? data.thinkingText : '';
-    const stUpper = String(data.status || '').toUpperCase();
-    const isFinished =
-      Boolean(data.completed || data.stepDone) ||
-      stUpper === 'DONE' ||
-      stUpper === 'IDLE' ||
-      stUpper === 'ERROR' ||
-      stUpper === 'CANCELED';
-
-    if (isFinished) {
-      state.streams.delete(cid);
-    } else {
-      state.streams.set(cid, {
-        stepIdx: incomingStepIdx,
-        text: nextText,
-        thinkingText: nextThinking,
-        status: data.status || '',
-        stepCount: Number.isFinite(Number(data.stepCount)) ? Number(data.stepCount) : null,
-        updatedAt: Date.now(),
-      });
-    }
-    if (cid === state.selectedId) {
-      const snap = state.snapshots.get(cid);
-      const stepAdvanced = Number.isFinite(Number(data.stepCount)) && snap && data.stepCount > (snap.steps?.length || 0);
-      if (isFinished) syncComposerControls();
-      if (gapDetected || isFinished || stepAdvanced) {
-        scheduleSelectedSnapshotRefresh({ forceOverview: isFinished });
-      } else {
-        renderDetailTimeline();
-      }
-    }
-  }
-}
-
-function startWorkspaceSession() {
-  ensureGlobalUiListeners();
-  mobileHistory.bind();
-  clearStudioOverviewRetry();
-  state.turboConfirmedCids = loadTurboConfirmedCids(state.identity);
-  state.newChatTurboDefault = loadNewChatTurboDefault(state.identity);
-  state.turboWriteConfirmed = Boolean(state.selectedId && state.turboConfirmedCids.has(state.selectedId));
-  if (wsClient) {
-    wsClient.dispose();
-    wsClient = null;
-  }
-  renderWorkspace();
-  wsClient = createRemoteWsClient(state.identity, {
-    onStatus: (status, detail) => {
-      state.wsStatus = status;
-      state.wsDetail = detail || '';
-      if (status !== 'connected') state.wsRttMs = null;
-      if (state.identity) {
-        renderTopStatus();
-        renderStudioPanels();
-      }
-      if (status === 'auth_expired') {
-        const hasDraft = Boolean((state.draftText && state.draftText.trim()) || state.draftMedia.length > 0);
-        triggerGuardedAuthReload({ hasUnsentDraft: hasDraft });
-      }
-    },
-    onRtt: (rttMs) => {
-      state.wsRttMs = rttMs;
-      if (state.identity) renderTopStatus();
-    },
-    onHealth: (health) => {
-      if (!health || typeof health !== 'object') return;
-      const wasAttached = state.hostAttached;
-      if ('hostAttached' in health) state.hostAttached = Boolean(health.hostAttached);
-      if (health.globalPreset !== undefined) updateGlobalPreset(health.globalPreset);
-      if (health.capabilities) state.capabilities = health.capabilities;
-      state.source = state.hostAttached ? 'cdp' : 'disk';
-      if (state.identity) {
-        renderTopStatus();
-        renderStudioPanels();
-        if (!wasAttached && state.hostAttached) {
-          refreshAllData();
-        }
-      }
-    },
-    onWelcome: (msg) => {
-      state.streams.clear();
-      let roleUpdated = false;
-      if (msg.deviceRole && state.identity && state.identity.role !== msg.deviceRole) {
-        state.identity.role = msg.deviceRole;
-        roleUpdated = true;
-        saveDeviceIdentity(state.identity).catch(() => {});
-      }
-      if (msg.health) {
-        state.hostAttached = Boolean(msg.health.hostAttached);
-        if (msg.health.globalPreset !== undefined) updateGlobalPreset(msg.health.globalPreset);
-        state.capabilities = msg.health.capabilities ?? state.capabilities;
-        if (Array.isArray(msg.health.slashCommands) && msg.health.slashCommands.length > 0) {
-          state.slashCommands = msg.health.slashCommands;
-        }
-      }
-      if (Array.isArray(msg.conversations)) {
-        applyConvoListResult({
-          conversations: msg.conversations,
-          projects: msg.projects,
-          projectSortMode: msg.projectSortMode,
-          source: msg.health?.hostAttached ? 'cdp' : 'disk',
-          globalPreset: msg.health?.globalPreset,
-        });
-      } else {
-        wsClient.refreshList(state.includeSubagents).then(applyConvoListResult).catch(() => {});
-      }
-      refreshStudioOverview(state.selectedId);
-      refreshDecisionInbox({ force: false });
-      refreshModels(state.selectedId);
-      syncNativeWatcherBinding({ wsClient, identity: state.identity, alertsEnabled: alertManager.isEnabled(), alertIncludeProject: alertManager.isIncludeProjectEnabled() });
-      renderTopStatus();
-      if (roleUpdated) {
-        renderDetailTimeline();
-      }
-    },
-    onRoleChanged: (nextRole) => {
-      if (!state.identity || !nextRole || state.identity.role === nextRole) return;
-      state.identity.role = nextRole;
-      saveDeviceIdentity(state.identity).catch(() => {});
-      setActionNotice(`设备权限已更新为 ${nextRole.toUpperCase()}`);
-      renderTopStatus();
-      renderStudioPanels();
-      renderDetailTimeline();
-    },
-    onEpochReset: () => refreshAllData(),
-    onDelta: handleTapDelta,
-    onSnapshot: (cid, snap) => {
-      applySnapshot(cid, snap);
-      if (state.selectedId === cid) {
-        state.snapshotLoading = false;
-        renderDetailTimeline();
-        renderStudioPanels();
-        syncComposerControls();
-      }
-    },
-    onError: () => {},
-  });
-}
-
-function focusConversationTarget(target) {
-  const cid = resolveKeepAliveFocusTarget(state, target, alertManager.getUnreadIds());
-  if (!cid) {
-    state.pendingFocusTarget = target;
-    return false;
-  }
-  if (UUID_RE.test(cid)) {
-    selectConversation(cid);
-    return true;
-  }
-  return false;
-}
+const tapSession = createTapSessionController({
+  state,
+  alertManager,
+  mobileHistory,
+  getWorkspaceRefs: () => workspaceRefs,
+  getResolvedLayoutMode,
+  ensureGlobalUiListeners,
+  updateGlobalPreset,
+  setActionNotice,
+  resetCancelConfirm,
+  refreshModels,
+  refreshDecisionInbox,
+  renderWorkspace,
+  renderTopStatus,
+  renderStudioPanels,
+  renderFilterChips,
+  renderSidebarProjectsBar,
+  renderSidebarList,
+  renderDetailTimeline,
+  renderDecisionInbox,
+  renderMoreMenu,
+  syncComposerControls,
+});
 
 async function boot() {
   applyThemePref(state.themePref, state.palettePref);
@@ -1913,21 +1411,21 @@ async function boot() {
     canSteer,
     createIdempotencyKey,
     uuidRe: UUID_RE,
-    selectConversation,
-    onFocusTarget: focusConversationTarget,
+    selectConversation: (cid, opts) => tapSession.selectConversation(cid, opts),
+    onFocusTarget: (target) => tapSession.focusConversationTarget(target),
     syncComposerControls,
     setActionNotice,
     onCloseOverlays: mobileHistory.closeOverlays,
     onCloseModal: mobileHistory.closeModal,
     onNavigateToList: mobileHistory.navigateToList,
     onNativeResume: () => {
-      wsClient?.handleNativeResume?.();
+      tapSession.getWsClient()?.handleNativeResume?.();
       if (state.selectedId && (getResolvedLayoutMode() === 'desktop' || state.mobileView === 'detail')) {
         if (alertManager.markRead(state.selectedId) && state.identity) renderTopStatus();
       }
-      if (state.selectedId && state.wsStatus === 'connected') scheduleSelectedSnapshotRefresh();
+      if (state.selectedId && state.wsStatus === 'connected') tapSession.scheduleSelectedSnapshotRefresh();
     },
-    onNativeNetworkChange: (info) => wsClient?.handleNetworkChange?.(info),
+    onNativeNetworkChange: (info) => tapSession.getWsClient()?.handleNetworkChange?.(info),
     onNativeKeepAliveChanged: () => {
       if (state.identity) {
         renderMoreMenu();
@@ -1981,7 +1479,7 @@ async function boot() {
 
   if (stored && stored.deviceId && stored.privateKey && !pairParam) {
     state.identity = stored;
-    startWorkspaceSession();
+    tapSession.startWorkspaceSession();
     return;
   }
 

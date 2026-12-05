@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 let DatabaseSync = null;
 try {
@@ -536,100 +536,117 @@ export function readConversationContextSnapshot(cid, opts = {}) {
   const dbPath = path.join(conversationsDir, `${safeCid}.db`);
   if (!fs.existsSync(dbPath)) return null;
 
-  let db = null;
-  try {
-    db = new DatabaseSync(dbPath, { readOnly: true, timeout: 30 });
-
-    // 1. Child / subagent conversation exclusion (matches metrics-db.mjs:247-253)
+  const querySnapshot = (location) => {
+    let db = null;
     try {
-      const trajRow = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
-      if (trajRow?.data) {
-        const meta = parseProto(trajRow.data);
-        const parentId = readUtf8(meta.get(5)).trim();
-        const rootId = readUtf8(meta.get(6)).trim();
-        if (parentId || (rootId && rootId !== safeCid)) {
-          return { isChild: true, alreadyCompacted: false };
+      db = new DatabaseSync(location, { readOnly: true, timeout: 30 });
+
+      // 1. Child / subagent conversation exclusion (matches metrics-db.mjs:247-253)
+      try {
+        const trajRow = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
+        if (trajRow?.data) {
+          const meta = parseProto(trajRow.data);
+          const parentId = readUtf8(meta.get(5)).trim();
+          const rootId = readUtf8(meta.get(6)).trim();
+          if (parentId || (rootId && rootId !== safeCid)) {
+            return { isChild: true, alreadyCompacted: false };
+          }
+        }
+      } catch {}
+
+      // 2. Checkpoint anti-loop (ignore failed checkpoints with status > 3)
+      const stepStat = db
+        .prepare(
+          `SELECT
+             MAX(CASE WHEN step_type = 23 AND status > 0 AND status <= 3 THEN idx END) AS lastValidCpIdx,
+             MAX(CASE WHEN step_type = 15 THEN idx END) AS lastPlannerIdx,
+             SUM(CASE WHEN step_type = 23 AND status > 0 AND status <= 3 THEN 1 ELSE 0 END) AS checkpointCount,
+             MAX(idx) AS lastStepIdx
+           FROM steps`
+        )
+        .get();
+      const lastValidCpIdx = stepStat?.lastValidCpIdx ?? null;
+      const lastPlannerIdx = stepStat?.lastPlannerIdx ?? -1;
+      const checkpointCount = Number(stepStat?.checkpointCount || 0);
+      const lastStepIdx = Number(stepStat?.lastStepIdx ?? -1);
+      if (lastValidCpIdx !== null && lastValidCpIdx > lastPlannerIdx) {
+        return {
+          isChild: false,
+          alreadyCompacted: true,
+          lastCpIdx: lastValidCpIdx,
+          lastPlannerIdx,
+          checkpointCount,
+          lastStepIdx,
+        };
+      }
+
+      // 3. Active ticking `schedule` steps (`status > 0 && status < 3`, no boundary filter so recurring crons stay eligible)
+      let activeTimer = null;
+      try {
+        const schedRows = db
+          .prepare(
+            'SELECT idx, status, step_payload FROM steps WHERE step_type = 132 AND status > 0 AND status < 3 ORDER BY idx DESC LIMIT 24'
+          )
+          .all();
+        for (const row of schedRows) {
+          const parsed = parseScheduleStepPayload(row.step_payload);
+          if (!parsed) continue;
+          if (parsed.timerCondition && parsed.timerCondition !== 'never') continue;
+          if (!activeTimer || parsed.waitSec > activeTimer.waitSec) {
+            activeTimer = { stepIdx: row.idx, ...parsed };
+          }
+        }
+      } catch {}
+
+      // 4. Context usage from gen_metadata (inTok + cacheRead, matching metrics-db.mjs:164)
+      const genRows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx DESC LIMIT 5').all();
+      let matchedGen = null;
+      for (const row of genRows) {
+        const parsed = parseGenMetadataContextRow(row.data);
+        if (parsed.ctx > 0) {
+          matchedGen = { idx: row.idx, ...parsed };
+          break;
         }
       }
-    } catch {}
+      if (!matchedGen) return null;
 
-    // 2. Checkpoint anti-loop (ignore failed checkpoints with status > 3)
-    const stepStat = db
-      .prepare(
-        `SELECT
-           MAX(CASE WHEN step_type = 23 AND status > 0 AND status <= 3 THEN idx END) AS lastValidCpIdx,
-           MAX(CASE WHEN step_type = 15 THEN idx END) AS lastPlannerIdx,
-           SUM(CASE WHEN step_type = 23 AND status > 0 AND status <= 3 THEN 1 ELSE 0 END) AS checkpointCount,
-           MAX(idx) AS lastStepIdx
-         FROM steps`
-      )
-      .get();
-    const lastValidCpIdx = stepStat?.lastValidCpIdx ?? null;
-    const lastPlannerIdx = stepStat?.lastPlannerIdx ?? -1;
-    const checkpointCount = Number(stepStat?.checkpointCount || 0);
-    const lastStepIdx = Number(stepStat?.lastStepIdx ?? -1);
-    if (lastValidCpIdx !== null && lastValidCpIdx > lastPlannerIdx) {
+      const { override, fallback } = readContextLimitConfig(userConfigFile);
+      const limit = override > 0 ? override : matchedGen.maxCtx > 0 ? matchedGen.maxCtx : fallback;
+      const ctxPct = limit > 0 ? Math.round((matchedGen.ctx / limit) * 100) : 0;
+
       return {
         isChild: false,
-        alreadyCompacted: true,
-        lastCpIdx: lastValidCpIdx,
-        lastPlannerIdx,
+        alreadyCompacted: false,
+        ctx: matchedGen.ctx,
+        limit,
+        ctxPct,
+        lastGenIdx: matchedGen.idx,
         checkpointCount,
         lastStepIdx,
+        activeTimer,
       };
+    } finally {
+      try {
+        db?.close();
+      } catch {}
     }
+  };
 
-    // 3. Active ticking `schedule` steps (`status > 0 && status < 3`, no boundary filter so recurring crons stay eligible)
-    let activeTimer = null;
+  const hasSidecar =
+    fs.existsSync(`${dbPath}-wal`) ||
+    fs.existsSync(`${dbPath}-shm`) ||
+    fs.existsSync(`${dbPath}-journal`);
+  if (!hasSidecar) {
+    const immLoc = pathToFileURL(dbPath);
+    immLoc.searchParams.set('immutable', '1');
     try {
-      const schedRows = db
-        .prepare(
-          'SELECT idx, status, step_payload FROM steps WHERE step_type = 132 AND status > 0 AND status < 3 ORDER BY idx DESC LIMIT 24'
-        )
-        .all();
-      for (const row of schedRows) {
-        const parsed = parseScheduleStepPayload(row.step_payload);
-        if (!parsed) continue;
-        if (parsed.timerCondition && parsed.timerCondition !== 'never') continue;
-        if (!activeTimer || parsed.waitSec > activeTimer.waitSec) {
-          activeTimer = { stepIdx: row.idx, ...parsed };
-        }
-      }
+      return querySnapshot(immLoc);
     } catch {}
-
-    // 4. Context usage from gen_metadata (inTok + cacheRead, matching metrics-db.mjs:164)
-    const genRows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx DESC LIMIT 5').all();
-    let matchedGen = null;
-    for (const row of genRows) {
-      const parsed = parseGenMetadataContextRow(row.data);
-      if (parsed.ctx > 0) {
-        matchedGen = { idx: row.idx, ...parsed };
-        break;
-      }
-    }
-    if (!matchedGen) return null;
-
-    const { override, fallback } = readContextLimitConfig(userConfigFile);
-    const limit = override > 0 ? override : matchedGen.maxCtx > 0 ? matchedGen.maxCtx : fallback;
-    const ctxPct = limit > 0 ? Math.round((matchedGen.ctx / limit) * 100) : 0;
-
-    return {
-      isChild: false,
-      alreadyCompacted: false,
-      ctx: matchedGen.ctx,
-      limit,
-      ctxPct,
-      lastGenIdx: matchedGen.idx,
-      checkpointCount,
-      lastStepIdx,
-      activeTimer,
-    };
+  }
+  try {
+    return querySnapshot(dbPath);
   } catch {
     return null;
-  } finally {
-    try {
-      db?.close();
-    } catch {}
   }
 }
 

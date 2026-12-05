@@ -837,12 +837,6 @@ button.rc-footer-pill:disabled {
   color: var(--rc-red);
 }
 
-.rc-metrics-pill.is-streaming {
-  color: var(--rc-accent);
-  border-color: var(--rc-accent);
-  background: var(--rc-accent-soft);
-}
-
 /* Model & Effort Upward Popover */
 .rc-model-popover {
   position: absolute;

@@ -1141,7 +1141,6 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="thinking-col
   overflow: hidden !important;
   box-sizing: border-box !important;
   pointer-events: none !important;
-  will-change: max-height, opacity, transform;
   transition:
     max-height 160ms cubic-bezier(0.22, 1, 0.36, 1),
     margin-top 160ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -1155,6 +1154,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="thinking-col
 }
 
 .ag-collapse-ghost.is-collapsing {
+  will-change: max-height, opacity, transform;
   max-height: 0 !important;
   margin-top: 0 !important;
   margin-bottom: 0 !important;

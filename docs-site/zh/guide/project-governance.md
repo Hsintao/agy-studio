@@ -1,82 +1,19 @@
-# Worktree 与自适应项目治理
-
-在同一仓库里同时开多场对话，共用一个本地目录很容易前脚切分支、后脚把改动写串；反过来，把严苛的分支护栏硬套到一次性脚本或笔记目录里，又会带来不必要的弹窗打扰。AGY Studio 把**对话级 Git Worktree 隔离**与**自适应项目治理**结合在一起，让每个仓库获得恰如其分的保护。
-
-![项目详情页独立 Worktree、Race 与 Receipt 触发入口及实时 Diff 引用演示](/images/zh/demo-git-worktree-v2.webp)
-
+---
+search: false
+head:
+  - - meta
+    - http-equiv: refresh
+      content: "0; url=/agy-studio/zh/projects/worktrees-and-governance"
 ---
 
-## 对话级 Git Worktree 与零污染分级护栏
+<script setup>
+import { onMounted } from 'vue';
+import { withBase } from 'vitepress';
+onMounted(() => {
+  window.location.replace(withBase('/zh/projects/worktrees-and-governance'));
+});
+</script>
 
-你可以在**项目详情页**或对话顶栏随时新建、切换独立兄弟 Worktree，或在任意本地仓库直接调用通用 `wt.mjs` 命令（无需在业务仓库中新增任何配置文件）。
+# 页面已迁移
 
-每个仓库独立配置以下三档策略之一，且全部规则仅保存在本机用户目录（`~/.gemini/antigravity/anti-claude/git-workflow-policy.json`），不向业务仓库写入任何杂文件：
-
-| 保护级别 | 适用场景 | 实际行为 |
-| :--- | :--- | :--- |
-| **`observe`** | 个人原型、文档写作或探索实验 | 低打扰记录，同时守住不可逆安全底线（禁止强推主干、提交边界敏感信息扫描、高危破坏命令二次确认） |
-| **`protect-main`** | 团队协作或常规应用仓库 | 保护主干洁净，引导改动落入功能分支或兄弟 Worktree |
-| **`worktree-only`** | 主工作区挂载实时后台守护的仓库 | 禁止直接改写主检出目录，并行任务强制运行在独立 Worktree 中 |
-
-三档策略均自带受保护主干防强推、可选禁止全量 `git push --tags`、提交边界凭据与隐私扫描（`secret-scanner.mjs`）以及 24 小时拦截日志。
-
----
-
-## 自适应项目治理（Adaptive Project Governance）
-
-AGY Studio 会纯本地扫描目录特征（包清单、CI 工作流、运维脚本、文档结构及同级已注册仓库），结合**项目自身风险**与**你的使用习惯**给出非阻断推荐，不再全仓一刀切。
-
-### 五类项目形态与三项正交风险特征
-
-- **项目形态（Archetypes）**：`app`（应用工程）· `infra`（运维基建）· `exploration`（实验探索）· `prototype`（原型工具）· `docs`（文档写作）
-- **运行风险特征（Traits）**：
-  - `liveCheckout` — 主工作区运行着实时本地服务或守护进程（安全底线提升至 `worktree-only`）
-  - `shared` — 多人或共享协作仓库（安全底线提升至 `protect-main`）
-  - `remoteBlast` — 命令可能影响远端集群或生产环境
-
-你的个人协作偏好（`gitExperience`、`autonomyPosture`、`reviewGatePref`）只询问一次并全局记住。如果某个仓库的客观风险高于你偏好的 Git 复杂度（例如习惯轻度 Git 的开发者打开了一个 `liveCheckout` 仓库），AGY Studio 会在守住安全底线的前提下，由 Agent 在后台自动帮你管好分支与 Worktree，并用纯人话沟通。
-
-### 新项目非阻断引导与空白目录一键 `git init`
-
-- 通过侧栏 `+`、Projects 页「新建项目」或打开已有文件夹时，项目驾驶舱与顶栏仅渲染一张**非阻断的治理建议卡片**，不会劫持页面跳转或拦住你的第一句提问。
-- 面对尚未初始化 Git 的空白目录，卡片直接提供**初始化 Git 并应用**（安全执行 `git init -b main`，绝不顺手暂存未追踪文件）以及**对话定制**（通过 `/grill-me` 定制需锁定的文件与验证命令）。
-- 随着仓库演进（例如后续加入了共享远端/守护配置，或连续 7 天以上低摩擦稳定运行），系统会适时给出升级加固或安全放宽建议，并支持持久忽略不再打扰。
-
----
-
-## 本机历史试跑预览（Replay Check）
-
-担心把某个仓库从 `observe` 收紧到 `protect-main` 或 `worktree-only` 后会频繁误拦？在正式采纳前，点一下卡片上的**回放检验 / 看看会有什么不同**（或运行 `gov.mjs replay`）：
-
-- **严格本地只读**：仅离线扫描该项目近期的本机对话操作日志，绝不上传任何日志，也绝不读取原始思维链（CoT）。
-- **给出直观量化结果**：把你过去真实执行过的操作放到候选策略下试跑一遍，直接告诉你**会新增多少次提醒、减少多少次打扰**，并对命令中的敏感参数自动脱敏。
-- *诚实边界*：刚建好的空白目录尚未积累历史记录，无历史可试跑预览。
-
----
-
-## 10 份策略快照与一键回滚
-
-无论是在项目驾驶舱点击采纳，还是通过 `gov.mjs apply` 调整规则，每次变更都会先在 `~/.gemini/antigravity/anti-claude/governance-snapshots.json` 自动落盘一份经校验的策略快照（每个仓库保留最近 **10 份**）。
-
-- **界面一键撤销**：在项目驾驶舱的治理卡片上点击**撤销上次变更**即可立刻还原。
-- **命令行回滚**：
-  ```bash
-  node ~/.gemini/config/plugins/maga-git-workflow/bin/gov.mjs rollback --dir "<仓库路径>"
-  ```
-- 回滚严格遵循「先原子写回策略文件，再弹出快照栈」顺序，遇到损坏条目自动拒写，保障现行策略安全。
-
----
-
-## 关键文件与参数锁（`.agents/locks.json`）
-
-对于不允许被静默改写的数据库迁移、生产配置、已定稿章节或实验超参数，可在仓库内通过 `.agents/locks.json` 声明锁保护。Agent 一旦试图改写受锁目标，会立刻暂停并弹出强制确认，同时汇总进 `⌘J` 决策收件箱。
-
----
-
-## 实时 Diff 引用与全局 Projects 中心
-
-- **未提交改动一键变 `@` 上下文**：无需切终端敲 `git diff`，在项目详情页直接展开工作区改动与近期 Commit 差异，点击 `+` 或拖拽即可放入输入框。
-- **冷启动对话建议（不耗 Antigravity 主额度）**：基于近期分支状态与项目历史生成 3 条具体续接建议（使用你自己的 Gemini API Key，仅发送脱水摘要，不占用桌面主额度），点一下自动切到对应 Worktree 并预填交接提示词。
-- **全局 Projects 中心**：一屏浏览全部仓库的活跃状态徽章、工作树数量、`AGENTS.md` 在线编辑与 30 天 Token 用量热力条。
-
-![AGY Studio 全局 Projects 项目墙总览](/images/zh/projects-hub-v2.png)
+本页内容已迁移至 **[Worktree 隔离、自适应规则、文件锁与专机集群模式](/zh/projects/worktrees-and-governance)**。

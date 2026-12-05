@@ -4,7 +4,7 @@
  * - Mirrors Remote PWA's docked `update_steps` progress bar onto Antigravity Desktop above the main composer.
  * - Pure DOM (`createElement` + `setLeafText` + `setAttr`), signature-gated, zero `innerHTML`.
  */
-import { markOwn, setAttr, setLeafText } from '../core/dom.mjs';
+import { isRowFlexParent, markOwn, setAttr, setLeafText } from '../core/dom.mjs';
 import { getActiveRouteCid, isComposerRunning, isZhUi } from '../core/env.mjs';
 
 export const STEP_PLAN_BAR_ID = 'agy-step-plan-bar';
@@ -30,21 +30,13 @@ function getMainBox() {
   );
 }
 
-function isRowFlexParent(el) {
-  if (!el || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return false;
-  try {
-    const cs = window.getComputedStyle(el);
-    const disp = String(cs.display || '').toLowerCase();
-    if (disp !== 'flex' && disp !== 'inline-flex') return false;
-    return String(cs.flexDirection || '').toLowerCase().startsWith('row');
-  } catch {
-    return false;
-  }
-}
-
-function readStepPlanChipSig() {
-  if (typeof document === 'undefined') return '';
-  const chips = document.querySelectorAll?.('button[data-testid="step-plan-chip"]');
+function readStepPlanChipSig(mainBox) {
+  if (typeof document === 'undefined' || document.hidden || !mainBox) return '';
+  const scope =
+    mainBox.closest?.('[data-testid="conversation-view"]') ||
+    mainBox.closest?.('[data-main-content-body]') ||
+    document;
+  const chips = scope.querySelectorAll?.('button[data-testid="step-plan-chip"]');
   if (!chips || chips.length === 0) return '';
   const last = chips[chips.length - 1];
   const txt = String(last?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
@@ -258,7 +250,7 @@ export function createStepPlanBarRuntime({ studioPrefs } = {}) {
     const isRunning = snapshot ? snapshot.isRunning : isComposerRunning();
     const now = snapshot ? snapshot.now : Date.now();
     const enabled = studioPrefs?.get?.()?.stepPlanDockEnabled !== false;
-    const chipSig = enabled && cid && isRunning ? readStepPlanChipSig() : '';
+    const chipSig = enabled && cid && isRunning && mainBox ? readStepPlanChipSig(mainBox) : '';
     return { cid, isZh, mainBox, metrics, isRunning, now, enabled, chipSig };
   }
 

@@ -1017,7 +1017,6 @@ export function createSidebarRecentsModule(rt) {
     const limit = isUnified ? recentPageLimit : recentExpanded ? 8 : 4;
     const items = list.slice(0, limit);
     const total = list.length;
-    const nowBucket = Math.floor(Date.now() / 30000);
     const nowSec = Math.floor(Date.now() / 1000);
     const mode = isUnified ? 'unified' : 'compact';
 
@@ -1205,8 +1204,11 @@ export function createSidebarRecentsModule(rt) {
     } else if (sec.hasAttribute('data-collapsed')) {
       sec.removeAttribute('data-collapsed');
     }
-    const sig = `${mode}|${FEAT.i18n ? 1 : 0}|${isCollapsed ? 1 : 0}|${isUnified ? recentPageLimit : recentExpanded ? 1 : 0}|${curRenamingId}|${activeId}|${nowBucket}|${total}|${items
-      .map((it) => `${it.id}:${it.title}:${it.project}:${hooks.getConversationBranchBadge?.(it.id) || ''}:${it.status ? `${it.status.kind}-${it.status.subkind}-${it.status.detail || ''}` : 'idle'}:${Math.floor(it.updatedAt / 60)}`)
+    const sig = `${mode}|${FEAT.i18n ? 1 : 0}|${isCollapsed ? 1 : 0}|${isUnified ? recentPageLimit : recentExpanded ? 1 : 0}|${curRenamingId}|${activeId}|${total}|${items
+      .map((it) => {
+        const ageSig = it.status && it.status.kind !== 'unread' ? '' : formatRelativeAge(it.updatedAt, nowSec);
+        return `${it.id}:${it.title}:${it.project}:${hooks.getConversationBranchBadge?.(it.id) || ''}:${it.status ? `${it.status.kind}-${it.status.subkind}-${it.status.detail || ''}` : 'idle'}:${ageSig}`;
+      })
       .join(';')}`;
     if (sig === rtState.recentLastSig) return;
     rtState.recentLastSig = sig;

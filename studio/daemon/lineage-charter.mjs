@@ -526,17 +526,89 @@ function collectChainBrainArtifacts(brainDir, hopCids) {
     .slice(0, MAX_CHAIN_ARTIFACTS);
 }
 
-function isFileGitTrackedSync(repoDir, relPath) {
+const GIT_TRACKED_CACHE_TTL_MS = 20_000;
+const GIT_TRACKED_CACHE_MAX = 64;
+const gitTrackedRepoCache = new Map(); // canonicalRepo -> { indexStamp, ts, trackedSet }
+
+function resolveRepoGitIndexStamp(canonicalRepo) {
+  const dotGit = path.join(canonicalRepo, '.git');
   try {
-    execFileSync('git', ['--no-optional-locks', '-C', repoDir, 'ls-files', '--error-unmatch', '--', relPath], {
-      stdio: 'ignore',
-      timeout: 600,
-      windowsHide: true,
-    });
-    return true;
+    const gst = fs.statSync(dotGit, { throwIfNoEntry: false });
+    if (!gst) return { hasDotGit: false, indexStamp: 'no_dotgit' };
+    let indexPath = '';
+    if (gst.isDirectory()) {
+      indexPath = path.join(dotGit, 'index');
+    } else if (gst.isFile()) {
+      const ptr = fs.readFileSync(dotGit, 'utf8').trim();
+      const m = ptr.match(/^gitdir:\s*(.+)$/im);
+      if (m && m[1]) {
+        indexPath = path.join(path.resolve(canonicalRepo, m[1].trim()), 'index');
+      }
+    }
+    if (!indexPath) return { hasDotGit: true, indexStamp: 'unknown_dotgit' };
+    const ist = fs.statSync(indexPath, { throwIfNoEntry: false });
+    if (ist && ist.isFile()) {
+      return { hasDotGit: true, indexStamp: `${ist.mtimeMs}:${ist.size}` };
+    }
+    return { hasDotGit: true, indexStamp: 'missing_index' };
   } catch {
-    return false;
+    return { hasDotGit: false, indexStamp: 'stat_error' };
   }
+}
+
+function getTrackedFilesForRepoSync(repoDir) {
+  if (!repoDir || typeof repoDir !== 'string') return null;
+  let canonicalRepo = path.resolve(repoDir);
+  try {
+    canonicalRepo = realpathNative(canonicalRepo);
+  } catch {
+    return null;
+  }
+
+  const { hasDotGit, indexStamp } = resolveRepoGitIndexStamp(canonicalRepo);
+  const now = Date.now();
+  const cached = gitTrackedRepoCache.get(canonicalRepo);
+  if (cached && cached.indexStamp === indexStamp && now - cached.ts < GIT_TRACKED_CACHE_TTL_MS) {
+    gitTrackedRepoCache.delete(canonicalRepo);
+    gitTrackedRepoCache.set(canonicalRepo, cached);
+    return cached.trackedSet;
+  }
+
+  let trackedSet = null;
+  try {
+    const out = execFileSync('git', ['--no-optional-locks', '-C', canonicalRepo, 'ls-files', '-z'], {
+      encoding: 'utf8',
+      timeout: 600,
+      maxBuffer: 16 * 1024 * 1024,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    trackedSet = new Set();
+    if (out) {
+      for (const entry of out.split('\0')) {
+        if (entry) trackedSet.add(entry.replace(/\\/g, '/'));
+      }
+    }
+  } catch {
+    if (hasDotGit) {
+      return null;
+    }
+    trackedSet = new Set();
+  }
+
+  if (gitTrackedRepoCache.size >= GIT_TRACKED_CACHE_MAX) {
+    const oldest = gitTrackedRepoCache.keys().next().value;
+    if (oldest !== undefined) gitTrackedRepoCache.delete(oldest);
+  }
+  gitTrackedRepoCache.set(canonicalRepo, { indexStamp, ts: now, trackedSet });
+  return trackedSet;
+}
+
+function isFileGitTrackedSync(repoDir, relPath) {
+  const trackedSet = getTrackedFilesForRepoSync(repoDir);
+  if (!trackedSet || !relPath) return false;
+  const norm = String(relPath).replace(/\\/g, '/').replace(/^\.\//, '');
+  return trackedSet.has(norm);
 }
 
 export function detectRepoDocDrift(gitRoots, kvAssertions = []) {
@@ -732,6 +804,7 @@ function scheduleBackgroundCharterDistill(charterFile, doc, evidence, opts = {})
     }
   } catch {}
 
+  const startedAtMs = Date.now();
   inFlightDistillations.add(charterFile);
   void distillCharterWithFlash(evidence, opts)
     .then((res) => {
@@ -742,6 +815,15 @@ function scheduleBackgroundCharterDistill(charterFile, doc, evidence, opts = {})
       distillCooldowns.delete(charterFile);
       const latestRaw = readJsonOrFallback(charterFile, null);
       const latestDoc = normalizeStoredCharterDoc(latestRaw || doc, doc.rootCid);
+      const latestDerived = latestDoc.derivedSummary;
+      const latestDerivedTs = Number(latestDerived?.derivedAtMs || latestDerived?.distilledAtMs || 0);
+      if (
+        latestDerived &&
+        latestDerivedTs > startedAtMs &&
+        latestDerived.evidenceHash !== evidence.evidenceHash
+      ) {
+        return;
+      }
       if (!latestDoc.rootUserGoal && doc.rootUserGoal) latestDoc.rootUserGoal = doc.rootUserGoal;
       latestDoc.derivedSummary = res.distilled;
       latestDoc.updatedAtMs = Date.now();

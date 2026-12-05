@@ -217,6 +217,47 @@ function readJsonSafeOrNull(filePath) {
   return readJsonOrFallback(filePath, null);
 }
 
+const COMPACTION_COUNT_CACHE_MAX = 120;
+const compactionCountCache = new Map(); // canonical dbPath -> { stamp, count }
+
+function readSqliteStampPart(filePath) {
+  try {
+    const st = fs.statSync(filePath, { throwIfNoEntry: false });
+    return st && st.isFile() ? `${st.mtimeMs}:${st.size}` : '';
+  } catch {
+    return '';
+  }
+}
+
+function computeSqliteFileStamp(dbPath) {
+  const mainPart = readSqliteStampPart(dbPath);
+  if (!mainPart) return '';
+  return `${mainPart}|${readSqliteStampPart(`${dbPath}-wal`)}|${readSqliteStampPart(`${dbPath}-shm`)}`;
+}
+
+function readCachedCompactionGenerationCount(cid, paths, opts) {
+  if (!cid) return 0;
+  const dbPath = path.resolve(paths.conversationsDir, `${cid}.db`);
+  const stamp = computeSqliteFileStamp(dbPath);
+  if (!stamp) {
+    compactionCountCache.delete(dbPath);
+    return 0;
+  }
+  const cached = compactionCountCache.get(dbPath);
+  if (cached && cached.stamp === stamp) {
+    compactionCountCache.delete(dbPath);
+    compactionCountCache.set(dbPath, cached);
+    return cached.count;
+  }
+  const count = readCompactionGenerationCount(cid, opts);
+  if (compactionCountCache.size >= COMPACTION_COUNT_CACHE_MAX) {
+    const oldestKey = compactionCountCache.keys().next().value;
+    if (oldestKey !== undefined) compactionCountCache.delete(oldestKey);
+  }
+  compactionCountCache.set(dbPath, { stamp, count });
+  return count;
+}
+
 function resolveCharterGitRoots(cid, rawRepoRoot, paths) {
   let inferredRepoRoot = typeof rawRepoRoot === 'string' ? rawRepoRoot.trim() : '';
   if (cid && !inferredRepoRoot) {
@@ -236,7 +277,7 @@ export function getAnchorsStatus(payload = {}, opts = {}) {
   const pluginInstalled = isAnchorsPluginInstalled(opts);
   const convState = cid ? readJsonSafeOrNull(path.join(paths.pluginDataDir, `${cid}.json`)) : null;
   const compactionCount = cid
-    ? Math.max(readCompactionGenerationCount(cid, opts), Number(convState?.transcriptCheckpoints) || 0)
+    ? Math.max(readCachedCompactionGenerationCount(cid, paths, opts), Number(convState?.transcriptCheckpoints) || 0)
     : 0;
 
   const { gitRoots, canonicalRepo } = resolveCharterGitRoots(cid, payload.repoRoot, paths);

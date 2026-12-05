@@ -393,7 +393,9 @@ export async function buildRemotePwa({ outDir = REMOTE_PWA_DIST, allowPrebuilt =
     format: 'iife',
     platform: 'browser',
     target: ['chrome126', 'safari17'],
-    minify: false,
+    minifyWhitespace: true,
+    minifyIdentifiers: false,
+    minifySyntax: false,
     keepNames: false,
     legalComments: 'none',
   });
@@ -411,7 +413,7 @@ export async function buildRemotePwa({ outDir = REMOTE_PWA_DIST, allowPrebuilt =
     entryPoints: [REMOTE_PWA_CSS],
     bundle: true,
     write: false,
-    minify: false,
+    minifyWhitespace: true,
     legalComments: 'none',
   });
   const cssOut = cssBundled.outputFiles?.[0]?.text || '';

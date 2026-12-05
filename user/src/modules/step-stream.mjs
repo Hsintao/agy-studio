@@ -12,6 +12,7 @@ export function createStepStreamModule(rt) {
   const pendingProbes = new WeakSet();
   const openSnapshots = new WeakMap();
   const runningTimers = new WeakMap();
+  const activeTimerEntries = new Map();
   const userToolGroupPref = new WeakMap();
   const autoCollapseToolBurst = new WeakMap();
   const programmaticToolCollapse = new WeakSet();
@@ -518,26 +519,47 @@ export function createStepStreamModule(rt) {
           }
           const txt = `${secs}s`;
           setLeafText(timerEl, txt);
+          activeTimerEntries.set(el, timerEl);
         }
       } else {
         if (el.hasAttribute('data-maga-running')) el.removeAttribute('data-maga-running');
         if (orbit) orbit.remove();
         if (timerEl) timerEl.remove();
         runningTimers.delete(el);
+        activeTimerEntries.delete(el);
       }
     }
     /* stale indicators on rows that are no longer candidates */
     if (!FEAT.runningTimer) {
       document.querySelectorAll('.ag-orbit-dots, .ag-elapsed-timer').forEach((n) => n.remove());
       document.querySelectorAll('[data-maga-running]').forEach((el) => el.removeAttribute('data-maga-running'));
+      activeTimerEntries.clear();
+    } else {
+      for (const trackedEl of activeTimerEntries.keys()) {
+        if (!trackedEl.isConnected || !runningTimers.has(trackedEl)) {
+          activeTimerEntries.delete(trackedEl);
+        }
+      }
     }
 
-    const keepPolling = activeCount > 0;
+    const keepPolling = activeTimerEntries.size > 0;
     if (keepPolling && !timerIntervalId) {
       timerIntervalId = setInterval(() => {
-        if (document.hidden) return;
-        const ps = collectPanes();
-        syncRunningToolIndicators(ps);
+        if (rtState.disposed || document.hidden) return;
+        const tickNow = Date.now();
+        for (const [trackedEl, tEl] of activeTimerEntries.entries()) {
+          const startTs = runningTimers.get(trackedEl);
+          if (!trackedEl.isConnected || !tEl.isConnected || !startTs) {
+            activeTimerEntries.delete(trackedEl);
+            continue;
+          }
+          const secs = Math.max(1, Math.floor((tickNow - startTs) / 1000));
+          setLeafText(tEl, `${secs}s`);
+        }
+        if (activeTimerEntries.size === 0 && timerIntervalId) {
+          clearInterval(timerIntervalId);
+          timerIntervalId = null;
+        }
       }, 500);
     } else if (!keepPolling && timerIntervalId) {
       clearInterval(timerIntervalId);
@@ -562,10 +584,7 @@ export function createStepStreamModule(rt) {
   function syncInlinePillBoundaries() {
     if (rtState.disposed) return;
     const pills = document.querySelectorAll(
-      '[data-testid="planner-response-text"] :is(:not(pre) > code, bdi.context-scope-mention), ' +
-        '[data-markdown-root] :is(:not(pre) > code, bdi.context-scope-mention), ' +
-        '.select-text :is(:not(pre) > code, bdi.context-scope-mention), ' +
-        '.prose :is(:not(pre) > code, bdi.context-scope-mention)'
+      ':is([data-testid="planner-response-text"], [data-markdown-root], .select-text, .prose) :is(:not(pre) > code, bdi.context-scope-mention)'
     );
     for (const pill of pills) {
       const prev = pill.previousSibling;
@@ -1171,6 +1190,7 @@ export function createStepStreamModule(rt) {
       clearInterval(timerIntervalId);
       timerIntervalId = null;
     }
+    activeTimerEntries.clear();
     document.removeEventListener('click', onDocClick, true);
     restoreInlinePillBoundaries();
     document.querySelectorAll('.ag-collapse-ghost, .ag-orbit-dots, .ag-elapsed-timer').forEach((el) => el.remove());

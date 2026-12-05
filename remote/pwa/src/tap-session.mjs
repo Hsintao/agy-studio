@@ -1,0 +1,597 @@
+/**
+ * AGY Studio Remote PWA — WebSocket Tap Delta & Workspace Session Controller
+ * Pure logic controller; avoids any HTML injection or DOM globals beyond injected refs/callbacks.
+ */
+import { saveDeviceIdentity } from './crypto-store.mjs';
+import {
+  loadConversationDraft,
+  loadNewChatTurboDefault,
+  loadTurboConfirmedCids,
+  mergeStepsByIdx,
+  resolveKeepAliveFocusTarget,
+  saveConversationDraft,
+  syncNativeWatcherBinding,
+  triggerGuardedAuthReload,
+} from './mobile-enhancements.mjs';
+import { UUID_RE, isRunningStatus, mergeSummariesDelta } from './ui-helpers.mjs';
+import { createIdempotencyKey, createRemoteWsClient } from './ws-client.mjs';
+
+export function createTapSessionController({
+  state,
+  alertManager,
+  mobileHistory,
+  getWorkspaceRefs,
+  getResolvedLayoutMode,
+  ensureGlobalUiListeners,
+  updateGlobalPreset,
+  setActionNotice,
+  resetCancelConfirm,
+  refreshModels,
+  refreshDecisionInbox,
+  renderWorkspace,
+  renderTopStatus,
+  renderStudioPanels,
+  renderFilterChips,
+  renderSidebarProjectsBar,
+  renderSidebarList,
+  renderDetailTimeline,
+  renderDecisionInbox,
+  renderMoreMenu,
+  syncComposerControls,
+}) {
+  let wsClient = null;
+  let snapshotRefreshTimer = null;
+  let pendingForceOverview = false;
+  let studioOverviewSeq = 0;
+  let lastOverviewRefreshAt = 0;
+  let studioOverviewRetryTimer = null;
+
+  function clearStudioOverviewRetry() {
+    if (studioOverviewRetryTimer) {
+      clearTimeout(studioOverviewRetryTimer);
+      studioOverviewRetryTimer = null;
+    }
+  }
+
+  function dispose() {
+    clearStudioOverviewRetry();
+    if (snapshotRefreshTimer) {
+      clearTimeout(snapshotRefreshTimer);
+      snapshotRefreshTimer = null;
+    }
+    pendingForceOverview = false;
+    studioOverviewSeq += 1;
+    if (wsClient) {
+      wsClient.dispose();
+      wsClient = null;
+    }
+  }
+
+  function applyConvoListResult(result) {
+    if (!result || typeof result !== 'object') return;
+    if (result.source) state.source = result.source;
+    if (result.globalPreset !== undefined) updateGlobalPreset(result.globalPreset);
+    if (Array.isArray(result.projects) && result.projects.length > 0) {
+      state.tapProjects = result.projects;
+    }
+    if (typeof result.projectSortMode === 'string' && result.projectSortMode) {
+      state.tapProjectSortMode = result.projectSortMode;
+    }
+    if (Array.isArray(result.conversations)) {
+      state.conversations = result.conversations;
+      alertManager.observeConversations(state.conversations);
+      if (state.pendingFocusTarget && result.conversations.length > 0) {
+        const target = state.pendingFocusTarget;
+        state.pendingFocusTarget = '';
+        if (focusConversationTarget(target)) return;
+      }
+      if (!state.selectedId && result.conversations.length > 0 && getResolvedLayoutMode() === 'desktop') {
+        const firstTop = result.conversations.find((c) => !c.parentConversationId) || result.conversations[0];
+        if (firstTop && UUID_RE.test(firstTop.id)) {
+          selectConversation(firstTop.id);
+          return;
+        }
+      }
+    }
+    renderWorkspace();
+  }
+
+  function refreshStudioOverview(cascadeId = state.selectedId) {
+    if (!wsClient) return;
+    lastOverviewRefreshAt = Date.now();
+    const reqSeq = ++studioOverviewSeq;
+    const reqCid = cascadeId || '';
+    wsClient
+      .fetchStudioOverview(reqCid)
+      .then((ov) => {
+        if (!ov || !wsClient || reqSeq !== studioOverviewSeq) return;
+        if (reqCid && state.selectedId !== reqCid) return;
+        clearStudioOverviewRetry();
+        state.studioOverview = ov;
+        if (state.identity) {
+          renderStudioPanels();
+          renderFilterChips();
+          renderSidebarList();
+          renderDetailTimeline();
+          renderMoreMenu();
+          syncComposerControls();
+        }
+      })
+      .catch(() => {
+        if (!wsClient || !state.identity || state.studioOverview || state.wsStatus !== 'connected') return;
+        if (!studioOverviewRetryTimer) {
+          studioOverviewRetryTimer = setTimeout(() => {
+            studioOverviewRetryTimer = null;
+            if (wsClient && state.identity && state.wsStatus === 'connected') {
+              refreshStudioOverview(state.selectedId);
+            }
+          }, 2000);
+        }
+      });
+  }
+
+  function applySnapshot(cascadeId, snap) {
+    if (!cascadeId || !snap) return;
+    const prev = state.snapshots.get(cascadeId);
+    let nextSnap = snap;
+    if (
+      prev &&
+      Array.isArray(prev.steps) &&
+      prev.steps.length > 0 &&
+      Array.isArray(snap.steps) &&
+      snap.steps.length > 0
+    ) {
+      const prevMin = prev.steps[0]?.idx;
+      const nextMin = snap.steps[0]?.idx;
+      if (Number.isInteger(prevMin) && Number.isInteger(nextMin) && prevMin < nextMin) {
+        const mergedSteps = mergeStepsByIdx(
+          prev.steps.filter((s) => Number.isInteger(s?.idx) && s.idx < nextMin),
+          snap.steps
+        );
+        nextSnap = {
+          ...snap,
+          steps: mergedSteps,
+          hasMore: Boolean(prev.hasMore),
+          nextBeforeIdx: prev.hasMore ? prev.nextBeforeIdx : null,
+        };
+      }
+    }
+    state.snapshots.set(cascadeId, nextSnap);
+    if (state.selectedId === cascadeId) {
+      state.resumeState = nextSnap.resumeState ?? null;
+    }
+    if (isRunningStatus(nextSnap.status) && typeof nextSnap.streamingText === 'string' && nextSnap.streamingText) {
+      const steps = Array.isArray(nextSnap.steps) ? nextSnap.steps : [];
+      const lastIdx = steps.length > 0 ? steps[steps.length - 1].idx : 0;
+      state.streams.set(cascadeId, {
+        stepIdx: lastIdx,
+        text: nextSnap.streamingText,
+        thinkingText: '',
+        status: nextSnap.status || '',
+        stepCount: steps.length,
+        updatedAt: Date.now(),
+      });
+    } else {
+      state.streams.delete(cascadeId);
+    }
+  }
+
+  async function handleLoadOlderMessages(cascadeId, beforeIdx) {
+    if (!wsClient || !cascadeId || !Number.isInteger(beforeIdx) || beforeIdx <= 0) return;
+    if (state.loadingOlderCid === cascadeId) return;
+    state.loadingOlderCid = cascadeId;
+    if (state.selectedId === cascadeId) renderDetailTimeline();
+    try {
+      const older = await wsClient.fetchSnapshot(cascadeId, { beforeIdx });
+      if (state.selectedId !== cascadeId) return;
+      const cur = state.snapshots.get(cascadeId);
+      const refs = getWorkspaceRefs?.();
+      const prevScrollHeight = refs?.timeline?.scrollHeight || 0;
+      const prevScrollTop = refs?.timeline?.scrollTop || 0;
+      const mergedSteps = mergeStepsByIdx(older?.steps, cur?.steps);
+      state.snapshots.set(cascadeId, {
+        ...(cur || older),
+        steps: mergedSteps,
+        hasMore: Boolean(older?.hasMore),
+        nextBeforeIdx: older?.hasMore && Number.isInteger(older?.nextBeforeIdx) ? older.nextBeforeIdx : null,
+      });
+      state.loadingOlderCid = '';
+      renderDetailTimeline();
+      if (refs?.timeline) {
+        const delta = Math.max(0, refs.timeline.scrollHeight - prevScrollHeight);
+        refs.timeline.scrollTop = prevScrollTop + delta;
+      }
+    } catch (err) {
+      if (state.selectedId === cascadeId) {
+        state.loadingOlderCid = '';
+        state.actionError = `加载更早消息失败：${err?.message || '请稍后重试'}`;
+        renderDetailTimeline();
+        syncComposerControls();
+      }
+    } finally {
+      if (state.loadingOlderCid === cascadeId) {
+        state.loadingOlderCid = '';
+        if (state.selectedId === cascadeId) renderDetailTimeline();
+      }
+    }
+  }
+
+  async function fetchAndRenderSnapshot(cascadeId) {
+    if (!wsClient || !cascadeId) return;
+    state.snapshotLoading = true;
+    state.snapshotError = '';
+    if (state.selectedId === cascadeId) renderDetailTimeline();
+    try {
+      const snap = await wsClient.fetchSnapshot(cascadeId);
+      applySnapshot(cascadeId, snap);
+    } catch (err) {
+      if (state.selectedId === cascadeId) {
+        state.snapshotError = String(err?.message || '获取会话快照失败');
+      }
+    } finally {
+      if (state.selectedId === cascadeId) {
+        state.snapshotLoading = false;
+        renderDetailTimeline();
+        renderStudioPanels();
+        syncComposerControls();
+      }
+    }
+  }
+
+  function scheduleSelectedSnapshotRefresh({ forceOverview = false } = {}) {
+    if (!state.selectedId) return;
+    if (forceOverview) pendingForceOverview = true;
+    if (snapshotRefreshTimer) return;
+    snapshotRefreshTimer = setTimeout(() => {
+      snapshotRefreshTimer = null;
+      const forceOv = pendingForceOverview;
+      pendingForceOverview = false;
+      if (state.selectedId && wsClient) {
+        const targetId = state.selectedId;
+        if (forceOv || Date.now() - lastOverviewRefreshAt > 1200) refreshStudioOverview(targetId);
+        wsClient
+          .fetchSnapshot(targetId)
+          .then((snap) => {
+            applySnapshot(targetId, snap);
+            if (state.selectedId === targetId) {
+              renderDetailTimeline();
+              syncComposerControls();
+            }
+          })
+          .catch(() => {});
+      }
+    }, 450);
+  }
+
+  async function selectConversation(cascadeId, { skipHistoryPush = false } = {}) {
+    if (!cascadeId || !UUID_RE.test(cascadeId)) return;
+    if (state.selectedId !== cascadeId) {
+      if (state.selectedId) {
+        saveConversationDraft(state.selectedId, state.draftText);
+        if (Array.isArray(state.draftMedia) && state.draftMedia.length > 0) {
+          state.draftMediaByCid.set(state.selectedId, state.draftMedia.slice(0, 4));
+        } else {
+          state.draftMediaByCid.delete(state.selectedId);
+        }
+      }
+      state.draftText = loadConversationDraft(cascadeId);
+      state.draftIdempotencyKey = createIdempotencyKey();
+      const restoredMedia = state.draftMediaByCid.get(cascadeId);
+      state.draftMedia = Array.isArray(restoredMedia) ? restoredMedia.slice(0, 4) : [];
+      state.loadingOlderCid = '';
+      state.turboWriteConfirmed = state.turboConfirmedCids.has(cascadeId);
+      state.resumeState = null;
+      state.modelPopoverOpen = false;
+      state.contextPopoverOpen = false;
+      state.streamStartedAt = 0;
+      state.actionError = '';
+      state.actionNotice = '';
+      resetCancelConfirm();
+    }
+    state.selectedId = cascadeId;
+    state.mobileView = 'detail';
+    alertManager.markRead(cascadeId);
+    if (!skipHistoryPush) mobileHistory.enterDetail(cascadeId);
+    state.snapshotError = '';
+    state.snapshotLoading = !state.snapshots.has(cascadeId);
+    renderWorkspace();
+
+    if (!wsClient) return;
+    refreshStudioOverview(cascadeId);
+    refreshModels(cascadeId);
+    wsClient
+      .fetchResumeState(cascadeId)
+      .then((rs) => {
+        if (state.selectedId === cascadeId && rs) {
+          state.resumeState = rs;
+          syncComposerControls();
+        }
+      })
+      .catch(() => {});
+    try {
+      const snap = await wsClient.watchConversation(cascadeId);
+      if (snap && state.selectedId === cascadeId) {
+        applySnapshot(cascadeId, snap);
+        state.snapshotLoading = false;
+        renderDetailTimeline();
+        syncComposerControls();
+      }
+    } catch (err) {
+      if (state.selectedId === cascadeId) {
+        state.snapshotLoading = false;
+        state.snapshotError = String(err?.message || '加载会话失败');
+        renderDetailTimeline();
+      }
+    }
+  }
+
+  function refreshAllData() {
+    if (!wsClient) return;
+    wsClient.refreshList(state.includeSubagents).then(applyConvoListResult).catch(() => {});
+    refreshStudioOverview(state.selectedId);
+    refreshDecisionInbox({ force: false });
+    refreshModels(state.selectedId);
+    if (state.selectedId) {
+      fetchAndRenderSnapshot(state.selectedId);
+    }
+  }
+
+  function handleTapDelta(delta) {
+    const { kind, data } = delta;
+    if (!data || typeof data !== 'object') return;
+
+    if (kind === 'host_status') {
+      const wasAttached = state.hostAttached;
+      if ('hostAttached' in data) state.hostAttached = Boolean(data.hostAttached);
+      if ('globalPreset' in data) updateGlobalPreset(data.globalPreset);
+      if ('capabilities' in data) state.capabilities = data.capabilities;
+      if ('source' in data) state.source = data.source;
+      renderTopStatus();
+      renderStudioPanels();
+      if (!wasAttached && state.hostAttached) {
+        refreshAllData();
+      }
+      return;
+    }
+
+    if (kind === 'summaries') {
+      if (data.globalPreset !== undefined) updateGlobalPreset(data.globalPreset);
+      if (data.source) state.source = data.source;
+      if (Array.isArray(data.projects) && data.projects.length > 0) state.tapProjects = data.projects;
+      if (typeof data.projectSortMode === 'string' && data.projectSortMode) {
+        state.tapProjectSortMode = data.projectSortMode;
+      }
+      state.conversations = mergeSummariesDelta(state.conversations, data);
+      alertManager.observeConversations(state.conversations);
+      renderTopStatus();
+      renderFilterChips();
+      renderSidebarProjectsBar();
+      renderSidebarList();
+      if (state.inboxOpen || (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals')) {
+        refreshDecisionInbox({ force: false });
+      } else {
+        renderDecisionInbox();
+      }
+      if (state.selectedId) {
+        const sel = state.selectedId;
+        const changedArr = Array.isArray(data.changed) ? data.changed : [];
+        const removedArr = Array.isArray(data.removed) ? data.removed : [];
+        const summariesObj = data.summaries && typeof data.summaries === 'object' ? data.summaries : null;
+        const affectsSelected =
+          changedArr.some((c) => c && (c.id === sel || c.parentConversationId === sel)) ||
+          removedArr.includes(sel) ||
+          Boolean(summariesObj && (sel in summariesObj || Object.values(summariesObj).some((p) => p?.parentConversationId === sel)));
+        if (affectsSelected) {
+          scheduleSelectedSnapshotRefresh();
+        }
+      }
+      return;
+    }
+
+    if (kind === 'stream') {
+      const cid = data.cascadeId;
+      if (!cid) return;
+      const prev = state.streams.get(cid);
+      const prevText = typeof prev === 'string' ? prev : prev?.text ?? prev?.streamingText ?? '';
+      const prevStepIdx = typeof prev === 'object' && prev ? prev.stepIdx : null;
+      const incomingStepIdx = Number.isInteger(data.stepIdx) ? data.stepIdx : prevStepIdx;
+      let nextText = prevText;
+      let gapDetected = false;
+
+      if (typeof data.chunk === 'string' && Number.isInteger(data.offset)) {
+        const sameStep = prevStepIdx !== null && prevStepIdx === incomingStepIdx;
+        if (data.reset || !sameStep) {
+          if (data.offset === 0) {
+            nextText = data.chunk;
+          } else {
+            nextText = data.chunk;
+            gapDetected = true;
+          }
+        } else if (data.offset === prevText.length) {
+          nextText = prevText + data.chunk;
+        } else if (data.offset >= 0 && data.offset < prevText.length) {
+          nextText = prevText.slice(0, data.offset) + data.chunk;
+        } else {
+          gapDetected = true;
+          nextText = prevText + data.chunk;
+        }
+      } else if (typeof data.streamingText === 'string') {
+        nextText = data.streamingText;
+      } else if (typeof data.text === 'string') {
+        nextText = data.text;
+      }
+
+      const nextThinking = typeof data.thinkingText === 'string' ? data.thinkingText : '';
+      const stUpper = String(data.status || '').toUpperCase();
+      const isFinished =
+        Boolean(data.completed || data.stepDone) ||
+        stUpper === 'DONE' ||
+        stUpper === 'IDLE' ||
+        stUpper === 'ERROR' ||
+        stUpper === 'CANCELED';
+
+      if (isFinished) {
+        state.streams.delete(cid);
+      } else {
+        state.streams.set(cid, {
+          stepIdx: incomingStepIdx,
+          text: nextText,
+          thinkingText: nextThinking,
+          status: data.status || '',
+          stepCount: Number.isFinite(Number(data.stepCount)) ? Number(data.stepCount) : null,
+          updatedAt: Date.now(),
+        });
+      }
+      if (cid === state.selectedId) {
+        const snap = state.snapshots.get(cid);
+        const stepAdvanced = Number.isFinite(Number(data.stepCount)) && snap && data.stepCount > (snap.steps?.length || 0);
+        if (isFinished) syncComposerControls();
+        if (gapDetected || isFinished || stepAdvanced) {
+          scheduleSelectedSnapshotRefresh({ forceOverview: isFinished });
+        } else {
+          renderDetailTimeline();
+        }
+      }
+    }
+  }
+
+  function startWorkspaceSession() {
+    ensureGlobalUiListeners();
+    mobileHistory.bind();
+    clearStudioOverviewRetry();
+    state.turboConfirmedCids = loadTurboConfirmedCids(state.identity);
+    state.newChatTurboDefault = loadNewChatTurboDefault(state.identity);
+    state.turboWriteConfirmed = Boolean(state.selectedId && state.turboConfirmedCids.has(state.selectedId));
+    if (wsClient) {
+      wsClient.dispose();
+      wsClient = null;
+    }
+    renderWorkspace();
+    wsClient = createRemoteWsClient(state.identity, {
+      onStatus: (status, detail) => {
+        state.wsStatus = status;
+        state.wsDetail = detail || '';
+        if (status !== 'connected') state.wsRttMs = null;
+        if (state.identity) {
+          renderTopStatus();
+          renderStudioPanels();
+        }
+        if (status === 'auth_expired') {
+          const hasDraft = Boolean((state.draftText && state.draftText.trim()) || state.draftMedia.length > 0);
+          triggerGuardedAuthReload({ hasUnsentDraft: hasDraft });
+        }
+      },
+      onRtt: (rttMs) => {
+        state.wsRttMs = rttMs;
+        if (state.identity) renderTopStatus();
+      },
+      onHealth: (health) => {
+        if (!health || typeof health !== 'object') return;
+        const wasAttached = state.hostAttached;
+        if ('hostAttached' in health) state.hostAttached = Boolean(health.hostAttached);
+        if (health.globalPreset !== undefined) updateGlobalPreset(health.globalPreset);
+        if (health.capabilities) state.capabilities = health.capabilities;
+        state.source = state.hostAttached ? 'cdp' : 'disk';
+        if (state.identity) {
+          renderTopStatus();
+          renderStudioPanels();
+          if (!wasAttached && state.hostAttached) {
+            refreshAllData();
+          }
+        }
+      },
+      onWelcome: (msg) => {
+        state.streams.clear();
+        let roleUpdated = false;
+        if (msg.deviceRole && state.identity && state.identity.role !== msg.deviceRole) {
+          state.identity.role = msg.deviceRole;
+          roleUpdated = true;
+          saveDeviceIdentity(state.identity).catch(() => {});
+        }
+        if (msg.health) {
+          state.hostAttached = Boolean(msg.health.hostAttached);
+          if (msg.health.globalPreset !== undefined) updateGlobalPreset(msg.health.globalPreset);
+          state.capabilities = msg.health.capabilities ?? state.capabilities;
+          if (Array.isArray(msg.health.slashCommands) && msg.health.slashCommands.length > 0) {
+            state.slashCommands = msg.health.slashCommands;
+          }
+        }
+        if (Array.isArray(msg.conversations)) {
+          applyConvoListResult({
+            conversations: msg.conversations,
+            projects: msg.projects,
+            projectSortMode: msg.projectSortMode,
+            source: msg.health?.hostAttached ? 'cdp' : 'disk',
+            globalPreset: msg.health?.globalPreset,
+          });
+        } else {
+          wsClient.refreshList(state.includeSubagents).then(applyConvoListResult).catch(() => {});
+        }
+        refreshStudioOverview(state.selectedId);
+        refreshDecisionInbox({ force: false });
+        refreshModels(state.selectedId);
+        syncNativeWatcherBinding({
+          wsClient,
+          identity: state.identity,
+          alertsEnabled: alertManager.isEnabled(),
+          alertIncludeProject: alertManager.isIncludeProjectEnabled(),
+        });
+        renderTopStatus();
+        if (roleUpdated) {
+          renderDetailTimeline();
+        }
+      },
+      onRoleChanged: (nextRole) => {
+        if (!state.identity || !nextRole || state.identity.role === nextRole) return;
+        state.identity.role = nextRole;
+        saveDeviceIdentity(state.identity).catch(() => {});
+        setActionNotice(`设备权限已更新为 ${nextRole.toUpperCase()}`);
+        renderTopStatus();
+        renderStudioPanels();
+        renderDetailTimeline();
+      },
+      onEpochReset: () => refreshAllData(),
+      onDelta: handleTapDelta,
+      onSnapshot: (cid, snap) => {
+        applySnapshot(cid, snap);
+        if (state.selectedId === cid) {
+          state.snapshotLoading = false;
+          renderDetailTimeline();
+          renderStudioPanels();
+          syncComposerControls();
+        }
+      },
+      onError: () => {},
+    });
+  }
+
+  function focusConversationTarget(target) {
+    const cid = resolveKeepAliveFocusTarget(state, target, alertManager.getUnreadIds());
+    if (!cid) {
+      state.pendingFocusTarget = target;
+      return false;
+    }
+    if (UUID_RE.test(cid)) {
+      selectConversation(cid);
+      return true;
+    }
+    return false;
+  }
+
+  return {
+    getWsClient: () => wsClient,
+    clearStudioOverviewRetry,
+    dispose,
+    applyConvoListResult,
+    refreshStudioOverview,
+    applySnapshot,
+    handleLoadOlderMessages,
+    fetchAndRenderSnapshot,
+    scheduleSelectedSnapshotRefresh,
+    selectConversation,
+    refreshAllData,
+    handleTapDelta,
+    startWorkspaceSession,
+    focusConversationTarget,
+  };
+}

@@ -426,14 +426,29 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
     createSvgIcon('arrowDown', { size: 13 }),
     el('span', { className: 'rc-desktop-only', text: '回到底部' })
   );
-  timeline.addEventListener('scroll', () => {
+  let scrollRafPending = false;
+  const syncScrollFab = () => {
+    scrollRafPending = false;
     const gap = timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight;
     if (gap > 140) {
       scrollFab.classList.remove('rc-hidden');
     } else {
       scrollFab.classList.add('rc-hidden');
     }
-  });
+  };
+  timeline.addEventListener(
+    'scroll',
+    () => {
+      if (typeof requestAnimationFrame === 'function') {
+        if (scrollRafPending) return;
+        scrollRafPending = true;
+        requestAnimationFrame(syncScrollFab);
+      } else {
+        syncScrollFab();
+      }
+    },
+    { passive: true }
+  );
   const timelineWrap = el('div', { className: 'rc-timeline-wrap' }, timeline, scrollFab);
 
   const stepPlanBar = el('div', { className: 'rc-step-plan-bar rc-hidden' });

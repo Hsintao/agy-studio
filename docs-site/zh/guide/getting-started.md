@@ -1,135 +1,75 @@
-# 安装、暂停与卸载
+# 安装、10 分钟上手与卸载
 
-AGY Studio 通过一个轻量本地后台守护进程与受管运行时插件挂载到 **Google Antigravity Desktop 2.0**，不改动官方客户端任何一字节。
+环境要求：**macOS**（Apple Silicon / Intel）或 **Windows 10/11**（x64 / ARM64）、**Node.js ≥ 22**、**Google Antigravity Desktop 2.0**（当前实测基线 `2.36.x`）。暂不支持 Linux。
 
-## 环境要求
+## 1. 安装与更新
 
-- **操作系统**：macOS（Apple Silicon / Intel）或 Windows 10/11（x64 / ARM64）。*暂不支持 Linux。*
-- **运行环境**：Node.js `>= 22`（运行 `node -v` 检查）。
-  - macOS：`brew install node`（或使用 `nvm` / `fnm`）
-  - Windows：`winget install OpenJS.NodeJS.LTS`
-- **宿主客户端**：Google Antigravity Desktop 2.0（已在 `2.36.x` 实机验证）。
+### 方式一：交给 Agent 按清单自动安装
 
----
-
-## 方式一：让 Agent 自动安装（推荐）
-
-直接把下面这句话发给 **Antigravity** 或 **Claude Code**：
+把下面这句话直接发给 Antigravity 或 Claude Code，它会先检查本机环境并按安全边界完成部署（安装期间不会强杀当前窗口）：
 
 ```text
 阅读 https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md 并按步骤为我安装或更新 AGY Studio。
 ```
 
-Agent 会严格按照 `INSTALL.md` 的三级回退策略执行（标准稳定版 → 预编译 Release 压缩包 → 终端命令交接），不会在运行中途自行杀掉当前 Antigravity 会话，并在完成后自动运行 `doctor` 核验。
+### 方式二：终端安装或离线压缩包
 
----
+在系统终端执行对应平台脚本：
 
-## 方式二：手动在终端安装
-
-默认安装并跟踪最新 `stable` 稳定版 Release 标签：
-
-::: code-group
-
-```bash [macOS Terminal]
-# 默认安装最新稳定版（想先看变动清单可下载后加 --plan）
+```bash
+# macOS
 curl -fsSL https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.sh | bash
 ```
 
-```powershell [Windows 10/11 PowerShell]
-# 默认安装最新稳定版（本地执行 .\install.ps1 可加 -Plan 预览）
+```powershell
+# Windows 10/11 PowerShell
 irm https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.ps1 | iex
 ```
 
-:::
+如果网络或代理受限，可从 [GitHub Releases](https://github.com/LiWithDream/agy-studio/releases) 下载对应系统的预构建包（`agy-studio-v*-macos.tar.gz` 或 `agy-studio-v*-windows.zip`），解压到固定目录后运行 `bash ./install.sh`（macOS）或 `powershell -ExecutionPolicy Bypass -File .\install.ps1`（Windows）。
 
-::: tip 写入磁盘前先预览清单（`--plan`）
-运行 `node studio/cli.mjs plan`（或在安装脚本附加 `--plan` / `-Plan`），可零写入打印全部受管路径与绝不触碰的宿主文件清单。
-:::
+常用安装参数（完整清单见 [INSTALL.md](https://github.com/LiWithDream/agy-studio/blob/main/INSTALL.md)）：
+- `--plan` / `-Plan`：先零写入预览全部受管路径与未改动文件清单。
+- `--with-rules` / `-WithRules`：同时开启可选的工作流规则插件 `maga-fast-io`。
+- `--no-auto-relaunch` / `-NoAutoRelaunch`：禁止冷启动自动重拉客户端，仅在手动带 CDP 端口或通过 Windows 开始菜单快捷方式 **Antigravity (AGY Studio)** 启动时挂载。
 
----
-
-## 方式三：预编译 Release 压缩包（免 `git` 与 `npm`）
-
-在代理受限或未装 `git` 的环境下，可直接从 [GitHub Releases](https://github.com/LiWithDream/agy-studio/releases) 下载对应平台的预编译包：
-
-- **macOS**：下载 `agy-studio-v*-macos.tar.gz`，解压后执行 `bash ./install.sh`
-- **Windows**：下载 `agy-studio-v*-windows.zip`，解压后执行 `powershell -ExecutionPolicy Bypass -File .\install.ps1`
-
-压缩包已内置打包好的 `user/custom.js` 与 `studio/prebuilt/studio-entry.js`，安装脚本会自动跳过 `npm`。
-
----
-
-## 常用安装参数
-
-| 参数（macOS / Windows） | 作用 |
-| :--- | :--- |
-| `--plan` / `-Plan` | 零写入预览受管路径与未改动宿主文件清单 |
-| `--with-rules` / `-WithRules` | 启用可选的 `maga-fast-io` 规则插件（绝不改写 `~/.gemini/AGENTS.md`） |
-| `--no-auto-relaunch` / `-NoAutoRelaunch` | 持久化关闭冷启动自动拉起，仅在手动带 CDP 启动（如 Windows 开始菜单快捷方式）时挂载；随时用 `--auto-relaunch` / `-AutoRelaunch` 恢复 |
-| `-NoShortcut` *（仅 Windows）* | 跳过创建 **Antigravity (AGY Studio)** 开始菜单快捷方式 |
-| `--channel edge` / `-Channel edge` | 跟踪 `main` 最新开发提交而非稳定版 Release 标签 |
-
----
-
-## 验收与健康检查（`doctor`）
-
-进入安装目录（macOS 默认 `~/.local/share/agy-studio` 或 `~/Developer/agy-studio`；Windows 默认 `$env:LOCALAPPDATA\agy-studio`）运行诊断：
+安装完成后在安装目录执行体检：
 
 ```bash
-cd ~/.local/share/agy-studio && node studio/cli.mjs doctor
+node studio/cli.mjs doctor
 ```
 
-确认关键字段：
-- `ok: true`
-- `daemonPointsToStudio: true`
-- `studioBundle.jsInjected: true`
-
-若 `cdpStatus` 为 `"pending_restart"`，手动退出并重新打开一次 Antigravity Desktop 即可；挂载后日常界面更新自动热生效。
+确认输出中 `ok: true`、`daemonPointsToStudio: true` 且 `studioBundle.jsInjected: true`。
 
 ---
 
-## 一键更新、秒级暂停与干净卸载
+## 2. 10 分钟核心工作流
 
-### 应用内一键自更新
-打开 Antigravity 内的 **AGY Studio 设置抽屉**，点击检查更新即可一键升级，校验失败自动回滚。
+1. **看懂额度与缓存**：在右侧 Overview 面板确认当前会话的 Prompt Cache 命中率，对比 Gemini 与 Claude/GPT 双池条上的时间窗刻度线，判断消耗速率是否在正常区间。
+2. **用 Worktree 隔离开发**：在对话顶部的项目与分支条（`#agy-conv-project-bar`）选择或新建独立 Git Worktree，避免并行任务改串分支。
+3. **顶栏核验再合入**：任务停稳后点开顶部 Worktree 菜单（`#agy-wt-menu`），检查实跑命令退出码回执与跨 Worktree 文件碰撞预警，确认无误再合并回 `main`。
+4. **长会话跨窗接力**：对话压缩达到 `G >= 2` 时，通过输入框旁的 **自治胶囊** 启动交接，把浓缩目标、决策、否定边界与关联产物带进新窗继续。
 
-### 不卸载临时暂停与恢复（`studio:off` / `studio:on`）
-排障或对比原版表现时，可一行命令暂停注入，所有偏好、用量历史与仓库治理策略均原样保留：
+---
 
-```bash
-# 暂停所有运行时界面注入与后台 Auto-Compact 派发
-npm run studio:off
+## 3. 更新、暂停、回滚与卸载
 
-# 随时一键恢复
-npm run studio:on
-```
-
-后台服务会在约 2.5 秒内感知切换并干净卸除注入界面。
-
-### 干净卸载
-完整移除运行时注入、受管插件与用户级守护进程，保留你的全部对话与个人配置：
-
-::: code-group
-
-```bash [macOS]
-cd ~/.local/share/agy-studio && bash ./uninstall.sh
-```
-
-```powershell [Windows PowerShell]
-Set-Location "$env:LOCALAPPDATA\agy-studio"; .\uninstall.ps1
-```
-
-:::
-
-## 触碰与绝不触碰的边界清单
-
-- **仅管理**：
-  - `~/.gemini/antigravity/anti-claude/`（运行时产物、偏好、本机项目治理策略与快照）
-  - 用户级后台守护（macOS `~/Library/LaunchAgents/com.antigravity.anti-claude.daemon.plist`；Windows 无黑框计划任务 `AGYStudioDaemon`）
-  - `~/.gemini/config/plugins/` 下 4 个默认受管插件（`maga-opus-gate`、`maga-auto-compact`、`maga-git-workflow`、`maga-anchors`）及可选 `maga-fast-io`
-- **绝不修改**：
-  - 官方二进制（`/Applications/Antigravity.app`、`Antigravity.exe`、`app.asar` —— `0 bytes` 改动）
-  - `~/.gemini/config/config.json`（严格只读）
-  - `~/.gemini/antigravity/antigravity_state.pbtxt`（严格只读）
-  - `~/.gemini/AGENTS.md`（全新安装完全不碰）
-  - 对话 SQLite 数据库（仅本地只读统计）
+- **应用内更新**：打开桌面端 **AGY Studio Settings** 抽屉点击检查更新（仅手动触发，不在后台静默下载覆盖）。
+- **临时暂停 / 恢复注入**（保留配置与插件）：
+  ```bash
+  npm run studio:off
+  npm run studio:on
+  ```
+- **仅撤销注入与受管插件**（保留个人偏好文件）：
+  ```bash
+  node studio/cli.mjs rollback
+  ```
+- **完整卸载**（保留所有聊天记录、`~/.gemini/AGENTS.md` 与宿主配置）：
+  ```bash
+  # macOS
+  bash ./uninstall.sh
+  ```
+  ```powershell
+  # Windows
+  .\uninstall.ps1
+  ```

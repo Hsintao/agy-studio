@@ -96,6 +96,8 @@ const PLUGIN_FILES = [
   'hooks/gate-check.mjs',
   'hooks/lib/git-landing.mjs',
   'hooks/lib/escalation.mjs',
+  'hooks/lib/quota-probe.mjs',
+  'hooks/lib/proposal-builder.mjs',
 ];
 const REQUIRED_PLUGIN_FILES = [
   'plugin.json',
@@ -103,6 +105,8 @@ const REQUIRED_PLUGIN_FILES = [
   'hooks/gate-check.mjs',
   'hooks/lib/git-landing.mjs',
   'hooks/lib/escalation.mjs',
+  'hooks/lib/quota-probe.mjs',
+  'hooks/lib/proposal-builder.mjs',
 ];
 const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/gate-check.mjs']);
 

@@ -75,6 +75,14 @@
   white-space: nowrap !important;
 }
 
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-quota-popover .ag-qp-title {
+  color: #191918 !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-claude-quota-popover .ag-qp-title {
+  color: #ECECEA !important;
+}
+
 #ag-claude-quota-popover .ag-qp-pct {
   grid-column: 2 !important;
   grid-row: 1 !important;

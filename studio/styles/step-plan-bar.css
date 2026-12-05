@@ -1,6 +1,6 @@
 /* ==========================================================================
  * Composer-Top Pinned Step Plan Bar (#agy-step-plan-bar)
- * Pure flat selectors; zero CSS :has(); zero backdrop-filter (Win32 parity).
+ * Pure flat selectors; zero CSS pseudo-has rules; zero backdrop-filter (Win32 parity).
  * ========================================================================== */
 
 @keyframes agySpbIn {
@@ -387,7 +387,9 @@ html[data-agy-motion="off"] #agy-step-plan-bar#agy-step-plan-bar,
 html[data-agy-motion="off"] #agy-step-plan-bar .agy-spb-pulse,
 html[data-agy-motion="off"] #agy-step-plan-bar .agy-spb-progress-fill,
 html[data-agy-motion="off"] #agy-step-plan-bar .agy-spb-head,
-html[data-agy-motion="off"] #agy-step-plan-bar .agy-spb-dismiss {
+html[data-agy-motion="off"] #agy-step-plan-bar .agy-spb-dismiss,
+html[data-agy-perf="lite"] #agy-step-plan-bar .agy-spb-pulse,
+html[data-agy-window-hidden="1"] #agy-step-plan-bar .agy-spb-pulse {
   animation: none !important;
   transition: none !important;
 }
