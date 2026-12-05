@@ -831,6 +831,40 @@ export function createWorktreeUiController(ctx) {
     }
   }
 
+  function buildCockpitPolicyBarHtml({ project, wsStatus }) {
+    if (!project?.dirPath) return '';
+    const busy = Boolean(pState.pdWtBusyKey === project.dirPath);
+    const wfPolicy =
+      pState.pdWorkflowPolicyByProj?.[project.dirPath] ||
+      wsStatus?.workflowPolicy ||
+      null;
+    const curMode = wfPolicy?.mode || 'observe';
+    const localGuard = Boolean(wfPolicy?.localGuardrailActive);
+
+    return `<div class="ag-pd-wt-policy-row" data-ag-pd-wf-policy="true">
+      <span class="ag-pd-wt-policy-lbl">${escapeHtml(L('护栏策略', 'Guard'))}</span>
+      <div class="ag-pd-wt-policy-acts">
+        ${
+          localGuard
+            ? `<span class="ag-pd-wt-policy-lock" title="${escapeHtml(L('由仓库 .agents/hooks.json 接管强制保护', 'Enforced by repository .agents/hooks.json'))}">${escapeHtml(L('工作树 · 仓库护栏', 'Worktree · Repo Guard'))}</span>`
+            : `<div class="ag-pd-wt-policy-seg" role="radiogroup" aria-label="${escapeHtml(L('Git 工作流保护级别', 'Git Workflow tier'))}">
+            ${[
+              ['observe', L('观察', 'Observe')],
+              ['protect-main', L('护主干', 'Protect Main')],
+              ['worktree-only', L('工作树', 'Worktree')],
+            ]
+              .map(
+                ([m, lbl]) =>
+                  `<button type="button" class="ag-pd-wt-policy-btn" role="radio" data-ag-pd-wf-mode="${m}" aria-checked="${curMode === m ? 'true' : 'false'}"${busy ? ' disabled' : ''}>${escapeHtml(lbl)}</button>`
+              )
+              .join('')}
+          </div>`
+        }
+        <button type="button" class="ag-pd-wt-policy-custom" data-ag-pd-gov-customize="true" title="${escapeHtml(L('通过对话定制本项目协作与保护规则', 'Customize project governance via chat'))}">${escapeHtml(L('对话定制', 'Customize'))}</button>
+      </div>
+    </div>`;
+  }
+
   function buildCockpitWorktreeStripHtml({ project, wsStatus }) {
     if (!project?.dirPath) return '';
     const repoCached = pState.repoWorktreesMap[project.dirPath]?.data;
@@ -909,30 +943,11 @@ export function createWorktreeUiController(ctx) {
       null;
     const curMode = wfPolicy?.mode || 'observe';
     const localGuard = Boolean(wfPolicy?.localGuardrailActive);
-
-    const policyBarHtml = `<div class="ag-pd-wt-policy-row" data-ag-pd-wf-policy="true">
-      <span class="ag-pd-wt-policy-lbl">${escapeHtml(L('护栏策略', 'Guard'))}</span>
-      ${
-        localGuard
-          ? `<span class="ag-pd-wt-policy-lock" title="${escapeHtml(L('由仓库 .agents/hooks.json 接管强制保护', 'Enforced by repository .agents/hooks.json'))}">${escapeHtml(L('工作树 · 仓库护栏', 'Worktree · Repo Guard'))}</span>`
-          : `<div class="ag-pd-wt-policy-seg" role="radiogroup" aria-label="${escapeHtml(L('Git 工作流保护级别', 'Git Workflow tier'))}">
-          ${[
-            ['observe', L('观察', 'Observe')],
-            ['protect-main', L('护主干', 'Protect Main')],
-            ['worktree-only', L('工作树', 'Worktree')],
-          ]
-            .map(
-              ([m, lbl]) =>
-                `<button type="button" class="ag-pd-wt-policy-btn" role="radio" data-ag-pd-wf-mode="${m}" aria-checked="${curMode === m ? 'true' : 'false'}"${busy ? ' disabled' : ''}>${escapeHtml(lbl)}</button>`
-            )
-            .join('')}
-        </div>`
-      }
-    </div>`;
+    const policyBarHtml = buildCockpitPolicyBarHtml({ project, wsStatus });
 
     const hasPendingGovCard = Boolean(
-      (wfPolicy?.source === 'default' && wfPolicy?.recommendation) ||
-      (wfPolicy?.source === 'project' && wfPolicy?.evolution)
+      (wfPolicy?.gitState === 'none' && wfPolicy?.recommendation && !pState.pdGovDismissedFpByProj?.[project.dirPath]) ||
+      (wfPolicy?.gitState === 'ready' && wfPolicy?.source === 'project' && wfPolicy?.evolution && !pState.pdGovDismissedFpByProj?.[project.dirPath])
     );
     const showNudge =
       !hasPendingGovCard &&
@@ -1086,6 +1101,7 @@ export function createWorktreeUiController(ctx) {
               return;
             }
             pState.pdWorkflowPolicyByProj[project.dirPath] = {
+              gitState: 'ready',
               mode,
               source: 'project',
               localGuardrailActive: false,
@@ -1181,6 +1197,7 @@ export function createWorktreeUiController(ctx) {
     resolveConvWorktreeDisplay,
     openTopbarWorktreeMenu,
     closeWorktreeMenu,
+    buildCockpitPolicyBarHtml,
     buildCockpitWorktreeStripHtml,
     bindCockpitWorktreeEvents,
     teardown,

@@ -251,24 +251,36 @@ export function sanitizeExcludeList(rawList) {
 }
 
 /**
- * Pure-FS upward walk finding `{ topLevel, mainRoot, commonDir, commonDirKey, isLinkedWorktree }`
- * with zero subprocesses. Safe for PreToolUse hot paths across macOS & Windows.
+ * Pure-FS upward walk inspecting `.git` markers with zero subprocesses.
+ * Returns `{ state: 'ready', roots }`, `{ state: 'corrupt', markerPath, roots: null }`,
+ * or `{ state: 'none', roots: null }`.
  */
-export function findGitRootsNoSpawn(startDir) {
-  if (!startDir || typeof startDir !== 'string') return null;
+export function inspectGitMarkerNoSpawn(startDir, { stopAtHome = false, homeDir = '' } = {}) {
+  if (!startDir || typeof startDir !== 'string') return { state: 'none', roots: null };
   let cur = path.resolve(startDir);
   while (!fs.existsSync(cur)) {
     const parent = path.dirname(cur);
-    if (parent === cur) return null;
+    if (parent === cur) return { state: 'none', roots: null };
     cur = parent;
   }
   try {
     if (fs.statSync(cur).isFile()) cur = path.dirname(cur);
   } catch {
-    return null;
+    return { state: 'none', roots: null };
   }
 
+  const effectiveHome = stopAtHome ? homeDir || os.homedir() : '';
+  const homeNorm = effectiveHome ? normalizePolicyKey(effectiveHome) : '';
+  const homePrefix = homeNorm ? (homeNorm.endsWith('/') ? homeNorm : `${homeNorm}/`) : '';
+  const startNorm = normalizePolicyKey(cur);
+  const enforceHomeBoundary = Boolean(
+    stopAtHome && homeNorm && startNorm !== homeNorm && startNorm.startsWith(homePrefix)
+  );
+
   for (let depth = 0; depth < 20; depth += 1) {
+    if (enforceHomeBoundary && normalizePolicyKey(cur) === homeNorm) {
+      break;
+    }
     const dotGit = path.join(cur, '.git');
     try {
       const st = fs.lstatSync(dotGit, { throwIfNoEntry: false });
@@ -277,18 +289,25 @@ export function findGitRootsNoSpawn(startDir) {
         if (st.isDirectory()) {
           const commonDir = getRealPathPreserveCase(dotGit);
           return {
-            topLevel,
-            mainRoot: topLevel,
-            commonDir,
-            commonDirKey: normalizePolicyKey(commonDir),
-            isLinkedWorktree: false,
+            state: 'ready',
+            roots: {
+              topLevel,
+              gitDir: commonDir,
+              mainRoot: topLevel,
+              commonDir,
+              commonDirKey: normalizePolicyKey(commonDir),
+              isLinkedWorktree: false,
+            },
           };
         }
         if (st.isFile()) {
           const rawPtr = fs.readFileSync(dotGit, 'utf8').trim();
           const m = rawPtr.match(/^gitdir:\s*(.+)$/im);
           if (m) {
-            const wtGitDir = path.resolve(topLevel, m[1].trim());
+            const wtGitDir = getRealPathPreserveCase(path.resolve(topLevel, m[1].trim()));
+            if (!fs.existsSync(wtGitDir)) {
+              return { state: 'corrupt', markerPath: dotGit, roots: null };
+            }
             let commonDir = path.resolve(wtGitDir, '..', '..');
             try {
               const commonRel = fs.readFileSync(path.join(wtGitDir, 'commondir'), 'utf8').trim();
@@ -297,22 +316,38 @@ export function findGitRootsNoSpawn(startDir) {
             const realCommon = getRealPathPreserveCase(commonDir);
             const mainRoot = path.basename(realCommon) === '.git' ? path.dirname(realCommon) : topLevel;
             return {
-              topLevel,
-              mainRoot,
-              commonDir: realCommon,
-              commonDirKey: normalizePolicyKey(realCommon),
-              isLinkedWorktree: normalizePolicyKey(wtGitDir) !== normalizePolicyKey(realCommon),
+              state: 'ready',
+              roots: {
+                topLevel,
+                gitDir: wtGitDir,
+                mainRoot,
+                commonDir: realCommon,
+                commonDirKey: normalizePolicyKey(realCommon),
+                isLinkedWorktree: normalizePolicyKey(wtGitDir) !== normalizePolicyKey(realCommon),
+              },
             };
           }
+          return { state: 'corrupt', markerPath: dotGit, roots: null };
         }
-        break;
+        return { state: 'corrupt', markerPath: dotGit, roots: null };
       }
-    } catch {}
+    } catch {
+      return { state: 'corrupt', markerPath: dotGit, roots: null };
+    }
     const parent = path.dirname(cur);
     if (parent === cur) break;
     cur = parent;
   }
-  return null;
+  return { state: 'none', roots: null };
+}
+
+/**
+ * Pure-FS upward walk finding `{ topLevel, gitDir, mainRoot, commonDir, commonDirKey, isLinkedWorktree }`
+ * with zero subprocesses. Safe for PreToolUse hot paths across macOS & Windows.
+ */
+export function findGitRootsNoSpawn(startDir, opts = {}) {
+  const res = inspectGitMarkerNoSpawn(startDir, opts);
+  return res.state === 'ready' ? res.roots : null;
 }
 
 export function resolveRepoProfileForDir(dirPath, { stateDir = '' } = {}) {

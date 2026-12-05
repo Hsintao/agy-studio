@@ -231,6 +231,7 @@ function prettifyConnectorName(rawId) {
 
 const projectWorkspaceCache = new Map();
 const projectWorkspaceInFlight = new Map();
+const recentCommitsCache = new Map();
 const commitDetailCache = new Map();
 
 export { normalizeNumstatPath, parseNumstatZ, readOverviewGitStatusAsync };
@@ -305,13 +306,13 @@ export async function readProjectWorkspaceStatusAsync(rawDir, { force = false, w
     try {
       const [gitRes, logOut, tagOut, remoteOut, porcelainZ] = await Promise.all([
         readOverviewGitStatusAsync(targetDir, { force }),
-        execGitAsync(targetDir, ['log', '-n', '3', '--format=%h%x1f%H%x1f%s%x1f%cr'], 1000),
+        execGitAsync(targetDir, ['log', '-n', '3', '--format=%h%x1f%H%x1f%s%x1f%cr'], 2000),
         execGitAsync(targetDir, ['describe', '--tags', '--abbrev=0'], 800),
         execGitAsync(targetDir, ['config', '--get', 'remote.origin.url'], 800),
         execGitAsync(targetDir, ['status', '--porcelain=v1', '-z'], 1200)
       ]);
       git = gitRes || null;
-      if (logOut) {
+      if (logOut !== null) {
         for (const line of logOut.split(/\r?\n/)) {
           if (!line.trim()) continue;
           const [hash = '', fullHash = '', subject = '', relTime = ''] = line.split('\x1f');
@@ -323,6 +324,12 @@ export async function readProjectWorkspaceStatusAsync(rawDir, { force = false, w
               relTime: relTime.trim()
             });
           }
+        }
+        setBounded(recentCommitsCache, targetDir, recentCommits.slice(), 32);
+      } else if (fs.existsSync(path.join(targetDir, '.git'))) {
+        const prevCommits = recentCommitsCache.get(targetDir);
+        if (Array.isArray(prevCommits) && prevCommits.length > 0) {
+          recentCommits.push(...prevCommits);
         }
       }
       if (tagOut && tagOut.trim()) latestTag = tagOut.trim();

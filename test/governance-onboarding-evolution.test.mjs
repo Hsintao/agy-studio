@@ -207,7 +207,7 @@ test('Suite 2: Evolution engine upward drift, downward 7d relaxation, hard floor
     });
     assert.equal(archOnlyNoRaise, null, 'archetype shift without new trait or tier/gate raise must stay quiet');
 
-    // 2. Structural shared trait flips false->true & raises mode => triggers upward proposal
+    // 2. Structural shared trait flips false->true & raises mode => stays silent by default; triggers when opted in
     const sharedProbe = {
       archetype: 'app',
       confidence: 'high',
@@ -221,11 +221,33 @@ test('Suite 2: Evolution engine upward drift, downward 7d relaxation, hard floor
       gates: { review: 'semi', shellLocks: 'hook' },
       evidence: ['Shared repo/CI signals recommend protecting main branch'],
     };
+    assert.equal(
+      evaluateGovernanceEvolution({
+        currentEntry: baseEntry,
+        probe: sharedProbe,
+        recommendation: sharedRec,
+        now,
+      }),
+      null,
+      'upward structural drift is disabled by default unless opted in'
+    );
+    assert.equal(
+      evaluateGovernanceEvolution({
+        currentEntry: { ...baseEntry, traits: undefined },
+        probe: sharedProbe,
+        recommendation: sharedRec,
+        now,
+        enableUpwardEvolution: true,
+      }),
+      null,
+      'legacy entry without baseline traits must not trigger bogus upward drift'
+    );
     const upShared = evaluateGovernanceEvolution({
       currentEntry: baseEntry,
       probe: sharedProbe,
       recommendation: sharedRec,
       now,
+      enableUpwardEvolution: true,
     });
     assert.ok(upShared);
     assert.equal(upShared.direction, 'up');
@@ -254,6 +276,7 @@ test('Suite 2: Evolution engine upward drift, downward 7d relaxation, hard floor
         recommendation: sharedRec,
         now,
         dismissedFingerprints: winDismissed,
+        enableUpwardEvolution: true,
       }),
       null,
       'dismissed upward proposal stays quiet across reloads and Windows case variants'
@@ -280,6 +303,7 @@ test('Suite 2: Evolution engine upward drift, downward 7d relaxation, hard floor
       },
       now,
       dismissedFingerprints: winDismissed,
+      enableUpwardEvolution: true,
     });
     assert.ok(liveProposal);
     assert.equal(liveProposal.suggestedMode, 'worktree-only');
@@ -468,7 +492,7 @@ test('Suite 4: Daemon RPCs cover non-Git badge, safe initProjectGit (without sta
     fs.writeFileSync(path.join(nonGitDir, 'package.json'), JSON.stringify({ name: 'greenfield-app', scripts: { test: 'node --test' } }), 'utf8');
     fs.writeFileSync(path.join(nonGitDir, '.env'), 'SECRET_TOKEN=super-secret-value\n', 'utf8');
 
-    const opts = { stateDir, pluginsDir, policyFile, eventsFile, nativeProjectsDir, authorizedDirs: [nonGitDir] };
+    const opts = { stateDir, pluginsDir, policyFile, eventsFile, nativeProjectsDir, authorizedDirs: [nonGitDir], homeDir: stateDir };
 
     // 1. Plugin sync installs governance-snapshots.mjs & governance-evolution.mjs
     const syncRes = syncGitWorkflowPlugin({}, { pluginsDir });
@@ -477,12 +501,33 @@ test('Suite 4: Daemon RPCs cover non-Git badge, safe initProjectGit (without sta
     assert.equal(fs.existsSync(path.join(pluginsDir, 'maga-git-workflow', 'lib', 'governance-evolution.mjs')), true);
 
     // 2. Non-Git dir badge returns { gitState: 'none', recommendation } (never null!)
+    //    Also verify `$HOME/.git` dotfiles repo does NOT mask a non-Git subdir under homeDir.
+    fs.mkdirSync(path.join(stateDir, '.git'), { recursive: true });
+    const subUnderHome = path.join(stateDir, 'sub-nogit-proj');
+    fs.mkdirSync(subUnderHome, { recursive: true });
+    const homeCeilingBadge = await getProjectWorkflowPolicyBadgeAsync(subUnderHome, { ...opts, authorizedDirs: [subUnderHome] });
+    assert.equal(homeCeilingBadge?.gitState, 'none', '$HOME/.git dotfiles repo must not mask non-Git subprojects');
+    fs.rmSync(path.join(stateDir, '.git'), { recursive: true, force: true });
+
     const nonGitBadge = await getProjectWorkflowPolicyBadgeAsync(nonGitDir, opts);
     assert.ok(nonGitBadge);
     assert.equal(nonGitBadge.gitState, 'none');
     assert.equal(nonGitBadge.source, 'default');
     assert.equal(nonGitBadge.recommendation?.archetype, 'app');
     assert.ok(nonGitBadge.recommendation?.fingerprint);
+
+    // 2b. Corrupt .git marker returns gitState:'unknown' with ZERO recommendation/evolution
+    const corruptDir = makeTempDir('maga-gov-s4-corrupt-');
+    try {
+      fs.writeFileSync(path.join(corruptDir, '.git'), 'not-a-valid-gitdir-pointer\n', 'utf8');
+      const corruptBadge = await getProjectWorkflowPolicyBadgeAsync(corruptDir, { ...opts, authorizedDirs: [corruptDir] });
+      assert.equal(corruptBadge?.gitState, 'unknown');
+      assert.equal(corruptBadge?.source, 'unknown');
+      assert.equal(corruptBadge?.recommendation, undefined);
+      assert.equal(corruptBadge?.evolution, undefined);
+    } finally {
+      fs.rmSync(corruptDir, { recursive: true, force: true });
+    }
 
     // 3. `initProjectGit` identity-failure graceful downgrade test (mode=worktree-only -> protect-main)
     const downgradeDir = makeTempDir('maga-gov-s4-noid-');
@@ -494,6 +539,7 @@ test('Suite 4: Daemon RPCs cover non-Git badge, safe initProjectGit (without sta
         eventsFile,
         nativeProjectsDir,
         authorizedDirs: [downgradeDir],
+        homeDir: stateDir,
         execGitSync: (cwd, args) => {
           if (args[0] === 'commit') throw new Error('Author identity unknown');
           return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -508,6 +554,15 @@ test('Suite 4: Daemon RPCs cover non-Git badge, safe initProjectGit (without sta
       assert.equal(dgRes.initialized, true);
       assert.equal(dgRes.downgradedFromWorktree, true);
       assert.equal(dgRes.appliedMode, 'protect-main');
+
+      // Refusing initProjectGit on an already-initialized Git repo
+      const alreadyRes = await handleGitWorkflowRpc(
+        'initProjectGit',
+        { dirPath: downgradeDir, mode: 'protect-main', archetype: 'app' },
+        dgOpts
+      );
+      assert.equal(alreadyRes.ok, false);
+      assert.equal(alreadyRes.error, 'already_git');
     } finally {
       fs.rmSync(downgradeDir, { recursive: true, force: true });
     }
@@ -547,7 +602,48 @@ test('Suite 4: Daemon RPCs cover non-Git badge, safe initProjectGit (without sta
     const trackedInHead = execFileSync('git', ['-C', nonGitDir, 'ls-tree', '-r', '--name-only', 'HEAD'], { encoding: 'utf8' }).trim();
     assert.equal(trackedInHead, '', 'initProjectGit must create empty root commit and NEVER stage untracked .env/files');
 
-    // 5. Configured repo structural evolution -> dismiss -> resurface on new signal -> rollback
+    // 4b. MAGA incident regression: repo with .git + valid .agents/hooks.json + registered policy
+    //     resolves via pure-FS even without spawning git and merges registry archetype/gates cleanly.
+    const { dir: guardedRepo } = createTempRepo('maga-gov-s4-guard-');
+    try {
+      const hookDir = path.join(guardedRepo, '.agents', 'hooks');
+      fs.mkdirSync(hookDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(hookDir, 'guard-main-branch.mjs'),
+        '// .githooks/guard-main-branch.mjs marker\n',
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(guardedRepo, '.agents', 'hooks.json'),
+        JSON.stringify({
+          'maga-git-guardrail': {
+            PreToolUse: [{ command: 'node hooks/guard-main-branch.mjs' }],
+          },
+        }),
+        'utf8'
+      );
+      await setGitWorkflowPolicy(
+        {
+          dirPath: guardedRepo,
+          mode: 'worktree-only',
+          archetype: 'infra',
+          gates: { review: 'off', shellLocks: 'hook', remoteKill: 'dedicated' },
+        },
+        { ...opts, allowUnregistered: true }
+      );
+      const guardedBadge = await getProjectWorkflowPolicyBadgeAsync(guardedRepo, { ...opts, authorizedDirs: [guardedRepo] });
+      assert.equal(guardedBadge?.gitState, 'ready');
+      assert.equal(guardedBadge?.localGuardrailActive, true);
+      assert.equal(guardedBadge?.source, 'local-guardrail');
+      assert.equal(guardedBadge?.archetype, 'infra');
+      assert.deepEqual(guardedBadge?.gates, { review: 'off', reviewSource: 'user', shellLocks: 'hook', remoteKill: 'dedicated' });
+      assert.equal(guardedBadge?.recommendation, undefined);
+      assert.equal(guardedBadge?.evolution, undefined);
+    } finally {
+      fs.rmSync(guardedRepo, { recursive: true, force: true });
+    }
+
+    // 5. Configured repo structural evolution -> default off -> opt-in surfaces -> dismiss -> rollback
     const evoSet = await setGitWorkflowPolicy(
       {
         dirPath: nonGitDir,
@@ -562,8 +658,10 @@ test('Suite 4: Daemon RPCs cover non-Git badge, safe initProjectGit (without sta
 
     fs.mkdirSync(path.join(nonGitDir, '.github', 'workflows'), { recursive: true });
     fs.writeFileSync(path.join(nonGitDir, '.github', 'workflows', 'ci.yml'), 'on: [push]\n', 'utf8');
-    const badgeEvo = await getProjectWorkflowPolicyBadgeAsync(nonGitDir, opts);
-    assert.ok(badgeEvo.evolution, 'adding .github/workflows must surface upward evolution');
+    const badgeDefaultQuiet = await getProjectWorkflowPolicyBadgeAsync(nonGitDir, opts);
+    assert.equal(badgeDefaultQuiet.evolution, null, 'upward evolution stays off by default');
+    const badgeEvo = await getProjectWorkflowPolicyBadgeAsync(nonGitDir, { ...opts, enableUpwardEvolution: true });
+    assert.ok(badgeEvo.evolution, 'adding .github/workflows surfaces opt-in upward evolution');
     assert.equal(badgeEvo.evolution.direction, 'up');
     assert.equal(badgeEvo.evolution.suggestedMode, 'protect-main');
 
@@ -573,7 +671,7 @@ test('Suite 4: Daemon RPCs cover non-Git badge, safe initProjectGit (without sta
       opts
     );
     assert.equal(disRpc.ok, true);
-    const badgeAfterDismiss = await getProjectWorkflowPolicyBadgeAsync(nonGitDir, opts);
+    const badgeAfterDismiss = await getProjectWorkflowPolicyBadgeAsync(nonGitDir, { ...opts, enableUpwardEvolution: true });
     assert.equal(badgeAfterDismiss.evolution, null, 'dismissed evolution must stay hidden');
 
     // Rollback RPC restores prior `worktree-only` entry
@@ -683,21 +781,23 @@ test('Suite 5: Frontend JSDOM new-project onboarding watcher, non-Git Cockpit ca
 
     const evoBadge = {
       gitState: 'ready',
-      mode: 'observe',
+      mode: 'worktree-only',
       source: 'project',
       localGuardrailActive: false,
       archetype: 'app',
       snapshotMeta: { count: 1, latestTs: Date.now(), latestReason: 'initial' },
       evolution: {
-        direction: 'up',
-        fingerprint: 'up:protect-main:shared:CI',
-        currentMode: 'observe',
+        direction: 'down',
+        fingerprint: 'down:protect-main:worktree_primary_write:b5',
+        currentMode: 'worktree-only',
         suggestedMode: 'protect-main',
         suggestedArchetype: 'app',
-        suggestedTraits: { liveCheckout: false, shared: true, remoteBlast: false },
+        suggestedTraits: { liveCheckout: false, shared: false, remoteBlast: false },
         suggestedGates: { review: 'semi', shellLocks: 'hook' },
-        suggestedLocalOnlyPaths: [],
-        reasons: ['CI markers detected'],
+        rule: 'worktree_primary_write',
+        hitCount: 6,
+        sessionCount: 4,
+        reasons: ['7d friction: 6 denies (worktree_primary_write) across 4 sessions'],
         plainLanguageMode: false,
       },
     };
@@ -722,6 +822,7 @@ test('Suite 5: Frontend JSDOM new-project onboarding watcher, non-Git Cockpit ca
       dismissed: false,
     };
 
+    let activeGitPolicy = evoBadge;
     let activeNonGitPolicy = nonGitBadge;
     w.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
@@ -755,7 +856,7 @@ test('Suite 5: Frontend JSDOM new-project onboarding watcher, non-Git Cockpit ca
           dirtyFiles: [],
           recentCommits: [],
           scripts: [],
-          workflowPolicy: evoBadge,
+          workflowPolicy: activeGitPolicy,
           fetchedAt: Date.now(),
         };
       }
@@ -778,9 +879,10 @@ test('Suite 5: Frontend JSDOM new-project onboarding watcher, non-Git Cockpit ca
     };
 
     const escapeHtml = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    let useZh = false;
     const rt = {
       FEAT: { projects: true, i18n: false },
-      L: (_zh, en) => en,
+      L: (zh, en) => (useZh ? zh : en),
       state: { disposed: false, projectsViewOpen: false },
       frame: (cb) => setTimeout(cb, 0),
       later: (cb, ms) => setTimeout(cb, ms),
@@ -813,12 +915,12 @@ test('Suite 5: Frontend JSDOM new-project onboarding watcher, non-Git Cockpit ca
     projMod.syncProjectsWorkspace();
     await settle(40);
 
-    // Existing GitProj with evolution surfaces Topbar chip `.ag-cpb-gov[data-kind="up"]`
+    // Existing GitProj with downward evolution surfaces Topbar chip `.ag-cpb-gov[data-kind="down"]`
     const topbar1 = d.getElementById('agy-conv-project-bar');
     assert.ok(topbar1, 'topbar mounts for draft project view');
     assert.equal(topbar1.firstElementChild.classList.contains('ag-cpb-proj-capsule'), true);
-    const evoChip = topbar1.querySelector('.ag-cpb-gov[data-kind="up"]');
-    assert.ok(evoChip, 'renders upward evolution chip in conversation topbar');
+    const evoChip = topbar1.querySelector('.ag-cpb-gov[data-kind="down"]');
+    assert.ok(evoChip, 'renders downward relaxation chip in conversation topbar');
 
     // Trigger Sidebar `+` new-project creation while overlay is closed
     projMod.triggerNativeNewProject();
@@ -833,27 +935,32 @@ test('Suite 5: Frontend JSDOM new-project onboarding watcher, non-Git Cockpit ca
     const onboardChip = d.querySelector('#agy-conv-project-bar .ag-cpb-gov[data-kind="onboarding"]');
     assert.ok(onboardChip, 'renders onboarding chip in conversation topbar for newly created non-Git project');
 
-    // Click onboarding chip -> opens Cockpit with standalone Governance Card (even though worktrees=[])
+    // Click onboarding chip -> opens Cockpit with calm Governance Card (even though worktrees=[])
     onboardChip.click();
     await settle(30);
     assert.equal(rt.state.projectsViewOpen, true);
     const pdView = d.getElementById('ag-claude-projects-view');
     const nogitCard = pdView.querySelector('[data-ag-pd-gov-card="true"][data-kind="nogit"]');
-    assert.ok(nogitCard, 'renders standalone Governance Card for non-Git folder even with 0 worktrees');
+    assert.ok(nogitCard, 'renders calm Governance Card for non-Git folder even with 0 worktrees');
     assert.ok(nogitCard.querySelector('[data-ag-pd-gov-customize]'), 'exposes /grill-me customize button');
 
-    // Click Init Git & Apply -> dispatches initProjectGit & displays Undo toast
+    // Click Init Git -> dispatches initProjectGit & displays Undo toast
     nogitCard.querySelector('[data-ag-pd-gov-init-git]').click();
     await settle(40);
     assert.ok(rpcCalls.some((c) => c.action === 'initProjectGit' && c.payload?.dirPath === nonGitProjPath));
     const undoBtn = d.querySelector('#ag-projects-float-toast [data-ag-proj-toast-act]');
     assert.ok(undoBtn, 'shows Undo button in floating notice toast');
 
-    // Switch to GitProj -> verify evolution card & dismiss & rollback work
+    // Switch to GitProj in Chinese mode -> verify localized downward friction summary, rollback & dismiss
+    useZh = true;
     projMod.openProjectsView('proj-git');
     await settle(40);
-    const evoCard = pdView.querySelector('[data-ag-pd-gov-card="true"][data-kind="up"]');
-    assert.ok(evoCard, 'renders standalone upward evolution card without worktrees');
+    const evoCard = pdView.querySelector('[data-ag-pd-gov-card="true"][data-kind="down"]');
+    assert.ok(evoCard, 'renders downward relaxation card without worktrees');
+    assert.match(evoCard.textContent || '', /近 7 天在 4 个会话中拦截了 6 次操作/, 'localizes friction summary in zh');
+    assert.equal((evoCard.textContent || '').includes('7d friction:'), false, 'never leaks raw English debug strings into zh UI');
+    assert.ok(pdView.querySelector('[data-ag-pd-wf-policy] [data-ag-pd-gov-customize]'), 'renders permanent Customize button in Guard bar');
+
     evoCard.querySelector('[data-ag-pd-gov-rollback]').click();
     await settle(30);
     assert.ok(rpcCalls.some((c) => c.action === 'rollbackProjectGovernance' && c.payload?.dirPath === gitProjPath));
@@ -864,6 +971,81 @@ test('Suite 5: Frontend JSDOM new-project onboarding watcher, non-Git Cockpit ca
     pdView.querySelector('[data-ag-pd-gov-dismiss]')?.click();
     await settle(30);
     assert.ok(rpcCalls.some((c) => c.action === 'dismissGovernanceEvolution' && c.payload?.dirPath === gitProjPath));
+
+    // Anti-contradiction & quiet-surface checks on a fresh Git project
+    useZh = false;
+    const unconfGitPath = '/tmp/maga-gov-ui-unconf-git';
+    mockState.sidebarProjects.projects.push({ id: 'proj-unconf', name: 'UnconfGit', folderUris: [`file://${unconfGitPath}`] });
+    let unconfPolicy = {
+      gitState: 'ready',
+      mode: 'observe',
+      source: 'default',
+      localGuardrailActive: false,
+      recommendation: nonGitBadge.recommendation,
+    };
+    const origRpc = w.__agProjectCall;
+    w.__agProjectCall = async (action, payload) => {
+      if (action === 'readProjectWorkspaceStatus' && payload.dirPath === unconfGitPath) {
+        return {
+          ok: true,
+          dirPath: unconfGitPath,
+          activeWorktreePath: unconfGitPath,
+          git: { branch: 'main', changedFiles: 0 },
+          worktrees: [],
+          dirtyFiles: [],
+          recentCommits: [],
+          scripts: [],
+          workflowPolicy: unconfPolicy,
+          // Keep stale timestamp so subsequent openProjectsView calls re-fetch and exercise anti-overwrite logic
+          fetchedAt: Date.now() - 20_000,
+        };
+      }
+      return origRpc(action, payload);
+    };
+    projMod.openProjectsView('proj-unconf');
+    await settle(40);
+    assert.equal(pdView.querySelector('[data-ag-pd-gov-card]'), null, 'existing Git repo with source:default shows NO nag card');
+    assert.ok(pdView.querySelector('[data-ag-pd-wf-policy] [data-ag-pd-gov-customize]'), 'existing Git repo still exposes Customize in Guard bar');
+
+    // Contradictory gitState:'none' while wsStatus.git exists is suppressed and does not replace ready cache
+    unconfPolicy = { ...nonGitBadge };
+    projMod.openProjectsView('proj-unconf');
+    await settle(40);
+    assert.equal(pdView.querySelector('[data-ag-pd-gov-card="true"][data-kind="nogit"]'), null, 'must never render nogit card when wsStatus.git exists');
+    // Subsequent unknown response also must not downgrade cached ready policy
+    unconfPolicy = { gitState: 'unknown', mode: 'observe', source: 'default', recommendation: nonGitBadge.recommendation };
+    projMod.openProjectsView('proj-unconf');
+    await settle(40);
+    assert.equal(pdView.querySelector('[data-ag-pd-gov-card]'), null, 'unknown response keeps ready policy & shows NO card');
+
+    // Unknown gitState renders NO card and NO topbar chip
+    const unkPath = '/tmp/maga-gov-ui-unknown';
+    mockState.sidebarProjects.projects.push({ id: 'proj-unk', name: 'UnknownProj', folderUris: [`file://${unkPath}`] });
+    w.__agProjectCall = async (action, payload) => {
+      if (action === 'readProjectWorkspaceStatus' && payload.dirPath === unkPath) {
+        return {
+          ok: true,
+          dirPath: unkPath,
+          activeWorktreePath: unkPath,
+          git: null,
+          worktrees: [],
+          dirtyFiles: [],
+          recentCommits: [],
+          scripts: [],
+          workflowPolicy: { gitState: 'unknown', mode: 'observe', source: 'default', recommendation: nonGitBadge.recommendation },
+          fetchedAt: Date.now(),
+        };
+      }
+      return origRpc(action, payload);
+    };
+    projMod.openProjectsView('proj-unk');
+    await settle(40);
+    assert.equal(pdView.querySelector('[data-ag-pd-gov-card]'), null, 'unknown gitState renders NO governance card');
+    projMod.closeProjectsView?.();
+    routerLoc.search = { project: 'proj-unk' };
+    for (const fn of subscribers) fn();
+    await settle(40);
+    assert.equal(d.querySelector('#agy-conv-project-bar .ag-cpb-gov'), null, 'unknown gitState renders NO topbar chip');
   } finally {
     projMod?.dispose?.();
     dom.window.close();

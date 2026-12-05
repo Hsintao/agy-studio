@@ -61,10 +61,37 @@ export function createProjectGovernanceUi(ctx) {
       : ` · ${L(`回放 ${total} 次操作：新增拦截 ${newlyBlocked} 次，放行 ${newlyAllowed} 次`, `Replay ${total} calls: +${newlyBlocked} flagged, -${newlyAllowed} relaxed`)}`;
   }
 
+  function formatLocalizedEvoReason(evo) {
+    if (!evo || typeof evo !== 'object') return '';
+    if (evo.direction === 'down' && Number(evo.hitCount) > 0) {
+      return L(
+        `近 7 天在 ${Number(evo.sessionCount || 0)} 个会话中拦截了 ${Number(evo.hitCount)} 次操作`,
+        `Past 7d: ${Number(evo.hitCount)} blocks across ${Number(evo.sessionCount || 0)} sessions`
+      );
+    }
+    if (evo.direction === 'up' && Array.isArray(evo.newTraits) && evo.newTraits.length > 0) {
+      const traitLabels = evo.newTraits
+        .map((t) => {
+          if (t === 'liveCheckout') return L('检测到常驻服务/守护进程', 'Live daemon/service detected');
+          if (t === 'shared') return L('检测到协作/CI 配置', 'Collaboration/CI markers detected');
+          if (t === 'remoteBlast') return L('检测到远端/生产基础设施配置', 'Remote/infra markers detected');
+          return '';
+        })
+        .filter(Boolean);
+      if (traitLabels.length > 0) return traitLabels.join(' · ');
+    }
+    return '';
+  }
+
   function buildCockpitGovernanceCardHtml({ project, wsStatus, hasLocalDir }) {
     if (!hasLocalDir || !project?.dirPath) return '';
     const wfPolicy = resolvePolicyBadge(project.dirPath, wsStatus);
-    if (!wfPolicy || wfPolicy.localGuardrailActive) return '';
+    if (!wfPolicy || wfPolicy.localGuardrailActive || wfPolicy.gitState === 'unknown') return '';
+
+    const effectiveWs = wsStatus || pState.projectsWorkspaceStatusMap?.[project.dirPath] || null;
+    const hasConfirmedGit = Boolean(
+      effectiveWs?.git || (Array.isArray(effectiveWs?.worktrees) && effectiveWs.worktrees.length > 0)
+    );
 
     const busy = Boolean(
       pState.pdWtBusyKey === project.dirPath ||
@@ -73,12 +100,12 @@ export function createProjectGovernanceUi(ctx) {
     );
     const replayBusy = Boolean(pState.pdGovReplayBusyByProj?.[project.dirPath]);
     const snapshotCount = Number(wfPolicy.snapshotMeta?.count || 0);
-    const evo = wfPolicy.source === 'project' ? wfPolicy.evolution || null : null;
+    const evo = wfPolicy.gitState === 'ready' && wfPolicy.source === 'project' ? wfPolicy.evolution || null : null;
     const rec = wfPolicy.source === 'default' ? wfPolicy.recommendation || null : null;
 
-    const showNonGit = wfPolicy.gitState === 'none' && Boolean(rec) && !isFpDismissed(project.dirPath, rec?.fingerprint, wfPolicy);
-    const showInitGitRepo =
-      wfPolicy.gitState !== 'none' &&
+    const showNonGit =
+      wfPolicy.gitState === 'none' &&
+      !hasConfirmedGit &&
       wfPolicy.source === 'default' &&
       Boolean(rec) &&
       !isFpDismissed(project.dirPath, rec?.fingerprint, wfPolicy);
@@ -90,69 +117,18 @@ export function createProjectGovernanceUi(ctx) {
         : '';
 
     if (showNonGit) {
-      const plain = Boolean(rec.plainLanguageMode);
-      const archLbl = formatArchetypeLabel(rec.archetype);
-      const modeLbl = formatModeLabel(rec.mode, plain);
-      const topReason = Array.isArray(rec.reasons) && rec.reasons.length ? String(rec.reasons[0] || '') : '';
-      const txt = plain
-        ? L(
-            `已识别为「${archLbl}」目录，建议保护方案：${modeLbl}${topReason ? `（${topReason}）` : ''}`,
-            `Detected ${archLbl} folder — suggested guard: ${modeLbl}${topReason ? ` (${topReason})` : ''}`
-          )
-        : L(
-            `未初始化 Git · 识别为 ${archLbl}，推荐初始化并应用 ${modeLbl}${topReason ? `（${topReason}）` : ''}`,
-            `No Git repo · Detected ${archLbl}, recommend init + ${modeLbl}${topReason ? ` (${topReason})` : ''}`
-          );
       const initBusy = Boolean(pState.pdGovInitBusyByProj?.[project.dirPath]);
-      const initLbl = initBusy ? L('初始化中…', 'Initializing…') : L('初始化 Git 并应用', 'Init Git & Apply');
+      const initLbl = initBusy ? L('初始化中…', 'Initializing…') : L('初始化 Git', 'Init Git');
       return `<div class="ag-pd-section ag-pd-gov-card" data-ag-pd-gov-card="true" data-kind="nogit">
         <div class="ag-pd-sec-hdr">
           <span class="ag-pd-sec-title">${L('协作与保护', 'Governance')}</span>
           <span class="ag-pd-gov-pill" data-kind="nogit">${escapeHtml(L('未初始化 Git', 'No Git'))}</span>
         </div>
         <div class="ag-pd-wt-nudge ag-pd-gov-nudge" data-kind="nogit">
-          <span class="ag-pd-wt-nudge-txt">${escapeHtml(txt)}</span>
+          <span class="ag-pd-wt-nudge-txt">${escapeHtml(L('当前目录尚未初始化 Git', 'Not a Git repository yet'))}</span>
           <div class="ag-pd-wt-nudge-acts">
             <button type="button" class="ag-pd-wt-nudge-btn is-strong" data-ag-pd-gov-init-git="true"${busy ? ' disabled' : ''}>${escapeHtml(initLbl)}</button>
             <button type="button" class="ag-pd-wt-nudge-btn" data-ag-pd-gov-customize="true"${busy ? ' disabled' : ''}>${escapeHtml(L('对话定制', 'Customize'))}</button>
-            <button type="button" class="ag-pd-wt-nudge-close" data-ag-pd-gov-dismiss="true" aria-label="${escapeHtml(L('忽略提示', 'Dismiss'))}">×</button>
-          </div>
-        </div>
-      </div>`;
-    }
-
-    if (showInitGitRepo) {
-      const plain = Boolean(rec.plainLanguageMode);
-      const archLbl = formatArchetypeLabel(rec.archetype);
-      const modeLbl = formatModeLabel(rec.mode, plain);
-      const topReason = Array.isArray(rec.reasons) && rec.reasons.length ? String(rec.reasons[0] || '') : '';
-      const baseTxt = plain
-        ? L(
-            `推荐护栏方案：${archLbl} · ${modeLbl}${topReason ? `（${topReason}）` : ''}`,
-            `Suggested guard: ${archLbl} · ${modeLbl}${topReason ? ` (${topReason})` : ''}`
-          )
-        : L(
-            `治理未配置 · 推荐 ${archLbl} (${modeLbl})${topReason ? `（${topReason}）` : ''}`,
-            `Unconfigured · Suggest ${archLbl} (${modeLbl})${topReason ? ` (${topReason})` : ''}`
-          );
-      const replayTxt = buildReplaySummaryTxt(project.dirPath, plain);
-      const replayBtnLbl = replayBusy
-        ? L('分析中…', 'Analyzing…')
-        : plain
-          ? L('看看会有什么不同', 'See difference')
-          : L('回放检验', 'Replay check');
-      return `<div class="ag-pd-section ag-pd-gov-card" data-ag-pd-gov-card="true" data-kind="init">
-        <div class="ag-pd-sec-hdr">
-          <span class="ag-pd-sec-title">${L('协作与保护', 'Governance')}</span>
-          <span class="ag-pd-gov-pill" data-kind="init">${escapeHtml(L('待配置', 'Unconfigured'))}</span>
-        </div>
-        <div class="ag-pd-wt-nudge ag-pd-gov-nudge" data-kind="init">
-          <span class="ag-pd-wt-nudge-txt">${escapeHtml(`${baseTxt}${replayTxt}`)}</span>
-          <div class="ag-pd-wt-nudge-acts">
-            <button type="button" class="ag-pd-wt-nudge-btn is-strong" data-ag-pd-gov-accept="true"${busy ? ' disabled' : ''}>${escapeHtml(L('采纳推荐', 'Adopt'))}</button>
-            <button type="button" class="ag-pd-wt-nudge-btn" data-ag-pd-gov-replay="true"${busy || replayBusy ? ' disabled' : ''}>${escapeHtml(replayBtnLbl)}</button>
-            <button type="button" class="ag-pd-wt-nudge-btn" data-ag-pd-gov-customize="true"${busy ? ' disabled' : ''}>${escapeHtml(L('对话定制', 'Customize'))}</button>
-            ${rollbackBtnHtml}
             <button type="button" class="ag-pd-wt-nudge-close" data-ag-pd-gov-dismiss="true" aria-label="${escapeHtml(L('忽略提示', 'Dismiss'))}">×</button>
           </div>
         </div>
@@ -164,7 +140,7 @@ export function createProjectGovernanceUi(ctx) {
       const plain = Boolean(evo.plainLanguageMode);
       const fromLbl = formatModeLabel(evo.currentMode, plain);
       const toLbl = formatModeLabel(evo.suggestedMode, plain);
-      const topReason = Array.isArray(evo.reasons) && evo.reasons.length ? String(evo.reasons[0] || '') : '';
+      const topReason = formatLocalizedEvoReason(evo);
       const baseTxt = isUp
         ? L(
             `项目结构变化：建议从 ${fromLbl} 升级至 ${toLbl}${topReason ? `（${topReason}）` : ''}`,
@@ -317,7 +293,12 @@ export function createProjectGovernanceUi(ctx) {
             pState.pdGovInitBusyByProj[dirPath] = false;
             if (rtState.disposed) return;
             if (!res || !res.ok) {
-              showProjectsFloatingNotice(res?.error || L('初始化 Git 失败', 'Failed to initialize Git'));
+              if (res?.error === 'already_git') {
+                onRefreshStatus?.('', true);
+                showProjectsFloatingNotice(L('该目录已是 Git 仓库，已同步最新状态', 'Directory is already a Git repository; refreshed status'));
+              } else {
+                showProjectsFloatingNotice(res?.error || L('初始化 Git 失败', 'Failed to initialize Git'));
+              }
               pHooks.renderProjectsView?.();
               return;
             }
@@ -490,36 +471,43 @@ export function createProjectGovernanceUi(ctx) {
   function getTopbarGovernanceChipState(project) {
     if (!project?.dirPath) return { show: false, sig: '0' };
     const wfPolicy = resolvePolicyBadge(project.dirPath);
-    if (!wfPolicy || wfPolicy.localGuardrailActive) return { show: false, sig: '0' };
+    if (!wfPolicy || wfPolicy.localGuardrailActive || wfPolicy.gitState === 'unknown') return { show: false, sig: '0' };
 
-    const evo = wfPolicy.source === 'project' ? wfPolicy.evolution || null : null;
+    const cachedWs = pState.projectsWorkspaceStatusMap?.[project.dirPath] || null;
+    const hasConfirmedGit = Boolean(
+      cachedWs?.git || (Array.isArray(cachedWs?.worktrees) && cachedWs.worktrees.length > 0)
+    );
+
+    const evo = wfPolicy.gitState === 'ready' && wfPolicy.source === 'project' ? wfPolicy.evolution || null : null;
     if (evo && !isFpDismissed(project.dirPath, evo.fingerprint, null)) {
       const isUp = evo.direction === 'up';
       const label = isUp
         ? L(`治理: 建议升级 · 查看`, `Guard: Upgrade · View`)
         : L(`治理: 建议放宽 · 查看`, `Guard: Relax · View`);
-      const title = Array.isArray(evo.reasons) && evo.reasons.length
-        ? `${evo.reasons[0]} · ${L('点击在项目驾驶舱处理', 'Click to review in Project Cockpit')}`
+      const evoReason = formatLocalizedEvoReason(evo);
+      const title = evoReason
+        ? `${evoReason} · ${L('点击在项目驾驶舱处理', 'Click to review in Project Cockpit')}`
         : L('点击在项目驾驶舱查看治理演化建议', 'Click to review governance suggestion in Cockpit');
       return { show: true, kind: evo.direction, label, title, sig: `1:${evo.direction}:${evo.fingerprint}` };
     }
 
     const rec = wfPolicy.source === 'default' ? wfPolicy.recommendation || null : null;
-    if (rec && !isFpDismissed(project.dirPath, rec.fingerprint, wfPolicy)) {
-      const modeLbl = formatModeLabel(rec.mode, Boolean(rec.plainLanguageMode));
-      const isFresh = Boolean(pState.govOnboardingByProj?.[project.dirPath]);
-      const label = L(`治理: 建议 ${modeLbl} · 查看`, `Guard: ${modeLbl} · View`);
-      const title =
-        (Array.isArray(rec.reasons) && rec.reasons.length ? `${rec.reasons[0]} · ` : '') +
-        (isFresh
-          ? L('新项目初始化 · 点击前往驾驶舱确认或定制规则', 'New project setup · Click to configure governance')
-          : L('点击在项目驾驶舱确认或定制规则', 'Click to configure governance in Cockpit'));
+    const isFresh = Boolean(pState.govOnboardingByProj?.[project.dirPath]);
+    if (
+      wfPolicy.gitState === 'none' &&
+      !hasConfirmedGit &&
+      isFresh &&
+      rec &&
+      !isFpDismissed(project.dirPath, rec.fingerprint, wfPolicy)
+    ) {
+      const label = L('未初始化 Git · 设置', 'No Git · Setup');
+      const title = L('新项目初始化 · 点击前往驾驶舱确认或定制规则', 'New project setup · Click to configure governance');
       return {
         show: true,
-        kind: isFresh ? 'onboarding' : 'init',
+        kind: 'onboarding',
         label,
         title,
-        sig: `1:${isFresh ? 'onboard' : 'init'}:${rec.fingerprint || rec.mode}`,
+        sig: `1:onboard:${rec.fingerprint || rec.mode}`,
       };
     }
 

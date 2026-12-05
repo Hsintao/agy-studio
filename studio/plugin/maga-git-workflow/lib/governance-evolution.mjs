@@ -295,6 +295,7 @@ export function evaluateGovernanceEvolution({
   now = Date.now(),
   dismissedFingerprints = new Set(),
   platform = process.platform,
+  enableUpwardEvolution = false,
 } = {}) {
   if (!currentEntry || typeof currentEntry !== 'object') return null;
 
@@ -307,13 +308,16 @@ export function evaluateGovernanceEvolution({
   const curReview = currentEntry.gates?.review || 'off';
   const curShellLocks = currentEntry.gates?.shellLocks || 'hook';
 
-  // 1) Upward Structural Drift (pure-FS structural signals only; zero nags on archetype-only shifts)
-  if (probe && recommendation) {
+  // 1) Upward Structural Drift (opt-in only; requires explicit baseline traits & structural FS signals)
+  if (enableUpwardEvolution && probe && recommendation) {
     const structuralSignals = extractStructuralSignals(probe.signals);
     const highEnoughConfidence = probe.confidence === 'high' || probe.confidence === 'medium';
-    const newTraits = ['liveCheckout', 'shared', 'remoteBlast'].filter(
-      (t) => Boolean(probe.traits?.[t]) && !Boolean(currentEntry.traits?.[t])
-    );
+    const hasBaselineTraits = Boolean(currentEntry.traits && typeof currentEntry.traits === 'object');
+    const newTraits = hasBaselineTraits
+      ? ['liveCheckout', 'shared', 'remoteBlast'].filter(
+          (t) => Boolean(probe.traits?.[t]) && !Boolean(currentEntry.traits?.[t])
+        )
+      : [];
 
     const recMode = MODE_TIER_RANK[recommendation.mode] !== undefined ? recommendation.mode : curMode;
     const recReview = recommendation.gates?.review || curReview;

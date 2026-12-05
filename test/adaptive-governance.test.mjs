@@ -176,6 +176,20 @@ test('All-domain neighborhood & repo probing covers greenfield inheritance, app,
     assert.equal(mlRec.mode, 'observe');
     assert.equal(mlRec.gates.shellLocks, 'launcher');
 
+    // 5b. Personal ~/.ssh/config aliases alone must NOT force remoteBlast=true on exploration repos
+    const { dir: sshOnlyMlRepo } = createTempRepo('ml-ssh-only-', parentWorkspace);
+    fs.writeFileSync(path.join(sshOnlyMlRepo, 'requirements.txt'), 'torch>=2.3\n', 'utf8');
+    const sshOnlyProbe = probeProjectNeighborhood(sshOnlyMlRepo, {
+      policy,
+      stateDir,
+      homeDir: fakeHome,
+      launchAgentsDir: '',
+      sshConfigPath: sshCfg,
+    });
+    assert.equal(sshOnlyProbe.archetype, 'exploration');
+    assert.deepEqual(sshOnlyProbe.sshHostAliases, ['prod-east']);
+    assert.equal(sshOnlyProbe.traits.remoteBlast, false, '~/.ssh/config aliases alone must not set remoteBlast');
+
     // 6. Live checkout -> daemon.mjs + install.mjs -> liveCheckout=true -> floor worktree-only
     const { dir: liveRepo } = createTempRepo('live-daemon-', parentWorkspace);
     fs.writeFileSync(path.join(liveRepo, 'daemon.mjs'), '// daemon\n', 'utf8');
@@ -765,6 +779,7 @@ test('sanitizeProjectGates, evaluateGovernanceEvolution, and setGitWorkflowPolic
       evidence: ['Shared repo/CI signals'],
     },
     now,
+    enableUpwardEvolution: true,
   });
   assert.deepEqual(upInherit?.suggestedGates, { review: 'inherit', reviewSource: 'auto', shellLocks: 'hook' });
 
@@ -779,6 +794,7 @@ test('sanitizeProjectGates, evaluateGovernanceEvolution, and setGitWorkflowPolic
       evidence: ['Shared repo/CI signals'],
     },
     now,
+    enableUpwardEvolution: true,
   });
   assert.deepEqual(upUserPin?.suggestedGates, { review: 'off', reviewSource: 'user', shellLocks: 'hook' });
 
@@ -793,6 +809,7 @@ test('sanitizeProjectGates, evaluateGovernanceEvolution, and setGitWorkflowPolic
       evidence: ['Shared repo/CI signals'],
     },
     now,
+    enableUpwardEvolution: true,
   });
   assert.deepEqual(upKeepOff?.suggestedGates, { review: 'off', reviewSource: 'auto', shellLocks: 'hook' });
 
@@ -874,6 +891,7 @@ test('sanitizeProjectGates, evaluateGovernanceEvolution, and setGitWorkflowPolic
         evidence: ['Shared repo/CI signals'],
       },
       now,
+      enableUpwardEvolution: true,
     });
     assert.deepEqual(evoPreserve?.suggestedGates, {
       review: 'inherit',

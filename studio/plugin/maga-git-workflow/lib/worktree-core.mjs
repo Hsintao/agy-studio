@@ -214,29 +214,77 @@ export function getProtectedBranchesForRepo(commonDir, customProtectedBranches =
   return set;
 }
 
+const COMMON_GIT_DIR_CACHE_TTL_MS = 2500;
+const COMMON_GIT_DIR_CACHE_MAX = 64;
+const commonGitDirCache = new Map();
+const commonGitDirInFlight = new Map();
+
+export function invalidateCommonGitDirCache(dirPath = '') {
+  if (!dirPath) {
+    commonGitDirCache.clear();
+    return;
+  }
+  const resolved = path.resolve(String(dirPath || ''));
+  const targetKey = normalizePolicyKey(resolved);
+  for (const k of Array.from(commonGitDirCache.keys())) {
+    if (k === targetKey || k.startsWith(`${targetKey}/`)) {
+      commonGitDirCache.delete(k);
+    }
+  }
+}
+
 export async function resolveCommonGitDirAsync(dirPath) {
   const resolved = path.resolve(String(dirPath || ''));
-  const res = await execGitAsyncWithRaw(
-    resolved,
-    ['rev-parse', '--show-toplevel', '--git-dir', '--git-common-dir'],
-    1500
-  );
-  if (!res.ok) return null;
-  const lines = res.stdout.trim().split(/\r?\n/);
-  if (lines.length < 3) return null;
-  const topLevel = getRealPathPreserveCase(lines[0].trim());
-  const gitDir = getRealPathPreserveCase(path.resolve(resolved, lines[1].trim()));
-  const commonDir = getRealPathPreserveCase(path.resolve(resolved, lines[2].trim()));
-  const isLinkedWorktree = normalizePolicyKey(gitDir) !== normalizePolicyKey(commonDir);
-  const mainRoot = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : topLevel;
-  return {
-    topLevel,
-    gitDir,
-    commonDir,
-    commonDirKey: normalizePolicyKey(commonDir),
-    mainRoot,
-    isLinkedWorktree,
-  };
+  const cacheKey = normalizePolicyKey(resolved);
+  const now = Date.now();
+  const cached = commonGitDirCache.get(cacheKey);
+  if (
+    cached &&
+    now - cached.ts >= 0 &&
+    now - cached.ts < COMMON_GIT_DIR_CACHE_TTL_MS &&
+    fs.existsSync(resolved) &&
+    fs.existsSync(cached.value.gitDir)
+  ) {
+    return cached.value;
+  }
+  if (commonGitDirInFlight.has(cacheKey)) {
+    return commonGitDirInFlight.get(cacheKey);
+  }
+
+  const task = (async () => {
+    const res = await execGitAsyncWithRaw(
+      resolved,
+      ['rev-parse', '--show-toplevel', '--git-dir', '--git-common-dir'],
+      1500
+    );
+    if (!res.ok) return null;
+    const lines = res.stdout.trim().split(/\r?\n/);
+    if (lines.length < 3) return null;
+    const topLevel = getRealPathPreserveCase(lines[0].trim());
+    const gitDir = getRealPathPreserveCase(path.resolve(resolved, lines[1].trim()));
+    const commonDir = getRealPathPreserveCase(path.resolve(resolved, lines[2].trim()));
+    const isLinkedWorktree = normalizePolicyKey(gitDir) !== normalizePolicyKey(commonDir);
+    const mainRoot = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : topLevel;
+    const value = {
+      topLevel,
+      gitDir,
+      commonDir,
+      commonDirKey: normalizePolicyKey(commonDir),
+      mainRoot,
+      isLinkedWorktree,
+    };
+    if (commonGitDirCache.size >= COMMON_GIT_DIR_CACHE_MAX) {
+      const oldestKey = commonGitDirCache.keys().next().value;
+      if (oldestKey !== undefined) commonGitDirCache.delete(oldestKey);
+    }
+    commonGitDirCache.set(cacheKey, { ts: Date.now(), value });
+    return value;
+  })().finally(() => {
+    commonGitDirInFlight.delete(cacheKey);
+  });
+
+  commonGitDirInFlight.set(cacheKey, task);
+  return task;
 }
 
 export function parseWorktreeListPorcelainZ(raw, protectedBranches = DEFAULT_PROTECTED_BRANCHES) {
@@ -914,6 +962,7 @@ export async function removeRepoWorktreeCore(
   }
 
   const resolvedCommon = commonDir || (await resolveCommonGitDirAsync(mainReal))?.commonDir || path.join(mainReal, '.git');
+  invalidateCommonGitDirCache(entry.realPath);
   const prot = getProtectedBranchesForRepo(resolvedCommon, protectedBranches);
 
   let branchDeleted = false;
