@@ -28,12 +28,27 @@ function readRemoteDraftFromRoot(root, state) {
   const tsUsersEl = root.querySelector('[data-ms-remote-input="tailscaleUsers"]');
   const androidUaEl = root.querySelector('[data-ms-remote-input="androidUaTag"]');
 
+  const proxyLoc =
+    draft.proxyLocation === 'lan' || draft.proxyLocation === 'local'
+      ? draft.proxyLocation
+      : cur.proxyListenIp && cur.proxyListenIp !== '127.0.0.1' && cur.proxyListenIp !== '::1'
+        ? 'lan'
+        : cur.proxyPeerIp && cur.proxyPeerIp !== '127.0.0.1' && cur.proxyPeerIp !== '::1'
+          ? 'lan'
+          : 'local';
+
   return {
     transport,
     port,
     ...(transport === 'trusted-proxy' ? {
-      proxyListenIp: root.querySelector('[data-ms-remote-input="proxyListenIp"]')?.value.trim(),
-      proxyPeerIp: root.querySelector('[data-ms-remote-input="proxyPeerIp"]')?.value.trim(),
+      proxyLocation: proxyLoc,
+      ...(proxyLoc === 'lan' ? {
+        proxyListenIp: root.querySelector('[data-ms-remote-input="proxyListenIp"]')?.value.trim() ?? '',
+        proxyPeerIp: root.querySelector('[data-ms-remote-input="proxyPeerIp"]')?.value.trim() ?? '',
+      } : {
+        proxyListenIp: '127.0.0.1',
+        proxyPeerIp: '127.0.0.1',
+      }),
       proxyToken: root.querySelector('[data-ms-remote-input="proxyToken"]')?.value.trim() || '',
     } : {}),
     ...(publicUrlEl ? { publicUrl: publicUrlEl.value.trim() } : draft.publicUrl !== undefined ? { publicUrl: draft.publicUrl } : {}),
@@ -175,6 +190,18 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
     return true;
   }
 
+  const proxyLocBtn = target.closest('[data-ms-remote-proxy-loc]');
+  if (proxyLocBtn) {
+    captureDraftFields(root, state);
+    const nextLoc = proxyLocBtn.getAttribute('data-ms-remote-proxy-loc') === 'lan' ? 'lan' : 'local';
+    state.remoteDraft = Object.assign({}, state.remoteDraft || {}, {
+      proxyLocation: nextLoc,
+      ...(nextLoc === 'local' ? { proxyListenIp: '127.0.0.1', proxyPeerIp: '127.0.0.1' } : {}),
+    });
+    renderActiveHost(true);
+    return true;
+  }
+
   const transportBtn = target.closest('[data-ms-remote-transport]');
   if (transportBtn) {
     captureDraftFields(root, state);
@@ -312,6 +339,9 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
     if (await copyText(state.remotePairing?.pairingUrl)) flashToast('✓ 已复制配对链接', '✓ Pairing URL copied');
   } else if (act === 'copy-pair-code') {
     if (await copyText(state.remotePairing?.code)) flashToast('✓ 已复制配对码', '✓ Code copied');
+  } else if (act === 'copy-proxy-target') {
+    const val = remActBtn.getAttribute('data-ms-copy-val') || '';
+    if (val && (await copyText(val))) flashToast('✓ 已复制反代转发目标地址', '✓ Proxy backend target copied');
   } else if (act === 'copy-tunnel-target') {
     const portVal = root.querySelector('[data-ms-remote-input="port"]')?.value?.trim() || state.remoteStatus?.config?.port || 18791;
     if (await copyText(`http://127.0.0.1:${portVal}`)) flashToast('✓ 已复制本地源站地址', '✓ Tunnel origin copied');

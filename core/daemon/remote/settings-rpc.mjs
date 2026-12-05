@@ -5,6 +5,7 @@
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { REPO_ROOT, attachedTargets } from '../env.mjs';
 import {
@@ -102,6 +103,44 @@ async function defaultCheckBinary(name) {
 function isLoopbackHost(host) {
   const h = String(host || '').trim().toLowerCase();
   return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
+}
+
+export function detectLocalLanIps(ifacesOverride = null) {
+  const ifaces = ifacesOverride || os.networkInterfaces();
+  const ips = [];
+  const seen = new Set();
+  for (const [name, list] of Object.entries(ifaces || {})) {
+    if (/docker|veth|br-|wsl|hyper-v|vethernet|tailscale|utun|tun|tap|loopback/i.test(name)) continue;
+    for (const info of Array.isArray(list) ? list : []) {
+      if (!info || info.internal) continue;
+      const fam = info.family === 'IPv4' || info.family === 4;
+      if (!fam) continue;
+      const addr = String(info.address || '').trim();
+      const parts = addr.split('.').map(Number);
+      if (parts.length !== 4) continue;
+      const [a, b] = parts;
+      const isPrivate = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+      if (isPrivate && !seen.has(addr)) {
+        seen.add(addr);
+        ips.push(addr);
+      }
+    }
+  }
+  return ips;
+}
+
+function pickBestLanIpForPeer(peerIp, lanIps) {
+  if (!Array.isArray(lanIps) || lanIps.length === 0) return '';
+  const peerParts = String(peerIp || '').trim().split('.');
+  if (peerParts.length === 4) {
+    const prefix3 = `${peerParts[0]}.${peerParts[1]}.${peerParts[2]}.`;
+    const same24 = lanIps.find((ip) => ip.startsWith(prefix3));
+    if (same24) return same24;
+    const prefix2 = `${peerParts[0]}.${peerParts[1]}.`;
+    const same16 = lanIps.find((ip) => ip.startsWith(prefix2));
+    if (same16) return same16;
+  }
+  return lanIps[0];
 }
 
 export function derivePublicBaseUrl(cfg) {
@@ -289,10 +328,12 @@ export async function getRemoteControlStatus(opts = {}) {
   const activeDevices = devices.filter((d) => !d.revokedAt);
   const hostCount = readHostAttachmentCount(opts);
   const diag = inspectRemoteConfigAndPermissions(remoteDir, cfg, pwaDistDir, gwInfo, healthStatus);
+  const detectedLanIps = Array.isArray(opts.detectedLanIps) ? opts.detectedLanIps : detectLocalLanIps();
 
   return {
     ok: true,
     configured: fs.existsSync(paths.configFile),
+    detectedLanIps,
     config: {
       ...(cfg.proxy ? { proxyListenIp: cfg.proxy.listenIp, proxyPeerIp: cfg.proxy.peerIp, proxyOrigin: cfg.proxy.origin, proxyTokenConfigured: Boolean(cfg.proxy.tokenHash) } : {}),
       enabled: Boolean(cfg.enabled),
@@ -383,10 +424,30 @@ export async function saveRemoteControlConfig(payload = {}, opts = {}) {
 
   if (next.transport === 'trusted-proxy') {
     try {
+      const proxyLocation = payload.proxyLocation === 'lan' ? 'lan' : payload.proxyLocation === 'local' ? 'local' : '';
+      const rawListen = payload.proxyListenIp !== undefined ? String(payload.proxyListenIp || '').trim() : undefined;
+      const rawPeer = payload.proxyPeerIp !== undefined ? String(payload.proxyPeerIp || '').trim() : undefined;
+      const detectedLanIps = Array.isArray(opts.detectedLanIps) ? opts.detectedLanIps : detectLocalLanIps();
+
+      let effectiveListenIp = rawListen !== undefined ? rawListen : cur.proxy?.listenIp;
+      let effectivePeerIp = rawPeer !== undefined ? rawPeer : cur.proxy?.peerIp;
+
+      if (proxyLocation === 'local') {
+        effectiveListenIp = '127.0.0.1';
+        effectivePeerIp = '127.0.0.1';
+      } else {
+        if (!effectivePeerIp) effectivePeerIp = '127.0.0.1';
+        if (!effectiveListenIp) {
+          effectiveListenIp = isLoopbackHost(effectivePeerIp)
+            ? '127.0.0.1'
+            : pickBestLanIpForPeer(effectivePeerIp, detectedLanIps) || '127.0.0.1';
+        }
+      }
+
       next.proxy = normalizeProxyConfig({
         origin: payload.publicUrl ?? cur.proxy?.origin,
-        listenIp: payload.proxyListenIp ?? cur.proxy?.listenIp,
-        peerIp: payload.proxyPeerIp ?? cur.proxy?.peerIp,
+        listenIp: effectiveListenIp,
+        peerIp: effectivePeerIp,
         tokenHash: cur.proxy?.tokenHash,
       }, payload.proxyToken);
     } catch (err) {

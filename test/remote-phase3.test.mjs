@@ -447,4 +447,27 @@ test('Android APK custom UA tag defaults to disabled and honors Settings config 
   const htmlOn = remViewMod.renderL2Remote({ remoteStatus: saved }, { L: (zh) => zh });
   assert.ok(htmlOn.includes('data-ms-remote-input="androidUaTag"'));
   assert.ok(htmlOn.includes('AGYRemote/test-tag-1234'));
+
+  // 5. Reverse-proxy local mode hides IP fields and defaults to 127.0.0.1; LAN mode auto-fills blank listenIp
+  const tok = 'a'.repeat(64);
+  const localProxy = await rpcMod.saveRemoteControlConfig(
+    { transport: 'trusted-proxy', publicUrl: 'https://agy.example.com:8443', proxyLocation: 'local', proxyToken: tok },
+    { remoteDir, pwaDistDir, onConfigChanged: () => {}, detectedLanIps: ['fd00::20'] }
+  );
+  assert.equal(localProxy.ok, true);
+  assert.equal(localProxy.config.proxyListenIp, '127.0.0.1');
+  assert.equal(localProxy.config.proxyPeerIp, '127.0.0.1');
+  const htmlLocal = remViewMod.renderL2Remote({ remoteStatus: localProxy }, { L: (zh) => zh });
+  assert.equal(htmlLocal.includes('data-ms-remote-input="proxyListenIp"'), false, 'local mode hides LAN IP fields');
+  assert.ok(htmlLocal.includes('http://127.0.0.1:18791'));
+
+  const lanProxy = await rpcMod.saveRemoteControlConfig(
+    { transport: 'trusted-proxy', publicUrl: 'https://agy.example.com:8443', proxyLocation: 'lan', proxyListenIp: '', proxyPeerIp: 'fd00::30' },
+    { remoteDir, pwaDistDir, onConfigChanged: () => {}, detectedLanIps: ['fd00::20'] }
+  );
+  assert.equal(lanProxy.ok, true);
+  assert.equal(lanProxy.config.proxyListenIp, 'fd00::20', 'blank listenIp auto-fills detected host IP');
+  assert.equal(lanProxy.config.proxyPeerIp, 'fd00::30');
+  const htmlLan = remViewMod.renderL2Remote({ remoteStatus: lanProxy }, { L: (zh) => zh });
+  assert.ok(htmlLan.includes('data-ms-remote-input="proxyListenIp"'), 'LAN mode reveals LAN IP fields');
 });
