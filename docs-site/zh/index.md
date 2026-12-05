@@ -3,8 +3,8 @@ layout: home
 
 hero:
   name: AGY Studio
-  text: 给 Google Antigravity 装上透明仪表盘与确定性工程控制面。
-  tagline: 把黑箱上下文、双池配额消耗、三级模型路由、跨仓审批与多 Worktree 协作收进一套冷静的本地运行时套件——全程不改官方客户端一字节。
+  text: 给 Antigravity Desktop 装上透明仪表盘与多仓协作层。
+  tagline: 看清上下文缓存与双池配额消耗节奏，用并行子代理与实跑测试回执把住合入质量，长会话跨窗接力不丢目标，并在手机上随时审批。
   image:
     src: /images/icons/hero-emblem.png
     alt: AGY Studio 徽标
@@ -13,29 +13,29 @@ hero:
       text: 快速开始
       link: /zh/guide/getting-started
     - theme: alt
-      text: 探索工程控制面
-      link: /zh/guide/control-plane
+      text: 桌面驾驶舱
+      link: /zh/cockpit/overview-and-dock
     - theme: alt
       text: GitHub 仓库
       link: https://github.com/LiWithDream/agy-studio
 
 features:
-  - title: 上下文与双池配额驾驶舱
-    details: 把右侧约 75% 空白面板升级为 3 段上下文条、Prompt Cache 命中率、带时间窗进度游标的 Gemini & Claude/GPT 双池 5h/周配额，以及可点击拆解的模型用量图。
-    link: /zh/guide/everyday-cockpit#上下文与双池配额
-    linkText: 日常驾驶舱
-  - title: 两行底部操控台与透明对话流
-    details: 菜单顶置一键 Orchestrator 总路由、按家族分组的思考强度滑轨、实时 tok/s 速率、子代理一键 50/50 分屏、5 态微动效侧栏与原气泡非破坏编辑。
-    link: /zh/guide/everyday-cockpit#底部操控台与模型路由
-    linkText: 界面详解
-  - title: 决策收件箱、交付回执与赛马竞技场
-    details: 任意处按 ⌘J / Ctrl+J 零 Token 巡航跨仓待办，用实跑命令退出码取代口头“测试通过”，多模型独立 Worktree 同题竞速并安全合入胜者。
-    link: /zh/guide/control-plane
-    linkText: 工程控制面
-  - title: 并行工作树与自适应项目治理
-    details: 对话级物理隔离 Git Worktree；识别应用/运维/实验/原型/文档 5 类目录形态，先用本机历史试跑预览护栏影响，保留最近 10 份快照一键撤销。
-    link: /zh/guide/project-governance
-    linkText: 自适应治理
+  - title: 概览看板、置顶步骤条与工具折叠
+    details: 右侧概览展示 3 段上下文、Prompt Cache 命中与双池 5h/周时间窗刻度；输入框上方置顶步骤计划条，默认折叠运行中的工具详情。
+    link: /zh/cockpit/overview-and-dock
+    linkText: 桌面驾驶舱
+  - title: 顶栏核验合入与并行对比
+    details: 在会话顶栏按真实退出码核验测试、防作弊检查与多 Worktree 碰撞预警；配合 maga-fleet 子代理与 Fork & Race K×K 交叉测试安全合入。
+    link: /zh/workflows/verify-and-land
+    linkText: 核验与合入
+  - title: 自治兜底、长会话接力与经验提炼
+    details: 支持断线无痕续跑、等待前趁热压缩与 Plan/Opus/Carbon 审查门禁；G >= 2 启用交互式 Lineage v2 接力卡并支持本地历史经验提炼。
+    link: /zh/workflows/lineage-and-learn
+    linkText: 接力与提炼
+  - title: 项目隔离规则与移动端远程控制
+    details: 对话级 Worktree、5 类项目自适应护栏与离线历史试跑、10 份策略快照、专机集群模式；以及 PWA + Android 原生后台通知控制。
+    link: /zh/remote/remote-control
+    linkText: 远程控制
 ---
 
 <script setup>
@@ -44,9 +44,9 @@ import { withBase } from 'vitepress';
 
 <div class="agy-home-band">
   <div class="agy-showcase-card">
-    <img :src="withBase('/images/zh/compare-vanilla-vs-studio-v2.webp')" alt="原版 Antigravity Desktop 2.0 与 AGY Studio 2.0 整窗前后对比" />
+    <img :src="withBase('/images/zh/quota-pools-v2.png')" alt="AGY Studio 上下文占用条、Prompt Cache 命中率与双池额度进度" />
     <p class="agy-showcase-caption">
-      <strong>原版 Antigravity → AGY Studio 2.0 整窗一览</strong>：右侧 ~75% 空白面板升级为上下文 / 双池配额 / 用量舱，底栏升级为两行操控台并亮出带思考滑轨与一键 Orchestrator 的模型菜单，静态顶栏变为可交互项目与分支芯片，左侧栏补齐 5 态语义微动效、公平上限与内置简体中文（画面指标为演示数据）。
+      <strong>上下文与双池额度可视化</strong>：实时呈现缓存命中率、三段上下文占比，以及 Gemini 与 Claude/GPT 双池 5 小时 / 每周消耗与重置刻度（画面数字为演示数据）。
     </p>
   </div>
 </div>
@@ -55,7 +55,7 @@ import { withBase } from 'vitepress';
 <div class="agy-quickstart-panel">
 <div class="agy-quickstart-head">
 <h2>一行提示词交给 Agent 自动安装</h2>
-<span class="agy-quickstart-meta">macOS（Apple Silicon / Intel）与 Windows 10/11 · Node.js ≥ 22 · Antigravity Desktop 2.0</span>
+<span class="agy-quickstart-meta">macOS &amp; Windows 10/11 · Node.js ≥ 22 · Antigravity Desktop 2.0 (2.36.x)</span>
 </div>
 
 ```text
@@ -64,20 +64,20 @@ import { withBase } from 'vitepress';
 
 <div class="agy-trust-strip">
 <div class="agy-trust-item">
-<span class="agy-trust-label">官方客户端 0 bytes 改动</span>
-<span class="agy-trust-desc">仅通过本地后台服务运行时挂载，不修改官方安装包与签名。</span>
+<span class="agy-trust-label">不改官方安装包</span>
+<span class="agy-trust-desc">通过本机守护进程与 CDP 运行时挂载，<code>Antigravity.app</code> 与 <code>Antigravity.exe</code> 保持原样。</span>
 </div>
 <div class="agy-trust-item">
-<span class="agy-trust-label">宿主漂移只读安全模式</span>
-<span class="agy-trust-desc">已验证 Antigravity 2.36.x 基线；未来宿主升级破坏关键契约时自动熔断停用注入。</span>
+<span class="agy-trust-label">宿主漂移安全模式</span>
+<span class="agy-trust-desc">已在 2.36.x 验证；若宿主升级破坏关键契约，连续两次探测失败即退回只读安全模式。</span>
 </div>
 <div class="agy-trust-item">
-<span class="agy-trust-label">秒停秒启 &amp; 干净卸载</span>
-<span class="agy-trust-desc">随时 <code>npm run studio:off</code> / <code>studio:on</code> 暂停恢复，或运行卸载脚本完整还原。</span>
+<span class="agy-trust-label">随时暂停与还原</span>
+<span class="agy-trust-desc">运行 <code>npm run studio:off</code> / <code>studio:on</code> 停启，或用卸载脚本完整清理受管块。</span>
 </div>
 <div class="agy-trust-item">
-<span class="agy-trust-label">430+ 项双端 CI 回归</span>
-<span class="agy-trust-desc">纯本地只读统计、零遥测、零思维链外泄，完整覆盖 macOS 与 Windows 中文路径。</span>
+<span class="agy-trust-label">本地只读计算</span>
+<span class="agy-trust-desc">无遥测上报、不读取原始思考链，双端 CI 覆盖 macOS 与 Windows 非 ASCII 路径。</span>
 </div>
 </div>
 </div>
@@ -85,48 +85,38 @@ import { withBase } from 'vitepress';
 
 <div class="agy-home-band">
 <div class="agy-tour-header">
-<h2>从单会话透明顺手，到多仓库并行可控</h2>
-<p>按你的工作场景直达对应的图文指南与操作说明。</p>
+<h2>覆盖桌面单会话与多仓并行的完整手册</h2>
+<p>按工作流场景进入对应的操作说明与边界参考。</p>
 </div>
 <div class="agy-tour-grid">
-<a class="agy-tour-card" :href="withBase('/zh/guide/everyday-cockpit')">
+<a class="agy-tour-card" :href="withBase('/zh/cockpit/overview-and-dock')">
 <div class="agy-tour-media">
-<img :src="withBase('/images/zh/demo-model-menu-v2.webp')" alt="AGY Studio 2.0 模型总路由与思考强度滑轨" />
+<img :src="withBase('/images/zh/demo-model-menu-v2.webp')" alt="精简模型路由、一键总开关与思考档位" />
 </div>
 <div class="agy-tour-body">
-<span class="agy-tour-tag">日常透明驾驶舱</span>
-<h3 class="agy-tour-title">两行操控台、一键总路由与 50/50 子代理分屏</h3>
-<p class="agy-tour-desc">取代三级嵌套路由，常驻实时 tok/s 速率、上下文与双池配额弹窗，子代理运行时点一下切入 50/50 对称分屏。</p>
+<span class="agy-tour-tag">桌面驾驶舱</span>
+<h3 class="agy-tour-title">两行底栏、置顶步骤条与工具折叠</h3>
+<p class="agy-tour-desc">顶置 Orchestrator 总开关、实时 tok/s 指标、输入框上方步骤进度条与自动折叠运行中工具卡片。</p>
 </div>
 </a>
-<a class="agy-tour-card" :href="withBase('/zh/guide/control-plane#全局决策与合入收件箱')">
+<a class="agy-tour-card" :href="withBase('/zh/workflows/fleet-and-race')">
 <div class="agy-tour-media">
-<img :src="withBase('/images/zh/demo-decision-inbox-v2.webp')" alt="全局决策收件箱 ⌘J 聚合锁确认、审批与可合入分支" />
+<img :src="withBase('/images/zh/demo-fork-race-v2.webp')" alt="Worktree Fork &amp; Race 多模型隔离对比" />
 </div>
 <div class="agy-tour-body">
-<span class="agy-tour-tag is-terra">工程控制面</span>
-<h3 class="agy-tour-title">纯键盘跨仓决策收件箱与确定性交付回执</h3>
-<p class="agy-tour-desc">按 ⌘J 聚合锁确认、子代理冒泡审批、审查结论与可合入分支，核验实跑测试退出码后安全落盘主干。</p>
+<span class="agy-tour-tag is-terra">并行协同</span>
+<h3 class="agy-tour-title">maga-fleet 子代理与 Fork/Race 对比</h3>
+<p class="agy-tour-desc">只读 Scout 与不相交文件 Worker 并行推进，连续报错引导 /boost，或拉起 2–3 路模型跑 K×K 交叉测试。</p>
 </div>
 </a>
-<a class="agy-tour-card" :href="withBase('/zh/guide/control-plane#worktree-fork-race-赛马竞技场')">
+<a class="agy-tour-card" :href="withBase('/zh/projects/worktrees-and-governance')">
 <div class="agy-tour-media">
-<img :src="withBase('/images/zh/demo-fork-race-v2.webp')" alt="Worktree Fork & Race 多模型赛马竞技场演示" />
+<img :src="withBase('/images/zh/projects-hub-v2.png')" alt="Projects 中心墙与多仓库用量与活跃状态汇总" />
 </div>
 <div class="agy-tour-body">
-<span class="agy-tour-tag is-rose">并行评测与交接</span>
-<h3 class="agy-tour-title">多模型赛马竞技场 &amp; 换窗直达条</h3>
-<p class="agy-tour-desc">从不改源工作区的只读快照分叉 2–3 路独立模型竞速并原子合入胜者；长对话交接后旧窗顶置玫瑰红直达条。</p>
-</div>
-</a>
-<a class="agy-tour-card" :href="withBase('/zh/guide/project-governance')">
-<div class="agy-tour-media">
-<img :src="withBase('/images/zh/projects-hub-v2.png')" alt="多项目看板与工作树状态、Token 总量全景" />
-</div>
-<div class="agy-tour-body">
-<span class="agy-tour-tag is-emerald">自适应项目治理</span>
-<h3 class="agy-tour-title">对话级工作树隔离、历史试跑预览与快照回滚</h3>
-<p class="agy-tour-desc">识别目录形态推荐分级护栏，调严前先用本机历史日志离线试跑预览，保留 10 份策略快照随时一键退回。</p>
+<span class="agy-tour-tag is-rose">项目与规则</span>
+<h3 class="agy-tour-title">Worktree 隔离、历史试跑与专机模式</h3>
+<p class="agy-tour-desc">调严规则前先用本机日志离线试跑，留存 10 份策略快照回滚，支持 <code>.agents/locks.json</code> 与专机 <code>remoteKill</code>。</p>
 </div>
 </a>
 </div>

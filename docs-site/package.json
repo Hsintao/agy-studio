@@ -1,12 +1,13 @@
 {
   "name": "agy-studio-docs",
-  "version": "2.3.2",
+  "version": "2.4.0",
   "private": true,
   "type": "module",
   "scripts": {
     "sync:images": "node scripts/sync-images.mjs",
-    "dev": "npm run sync:images && vitepress dev",
-    "build": "npm run sync:images && vitepress build",
+    "sync:refs": "node scripts/sync-plugins-reference.mjs && node scripts/sync-cli-reference.mjs && node scripts/sync-prefs-reference.mjs",
+    "dev": "npm run sync:images && npm run sync:refs && vitepress dev",
+    "build": "npm run sync:images && npm run sync:refs && vitepress build",
     "preview": "vitepress preview"
   },
   "devDependencies": {

@@ -22,20 +22,30 @@ export default defineConfig({
       label: 'English',
       lang: 'en-US',
       title: 'AGY Studio',
-      description: 'Give Google Antigravity a transparent cockpit and a deterministic engineering control plane.',
+      description: 'Local companion layer for Google Antigravity Desktop: live quotas, parallel subagents & worktrees, verified landing, long-session relay, and mobile approvals.',
       themeConfig: {
         nav: [
           { text: 'Getting Started', link: '/guide/getting-started', activeMatch: '/guide/getting-started' },
-          { text: 'Cockpit', link: '/guide/everyday-cockpit', activeMatch: '/guide/everyday-cockpit' },
-          { text: 'Control Plane', link: '/guide/control-plane', activeMatch: '/guide/control-plane' },
-          { text: 'Governance', link: '/guide/project-governance', activeMatch: '/guide/project-governance' },
+          { text: 'Cockpit', link: '/cockpit/overview-and-dock', activeMatch: '/cockpit/' },
+          {
+            text: 'Workflows',
+            activeMatch: '/workflows/',
+            items: [
+              { text: 'Verify & Land', link: '/workflows/verify-and-land' },
+              { text: 'Fleet & Fork/Race', link: '/workflows/fleet-and-race' },
+              { text: 'Autonomy & Review Gates', link: '/workflows/autonomy-and-gates' },
+              { text: 'Lineage Charter & Learn', link: '/workflows/lineage-and-learn' },
+            ],
+          },
+          { text: 'Projects', link: '/projects/worktrees-and-governance', activeMatch: '/projects/' },
+          { text: 'Remote', link: '/remote/remote-control', activeMatch: '/remote/' },
           {
             text: 'Reference',
             activeMatch: '/reference/',
             items: [
-              { text: 'Architecture & Safety', link: '/reference/architecture-and-safety' },
-              { text: 'Maintenance & Troubleshooting', link: '/reference/maintenance-and-troubleshooting' },
-              { text: 'CLI & Shortcuts', link: '/reference/cli-and-shortcuts' },
+              { text: 'Managed Plugins (6)', link: '/reference/managed-plugins' },
+              { text: 'CLI, Shortcuts & Prefs', link: '/reference/cli-shortcuts-and-prefs' },
+              { text: 'Architecture & Troubleshooting', link: '/reference/architecture-and-troubleshooting' },
             ],
           },
           { text: 'Releases', link: RELEASES_URL },
@@ -44,23 +54,37 @@ export default defineConfig({
           {
             text: 'Getting Started',
             items: [
-              { text: 'Install, Pause & Uninstall', link: '/guide/getting-started' },
-              { text: 'Everyday Cockpit', link: '/guide/everyday-cockpit' },
+              { text: 'Install, Workflow & Uninstall', link: '/guide/getting-started' },
             ],
           },
           {
-            text: 'Engineering Control Plane',
+            text: 'Desktop Cockpit',
             items: [
-              { text: 'Inbox, Receipts, Race & Autonomy', link: '/guide/control-plane' },
-              { text: 'Worktrees & Adaptive Governance', link: '/guide/project-governance' },
+              { text: 'Overview, Quotas, Step Dock & Sidebar', link: '/cockpit/overview-and-dock' },
             ],
           },
           {
-            text: 'Operations & Reference',
+            text: 'Multi-Repo & Long Sessions',
             items: [
-              { text: 'Architecture & Safety Boundaries', link: '/reference/architecture-and-safety' },
-              { text: 'Maintenance & Troubleshooting', link: '/reference/maintenance-and-troubleshooting' },
-              { text: 'CLI Commands & Shortcuts', link: '/reference/cli-and-shortcuts' },
+              { text: 'Topbar Verify & Land + Receipts', link: '/workflows/verify-and-land' },
+              { text: 'maga-fleet Subagents & Fork/Race', link: '/workflows/fleet-and-race' },
+              { text: 'Autonomy, Auto-Compact & Review Gates', link: '/workflows/autonomy-and-gates' },
+              { text: 'Lineage Charter v2 & Rule Distillation', link: '/workflows/lineage-and-learn' },
+            ],
+          },
+          {
+            text: 'Projects & Remote',
+            items: [
+              { text: 'Worktrees, Governance & Cluster Mode', link: '/projects/worktrees-and-governance' },
+              { text: 'PWA, Android & Reverse Proxy', link: '/remote/remote-control' },
+            ],
+          },
+          {
+            text: 'Reference & Operations',
+            items: [
+              { text: 'Managed Plugins Matrix', link: '/reference/managed-plugins' },
+              { text: 'CLI, Shortcuts & Prefs Schema', link: '/reference/cli-shortcuts-and-prefs' },
+              { text: 'Architecture, Limits & Troubleshooting', link: '/reference/architecture-and-troubleshooting' },
             ],
           },
         ],
@@ -81,20 +105,30 @@ export default defineConfig({
       lang: 'zh-CN',
       link: '/zh/',
       title: 'AGY Studio',
-      description: '给 Google Antigravity 装上透明仪表盘与确定性工程控制面。',
+      description: 'Google Antigravity Desktop 本地增强层：双池用量节奏、无感并行子代理、顶栏测试回执合入、长会话接力与手机远程审批。',
       themeConfig: {
         nav: [
           { text: '快速开始', link: '/zh/guide/getting-started', activeMatch: '/zh/guide/getting-started' },
-          { text: '日常驾驶舱', link: '/zh/guide/everyday-cockpit', activeMatch: '/zh/guide/everyday-cockpit' },
-          { text: '工程控制面', link: '/zh/guide/control-plane', activeMatch: '/zh/guide/control-plane' },
-          { text: '项目治理', link: '/zh/guide/project-governance', activeMatch: '/zh/guide/project-governance' },
+          { text: '桌面驾驶舱', link: '/zh/cockpit/overview-and-dock', activeMatch: '/zh/cockpit/' },
           {
-            text: '参考与运维',
+            text: '协作与长任务',
+            activeMatch: '/zh/workflows/',
+            items: [
+              { text: '顶栏核验与合入', link: '/zh/workflows/verify-and-land' },
+              { text: 'maga-fleet 与并行对比', link: '/zh/workflows/fleet-and-race' },
+              { text: '自治、压缩与审查门禁', link: '/zh/workflows/autonomy-and-gates' },
+              { text: '长会话接力与经验提炼', link: '/zh/workflows/lineage-and-learn' },
+            ],
+          },
+          { text: '项目与隔离', link: '/zh/projects/worktrees-and-governance', activeMatch: '/zh/projects/' },
+          { text: '远程控制', link: '/zh/remote/remote-control', activeMatch: '/zh/remote/' },
+          {
+            text: '插件与参考',
             activeMatch: '/zh/reference/',
             items: [
-              { text: '架构与安全边界', link: '/zh/reference/architecture-and-safety' },
-              { text: '维护手册与排障', link: '/zh/reference/maintenance-and-troubleshooting' },
-              { text: 'CLI 命令与快捷键', link: '/zh/reference/cli-and-shortcuts' },
+              { text: '6 个受管插件矩阵', link: '/zh/reference/managed-plugins' },
+              { text: 'CLI、快捷键与配置项', link: '/zh/reference/cli-shortcuts-and-prefs' },
+              { text: '架构边界与故障排查', link: '/zh/reference/architecture-and-troubleshooting' },
             ],
           },
           { text: '版本发布', link: RELEASES_URL },
@@ -103,23 +137,37 @@ export default defineConfig({
           {
             text: '快速上手',
             items: [
-              { text: '安装、暂停与卸载', link: '/zh/guide/getting-started' },
-              { text: '日常透明驾驶舱', link: '/zh/guide/everyday-cockpit' },
+              { text: '安装、10 分钟上手与卸载', link: '/zh/guide/getting-started' },
             ],
           },
           {
-            text: '工程控制面',
+            text: '桌面界面',
             items: [
-              { text: '收件箱、回执、赛马与自治', link: '/zh/guide/control-plane' },
-              { text: 'Worktree 与自适应项目治理', link: '/zh/guide/project-governance' },
+              { text: '概览、双池额度、步骤条与侧栏', link: '/zh/cockpit/overview-and-dock' },
             ],
           },
           {
-            text: '运维与参考',
+            text: '多仓协作与长任务',
             items: [
-              { text: '架构设计与安全边界', link: '/zh/reference/architecture-and-safety' },
-              { text: '长期维护与故障排查', link: '/zh/reference/maintenance-and-troubleshooting' },
-              { text: 'CLI 命令与快捷键速查', link: '/zh/reference/cli-and-shortcuts' },
+              { text: '顶栏核验合入与碰撞雷达', link: '/zh/workflows/verify-and-land' },
+              { text: '无感并行子代理与模型对比', link: '/zh/workflows/fleet-and-race' },
+              { text: '自治档位、趁热压缩与审查门禁', link: '/zh/workflows/autonomy-and-gates' },
+              { text: '长会话接力与经验提炼', link: '/zh/workflows/lineage-and-learn' },
+            ],
+          },
+          {
+            text: '项目隔离与远程',
+            items: [
+              { text: 'Worktree、规则与专机集群模式', link: '/zh/projects/worktrees-and-governance' },
+              { text: 'PWA、原生 Android 与反代接入', link: '/zh/remote/remote-control' },
+            ],
+          },
+          {
+            text: '参考与运维',
+            items: [
+              { text: '6 个内置受管插件矩阵', link: '/zh/reference/managed-plugins' },
+              { text: 'CLI、快捷键与配置项参考', link: '/zh/reference/cli-shortcuts-and-prefs' },
+              { text: '架构边界、已知限制与排障', link: '/zh/reference/architecture-and-troubleshooting' },
             ],
           },
         ],

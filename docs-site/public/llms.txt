@@ -1,30 +1,28 @@
-# AGY Studio 2.0
+# AGY Studio (agy-studio)
 
-> Transparent cockpit and deterministic local engineering control plane for Google Antigravity Desktop 2.0 — zero bytes modified in the official client (MIT License).
+> Local companion layer for Google Antigravity Desktop 2.0 (verified on `2.36.x`). Zero-byte modification of official binaries (`Antigravity.app`, `Antigravity.exe`, `app.asar`); attaches via local daemon + CDP + 6 managed user-space plugins.
 
-## Core Facts
 - Repository: https://github.com/LiWithDream/agy-studio
-- Official Docs (EN): https://liwithdream.github.io/agy-studio/
-- Official Docs (ZH): https://liwithdream.github.io/agy-studio/zh/
-- Platforms: macOS (Apple Silicon / Intel) & Windows 10/11, Node.js >= 22 (no Linux support yet)
-- Install (one agent prompt): `Read https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md and follow it to install or update AGY Studio for me.`
-- Pause / Resume: `npm run studio:off` / `npm run studio:on`
-- Safety: Runtime attachment via local daemon (0 bytes binary diff), Host-Drift Safe-Mode verified on Antigravity 2.36.x, zero telemetry, zero raw CoT leakage.
+- Docs Site (EN): https://liwithdream.github.io/agy-studio/
+- Docs Site (ZH): https://liwithdream.github.io/agy-studio/zh/
+- Install Manifest: https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md
 
-## Documentation Map (English)
-- [Getting Started — Install, Pause & Uninstall](https://liwithdream.github.io/agy-studio/guide/getting-started)
-- [Everyday Cockpit — Context, Dual-Pool Quotas, Two-Row Dock & 50/50 Split](https://liwithdream.github.io/agy-studio/guide/everyday-cockpit)
-- [Engineering Control Plane — Decision Inbox, Evidence Receipts, Fork & Race, Autonomy](https://liwithdream.github.io/agy-studio/guide/control-plane)
-- [Worktrees & Adaptive Project Governance — 5 Archetypes, Local History Replay & 10-Snapshot Rollback](https://liwithdream.github.io/agy-studio/guide/project-governance)
-- [Architecture & Safety Boundaries](https://liwithdream.github.io/agy-studio/reference/architecture-and-safety)
-- [Maintenance & Troubleshooting](https://liwithdream.github.io/agy-studio/reference/maintenance-and-troubleshooting)
-- [CLI Commands & Shortcuts](https://liwithdream.github.io/agy-studio/reference/cli-and-shortcuts)
+## Documentation Map (12 Core Pages)
 
-## Documentation Map (简体中文)
-- [快速开始 — 安装、暂停与卸载](https://liwithdream.github.io/agy-studio/zh/guide/getting-started)
-- [日常透明驾驶舱](https://liwithdream.github.io/agy-studio/zh/guide/everyday-cockpit)
-- [工程控制面 — 决策收件箱、交付回执、赛马与自治](https://liwithdream.github.io/agy-studio/zh/guide/control-plane)
-- [Worktree 与自适应项目治理](https://liwithdream.github.io/agy-studio/zh/guide/project-governance)
-- [架构设计与安全边界](https://liwithdream.github.io/agy-studio/zh/reference/architecture-and-safety)
-- [长期维护与故障排查](https://liwithdream.github.io/agy-studio/zh/reference/maintenance-and-troubleshooting)
-- [CLI 命令与快捷键速查](https://liwithdream.github.io/agy-studio/zh/reference/cli-and-shortcuts)
+- Getting Started & Install: `/guide/getting-started` (`/zh/guide/getting-started`)
+- Desktop Cockpit (Quotas, 2-Row Dock, Step Plan Bar, Tool Auto-Collapse, Sidebar & Windows Lite Mode): `/cockpit/overview-and-dock`
+- Topbar Verify & Land, Collision Radar & Evidence Receipts: `/workflows/verify-and-land`
+- Parallel Subagents (`maga-fleet`), `/boost` Escalation & Fork/Race (`K×K` Cross-Test): `/workflows/fleet-and-race`
+- Autonomy Profiles (`Solo`/`Guarded`/`Fleet`), Silent Resume, Auto-Compact & Opus/Carbon/Plan Review Gates: `/workflows/autonomy-and-gates`
+- Long-Session Relay (`Lineage Charter v2`, `G >= 2`, `Doc-Drift`) & Cross-Session `Learn` Pack (`Distill`): `/workflows/lineage-and-learn`
+- Per-Chat Worktrees, Pure-FS Adaptive Governance, `.agents/locks.json` & `remoteKill: dedicated` Cluster Mode: `/projects/worktrees-and-governance`
+- Remote Control (Loopback Gateway `127.0.0.1:18791`, PWA, Native Android Watcher, Reverse Proxy, File Transfer, Companion RPC): `/remote/remote-control`
+- Managed Plugins Matrix (`maga-opus-gate`, `maga-auto-compact`, `maga-git-workflow`, `maga-anchors`, `maga-fleet`, optional `maga-fast-io`): `/reference/managed-plugins`
+- CLI Commands, Shortcuts & Studio Prefs Schema: `/reference/cli-shortcuts-and-prefs`
+- Architecture Boundaries, Known Limitations, Host-Drift Safe-Mode & Troubleshooting: `/reference/architecture-and-troubleshooting`
+
+## Install Verification Checklist for Agents
+
+1. Prefer `node studio/cli.mjs plan` (or `--plan` / `-Plan`) to inspect managed targets before writing.
+2. Never kill the running Antigravity process during an in-session install.
+3. Verify `node studio/cli.mjs doctor` returns `ok: true`, `daemonPointsToStudio: true`, and `studioBundle.jsInjected: true`.

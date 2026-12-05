@@ -1,0 +1,24 @@
+# Managed Plugins Matrix
+
+AGY Studio synchronizes managed user-space plugins idempotently into `~/.gemini/config/plugins/` (`%USERPROFILE%\.gemini\config\plugins\` on Windows). Hook commands are pinned automatically to your stable Node.js binary path (`stableNodePath()`) and never edit `~/.gemini/AGENTS.md`.
+
+## Plugin Inventory (Auto-Generated from Source)
+
+<!-- BEGIN GENERATED:PLUGINS -->
+| Plugin | Install Tier | Lifecycle Hooks | Bundled Skills / Agents | Summary |
+| :--- | :--- | :--- | :--- | :--- |
+| `maga-opus-gate` | Default | `PreToolUse`, `PostToolUse`, `PreInvocation`, `Stop` | Skill `opus-gate` | Quota-guarded high-tier (Gemini 4 Carbon / Claude Opus 5.5) architecture, debugging & audit checkpoints for Antigravity 2.0. |
+| `maga-auto-compact` | Default | `Stop` | Skill `auto-compact` | Cache-aware automatic /compact before long schedule waits and on high context usage. |
+| `maga-git-workflow` | Default | `SessionStart`, `PreToolUse` | Skill `git-workflow`, Skill `project-governance` | Zero-pollution tiered branch protection, parallel worktree management & per-conversation attribution across all Antigravity Git repositories. |
+| `maga-anchors` | Default | `PreToolUse`, `PostToolUse`, `PreInvocation`, `Stop` | Skill `anchors` | Compaction generation tracker, verbatim user-correction & CoT comprehension proposals, and zero-LLM .agents/locks.json PreToolUse guard. |
+| `maga-fleet` | Default | None | Skill `maga-delegate`, Agent `scout`, Agent `verifier`, Agent `worker` | AGY Studio background Codex-style parallel subagent delegation (scout, worker, verifier). |
+| `maga-fast-io` | Optional (`--with-rules`) | None | None | Optional workspace execution, batch-read, and phase-gated progress rhythm rules. |
+<!-- END GENERATED:PLUGINS -->
+
+---
+
+## Managing & Disabling Plugins
+
+- **Default vs. Optional**: The 5 default plugins install automatically during `install` and `deploy`. `maga-fast-io` is opt-in via `--with-rules` / `-WithRules` (or `npm run sync-rules`).
+- **Temporary pause**: Run `npm run studio:off` to pause UI attachment while keeping CLI/hook files intact, or toggle individual gates inside **AGY Studio Settings**.
+- **Clean removal**: `node studio/cli.mjs rollback` strips injected bundles and removes Studio-managed plugins without deleting user conversations or personal settings.
