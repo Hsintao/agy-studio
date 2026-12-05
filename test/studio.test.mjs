@@ -5604,3 +5604,223 @@ test('extracted projects detail-view and sidebar submodule factories load hermet
     w.close();
   }
 });
+
+test('Conversation-switch SWR isolation: core runtime metrics cache, subagent footer, footer running reset & autonomy signal controllers', async () => {
+  const { JSDOM } = await import('jsdom');
+  const { createOpusGatePillRuntime } = await import('../studio/modules/opus-gate-pill.mjs');
+  const { createAutoCompactRuntime } = await import('../studio/modules/auto-compact.mjs');
+  const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+
+  // 1. core/runtime.js restores cached metrics synchronously on A->B->A and ignores late cross-cid payloads
+  const cid1 = '11111111-1111-4111-8111-111111111111';
+  const cid2 = '22222222-2222-4222-8222-222222222222';
+  const runtimeSrc = readFileSync(path.join(REPO, 'core', 'runtime.js'), 'utf8');
+  const rtDom = new JSDOM(
+    `<!DOCTYPE html><html><body>
+      <div id="antigravity.agentSidePanelInputBox">
+        <div class="agy-composer-footer"><div><button type="button">+</button></div><div><button type="button">Send</button></div></div>
+      </div>
+    </body></html>`,
+    { url: `https://127.0.0.1/c/${cid1}`, runScripts: 'outside-only', pretendToBeVisual: true }
+  );
+  try {
+    const rw = rtDom.window;
+    const requestedCids = [];
+    rw.__agRequestMetrics = (c) => requestedCids.push(c);
+    const bootPayload = {
+      version: 'anti-claude-test',
+      platform: 'darwin',
+      enabled: true,
+      modules: { i18n: false, metrics: true, zoomShortcuts: false, customCss: false, customJs: false },
+      themeVars: {},
+      darkThemeVars: {},
+      cssText: '',
+      customCss: '',
+      customJs: '',
+      dict: {},
+    };
+    rw.eval(runtimeSrc.replace('(__AG_BOOT_PAYLOAD__);', () => `(${JSON.stringify(bootPayload)});`));
+
+    const m1 = { cascadeId: cid1, hasData: true, inlineHtml: '<span>120 tok/s</span>', tooltipHtml: '<div>A</div>', metrics: { displayTps: 120 } };
+    const m2 = { cascadeId: cid2, hasData: true, inlineHtml: '<span>45 tok/s</span>', tooltipHtml: '<div>B</div>', metrics: { displayTps: 45 } };
+    rw.__ag_render_metrics(m1);
+
+    rw.history.pushState({}, '', `/c/${cid2}`);
+    rw.__ag_check_route_fn();
+    rw.__ag_render_metrics(m2);
+    assert.equal(rw.__ag_last_metrics.cascadeId, cid2);
+
+    // Late push for cid1 while viewing cid2 must NOT clobber __ag_last_metrics
+    rw.__ag_render_metrics({ ...m1, tooltipHtml: '<div>A-late</div>' });
+    assert.equal(rw.__ag_last_metrics.cascadeId, cid2, 'stale cross-cid metrics must not clobber active cid');
+
+    // Return to cid1 -> immediately restores cached m1 synchronously while revalidating
+    rw.history.pushState({}, '', `/c/${cid1}`);
+    rw.__ag_check_route_fn();
+    assert.equal(rw.__ag_last_metrics.cascadeId, cid1, 'SWR restores cached metrics synchronously on switch back');
+    assert.equal(rw.document.getElementById('ag-live-metrics-pill').style.display, 'inline-flex');
+    assert.equal(requestedCids.at(-1), cid1);
+  } finally {
+    rtDom.window.close();
+  }
+
+  // 2. subagent-footer isolates per-subagent cache & hides stale pills when new subagent has no data yet
+  const subEnv = makeMockDomEnv({ pathname: '/c/main-chat', lang: 'en', width: 640 });
+  subEnv.loc.search = '?tab=subagent_convo__sub-A';
+  await withGlobals(subEnv, async () => {
+    const comp = subEnv.createEl('div');
+    comp.setAttribute('data-testid', 'subagent-tab-composer');
+    const footer = subEnv.createEl('div');
+    footer.className = 'agy-composer-footer';
+    const leftGroup = subEnv.createEl('div');
+    leftGroup.append(subEnv.createEl('button'));
+    footer.append(leftGroup);
+    comp.append(footer);
+    subEnv.doc.body.append(comp);
+
+    let resolveSubB = null;
+    subEnv.win.__agProjectCall = (_action, payload) => {
+      if (payload.cascadeId === 'sub-A') {
+        return Promise.resolve({
+          ok: true,
+          hasData: true,
+          modelName: 'Gemini 4 Flash',
+          running: true,
+          pct: 22,
+          contextTokens: 22000,
+          maxContextTokens: 100000,
+          tps: 180,
+          ttft: 1.2,
+        });
+      }
+      return new Promise((resolve) => {
+        resolveSubB = resolve;
+      });
+    };
+
+    const subRt = createSubagentFooterRuntime({ motionThemes, shortenModelName, shortenEffortBadge });
+    subRt.sync();
+    await tick(15);
+    assert.equal(leftGroup.querySelector('[data-agy-sub-pill="model"]')?.hidden, false);
+
+    // Switch to sub-B while sub-B metrics are in flight: stale pills MUST hide instead of showing sub-A data
+    subEnv.loc.search = '?tab=subagent_convo__sub-B';
+    subRt.sync();
+    assert.equal(leftGroup.querySelector('[data-agy-sub-pill="model"]')?.hidden, true, 'must hide stale sub-A pill before sub-B resolves');
+    assert.equal(leftGroup.querySelector('[data-agy-sub-pill="ctx"]')?.hidden, true);
+
+    resolveSubB?.({
+      ok: true,
+      hasData: true,
+      modelName: 'Claude Opus 5.5',
+      running: false,
+      pct: 40,
+      contextTokens: 40000,
+      maxContextTokens: 100000,
+      tps: 60,
+      ttft: 1.5,
+    });
+    await tick(15);
+    assert.equal(leftGroup.querySelector('[data-agy-sub-pill="model"]')?.hidden, false);
+    subRt.dispose();
+  });
+
+  // 3. footer-unified resets speedActivity.running across cid switches (no false 15s recent motion on idle chat B)
+  const footEnv = makeMockDomEnv({ pathname: '/c/chat-run', lang: 'en', width: 640 });
+  await withGlobals(footEnv, () => {
+    const mainBox = footEnv.createEl('div');
+    mainBox.id = 'antigravity.agentSidePanelInputBox';
+    const footer = footEnv.createEl('div');
+    footer.className = 'agy-composer-footer';
+    const leftGroup = footEnv.createEl('div');
+    const btn = footEnv.createEl('button');
+    const cancelBtn = footEnv.createEl('button');
+    cancelBtn.setAttribute('data-testid', 'input-cancel-button');
+    cancelBtn.offsetParent = {};
+    leftGroup.append(btn);
+    footer.append(leftGroup, cancelBtn);
+    const pill = footEnv.createEl('div');
+    pill.id = 'ag-live-metrics-pill';
+    const textEl = footEnv.createEl('span');
+    textEl.id = 'ag-live-metrics-text';
+    pill.append(textEl);
+    leftGroup.append(pill);
+    mainBox.append(footer);
+    footEnv.doc.body.append(mainBox);
+
+    const footRt = createFooterUnifiedRuntime();
+    footRt.sync();
+    assert.equal(pill.getAttribute('data-agy-motion'), 'active');
+
+    // Switch to idle chat B -> must be idle immediately, not recent cooldown from chat A
+    cancelBtn.remove();
+    footEnv.loc.pathname = '/c/chat-idle';
+    footRt.sync();
+    assert.equal(pill.getAttribute('data-agy-motion'), 'idle');
+    footRt.dispose();
+  });
+
+  // 4. resume-banner, opus-gate-pill, auto-compact keep per-cid SWR cache across A -> B -> A switches
+  const swrEnv = makeMockDomEnv({ pathname: '/c/swr-A', lang: 'en', width: 640 });
+  await withGlobals(swrEnv, async () => {
+    let delayA = false;
+    let resolveDelayedA = [];
+    swrEnv.win.__agProjectCall = (action, payload) => {
+      if (payload?.cascadeId === 'swr-A' && delayA) {
+        return new Promise((resolve) => resolveDelayedA.push(resolve));
+      }
+      if (action === 'getResumeState') {
+        return Promise.resolve(payload.cascadeId === 'swr-A' ? { ok: true, interrupted: true, reason: 'canceled', lastIdx: 4 } : { ok: true, interrupted: false });
+      }
+      if (action === 'getOpusGateStatus') {
+        return Promise.resolve(
+          payload.cascadeId === 'swr-A'
+            ? { ok: true, proposal: { kind: 'risk', reason: 'Diff check', diffHash: 'h1', ts: 10 }, quotaState: null }
+            : { ok: true, proposal: null, quotaState: null }
+        );
+      }
+      if (action === 'getAutoCompactStatus') {
+        return Promise.resolve(
+          payload.cascadeId === 'swr-A'
+            ? { ok: true, request: { id: 'ac-1', ctxPct: 86, kind: 'threshold' } }
+            : { ok: true, request: null }
+        );
+      }
+      return Promise.resolve({ ok: false });
+    };
+
+    const prefsStub = { get: () => ({ resumeBannerEnabled: true, opusGateMode: 'semi', autoCompactMode: 'semi' }) };
+    const resRt = createResumeBannerRuntime({ studioPrefs: prefsStub });
+    const revRt = createOpusGatePillRuntime({ studioPrefs: prefsStub });
+    const acRt = createAutoCompactRuntime({ studioPrefs: prefsStub });
+
+    resRt.sync();
+    revRt.sync();
+    acRt.sync();
+    await tick(20);
+    assert.equal(resRt.getSignal('swr-A').available, true);
+    assert.equal(Boolean(revRt.getSignal('swr-A').proposal), true);
+    assert.equal(acRt.getSignal('swr-A').available, true);
+
+    swrEnv.loc.pathname = '/c/swr-B';
+    resRt.sync();
+    revRt.sync();
+    acRt.sync();
+    await tick(20);
+    assert.equal(resRt.getSignal('swr-B').available, false);
+
+    delayA = true;
+    swrEnv.loc.pathname = '/c/swr-A';
+    resRt.sync();
+    revRt.sync();
+    acRt.sync();
+    assert.equal(resRt.getSignal('swr-A').available, true, 'resume-banner serves SWR cache immediately on A->B->A');
+    assert.equal(Boolean(revRt.getSignal('swr-A').proposal), true, 'opus-gate-pill serves SWR cache immediately on A->B->A');
+    assert.equal(acRt.getSignal('swr-A').available, true, 'auto-compact serves SWR cache immediately on A->B->A');
+
+    resolveDelayedA.forEach((r) => r({ ok: false }));
+    resRt.dispose();
+    revRt.dispose();
+    acRt.dispose();
+  });
+});

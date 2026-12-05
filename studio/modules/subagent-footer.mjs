@@ -19,9 +19,27 @@ export function createSubagentFooterRuntime({ motionThemes, shortenModelName, sh
   const LEGACY_MAIN_PILL_ID = 'agy-main-subagent-pill';
   const LEGACY_MENU_ID = 'agy-subagent-menu';
   const SUB_GROUP_ATTR = 'data-agy-sub-pill';
+  const MAX_SUB_CACHE = 32;
 
   let disposed = false;
-  const subCache = { cid: '', ts: 0, data: null, inFlight: false };
+  const subCacheByCid = new Map();
+  let reqSeq = 0;
+
+  function setBoundedSubCache(cid, entry) {
+    if (!cid) return;
+    if (subCacheByCid.has(cid)) subCacheByCid.delete(cid);
+    subCacheByCid.set(cid, entry);
+    if (subCacheByCid.size > MAX_SUB_CACHE) {
+      const oldest = subCacheByCid.keys().next().value;
+      if (oldest !== undefined) subCacheByCid.delete(oldest);
+    }
+  }
+
+  function hideSubPills(root) {
+    root?.querySelectorAll?.(`:scope > [${SUB_GROUP_ATTR}]`)?.forEach((el) => {
+      if (!el.hidden) el.hidden = true;
+    });
+  }
 
   const isSubagentFooterEnabled = () => studioPrefs?.get?.()?.subagentFooterEnabled !== false;
 
@@ -57,22 +75,31 @@ export function createSubagentFooterRuntime({ motionThemes, shortenModelName, sh
   function fetchSubagentMetrics(cid) {
     if (!cid || disposed || typeof window.__agProjectCall !== 'function') return;
     const now = Date.now();
-    const ttl = subCache.data?.running ? 1400 : 3500;
-    if (subCache.cid === cid && (subCache.inFlight || now - subCache.ts < ttl)) return;
+    const prev = subCacheByCid.get(cid) || null;
+    const ttl = prev?.data?.running ? 1400 : 3500;
+    if (prev && (prev.inFlight || now - prev.ts < ttl)) return;
 
-    subCache.cid = cid;
-    subCache.inFlight = true;
+    const myGen = ++reqSeq;
+    setBoundedSubCache(cid, {
+      ts: prev?.ts || 0,
+      reqGen: myGen,
+      inFlight: true,
+      data: prev?.data || null,
+    });
     Promise.resolve(window.__agProjectCall('getSubagentMetrics', { cascadeId: cid }, 4000))
       .then((res) => {
-        if (disposed || subCache.cid !== cid) return;
+        const cur = subCacheByCid.get(cid);
+        if (disposed || !cur || cur.reqGen !== myGen) return;
         if (res && res.ok) {
-          subCache.data = res;
-          subCache.ts = Date.now();
+          setBoundedSubCache(cid, { ...cur, data: res, ts: Date.now() });
         }
       })
       .catch(() => {})
       .finally(() => {
-        if (subCache.cid === cid) subCache.inFlight = false;
+        const cur = subCacheByCid.get(cid);
+        if (cur && cur.reqGen === myGen) {
+          setBoundedSubCache(cid, { ...cur, inFlight: false });
+        }
         if (!disposed) syncSidePanelSubagentFooter();
       });
   }
@@ -88,11 +115,17 @@ export function createSubagentFooterRuntime({ motionThemes, shortenModelName, sh
     if (!footer || !leftGroup) return;
 
     const cid = getActiveSubagentTabId();
-    if (!cid) return;
+    if (!cid) {
+      hideSubPills(leftGroup);
+      return;
+    }
 
     fetchSubagentMetrics(cid);
-    const data = subCache.cid === cid ? subCache.data : null;
-    if (!data || !data.hasData) return;
+    const data = subCacheByCid.get(cid)?.data || null;
+    if (!data || !data.hasData) {
+      hideSubPills(leftGroup);
+      return;
+    }
 
     const stateAttr = data.running ? 'running' : 'done';
     for (const ch of leftGroup.children) {
@@ -118,6 +151,7 @@ export function createSubagentFooterRuntime({ motionThemes, shortenModelName, sh
         leftGroup.appendChild(el);
       } else {
         markOwn(el);
+        if (el.hidden) el.hidden = false;
       }
       return el;
     };
@@ -155,6 +189,8 @@ export function createSubagentFooterRuntime({ motionThemes, shortenModelName, sh
   function dispose() {
     if (disposed) return;
     disposed = true;
+    reqSeq += 1;
+    subCacheByCid.clear();
     offStudioPrefs?.();
     handoff.dispose();
     document.removeEventListener('click', onDocClick, true);

@@ -14,12 +14,14 @@ import { getActiveRouteCid, isComposerRunning, isConversationBusy, isHandoffBusy
 export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   const STRIP_DISMISS_STORAGE_KEY = 'agy_studio_handoff_strip_dismissed_v1';
   const MAX_DISMISSED_STRIPS = 120;
+  const MAX_STATUS_CACHE = 64;
 
   let disposed = false;
   let prevCid = '';
   let prevBusy = null;
   let settleTimer = 0;
-  let statusCache = { cid: '', ts: 0, inFlight: false, data: null };
+  const statusByCid = new Map();
+  let reqSeq = 0;
   let handoffInFlight = false;
   const nextStepByCid = new Map();
   const optionsByCid = new Map();
@@ -31,6 +33,29 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   let handoffFeedbackTimer = 0;
   let lastEmittedSignalSig = '';
   let distillPoll = { cid: '', attempts: 0, timerId: 0 };
+
+  function setBounded(map, key, val, max = MAX_STATUS_CACHE) {
+    if (!key) return;
+    if (map.has(key)) map.delete(key);
+    map.set(key, val);
+    if (map.size > max) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+  }
+
+  function getCachedStatusData(cid) {
+    return cid ? statusByCid.get(cid)?.data || null : null;
+  }
+
+  function patchCachedStatusData(cid, updater) {
+    if (!cid) return;
+    const prev = statusByCid.get(cid);
+    if (!prev?.data) return;
+    const nextData = updater(prev.data);
+    if (!nextData) return;
+    setBounded(statusByCid, cid, { ...prev, data: nextData });
+  }
 
   function clearDistillPoll(onlyCid = '') {
     if (onlyCid && distillPoll.cid !== onlyCid) return;
@@ -78,6 +103,11 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     const cleanTarget = String(targetCid || resolveLiveHandoffTarget(cleanCid).target?.cid || '').trim();
     if (!cleanCid || !cleanTarget) return false;
     dismissedStripKeys.add(stripKey(cleanCid, cleanTarget));
+    if (cleanTarget === 'charter' || cleanTarget.startsWith('anc:')) {
+      forceCharterVisibleCids.delete(cleanCid);
+      if (pendingExpandCharterCid === cleanCid) pendingExpandCharterCid = '';
+      dismissedStripKeys.add(stripKey(cleanCid, 'charter'));
+    }
     persistDismissedStrips();
     emitChange(true);
     return true;
@@ -115,7 +145,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     const cs = sig.charterSummary
       ? `${sig.charterSummary.revision || 0}:${sig.charterSummary.milestoneDone || 0}/${sig.charterSummary.milestoneTotal || 0}:${sig.charterSummary.guardrailCount || 0}:${sig.charterSummary.tombstoneCount || 0}:${sig.charterSummary.distillStatus || ''}:${sig.charterSummary.distilledAtMs || 0}:${sig.charterSummary.rootGoal || ''}`
       : '';
-    return `${sig.enabled ? 1 : 0}|${sig.cid}|${sig.compactionCount}|${sig.recommended ? 1 : 0}|${sig.handedOff ? 1 : 0}|${sig.phase || ''}|${tgt}|${anc}|${drifts}|${schedCnt}|${optSig}|${sig.parentModelLabel || ''}|${sig.activeWorktreeRoot || ''}|${sig.stripDismissed ? 1 : 0}|${meta}|${sig.repoRoot}|${sig.projectName}|${sig.composerDraft}|${sig.inFlight ? 1 : 0}|${fb}|${sig.legacyAnchorsFile || ''}|${cs}|${sig.charterLoading ? 1 : 0}|${sig.charterForceVisible ? 1 : 0}|${sig.charterStripDismissed ? 1 : 0}|${sig.charterSaveNotice || ''}|${pendingExpandCharterCid === sig.cid ? 1 : 0}`;
+    return `${sig.enabled ? 1 : 0}|${sig.statusReady ? 1 : 0}|${sig.cid}|${sig.compactionCount}|${sig.recommended ? 1 : 0}|${sig.handedOff ? 1 : 0}|${sig.phase || ''}|${tgt}|${anc}|${drifts}|${schedCnt}|${optSig}|${sig.parentModelLabel || ''}|${sig.activeWorktreeRoot || ''}|${sig.stripDismissed ? 1 : 0}|${meta}|${sig.repoRoot}|${sig.projectName}|${sig.composerDraft}|${sig.inFlight ? 1 : 0}|${fb}|${sig.legacyAnchorsFile || ''}|${cs}|${sig.charterLoading ? 1 : 0}|${sig.charterForceVisible ? 1 : 0}|${sig.charterStripDismissed ? 1 : 0}|${sig.charterSaveNotice || ''}|${pendingExpandCharterCid === sig.cid ? 1 : 0}`;
   }
 
   function emitChange(force = false, precomputedSig = null) {
@@ -232,17 +262,34 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   function fetchStatus(cid, force = false) {
     if (disposed || !cid || typeof window.__agProjectCall !== 'function') return;
     const now = Date.now();
-    if (!force && statusCache.cid === cid && (statusCache.inFlight || now - statusCache.ts < 3500)) return;
-    statusCache = { cid, ts: now, inFlight: true, data: statusCache.cid === cid ? statusCache.data : null };
+    const prev = statusByCid.get(cid) || null;
+    if (!force && prev && (prev.inFlight || now - prev.ts < 3500)) return;
+    const myGen = ++reqSeq;
+    setBounded(statusByCid, cid, {
+      ts: prev?.ts || 0,
+      inFlight: true,
+      reqGen: myGen,
+      data: prev?.data || null,
+    });
     const repoRoot = detectActiveWorkspaceRoot(cid);
     Promise.resolve(window.__agProjectCall('getAnchorsStatus', { cascadeId: cid, repoRoot }, 3000))
       .then((res) => {
-        if (disposed || statusCache.cid !== cid) return;
-        statusCache = { cid, ts: Date.now(), inFlight: false, data: res?.ok ? res : null };
+        const cur = statusByCid.get(cid);
+        if (disposed || !cur || cur.reqGen !== myGen) return;
+        const nextData = res?.ok ? res : cur.data || null;
+        setBounded(statusByCid, cid, {
+          ts: res?.ok ? Date.now() : cur.ts,
+          inFlight: false,
+          reqGen: myGen,
+          data: nextData,
+        });
         emitChange();
       })
       .catch(() => {
-        if (statusCache.cid === cid) statusCache.inFlight = false;
+        const cur = statusByCid.get(cid);
+        if (cur && cur.reqGen === myGen) {
+          setBounded(statusByCid, cid, { ...cur, inFlight: false });
+        }
       });
   }
 
@@ -342,14 +389,12 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
       )
         .then((res) => {
           if (disposed || !res?.ok || !res.lineage) return;
-          if (statusCache.cid === fromCid && statusCache.data) {
-            statusCache.data = {
-              ...statusCache.data,
-              handoffLineage: res.lineage,
-              handoffReArmed: false,
-              handoffRecommended: false,
-            };
-          }
+          patchCachedStatusData(fromCid, (d) => ({
+            ...d,
+            handoffLineage: res.lineage,
+            handoffReArmed: false,
+            handoffRecommended: false,
+          }));
           emitChange(true);
         })
         .catch(() => {});
@@ -374,14 +419,15 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     )
       .then((res) => {
         if (disposed || !res?.ok || res.source !== 'ai' || !res.title) return;
-        if (statusCache.cid === fromCid && statusCache.data?.handoffLineage) {
-          const lin = statusCache.data.handoffLineage;
+        const cachedFrom = getCachedStatusData(fromCid);
+        if (cachedFrom?.handoffLineage) {
+          const lin = cachedFrom.handoffLineage;
           const patchList = (arr) =>
             Array.isArray(arr)
               ? arr.map((item) => (item && (item.toCid === newCid || item.cid === newCid) ? { ...item, title: res.title } : item))
               : arr;
-          statusCache.data = {
-            ...statusCache.data,
+          patchCachedStatusData(fromCid, (d) => ({
+            ...d,
             handoffLineage: {
               ...lin,
               directChildren: patchList(lin.directChildren),
@@ -389,7 +435,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
               chainTip:
                 lin.chainTip && lin.chainTip.cid === newCid ? { ...lin.chainTip, title: res.title } : lin.chainTip,
             },
-          };
+          }));
           emitChange(true);
         }
         if (res.title !== fallbackTitle) {
@@ -413,7 +459,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     }
 
     const hCtx = resolveHandoffContext(cid);
-    const cached = statusCache.cid === cid ? statusCache.data : null;
+    const cached = getCachedStatusData(cid);
     const repoRoot = cached?.repoRoot || hCtx.repoRoot || '';
     const currentGen = Math.max(Number(cached?.compactionCount || 0), readMetricsGenForCid(cid));
     const lang = isZhUi() ? 'zh' : 'en';
@@ -601,7 +647,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   async function cleanupLegacyAnchors(cidArg = getActiveRouteCid()) {
     if (disposed || typeof window?.__agProjectCall !== 'function') return false;
     const cid = cidArg || getActiveRouteCid();
-    const cached = statusCache.cid === cid ? statusCache.data : null;
+    const cached = getCachedStatusData(cid);
     const hCtx = cid ? resolveHandoffContext(cid) : {};
     const repoRoot = cached?.repoRoot || hCtx.repoRoot || '';
     if (!cid && !repoRoot) return false;
@@ -613,9 +659,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
       );
       if (disposed) return false;
       if (res?.ok) {
-        if (statusCache.cid === cid && statusCache.data) {
-          statusCache.data = { ...statusCache.data, legacyAnchorsFile: '' };
-        }
+        patchCachedStatusData(cid, (d) => ({ ...d, legacyAnchorsFile: '' }));
         emitChange();
         return true;
       }
@@ -640,7 +684,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     if (!prev.view) emitChange(true);
 
     const hCtx = resolveHandoffContext(cid);
-    const cached = statusCache.cid === cid ? statusCache.data : null;
+    const cached = getCachedStatusData(cid);
     const repoRoot = cached?.repoRoot || hCtx.repoRoot || '';
     try {
       const res = await window.__agProjectCall(
@@ -658,8 +702,8 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
           loading: false,
           ts: Date.now(),
         });
-        if (statusCache.cid === cid && statusCache.data && res.summary) {
-          statusCache.data = { ...statusCache.data, charterSummary: res.summary };
+        if (res.summary) {
+          patchCachedStatusData(cid, (d) => ({ ...d, charterSummary: res.summary }));
         }
         if (res.view.distillStatus === 'distilling') {
           const prevAttempts = distillPoll.cid === cid ? distillPoll.attempts : 0;
@@ -694,7 +738,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     const cid = String(cidArg || '').trim();
     if (disposed || !cid || typeof window?.__agProjectCall !== 'function') return false;
     const hCtx = resolveHandoffContext(cid);
-    const cached = statusCache.cid === cid ? statusCache.data : null;
+    const cached = getCachedStatusData(cid);
     const repoRoot = cached?.repoRoot || hCtx.repoRoot || '';
     const isRedistill = patch?.op === 'redistill';
     const timeoutMs = isRedistill ? 20_000 : 4000;
@@ -736,8 +780,8 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
           saveNotice: notice,
           saveTimer: timerId,
         });
-        if (statusCache.cid === cid && statusCache.data && res.summary) {
-          statusCache.data = { ...statusCache.data, charterSummary: res.summary };
+        if (res.summary) {
+          patchCachedStatusData(cid, (d) => ({ ...d, charterSummary: res.summary }));
         }
         emitChange(true);
         return true;
@@ -751,13 +795,14 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     if (disposed || !cid) return false;
     forceCharterVisibleCids.add(cid);
     dismissedStripKeys.delete(stripKey(cid, 'charter'));
-    const cached = statusCache.cid === cid ? statusCache.data : null;
+    const cached = getCachedStatusData(cid);
     const rawAncestors = Array.isArray(cached?.handoffLineage?.ancestors) ? cached.handoffLineage.ancestors : [];
     const parent = rawAncestors.length > 0 ? rawAncestors[rawAncestors.length - 1] : null;
     if (parent?.cid) dismissedStripKeys.delete(stripKey(cid, `anc:${parent.cid}`));
     persistDismissedStrips();
     pendingExpandCharterCid = cid;
     emitChange(true);
+    if (!cached) fetchStatus(cid, true);
     void fetchCharterView(cid, true);
     return true;
   }
@@ -770,7 +815,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
   }
 
   function resolveLiveHandoffTarget(cid) {
-    const cached = cid && statusCache.cid === cid ? statusCache.data : null;
+    const cached = getCachedStatusData(cid);
     const lineage = cached?.handoffLineage || null;
     const chain = Array.isArray(lineage?.chain) ? lineage.chain : [];
     if (!chain.length) return { target: null, reArmed: false };
@@ -820,6 +865,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     if (!enabled || !cid) {
       return {
         enabled,
+        statusReady: false,
         cid,
         compactionCount: 0,
         recommended: false,
@@ -835,7 +881,8 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
         feedback: null,
       };
     }
-    const cached = statusCache.cid === cid ? statusCache.data : null;
+    const cached = getCachedStatusData(cid);
+    const statusReady = Boolean(cached);
     const metricsGen = readMetricsGenForCid(cid);
     const compactionCount = Math.max(Number(cached?.compactionCount || 0), metricsGen);
     const hCtx = resolveHandoffContext(cid);
@@ -856,9 +903,11 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     });
     const immediateParent = ancestors.length > 0 ? ancestors[ancestors.length - 1] : null;
     const charterState = charterViewByCid.get(cid) || null;
-    const charterSummary = charterState?.summary || cached?.charterSummary || null;
+    const charterSummary = statusReady ? charterState?.summary || cached?.charterSummary || null : null;
+    const charterForceVisible = Boolean(statusReady && forceCharterVisibleCids.has(cid));
     return {
       enabled,
+      statusReady,
       cid,
       compactionCount,
       recommended: compactionCount >= 2 && (!target || reArmed),
@@ -870,7 +919,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
       ancestorStripDismissed: Boolean(immediateParent && isStripDismissed(cid, `anc:${immediateParent.cid}`)),
       stripDismissed: Boolean(target && isStripDismissed(cid, target.cid)),
       charterStripDismissed: isStripDismissed(cid, 'charter'),
-      charterForceVisible: forceCharterVisibleCids.has(cid),
+      charterForceVisible,
       charterSummary,
       charterView: charterState?.view || null,
       charterLoading: Boolean(charterState?.loading),
@@ -895,7 +944,7 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     if (disposed) return;
     if (isEnabled()) {
       const curCid = getActiveRouteCid();
-      if (curCid && statusCache.cid !== curCid) fetchStatus(curCid, true);
+      if (curCid && !getCachedStatusData(curCid)) fetchStatus(curCid, true);
     }
     emitChange();
   });
@@ -948,6 +997,8 @@ export function createAnchorsPillRuntime({ studioPrefs, onStateChange } = {}) {
     disposed = true;
     offStudioPrefs?.();
     handoffInFlight = false;
+    reqSeq += 1;
+    statusByCid.clear();
     nextStepByCid.clear();
     optionsByCid.clear();
     charterViewByCid.clear();

@@ -66,6 +66,18 @@ export function createMetricsQuotaModule(rt) {
   rtState.lastForceQuotaFetchTs = 0;
   let autoQuotaRefreshTimer = 0;
   let lastQuotaUsageSig = '';
+  const lastQuotaUsageSigByCid = new Map();
+  const ctxStateByCid = new Map();
+  let lastSyncedCid = '';
+  function setBoundedQuotaMap(map, key, val, max = 64) {
+    if (!key) return;
+    if (map.has(key)) map.delete(key);
+    map.set(key, val);
+    if (map.size > max) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+  }
   rtState.wasOvPaneGenerating = false;
   rtState.quotaFetchInFlight = null;
   let quotaHoldTimer = 0;
@@ -431,13 +443,15 @@ export function createMetricsQuotaModule(rt) {
         inlineSegs.push(`<span>${label} ${durStr}</span>`);
       }
 
-      rtState.latestCtxState = {
+      const nextCtx = {
         pct,
         ratioText,
         outText,
         hasData: Boolean(ratioText),
         cascadeId: payload.cascadeId || curCid
       };
+      if (nextCtx.cascadeId) setBoundedQuotaMap(ctxStateByCid, nextCtx.cascadeId, nextCtx, 64);
+      rtState.latestCtxState = nextCtx;
 
       const compactStatus = detectCompactStatus(curCid);
       const nextTooltipHtml = buildSlimMetricsTooltipHtml(parsedTt, rtState.latestCtxState, compactStatus);
@@ -502,13 +516,15 @@ export function createMetricsQuotaModule(rt) {
         tmp.firstElementChild.remove();
       }
 
-      rtState.latestCtxState = {
+      const nextCtx = {
         pct,
         ratioText,
         outText,
         hasData: Boolean(ratioText),
         cascadeId: payload.cascadeId || curCid
       };
+      if (nextCtx.cascadeId) setBoundedQuotaMap(ctxStateByCid, nextCtx.cascadeId, nextCtx, 64);
+      rtState.latestCtxState = nextCtx;
 
       const compactStatus = detectCompactStatus(curCid);
       const nextTooltipHtml = parsedTt
@@ -523,7 +539,15 @@ export function createMetricsQuotaModule(rt) {
       return slimmed;
     }
 
-    if (!curCid || payload.cascadeId !== curCid || !payload.hasData) {
+    if (!curCid) {
+      rtState.latestCtxState = { pct: 0, ratioText: '', outText: '', hasData: false, cascadeId: '' };
+    } else if (payload.cascadeId && payload.cascadeId !== curCid) {
+      if (ctxStateByCid.has(curCid)) {
+        rtState.latestCtxState = ctxStateByCid.get(curCid);
+      } else if (rtState.latestCtxState.cascadeId !== curCid) {
+        rtState.latestCtxState = { pct: 0, ratioText: '', outText: '', hasData: false, cascadeId: curCid };
+      }
+    } else if (!payload.hasData) {
       rtState.latestCtxState = { pct: 0, ratioText: '', outText: '', hasData: false, cascadeId: curCid };
     }
     return payload;
@@ -639,18 +663,18 @@ export function createMetricsQuotaModule(rt) {
       if (rtState.quotaPopoverOpen) renderQuotaPopoverBody();
       if (FEAT.overviewPanel) renderOverviewPanel(false);
       if (payload && payload.hasData && payload.stats) {
-        const nextUsageSig = `${payload.cascadeId || ''}:${payload.stats.calls || 0}:${payload.stats.turns || 0}:${payload.stats.childCalls || 0}`;
-        const prevCid = lastQuotaUsageSig ? lastQuotaUsageSig.split(':')[0] : '';
         const curCidSig = String(payload.cascadeId || '');
-        if (!lastQuotaUsageSig || prevCid !== curCidSig) {
-          lastQuotaUsageSig = nextUsageSig;
-          if ((isOverviewPanelVisible() || rtState.quotaPopoverOpen) && Date.now() - rtState.lastForceQuotaFetchTs >= 8000) {
-            scheduleAutoQuotaRefresh(250, 5000);
-          }
-        } else if (nextUsageSig !== lastQuotaUsageSig) {
-          lastQuotaUsageSig = nextUsageSig;
+        const nextUsageSig = `${curCidSig}:${payload.stats.calls || 0}:${payload.stats.turns || 0}:${payload.stats.childCalls || 0}`;
+        const prevUsageSig = curCidSig ? lastQuotaUsageSigByCid.get(curCidSig) || '' : lastQuotaUsageSig;
+        if (curCidSig) setBoundedQuotaMap(lastQuotaUsageSigByCid, curCidSig, nextUsageSig, 64);
+        else lastQuotaUsageSig = nextUsageSig;
+        if (prevUsageSig && nextUsageSig !== prevUsageSig) {
           if (FEAT.overviewPanel || FEAT.contextRing) {
             scheduleAutoQuotaRefresh(650, 4500);
+          }
+        } else if (!prevUsageSig) {
+          if ((isOverviewPanelVisible() || rtState.quotaPopoverOpen) && Date.now() - rtState.lastForceQuotaFetchTs >= 8000) {
+            scheduleAutoQuotaRefresh(250, 5000);
           }
         }
       }
@@ -1386,6 +1410,21 @@ export function createMetricsQuotaModule(rt) {
 
   function sync() {
     if (rtState.disposed) return;
+    const curCid = getActiveCascadeId();
+    if (curCid !== lastSyncedCid) {
+      lastSyncedCid = curCid;
+      if (rtState.quotaPopoverOpen) closeQuotaPopover();
+      const ttEl = document.getElementById('ag-live-metrics-tooltip');
+      if (ttEl) {
+        ttEl.removeAttribute('data-ag-pinned');
+        ttEl.removeAttribute('data-visible');
+      }
+      if (curCid && ctxStateByCid.has(curCid)) {
+        rtState.latestCtxState = ctxStateByCid.get(curCid);
+      } else if (rtState.latestCtxState.cascadeId !== curCid) {
+        rtState.latestCtxState = { pct: 0, ratioText: '', outText: '', hasData: false, cascadeId: curCid };
+      }
+    }
     if (rtState.cachedQuotaGroups) {
       syncQuotaStateToDaemon(rtState.cachedQuotaGroups, rtState.cachedUserTierName);
     }
@@ -1404,6 +1443,9 @@ export function createMetricsQuotaModule(rt) {
 
   function dispose() {
     compactCtl.dispose();
+    ctxStateByCid.clear();
+    lastQuotaUsageSigByCid.clear();
+    lastSyncedCid = '';
     document.removeEventListener('pointerdown', onOutsidePopoverPointerDown, true);
     document.removeEventListener('keydown', onPopoverKeyDown, true);
     document.removeEventListener('mouseenter', onMetricsPillMouseEnter, true);

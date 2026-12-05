@@ -25,6 +25,7 @@ const ABNORMAL_TERM_REASONS = new Set([1, 2, 3, 6, 11]);
 export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
   const DISMISS_STORAGE_KEY = 'agy_studio_resume_dismissed_v1';
   const MAX_DISMISSED = 120;
+  const MAX_STATE_CACHE = 48;
   const RESUME_SENTINEL = '\u2063\u200B\u2063';
   const LEGACY_RESUME_RE = /^(?:\u2063\u200B\u2063)?(?:请从上次中断处继续完成剩余任务|Please resume from where the task was interrupted)/;
 
@@ -41,9 +42,23 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
   let unsubStore = null;
   let visibilityBound = false;
   let reqSeq = 0;
-  let stateCache = { cid: '', ts: 0, reqGen: 0, inFlight: false, pendingForce: false, pendingOpts: null, data: null };
+  const stateByCid = new Map();
   const scannedSteps = new WeakSet();
   const fallbackTimers = new Set();
+
+  function setBoundedState(cid, entry) {
+    if (!cid) return;
+    if (stateByCid.has(cid)) stateByCid.delete(cid);
+    stateByCid.set(cid, entry);
+    if (stateByCid.size > MAX_STATE_CACHE) {
+      const oldest = stateByCid.keys().next().value;
+      if (oldest !== undefined) stateByCid.delete(oldest);
+    }
+  }
+
+  function getStateForCid(cid) {
+    return cid ? stateByCid.get(cid) || null : null;
+  }
 
   const isEnabled = () => studioPrefs?.get?.()?.resumeBannerEnabled !== false;
 
@@ -190,7 +205,7 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
   }
 
   function dismissCurrent(cid = getActiveRouteCid(), lastIdxArg = null) {
-    const curData = stateCache.cid === cid ? stateCache.data : null;
+    const curData = getStateForCid(cid)?.data || null;
     const lastIdx = lastIdxArg !== null && lastIdxArg !== undefined ? lastIdxArg : curData?.lastIdx;
     if (!cid || lastIdx == null || lastIdx < 0) return false;
     dismissedSet.add(`${cid}:${lastIdx}`);
@@ -277,7 +292,7 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
 
   function triggerResume(cidArg = getActiveRouteCid(), lastIdxArg = null) {
     const cid = cidArg || getActiveRouteCid();
-    const curData = stateCache.cid === cid ? stateCache.data : null;
+    const curData = getStateForCid(cid)?.data || null;
     const lastIdx = lastIdxArg !== null && lastIdxArg !== undefined ? lastIdxArg : curData?.lastIdx;
     const box = getMainBox();
     if (!box || !cid || lastIdx == null || lastIdx < 0) return false;
@@ -320,7 +335,7 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
     const box = plan ? plan.box : getMainBox();
     const busy = plan ? plan.busy : getLiveBusyFlags(cid).busy;
     const editorEmpty = plan ? plan.editorEmpty : isEditorEmpty(box);
-    const data = stateCache.cid === cid ? stateCache.data : null;
+    const data = getStateForCid(cid)?.data || null;
     if (busy || !editorEmpty || !data || !data.interrupted) {
       return { enabled, available: false, cid, lastIdx: -1, reason: '', reasonText: '', tip: '' };
     }
@@ -394,49 +409,54 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
     }, delayMs);
   }
 
-  function fetchResumeState(cid, { force = false, liveIdle = false, retryLeft = 0, retryOnClean = false } = {}) {
+  function fetchResumeState(cid, { force = false, supersede = false, liveIdle = false, retryLeft = 0, retryOnClean = false } = {}) {
     if (!cid || disposed || typeof window.__agProjectCall !== 'function') return;
     const now = Date.now();
-    if (!force && stateCache.cid === cid && (stateCache.inFlight || now - stateCache.ts < 3500)) return;
-    if (stateCache.inFlight && stateCache.cid === cid) {
+    const prev = getStateForCid(cid);
+    if (!force && prev && (prev.inFlight || now - prev.ts < 3500)) return;
+    if (prev?.inFlight && !supersede) {
       if (force) {
-        stateCache.pendingForce = true;
-        stateCache.pendingOpts = {
-          liveIdle: Boolean(liveIdle || stateCache.pendingOpts?.liveIdle),
-          retryLeft: Math.max(retryLeft, stateCache.pendingOpts?.retryLeft || 0),
-          retryOnClean: Boolean(retryOnClean || stateCache.pendingOpts?.retryOnClean),
-        };
+        setBoundedState(cid, {
+          ...prev,
+          pendingForce: true,
+          pendingOpts: {
+            liveIdle: Boolean(liveIdle || prev.pendingOpts?.liveIdle),
+            retryLeft: Math.max(retryLeft, prev.pendingOpts?.retryLeft || 0),
+            retryOnClean: Boolean(retryOnClean || prev.pendingOpts?.retryOnClean),
+          },
+        });
       }
       return;
     }
 
     const myGen = ++reqSeq;
-    stateCache.cid = cid;
-    stateCache.reqGen = myGen;
-    stateCache.inFlight = true;
-    stateCache.pendingForce = false;
-    stateCache.pendingOpts = null;
+    setBoundedState(cid, {
+      ts: prev?.ts || 0,
+      reqGen: myGen,
+      inFlight: true,
+      pendingForce: false,
+      pendingOpts: null,
+      data: prev?.data || null,
+    });
 
     let resolvedRes = null;
     const rpcPayload = liveIdle ? { cascadeId: cid, liveIdle: true } : { cascadeId: cid };
     Promise.resolve(window.__agProjectCall('getResumeState', rpcPayload, 3000))
       .then((res) => {
-        if (disposed || stateCache.cid !== cid || stateCache.reqGen !== myGen) return;
+        const cur = getStateForCid(cid);
+        if (disposed || !cur || cur.reqGen !== myGen) return;
         resolvedRes = res;
         if (res && res.ok && !getLiveBusyFlags(cid).busy) {
-          stateCache.data = res;
-          stateCache.ts = Date.now();
+          setBoundedState(cid, { ...cur, data: res, ts: Date.now() });
         }
       })
       .catch(() => {})
       .finally(() => {
-        const sameReq = stateCache.cid === cid && stateCache.reqGen === myGen;
-        if (!sameReq) return;
-        const pendingForce = stateCache.pendingForce;
-        const pendingOpts = stateCache.pendingOpts;
-        stateCache.inFlight = false;
-        stateCache.pendingForce = false;
-        stateCache.pendingOpts = null;
+        const cur = getStateForCid(cid);
+        if (!cur || cur.reqGen !== myGen) return;
+        const pendingForce = cur.pendingForce;
+        const pendingOpts = cur.pendingOpts;
+        setBoundedState(cid, { ...cur, inFlight: false, pendingForce: false, pendingOpts: null });
         if (disposed) return;
 
         if (pendingForce && getActiveRouteCid() === cid) {
@@ -567,27 +587,28 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
       prevBusy = null;
       lastMetricsSig = '';
       lastLiveSig = '';
-      reqSeq += 1;
-      stateCache = { cid: '', ts: 0, reqGen: 0, inFlight: false, pendingForce: false, pendingOpts: null, data: null };
       if (settleTimer) {
         clearTimeout(settleTimer);
         settleTimer = 0;
       }
-      if (cid && !busy) {
-        fetchResumeState(cid, { force: true, liveIdle, retryLeft: 1 });
+      if (cid && busy) {
+        const prev = getStateForCid(cid);
+        if (prev) {
+          reqSeq += 1;
+          setBoundedState(cid, { ...prev, reqGen: 0, inFlight: false, data: null, pendingForce: false, pendingOpts: null });
+        }
+      } else if (cid && !busy) {
+        fetchResumeState(cid, { force: true, supersede: true, liveIdle, retryLeft: 1 });
       }
     } else if (busy) {
       if (settleTimer) {
         clearTimeout(settleTimer);
         settleTimer = 0;
       }
-      if (stateCache.cid === cid) {
+      const cur = getStateForCid(cid);
+      if (cur) {
         reqSeq += 1;
-        stateCache.reqGen = 0;
-        stateCache.inFlight = false;
-        stateCache.data = null;
-        stateCache.pendingForce = false;
-        stateCache.pendingOpts = null;
+        setBoundedState(cid, { ...cur, reqGen: 0, inFlight: false, data: null, pendingForce: false, pendingOpts: null });
       }
     } else if (prevBusy === true && !busy && cid) {
       if (settleTimer) clearTimeout(settleTimer);
@@ -605,7 +626,8 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
         }
       }, 350);
     } else if (cid && !busy) {
-      if (stateCache.cid !== cid) {
+      const cur = getStateForCid(cid);
+      if (!cur) {
         fetchResumeState(cid, { force: true, liveIdle, retryLeft: 1 });
       } else if (!settleTimer && ((metricsSig && metricsSig !== lastMetricsSig) || (liveSig && liveSig !== lastLiveSig))) {
         fetchResumeState(cid, { force: true, liveIdle, retryLeft: 1 });
@@ -631,7 +653,7 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
     if (disposed) return;
     disposed = true;
     reqSeq += 1;
-    stateCache = { cid: '', ts: 0, reqGen: 0, inFlight: false, pendingForce: false, pendingOpts: null, data: null };
+    stateByCid.clear();
     offStudioPrefs?.();
     unsubStore?.();
     unsubStore = null;

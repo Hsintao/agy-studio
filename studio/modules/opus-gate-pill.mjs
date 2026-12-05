@@ -44,6 +44,7 @@ export function createOpusGatePillRuntime({
 } = {}) {
   const DISMISS_STORAGE_KEY = 'agy_studio_opus_gate_dismissed_v1';
   const MAX_DISMISSED = 120;
+  const MAX_STATUS_CACHE = 48;
 
   let disposed = false;
   let prevCid = '';
@@ -51,10 +52,29 @@ export function createOpusGatePillRuntime({
   let settleTimer = 0;
   let lastQuotaState = null;
   let lastEmittedSignalSig = '';
-  let statusCache = { key: '', cid: '', ts: 0, inFlight: false, data: null };
+  const statusByKey = new Map();
+  let reqSeq = 0;
   let boostBriefCache = { key: '', cid: '', brief: '', loading: false, error: '', ts: 0 };
   let manualTriggerHandler = typeof onManualTrigger === 'function' ? onManualTrigger : null;
   const fallbackTimers = new Set();
+
+  function cacheKeyForCid(cid) {
+    return (typeof cid === 'string' ? cid : '') || '__global__';
+  }
+
+  function setBoundedStatus(key, entry) {
+    if (!key) return;
+    if (statusByKey.has(key)) statusByKey.delete(key);
+    statusByKey.set(key, entry);
+    if (statusByKey.size > MAX_STATUS_CACHE) {
+      const oldest = statusByKey.keys().next().value;
+      if (oldest !== undefined) statusByKey.delete(oldest);
+    }
+  }
+
+  function getCachedEntry(cid) {
+    return statusByKey.get(cacheKeyForCid(cid)) || null;
+  }
 
   function fmtCompactTok(n) {
     const v = Number(n || 0);
@@ -324,7 +344,11 @@ export function createOpusGatePillRuntime({
     return raw;
   }
 
-  function computeLivePoolState(modelKey, quotaState = statusCache.data?.quotaState || null, prop = null) {
+  function computeLivePoolState(
+    modelKey,
+    quotaState = getCachedEntry(getActiveRouteCid())?.data?.quotaState || lastQuotaState || null,
+    prop = null
+  ) {
     const key = normalizeReviewerModel(modelKey, 'opus');
     const spec = REVIEWER_META[key];
     const prefs = studioPrefs?.get?.() || {};
@@ -371,7 +395,9 @@ export function createOpusGatePillRuntime({
   }
 
   function dismissCurrent(cid = getActiveRouteCid(), propArg = null) {
-    const prop = propArg || (statusCache.cid === cid ? statusCache.data?.proposal : null);
+    const cacheKey = cacheKeyForCid(cid);
+    const curEntry = statusByKey.get(cacheKey) || null;
+    const prop = propArg || curEntry?.data?.proposal || null;
     if (!cid || !prop) return false;
     const key = proposalKey(cid, prop);
     const hadDismissed = Boolean(key && dismissedSet.has(key));
@@ -379,9 +405,9 @@ export function createOpusGatePillRuntime({
       dismissedSet.add(key);
       persistDismissed();
     }
-    const prevProposal = statusCache.cid === cid && statusCache.data ? statusCache.data.proposal : null;
-    if (statusCache.cid === cid && statusCache.data) {
-      statusCache.data = { ...statusCache.data, proposal: null };
+    const prevProposal = curEntry?.data?.proposal || null;
+    if (curEntry?.data) {
+      setBoundedStatus(cacheKey, { ...curEntry, data: { ...curEntry.data, proposal: null } });
     }
     if (typeof window.__agProjectCall === 'function') {
       const diffHash = typeof prop?.diffHash === 'string' ? prop.diffHash : '';
@@ -406,8 +432,9 @@ export function createOpusGatePillRuntime({
               dismissedSet.delete(key);
               persistDismissed();
             }
-            if (statusCache.cid === cid && statusCache.data && !statusCache.data.proposal && prevProposal) {
-              statusCache.data = { ...statusCache.data, proposal: prevProposal };
+            const latestEntry = statusByKey.get(cacheKey);
+            if (latestEntry?.data && !latestEntry.data.proposal && prevProposal) {
+              setBoundedStatus(cacheKey, { ...latestEntry, data: { ...latestEntry.data, proposal: prevProposal } });
             }
             emitChange(true);
             fetchStatus(cid, { force: true });
@@ -425,8 +452,9 @@ export function createOpusGatePillRuntime({
             dismissedSet.delete(key);
             persistDismissed();
           }
-          if (statusCache.cid === cid && statusCache.data && !statusCache.data.proposal && prevProposal) {
-            statusCache.data = { ...statusCache.data, proposal: prevProposal };
+          const latestEntry = statusByKey.get(cacheKey);
+          if (latestEntry?.data && !latestEntry.data.proposal && prevProposal) {
+            setBoundedStatus(cacheKey, { ...latestEntry, data: { ...latestEntry.data, proposal: prevProposal } });
           }
           emitChange(true);
           fetchStatus(cid, { force: true });
@@ -440,7 +468,7 @@ export function createOpusGatePillRuntime({
 
   async function runReview(kind = 'review', modelOverride = null) {
     const cid = getActiveRouteCid();
-    const curProp = statusCache.cid === cid ? statusCache.data?.proposal : null;
+    const curProp = getCachedEntry(cid)?.data?.proposal || null;
     const box = getMainBox();
     if (!box || typeof window.__agProjectCall !== 'function') return false;
     const model = normalizeReviewerModel(modelOverride, getDefaultReviewerModel());
@@ -458,7 +486,7 @@ export function createOpusGatePillRuntime({
 
   async function fetchBoostBrief(cid = getActiveRouteCid(), { force = false } = {}) {
     if (disposed || !cid || typeof window.__agProjectCall !== 'function') return null;
-    const curProp = statusCache.cid === cid ? statusCache.data?.proposal : null;
+    const curProp = getCachedEntry(cid)?.data?.proposal || null;
     const cacheKey = `${cid}:${curProp?.diffHash || curProp?.ts || 0}`;
     if (!force && boostBriefCache.key === cacheKey && (boostBriefCache.loading || boostBriefCache.brief)) {
       return boostBriefCache;
@@ -494,7 +522,7 @@ export function createOpusGatePillRuntime({
     const cid = cidArg || getActiveRouteCid();
     const box = getMainBox();
     if (!cid || !box || !hasNativeBoostSlashCommand(box)) return false;
-    const curProp = statusCache.cid === cid ? statusCache.data?.proposal : null;
+    const curProp = getCachedEntry(cid)?.data?.proposal || null;
     let brief = String(customBrief || '').trim();
     if (!brief) {
       const cacheKey = `${cid}:${curProp?.diffHash || curProp?.ts || 0}`;
@@ -547,26 +575,36 @@ export function createOpusGatePillRuntime({
     if (disposed || typeof window.__agProjectCall !== 'function') return;
     const normCid = typeof cid === 'string' ? cid : '';
     const cacheKey = normCid || '__global__';
+    const prev = statusByKey.get(cacheKey) || null;
     const now = Date.now();
     const ttl = normCid ? 4000 : 15000;
-    if (!force && statusCache.key === cacheKey && (statusCache.inFlight || now - statusCache.ts < ttl)) return;
-    if (statusCache.inFlight && statusCache.key === cacheKey) return;
+    if (!force && prev && (prev.inFlight || now - prev.ts < ttl)) return;
+    if (prev?.inFlight && !force) return;
 
-    statusCache.key = cacheKey;
-    statusCache.cid = normCid;
-    statusCache.inFlight = true;
+    const myGen = ++reqSeq;
+    setBoundedStatus(cacheKey, {
+      key: cacheKey,
+      cid: normCid,
+      ts: prev?.ts || 0,
+      reqGen: myGen,
+      inFlight: true,
+      data: prev?.data || null,
+    });
     Promise.resolve(window.__agProjectCall('getOpusGateStatus', { cascadeId: normCid }, 3000))
       .then((res) => {
-        if (disposed || statusCache.key !== cacheKey) return;
+        const cur = statusByKey.get(cacheKey);
+        if (disposed || !cur || cur.reqGen !== myGen) return;
         if (res && res.ok) {
           if (res.quotaState) lastQuotaState = res.quotaState;
-          statusCache.data = res;
-          statusCache.ts = Date.now();
+          setBoundedStatus(cacheKey, { ...cur, data: res, ts: Date.now() });
         }
       })
       .catch(() => {})
       .finally(() => {
-        if (statusCache.key === cacheKey) statusCache.inFlight = false;
+        const cur = statusByKey.get(cacheKey);
+        if (cur && cur.reqGen === myGen) {
+          setBoundedStatus(cacheKey, { ...cur, inFlight: false });
+        }
         if (!disposed) emitChange();
       });
   }
@@ -576,10 +614,8 @@ export function createOpusGatePillRuntime({
     const enabled = mode !== 'off';
     const cid = plan ? plan.cid : cidArg;
     const defaultModel = getDefaultReviewerModel();
-    const quotaState =
-      (statusCache.cid === cid ? statusCache.data?.quotaState || null : null) ||
-      statusCache.data?.quotaState ||
-      lastQuotaState;
+    const entry = cid ? getCachedEntry(cid) : null;
+    const quotaState = entry?.data?.quotaState || lastQuotaState;
     const box = plan ? plan.box : getMainBox();
     const boostAvailable = hasNativeBoostSlashCommand(box);
     if (!cid) {
@@ -604,7 +640,7 @@ export function createOpusGatePillRuntime({
         ? Boolean(plan.busy || running)
         : isConversationBusy(cid, { isRunning: running });
     const editorEmpty = plan ? plan.editorEmpty : isEditorEmpty(box);
-    const rawProp = statusCache.cid === cid ? statusCache.data?.proposal : null;
+    const rawProp = entry?.data?.proposal || null;
 
     let proposal = null;
     if (enabled && !activeReview && !busy && editorEmpty && rawProp && !rawProp.dismissed) {
@@ -666,7 +702,6 @@ export function createOpusGatePillRuntime({
     const busy = plan.busy !== undefined ? Boolean(plan.busy || running) : isConversationBusy(cid, { isRunning: running });
     if (cid !== prevCid) {
       prevCid = cid;
-      statusCache = { key: '', cid: '', ts: 0, inFlight: false, data: null };
       if (settleTimer) {
         clearTimeout(settleTimer);
         settleTimer = 0;
@@ -682,9 +717,9 @@ export function createOpusGatePillRuntime({
           fetchStatus(cid, { force: true });
         }
       }, 650);
-    } else if (cid && !busy && statusCache.cid !== cid) {
+    } else if (cid && !busy && !getCachedEntry(cid)?.data && !getCachedEntry(cid)?.inFlight) {
       fetchStatus(cid);
-    } else if (!cid && !lastQuotaState && statusCache.key !== '__global__') {
+    } else if (!cid && !lastQuotaState && !statusByKey.get('__global__')?.inFlight) {
       fetchStatus('', { force: false });
     }
 
@@ -712,7 +747,9 @@ export function createOpusGatePillRuntime({
     const activeCid = getActiveRouteCid();
     const targetCid = typeof ev?.detail?.cid === 'string' ? ev.detail.cid.trim() : '';
     if (targetCid && activeCid && targetCid !== activeCid) return;
-    statusCache = { key: '', cid: '', ts: 0, inFlight: false, data: null };
+    const invalidateCid = targetCid || activeCid;
+    if (invalidateCid) statusByKey.delete(cacheKeyForCid(invalidateCid));
+    else statusByKey.clear();
     emitChange(true);
     if (activeCid && !isConversationBusy(activeCid)) fetchStatus(activeCid, { force: true });
   };
@@ -723,6 +760,8 @@ export function createOpusGatePillRuntime({
   function dispose() {
     if (disposed) return;
     disposed = true;
+    reqSeq += 1;
+    statusByKey.clear();
     offStudioPrefs?.();
     if (typeof window === 'object' && typeof window?.removeEventListener === 'function') {
       window.removeEventListener('agy:decision-state-changed', onDecisionStateChanged);

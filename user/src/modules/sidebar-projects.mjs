@@ -243,6 +243,7 @@ export function createSidebarProjectsModule(rt) {
   const { FEAT, L, docRoot, state: rtState, escapeHtml, frame, hooks } = rt;
 
   let lastSig = '';
+  let lastActiveId = '';
   let lastDragEndTs = 0;
   let renamingId = '';
   let standaloneLimit = DEFAULT_STANDALONE_LIMIT;
@@ -572,6 +573,7 @@ export function createSidebarProjectsModule(rt) {
     const el = typeof document !== 'undefined' ? document.getElementById('ag-claude-sidebar-projects') : null;
     if (el) el.remove();
     lastSig = '';
+    lastActiveId = '';
     sortSnapshot = null;
     itemsById.clear();
   }
@@ -915,7 +917,6 @@ export function createSidebarProjectsModule(rt) {
       convSecCollapsed ? 1 : 0,
       standaloneLimit,
       renamingId,
-      activeId,
       allocated.items
         .map((p) =>
           `${p.id}:${p.name}:${p.collapsed ? 1 : 0}:${p.expandedOverride ? 1 : 0}:${p.hiddenCount}:${p.visibleChats
@@ -1181,13 +1182,25 @@ export function createSidebarProjectsModule(rt) {
 
       sbGrand.insertBefore(sec, sbParent.nextSibling);
       lastSig = '';
+      lastActiveId = '';
     } else if (wrongPosition) {
       sbGrand.insertBefore(sec, sbParent.nextSibling);
       lastSig = '';
+      lastActiveId = '';
     }
 
-    if (sig === lastSig) return true;
+    if (sig === lastSig) {
+      if (activeId !== lastActiveId) {
+        sec.querySelectorAll('.ag-sbp-row[data-ag-sbp-id]').forEach((row) => {
+          const want = row.getAttribute('data-ag-sbp-id') === activeId ? 'true' : 'false';
+          if (row.getAttribute('data-active') !== want) row.setAttribute('data-active', want);
+        });
+        lastActiveId = activeId;
+      }
+      return true;
+    }
     lastSig = sig;
+    lastActiveId = activeId;
 
     const projCountHint =
       allocated.hiddenTotal > 0
