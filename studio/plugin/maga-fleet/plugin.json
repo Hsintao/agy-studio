@@ -1,5 +1,5 @@
 {
   "name": "maga-fleet",
   "version": "1.0.0",
-  "description": "AGY Studio background Codex-style parallel subagent delegation (scout, worker, verifier)."
+  "description": "AGY Studio background parallel & clean-context subagent delegation (scout, runner, worker, verifier)."
 }

@@ -96,6 +96,7 @@ const PLUGIN_FILES = [
   'hooks/gate-check.mjs',
   'hooks/lib/git-landing.mjs',
   'hooks/lib/escalation.mjs',
+  'hooks/lib/fleet-nudges.mjs',
   'hooks/lib/quota-probe.mjs',
   'hooks/lib/proposal-builder.mjs',
 ];
@@ -105,6 +106,7 @@ const REQUIRED_PLUGIN_FILES = [
   'hooks/gate-check.mjs',
   'hooks/lib/git-landing.mjs',
   'hooks/lib/escalation.mjs',
+  'hooks/lib/fleet-nudges.mjs',
   'hooks/lib/quota-probe.mjs',
   'hooks/lib/proposal-builder.mjs',
 ];

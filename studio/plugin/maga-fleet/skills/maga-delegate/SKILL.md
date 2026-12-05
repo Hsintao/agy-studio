@@ -1,51 +1,49 @@
 ---
 name: maga-delegate
-description: Seamless Codex-style parallel subagent playbook (scout, worker, verifier) with clean-context scoped briefs, shared-worktree safety boundaries, and <=150-word evidence receipts.
+description: Seamless parallel & clean-context subagent playbook (scout, runner, worker, verifier) with Plan-time delegation, clean-context run->fix offloading, workspace boundaries, and concise receipts.
 ---
 
 # MAGA Seamless Subagent Delegation (`maga-delegate`)
 
-Delegate bounded sidecar work automatically via `invoke_subagent` while keeping the main conversation context clean and responsive. Reserve `swarm` strictly for `opus-gate` checkpoints or explicit user `/swarm`.
+Delegate BOTH parallel work AND noisy single-thread loops via `invoke_subagent` to keep the main context clean, fast, and responsive. Reserve `swarm` strictly for `opus-gate` checkpoints or explicit user `/swarm`.
 
 ## 1. Role Selection & Concurrency Caps
 
 | Role | Model | Max Concurrent | Purpose |
 | :--- | :--- | :--- | :--- |
-| `scout` | `flash` | `5` | Read-only codebase/log/dependency exploration and root-cause tracing. |
-| `worker` | `pro` | `3` soft (`5` if strictly disjoint) | Bounded code/test edits in an active linked feature worktree. |
-| `verifier` | `pro` | `1–2` | Read-only diff scope check (`git diff --name-only <= owned`) + full suite verification after workers return. |
+| `scout` | `flash` | `5` | Read-only unknown-location / `>=5`-file/cross-branch exploration, log/CI triage, read-only SSH status, and `search_web` external docs/references. |
+| `runner` | `pro` | `1–2` | Single-thread `run->fix` loops (`>=3` tries or heavy logs: remote SSH/container/batch smoke, env debugging, build/test fix loops). Long async waits stay in parent via native timers. |
+| `worker` | `pro` | `3` soft (`5` if disjoint) | Parallel implementation of independent modules, tests, or batch configs with disjoint `Owned files`. |
+| `verifier` | `pro` | `1–2` | Independent read-only diff scope audit (verify no silent core logic/eval/metric mutation), `run_id` provenance check, and final verification. |
 
-**Hard total concurrency ceiling**: at most `5` active subagents per turn. Never use `fork` or dump full chat history; pass a self-contained scoped brief instead.
+**Hard total concurrency ceiling**: at most `5` active subagents per turn (`max_depth = 1`). Never `fork` or dump full chat history; write a self-contained scoped brief.
 
-## 2. Critical-Path Local + Sidecar Parallel Heuristic
+## 2. Clean-Context Offload & Plan-Time Delegation
 
-1. Identify the **immediate blocking next step** and execute it locally in the main rollout so you never sit idle waiting on a trivial blocker.
-2. Fan out **non-blocking sidecars** immediately in parallel (`scout`s for distinct research questions; disjoint `worker`s for independent modules/tests).
-3. Skip delegation for small `< 5 min` changes or tightly coupled single-file edits.
-4. Trust authoritative `scout` receipts (`file:line` citations) without duplicating their reads; reuse idle subagents via `send_message` for related follow-ups.
+1. **Plan-Time Delegation (Dual-Model Alignment)**: When in Plan Mode (`exit_plan_mode`), write `scout` (research), `worker` (disjoint parallel edits), and `runner` (smoke/CI/compile loops) directly into the plan steps with explicit target paths and pass criteria so the execution model treats delegation as executing the plan.
+2. **Offload Single-Thread Dirty Loops (`runner`)**: Even on the critical path with concurrency=1, offload any step expected to take `>=3` run->fix iterations or produce verbose build/SSH/container logs to `runner`. Let it iterate (up to **6 iterations / 25 min**) and return only the green command, harness diff, and **Learned Env Facts**.
+   - **Re-dispatch cap**: If `runner` fails `BLOCKED`, parent may adjust the brief using its `Learned Env Facts` and re-dispatch **at most once** before deciding inline or escalating to the user.
+   - **Context pressure / research offload**: When main context grows heavy (`>= 200k` / `300k`) or the user asks for side-by-side branch/doc research, immediately spawn `scout`.
+3. **Critical-Path Local + Sidecar Parallel**: Keep truly local 1–2 step deterministic edits in the main thread while fanning out `scout`s / `worker`s in parallel. Never fall back to skipping delegation on non-trivial exploratory or iterative work.
+4. **Trust & Reuse**: Trust authoritative `scout` receipts (`file:line`) without duplicating reads; reuse idle subagents via `send_message` for closely related follow-ups.
 
-## 3. Shared-Worktree 4-Rule Safety Boundary (Mandatory for `worker`)
+## 3. Workspace & Shared-Safety Boundaries
 
-Before spawning any `worker`:
-1. **Linked Feature Worktree Required**: Confirm the parent session is already working inside a linked feature worktree (NEVER `main`).
-2. **Disjoint Write Sets**: Assign each `worker` an explicit `Owned files` list and `Do NOT touch` boundary; zero overlapping files between parallel workers or the parent.
-3. **Isolated Checks Only**: Instruct every `worker` to run targeted unit checks ONLY on its owned files — NEVER run `git` write/commit/checkout/reset commands, repo-wide bundle builds, or full `npm test`.
-4. **Parent Owns Serialization & Verification**: Parent alone runs builds, full `npm test`, and `git commit`; spawn `verifier` after all workers return to audit `git diff --name-only` stays within owned scope.
+- **Default `Workspace: 'inherit'`**: `scout` and `runner` MUST default to `'inherit'`. Only use `Workspace: 'share'` when `>=2` `worker`s must run parallel colliding builds, because `share` does NOT copy gitignored files (`.env`, `ENV.md`, data/ckpt symlinks, local venvs) — `share` workers must return patch/commit info for parent integration.
+- **Disjoint Write Sets (`worker`)**:
+  1. Respect repo workflow: require a linked feature worktree on `worktree-only`/`protect-main` repos (NEVER `main`); allow assigned workspace edits on `observe` research repos.
+  2. Assign explicit `Owned files` and `Do NOT touch` lists with zero overlap between parallel workers or the parent.
+  3. Workers run targeted owned-file checks ONLY — NEVER `git` writes, repo-wide bundle builds, or full `npm test`.
+  4. Parent owns builds, full `npm test`, and `git commit`; spawn `verifier` after changes land to confirm scope.
+- **Harness-Only Fence (`runner`)**: Brief MUST list `Editable harness files` (e.g., `scripts/smoke_*` or test harness), exact `Repro / Env gotchas`, `Target host` (1 host max), and `Done criteria`. Forbid editing core logic/model/eval/metric files; if root cause is in core code, `runner` stops and reports diagnosis + proposed diff.
 
-## 4. Scoped Brief & <= 150-Word Receipt Template
+## 4. Scoped Brief & Receipt Contract
 
-Every brief MUST include:
-- Exact active worktree absolute path.
-- Explicit `Owned files` / scope and `Do NOT touch` boundaries.
-- `"You are not alone in this worktree; never revert edits made by others."`
-- Never ask `scout` for long prose reports that override its receipt ceiling (`<= 150`w focused, `<= 250`w hard max); split broad audits across narrower scouts if more detail is needed.
-- Required `<= 150`-word structured Receipt:
-  - `Conclusion`: concise outcome
-  - `Evidence / Changes`: exact `file:line` or modified paths
-  - `Checks`: exact commands run and pass/fail counts
-  - `Risks`: open edge cases or `none`
+Include in every brief: workspace/worktree path, `Owned files` / `Editable harness files`, `Do NOT touch` boundary, and `"You are not alone in this workspace; never revert edits made by others."`
+- Never ask `scout` for long prose (`<= 150`w target, `250`w hard ceiling).
+- Require `worker`/`verifier` (`<= 150`w) and `runner` (`<= 180`w) structured receipts: `Verdict/Conclusion`, `Green Command / Repro` (for runner), `Changes / Evidence` (`file:line`), **`Learned Env Facts`** (env quirks for reuse), `Checks` (exact pass/fail), and `Risks / Core-Code Findings`.
 
 ## 5. Escalation Handoff
 
-- On Rung 1 (`[MAGA Escalation · Rung 1]` from `gate-check`), immediately delegate clean-context failure tracing to `scout` or `verifier` with the exact error signature and candidate paths before attempting more inline edits.
-- Reserve `/boost` for genuinely hard problems surfaced by the user-confirmed `⚡ Boost` pill.
+- On Rung 1 (`[MAGA Escalation · Rung 1]` from `gate-check`), immediately offload iterative run->fix debugging to `runner` (or read-only trace to `scout`/`verifier`) — delegating the loop IS executing the plan.
+- Reserve `/boost` for genuinely hard architectural/semantic problems surfaced by the user-confirmed `⚡ Boost` pill.

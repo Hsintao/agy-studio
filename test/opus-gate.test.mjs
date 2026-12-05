@@ -237,6 +237,7 @@ test('opus-gate-service persists quota, syncs plugin, enforces CAS dismiss, reco
     assert.ok(synced.files.includes('hooks/gate-check.mjs'));
     assert.ok(synced.files.includes('hooks/lib/git-landing.mjs'));
     assert.ok(synced.files.includes('hooks/lib/escalation.mjs'));
+    assert.ok(synced.files.includes('hooks/lib/fleet-nudges.mjs'));
     assert.equal(isOpusGatePluginInstalled({ pluginsDir: dirs.pluginsDir }), true);
     const gateCheckLines = fs
       .readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'gate-check.mjs'), 'utf8')
@@ -2552,7 +2553,12 @@ test('PreToolUse(exit_plan_mode) gates complex plans once per episode in auto mo
     const stateAfterDeny1 = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cidAuto}.json`), 'utf8'));
     assert.equal(stateAfterDeny1.autoCalls, 1);
 
-    // 3. Re-calling exit_plan_mode in same episode with a DIFFERENT revised plan hash is allowed (zero loop)
+    const assertAllowWithLicense = (res, msg) => {
+      assert.equal(res?.decision, 'allow', msg);
+      assert.match(res?.overwrite?.plan || '', /Execution license:/, msg);
+    };
+
+    // 3. Re-calling exit_plan_mode in same episode with a DIFFERENT revised plan hash is allowed with Execution license
     const allowRevised = evaluateHookEvent(
       {
         hookEventName: 'PreToolUse',
@@ -2562,7 +2568,7 @@ test('PreToolUse(exit_plan_mode) gates complex plans once per episode in auto mo
       },
       hookOpts()
     );
-    assert.deepEqual(allowRevised, { decision: 'allow' });
+    assertAllowWithLicense(allowRevised, 'revised complex plan receives execution license overwrite');
 
     // Subsequent Stop must NOT re-trigger a stale plan gate
     const stopAfterPlan = evaluateHookEvent(
@@ -2604,7 +2610,7 @@ test('PreToolUse(exit_plan_mode) gates complex plans once per episode in auto mo
       hookOpts()
     );
     assert.equal(deny2.decision, 'deny');
-    assert.deepEqual(
+    assertAllowWithLicense(
       evaluateHookEvent(
         {
           hookEventName: 'PreToolUse',
@@ -2614,7 +2620,7 @@ test('PreToolUse(exit_plan_mode) gates complex plans once per episode in auto mo
         },
         hookOpts()
       ),
-      { decision: 'allow' }
+      'complexPlan2 re-call receives execution license overwrite'
     );
 
     // 5. Next episode hitting autoCalls cap allows & writes non-blocking plan proposal
@@ -2636,7 +2642,7 @@ test('PreToolUse(exit_plan_mode) gates complex plans once per episode in auto mo
       },
       hookOpts()
     );
-    assert.deepEqual(allowCapped, { decision: 'allow' });
+    assertAllowWithLicense(allowCapped, 'capped complexPlan3 receives execution license overwrite');
     const cappedProp = readProposal(dirs, cidAuto);
     assert.equal(cappedProp?.kind, 'plan');
     assert.equal(cappedProp?.dismissed, false);
@@ -2661,7 +2667,7 @@ test('PreToolUse(exit_plan_mode) gates complex plans once per episode in auto mo
       },
       hookOpts()
     );
-    assert.deepEqual(
+    assertAllowWithLicense(
       evaluateHookEvent(
         {
           hookEventName: 'PreToolUse',
@@ -2671,16 +2677,16 @@ test('PreToolUse(exit_plan_mode) gates complex plans once per episode in auto mo
         },
         hookOpts()
       ),
-      { decision: 'allow' }
+      'swarm-reviewed complexPlan1 receives execution license overwrite'
     );
 
-    // 7. Quota blocked in auto mode -> allows & writes non-blocking proposal; self/subagent -> silent allow
+    // 7. Quota blocked in auto mode -> allows & writes non-blocking proposal; self -> allows with license & skips proposal; subagent -> silent allow
     const cidQuota = 'conv_exit_quota_3';
     fs.writeFileSync(
       dirs.quotaStateFile,
       JSON.stringify({ schema: 1, updatedAt: 980_000, claude: { fiveHourRemainingPct: 10, weeklyRemainingPct: 70 } })
     );
-    assert.deepEqual(
+    assertAllowWithLicense(
       evaluateHookEvent(
         {
           hookEventName: 'PreToolUse',
@@ -2690,13 +2696,13 @@ test('PreToolUse(exit_plan_mode) gates complex plans once per episode in auto mo
         },
         hookOpts()
       ),
-      { decision: 'allow' }
+      'quota-blocked complexPlan1 receives execution license overwrite'
     );
     assert.equal(readProposal(dirs, cidQuota)?.kind, 'plan');
     assert.equal(readProposal(dirs, cidQuota)?.quotaBlocked, true);
 
     const cidSelf = 'conv_exit_self_4';
-    assert.deepEqual(
+    assertAllowWithLicense(
       evaluateHookEvent(
         {
           hookEventName: 'PreToolUse',
@@ -2707,7 +2713,7 @@ test('PreToolUse(exit_plan_mode) gates complex plans once per episode in auto mo
         },
         hookOpts()
       ),
-      { decision: 'allow' }
+      'self-reviewer complexPlan1 still gets execution license overwrite without proposal'
     );
     assert.equal(readProposal(dirs, cidSelf), null);
 
@@ -2734,7 +2740,7 @@ test('PreToolUse(exit_plan_mode) gates complex plans once per episode in auto mo
       JSON.stringify({ schema: 1, updatedAt: 980_000, claude: { fiveHourRemainingPct: 85, weeklyRemainingPct: 80 } })
     );
     fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'semi' }));
-    assert.deepEqual(
+    assertAllowWithLicense(
       evaluateHookEvent(
         {
           hookEventName: 'PreToolUse',
@@ -2744,7 +2750,7 @@ test('PreToolUse(exit_plan_mode) gates complex plans once per episode in auto mo
         },
         hookOpts()
       ),
-      { decision: 'allow' }
+      'semi-mode complexPlan1 receives execution license overwrite'
     );
     const semiProp = readProposal(dirs, cidSemi);
     assert.equal(semiProp?.kind, 'plan');
@@ -2857,18 +2863,17 @@ test('resolveEffectiveGateMode unifies hook and preflight precedence across lega
       source: 'project',
       projectMode: 'semi',
     });
-    assert.deepEqual(
-      evaluateHookEvent(
-        {
-          hookEventName: 'PreToolUse',
-          conversationId: 'conv_eff_pin_3',
-          cwd: tempRepo,
-          toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan } },
-        },
-        commonOpts
-      ),
-      { decision: 'allow' }
+    const pinExit = evaluateHookEvent(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: 'conv_eff_pin_3',
+        cwd: tempRepo,
+        toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan } },
+      },
+      commonOpts
     );
+    assert.equal(pinExit.decision, 'allow');
+    assert.match(pinExit.overwrite?.plan || '', /Execution license:/);
     assert.equal(readProposal(dirs, 'conv_eff_pin_3')?.kind, 'plan');
     const pfPin = evaluatePreflight(
       { kind: 'plan', reason: 'User pinned semi', cid: 'conv_eff_pin_pf_3', cwd: tempRepo },
@@ -2877,25 +2882,24 @@ test('resolveEffectiveGateMode unifies hook and preflight precedence across lega
     assert.equal(pfPin.action, 'propose');
     assert.equal(pfPin.mode, 'semi');
 
-    // 4. Project `review: 'off'` suppresses BOTH hook and preflight
+    // 4. Project `review: 'off'` suppresses Opus review proposals/preflight while keeping zero-friction Fleet execution license
     writePolicy({ gates: { review: 'off', reviewSource: 'user', shellLocks: 'hook' } });
     assert.deepEqual(resolveEffectiveGateMode({ opusGateMode: 'auto' }, tempRepo, dirs.stateDir), {
       mode: 'off',
       source: 'project',
       projectMode: 'off',
     });
-    assert.deepEqual(
-      evaluateHookEvent(
-        {
-          hookEventName: 'PreToolUse',
-          conversationId: 'conv_eff_off_4',
-          cwd: tempRepo,
-          toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan } },
-        },
-        commonOpts
-      ),
-      { decision: 'allow' }
+    const projOffExit = evaluateHookEvent(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: 'conv_eff_off_4',
+        cwd: tempRepo,
+        toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan } },
+      },
+      commonOpts
     );
+    assert.equal(projOffExit.decision, 'allow');
+    assert.match(projOffExit.overwrite?.plan || '', /Execution license:/);
     assert.equal(readProposal(dirs, 'conv_eff_off_4'), null);
     assert.deepEqual(
       evaluatePreflight(
@@ -2905,7 +2909,7 @@ test('resolveEffectiveGateMode unifies hook and preflight precedence across lega
       { action: 'skip', reason: 'project_mode_off', mode: 'off' }
     );
 
-    // 5. Global 'off' overrides even user-pinned project 'auto'
+    // 5. Global 'off' overrides even user-pinned project 'auto' (Opus Review off; Fleet license keeps active only when maga-fleet installed)
     writePolicy({ gates: { review: 'auto', reviewSource: 'user', shellLocks: 'hook' } });
     fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'off' }));
     assert.deepEqual(resolveEffectiveGateMode({ opusGateMode: 'off' }, tempRepo, dirs.stateDir), {
@@ -2913,15 +2917,27 @@ test('resolveEffectiveGateMode unifies hook and preflight precedence across lega
       source: 'global',
       projectMode: '',
     });
+    const offWithFleet = evaluateHookEvent(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: 'conv_eff_global_off_5',
+        cwd: tempRepo,
+        toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan } },
+      },
+      commonOpts
+    );
+    assert.equal(offWithFleet.decision, 'allow');
+    assert.match(offWithFleet.overwrite?.plan || '', /Execution license:/);
+    assert.equal(readProposal(dirs, 'conv_eff_global_off_5'), null);
     assert.deepEqual(
       evaluateHookEvent(
         {
           hookEventName: 'PreToolUse',
-          conversationId: 'conv_eff_global_off_5',
+          conversationId: 'conv_eff_global_off_5b',
           cwd: tempRepo,
           toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan } },
         },
-        commonOpts
+        { ...commonOpts, pluginsDir: dirs.stateDir }
       ),
       { decision: 'allow' }
     );

@@ -13,7 +13,18 @@ import {
 } from '../studio/daemon/fleet-service.mjs';
 import { buildBoostHandoffBrief, getOpusGateStatus } from '../studio/daemon/opus-gate-service.mjs';
 import { evaluateHookEvent } from '../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
-import { parseRunCommandOutcome, syncEscalationFromTranscript } from '../studio/plugin/maga-opus-gate/hooks/lib/escalation.mjs';
+import {
+  extractCmdFamily,
+  isBenignReadOnlyCommand,
+  parseRunCommandOutcome,
+  syncEscalationFromTranscript,
+} from '../studio/plugin/maga-opus-gate/hooks/lib/escalation.mjs';
+import {
+  buildPlanDelegationOverwrite,
+  checkSubagentClusterGuard,
+  evaluateFleetPreInvocationNudge,
+} from '../studio/plugin/maga-opus-gate/hooks/lib/fleet-nudges.mjs';
+import { execFileSync } from 'node:child_process';
 import { resolveAutonomyPillViewModel } from '../studio/modules/autonomy-pill.mjs';
 import {
   appendBoostEscalateCardToFragment,
@@ -118,7 +129,7 @@ function makeHookOpts(dirs, extra = {}) {
 test('L0 Static: maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B & hook/UI line ceilings', () => {
   const agentsDir = path.join(REPO, 'studio', 'plugin', 'maga-fleet', 'agents');
   const agentFiles = fs.readdirSync(agentsDir).filter((f) => f.endsWith('.md')).sort();
-  assert.deepEqual(agentFiles, ['scout.md', 'verifier.md', 'worker.md']);
+  assert.deepEqual(agentFiles, ['runner.md', 'scout.md', 'verifier.md', 'worker.md']);
 
   for (const file of agentFiles) {
     const raw = fs.readFileSync(path.join(agentsDir, file), 'utf8');
@@ -131,6 +142,14 @@ test('L0 Static: maga-fleet agent frontmatter, tool allowlist, max_depth=1, rule
     assert.equal(fm.mainAgent, false, `${file}: mainAgent must be false`);
     assert.ok(['flash', 'pro', 'flash_lite'].includes(fm.model), `${file}: disallowed model '${fm.model}' (never inherit)`);
     assert.ok(Array.isArray(fm.tools) && fm.tools.length > 0, `${file}: non-empty tools allowlist required`);
+    if (file === 'scout.md') {
+      assert.equal(fm.tools.includes('search_web'), true, 'scout.md must include search_web for external research');
+    }
+    if (file === 'runner.md') {
+      assert.equal(fm.model, 'pro');
+      assert.equal(fm.commandExecutionPolicy, 'auto');
+      assert.match(raw, /Harness-Only Editable Scope/i);
+    }
     for (const tool of fm.tools) {
       assert.equal(HOST_ALLOWED_AGENT_TOOLS.has(tool), true, `${file}: unknown/unmapped host tool '${tool}'`);
       assert.equal(FORBIDDEN_DELEGATION_TOOLS.has(tool), false, `${file}: nested delegation tool '${tool}' forbidden`);
@@ -143,10 +162,12 @@ test('L0 Static: maga-fleet agent frontmatter, tool allowlist, max_depth=1, rule
   assert.ok(rulesStat.size > 0 && rulesStat.size <= 1000, `maga-fleet rules/AGENTS.md must be <=1000B, got ${rulesStat.size}`);
   assert.match(rulesText, /subagent or swarm worker.*do NOT spawn/i);
 
-  const escSrc = fs.readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'lib', 'escalation.mjs'), 'utf8');
-  const relImports = [...escSrc.matchAll(/from\s+['"](\.[^'"]+)['"]/g)].map((m) => m[1]);
-  for (const spec of relImports) {
-    assert.ok(!spec.startsWith('../'), `escalation.mjs must stay inside hooks/: unexpected import '${spec}'`);
+  for (const helperRel of ['escalation.mjs', 'fleet-nudges.mjs']) {
+    const src = fs.readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'lib', helperRel), 'utf8');
+    const relImports = [...src.matchAll(/from\s+['"](\.[^'"]+)['"]/g)].map((m) => m[1]);
+    for (const spec of relImports) {
+      assert.ok(!spec.startsWith('../'), `${helperRel} must stay inside hooks/: unexpected import '${spec}'`);
+    }
   }
 
   const gateLines = fs
@@ -645,6 +666,417 @@ test('transcript escalation handles CANCELED/INVALID/tail RUNNING steps, batch f
     const saved3 = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cid3}.json`), 'utf8'));
     assert.equal(saved3.escalation.lastTranscriptStepIdx, 5);
     assert.equal(Object.keys(saved3.escalation.errorCounts).length, 2, 'earlier step 4 must not be skipped when step 5 carries errText');
+  } finally {
+    dirs.cleanup();
+  }
+});
+
+test('exit_plan_mode Execution License overwrite works across modes and research-cluster silence while skipping trivial & explicit-delegation plans', () => {
+  const dirs = makeTempDirs('fleet-plan-lic-');
+  const researchRepo = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-research-repo-')));
+  const opts = makeHookOpts(dirs);
+
+  try {
+    execFileSync('git', ['-C', researchRepo, 'init', '-b', 'main'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const repoKey = fs.realpathSync.native(path.join(researchRepo, '.git')).replace(/\\/g, '/').toLowerCase();
+    fs.writeFileSync(
+      path.join(dirs.stateDir, 'git-workflow-policy.json'),
+      JSON.stringify({
+        schema: 1,
+        defaultMode: 'observe',
+        projects: { [repoKey]: { mode: 'observe', profile: 'research-cluster', displayRoot: researchRepo } },
+      })
+    );
+    fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi', opusGateModel: 'opus' }));
+
+    assert.equal(buildPlanDelegationOverwrite('Run npm test and report.'), null);
+    assert.equal(buildPlanDelegationOverwrite('# Plan\n1. Delegate smoke loop to `runner` via `invoke_subagent`.'), null);
+
+    // P1-1: Research bare words (DataLoader worker, reward verifier, eval runner) MUST NOT skip Execution license
+    const researchBarePlan =
+      '# RL Reward & Eval Plan\n' +
+      '1. Update train/dataloader.py DataLoader worker batch size.\n' +
+      '2. Adjust eval/verifier.py reward verifier threshold.\n' +
+      '3. Run scripts/eval_runner.py eval runner on baseline checkpoint.\n' +
+      '4. Compare scores in docs/report.md.';
+    const bareRes = buildPlanDelegationOverwrite(researchBarePlan);
+    assert.match(bareRes?.plan || '', /Execution license:/);
+
+    const smokePlan = '1. Modify smoke_w2.py\n2. ssh ascend64-0 docker exec levi-npu python smoke_w2.py\n3. Report green command.';
+    const resResearch = evaluateHookEvent(
+      { hookEventName: 'PreToolUse', conversationId: 'conv_res_plan_1', cwd: researchRepo, toolCall: { name: 'exit_plan_mode', args: { plan: smokePlan } } },
+      opts
+    );
+    assert.equal(resResearch.decision, 'allow');
+    assert.match(resResearch.overwrite?.plan || '', /Execution license:/);
+    assert.match(resResearch.overwrite?.plan || '', /Offload hint:/);
+    assert.equal(fs.existsSync(path.join(dirs.proposalsDir, 'conv_res_plan_1.json')), false, 'research-cluster stays silent on Opus proposals');
+
+    // P1-4: opusGateMode: 'off' keeps maga-fleet Execution license active when installed (zero Opus proposals), and stays silent when absent
+    fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'off', opusGateModel: 'opus' }));
+    const offWithFleet = evaluateHookEvent(
+      { hookEventName: 'PreToolUse', conversationId: 'conv_off_plan_2', cwd: researchRepo, toolCall: { name: 'exit_plan_mode', args: { plan: smokePlan } } },
+      opts
+    );
+    assert.equal(offWithFleet.decision, 'allow');
+    assert.match(offWithFleet.overwrite?.plan || '', /Execution license:/);
+    assert.equal(fs.existsSync(path.join(dirs.proposalsDir, 'conv_off_plan_2.json')), false);
+
+    assert.deepEqual(
+      evaluateHookEvent(
+        { hookEventName: 'PreToolUse', conversationId: 'conv_off_plan_no_fleet_3', cwd: researchRepo, toolCall: { name: 'exit_plan_mode', args: { plan: smokePlan } } },
+        { ...opts, pluginsDir: dirs.pluginsDir }
+      ),
+      { decision: 'allow' }
+    );
+  } finally {
+    fs.rmSync(researchRepo, { recursive: true, force: true });
+    dirs.cleanup();
+  }
+});
+
+test('PreToolUse(run_command) Subagent Cluster Guard asks on destructive/job-control remote SSH while allowing parent & safe remote smoke', () => {
+  const dirs = makeTempDirs('fleet-cluster-guard-');
+  const opts = makeHookOpts(dirs);
+  fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi', opusGateModel: 'opus' }));
+
+  try {
+    assert.equal(checkSubagentClusterGuard('read_file', { Path: '/tmp/a' }), null);
+
+    for (const cmd of [
+      "ssh ascend64-0 'pkill -f native_caption_alignment'",
+      "ssh -o ConnectTimeout=10 host 'rm -rf /mnt/shared/exp1'",
+      "ssh host 'rm -r -f /mnt/shared/x'",
+      "ssh host 'rm --recursive --force /mnt/shared/x'",
+      "ssh host 'rm -rf /tmp/../mnt/shared/x'",
+      "ssh host 'find /mnt/shared -delete'",
+      "ssh host 'docker compose down'",
+      "ssh host 'docker container rm c1'",
+      "ssh host 'kubectl delete pod p1'",
+      "ssh host 'docker restart levi-npu'",
+      "ssh host 'scancel 123456'",
+      "timeout 120 ssh h 'pkill -f train'",
+      "timeout -s KILL -k 5 60s ssh h 'rm -rf /mnt/shared/x'",
+      "setsid -f stdbuf -oL nice -n 10 ssh h 'scancel 123'",
+      "ssh h 'pgrep python | xargs kill -9'",
+      "ssh h \"pgrep python | xargs -I {} sh -c 'kill -9 {}'\"",
+      "ssh ascend64-0 <<'EOF'\nexport X=1\npkill -f train\nEOF",
+      'ssh h <<< "pkill -f train"',
+    ]) {
+      const guarded = evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: 'conv_child_guard_1',
+          isSubagent: true,
+          toolCall: { name: 'run_command', args: { CommandLine: cmd } },
+        },
+        opts
+      );
+      assert.equal(guarded.decision, 'ask', `expected ask for subagent cmd: ${cmd}`);
+      assert.match(guarded.reason, /Cluster Guard/);
+    }
+
+    // P1-4: Subagent cluster guard remains active even when opusGateMode is globally 'off'
+    fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'off', opusGateModel: 'opus' }));
+    assert.equal(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: 'conv_child_off_guard',
+          isSubagent: true,
+          toolCall: { name: 'run_command', args: { CommandLine: "ssh host 'pkill -f train'" } },
+        },
+        opts
+      ).decision,
+      'ask'
+    );
+    fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi', opusGateModel: 'opus' }));
+
+    for (const safeCmd of [
+      "ssh -o ConnectTimeout=15 ascend64-0 'export CUDA_VISIBLE_DEVICES=-1; ls -la /tmp'",
+      "ssh -o ConnectTimeout=15 ascend64-0 'docker exec -i levi-npu python scripts/train/smoke.py --cpu'",
+      'ssh h "grep -n kill log"',
+      'srun --kill-on-bad-exit python train.py',
+      "ssh h 'rm -rf /tmp/verify_anyres_8bvit'",
+      "ssh h 'kill -0 12345'",
+      "timeout 120 ssh h 'docker exec c python smoke.py'",
+      "ssh h <<'EOF'\npython smoke.py\nEOF",
+      "cat <<'EOF'\nssh h pkill -f train\nEOF",
+      "ssh h \"grep '<<< kill' log\"",
+    ]) {
+      assert.deepEqual(
+        evaluateHookEvent(
+          {
+            hookEventName: 'PreToolUse',
+            conversationId: 'conv_child_safe_2',
+            parentConversationId: 'conv_parent_0',
+            toolCall: { name: 'run_command', args: { CommandLine: safeCmd } },
+          },
+          opts
+        ),
+        { decision: 'allow' },
+        `unexpected guard prompt for safe subagent cmd: ${safeCmd}`
+      );
+    }
+
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: 'conv_parent_0',
+          toolCall: { name: 'run_command', args: { CommandLine: "ssh ascend64-0 'pkill -f train'" } },
+        },
+        opts
+      ),
+      { decision: 'allow' },
+      'parent session must not be double-prompted by child cluster guard'
+    );
+  } finally {
+    dirs.cleanup();
+  }
+});
+
+test('Unwrapped SSH/Docker/srun command families preserve remote read-only patrols and detect cross-signature episode & edit-run-fail loops', () => {
+  assert.equal(
+    extractCmdFamily('ssh -o ConnectTimeout=15 ascend64-0 "export CUDA_VISIBLE_DEVICES=-1; docker exec -w /tmp -i levi-npu bash -c \'.venv-npu/bin/python smoke.py\'"'),
+    'ssh:docker:python:smoke.py'
+  );
+  assert.equal(
+    extractCmdFamily('cd /wt && python3 -m py_compile a.py && scp a.py h:/tmp/ && ssh h \'export X=1; docker exec -i c bash -c ".venv/bin/python -u scripts/smoke.py --cpu"\''),
+    'ssh:docker:python:smoke.py'
+  );
+  assert.equal(extractCmdFamily("ssh -o ConnectTimeout=15 ascend64-0 'export CUDA_VISIBLE_DEVICES=-1; ls -la /tmp'"), 'ssh:ls');
+  assert.equal(extractCmdFamily("ssh ascend64-0 'npu-smi info'"), 'ssh:npu-smi');
+  assert.equal(extractCmdFamily('srun -p gpu -N 1 --gres=gpu:1 python train.py'), 'srun:python:train.py');
+  assert.equal(extractCmdFamily("timeout -k 5 120 ssh h 'docker exec c python smoke.py'"), 'ssh:docker:python:smoke.py');
+  assert.equal(extractCmdFamily('stdbuf -oL nice -n 5 python train.py'), 'python:train.py');
+  assert.equal(isBenignReadOnlyCommand("ssh ascend64-0 'export CUDA_VISIBLE_DEVICES=-1; npu-smi info'"), true);
+  assert.equal(isBenignReadOnlyCommand("ssh ascend64-0 'ls -la | head -n 5'"), true);
+  assert.equal(isBenignReadOnlyCommand("ssh ascend64-0 'docker exec levi-npu python smoke.py'"), false);
+
+  const dirs = makeTempDirs('fleet-episode-');
+  const researchRepo = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-ep-repo-')));
+  const cid = 'conv_ep_research_1';
+  const opts = makeHookOpts(dirs, { now: 1_000_000 });
+
+  try {
+    execFileSync('git', ['-C', researchRepo, 'init', '-b', 'main'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const repoKey = fs.realpathSync.native(path.join(researchRepo, '.git')).replace(/\\/g, '/').toLowerCase();
+    fs.writeFileSync(
+      path.join(dirs.stateDir, 'git-workflow-policy.json'),
+      JSON.stringify({
+        schema: 1,
+        defaultMode: 'observe',
+        projects: { [repoKey]: { mode: 'observe', profile: 'research-cluster', displayRoot: researchRepo } },
+      })
+    );
+    fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'auto', opusGateModel: 'opus' }));
+
+    const smokeCmd = "ssh -o ConnectTimeout=15 ascend64-0 'export CUDA_VISIBLE_DEVICES=-1; docker exec -i levi-npu python smoke.py --cpu'";
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: researchRepo, toolCall: { name: 'run_command', args: { CommandLine: smokeCmd } }, error: 'the input device is not a TTY' }, opts);
+    // Remote SSH read-only patrol AND local/remote helper scripts (parse_log.py) MUST NOT reset ssh:docker:python:smoke.py
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: researchRepo, toolCall: { name: 'run_command', args: { CommandLine: "ssh ascend64-0 'npu-smi info'" } }, error: '' }, opts);
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: researchRepo, toolCall: { name: 'run_command', args: { CommandLine: 'python parse_log.py' } }, error: '' }, opts);
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: researchRepo, toolCall: { name: 'run_command', args: { CommandLine: "ssh ascend64-0 'python parse_log.py'" } }, error: '' }, opts);
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: researchRepo, toolCall: { name: 'run_command', args: { CommandLine: smokeCmd } }, error: 'RuntimeError: torch_npu is_bf16_supported' }, opts);
+    assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: researchRepo }, opts), {});
+
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: researchRepo, toolCall: { name: 'run_command', args: { CommandLine: smokeCmd } }, error: 'aclInit failed error code 107001' }, opts);
+    const rung1 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cid, cwd: researchRepo }, opts);
+    assert.match(rung1.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Escalation · Rung 1\].*ssh:docker:python:smoke\.py.*runner.*IS executing the plan/);
+    assert.equal(fs.existsSync(path.join(dirs.proposalsDir, `${cid}.json`)), false, 'research-cluster silent repo never writes Boost proposals');
+
+    // Edit(X) -> run -> fail loop across 3 iterations in another conversation triggers edit_loop Rung 1
+    const cidEdit = 'conv_edit_loop_2';
+    const smokeFile = path.join(researchRepo, 'scripts', 'smoke.py');
+    for (let i = 1; i <= 3; i += 1) {
+      evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidEdit, cwd: researchRepo, toolCall: { name: 'edit_file', args: { Path: smokeFile } } }, opts);
+      evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidEdit, cwd: researchRepo, toolCall: { name: 'run_command', args: { CommandLine: 'cat scripts/smoke.py' } }, error: '' }, opts);
+      evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidEdit, cwd: researchRepo, toolCall: { name: 'run_command', args: { CommandLine: `python scripts/smoke.py --try ${i}` } }, error: `ERR_TRY_${i}` }, opts);
+    }
+    const editRung1 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidEdit, cwd: researchRepo }, opts);
+    assert.match(editRung1.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Escalation · Rung 1\] Iterative edit-run-fail loop \(3x.*smoke\.py/);
+
+    // Passing smoke resets episode cleanly
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidEdit, cwd: researchRepo, toolCall: { name: 'run_command', args: { CommandLine: 'python scripts/smoke.py --try 4' } }, error: '' }, opts);
+    const savedEdit = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cidEdit}.json`), 'utf8'));
+    assert.equal(savedEdit.escalation.editRunFail.count, 0);
+
+    // Edit(X) -> py_compile (ok) -> scp (ok) -> ssh(fail) x3 preserves editRunFail across scp until ssh succeeds
+    const cidScpEdit = 'conv_edit_scp_loop_3';
+    for (let i = 1; i <= 3; i += 1) {
+      evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidScpEdit, cwd: researchRepo, toolCall: { name: 'edit_file', args: { Path: smokeFile } } }, opts);
+      evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidScpEdit, cwd: researchRepo, toolCall: { name: 'run_command', args: { CommandLine: 'python3 -m py_compile scripts/smoke.py' } }, error: '' }, opts);
+      evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidScpEdit, cwd: researchRepo, toolCall: { name: 'run_command', args: { CommandLine: 'scp scripts/smoke.py h:/tmp/' } }, error: '' }, opts);
+      evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidScpEdit, cwd: researchRepo, toolCall: { name: 'run_command', args: { CommandLine: "ssh h 'docker exec c python smoke.py'" } }, error: `ERR_SCP_${i}` }, opts);
+    }
+    const savedBeforeHint = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cidScpEdit}.json`), 'utf8'));
+    assert.equal(savedBeforeHint.escalation.editRunFail.count, 3);
+    assert.equal(savedBeforeHint.escalation.pendingHintKind, 'edit_loop');
+    const scpRung1 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidScpEdit, cwd: researchRepo }, opts);
+    assert.match(scpRung1.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Escalation · Rung 1\] Iterative edit-run-fail loop \(3x.*smoke\.py/);
+
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidScpEdit, cwd: researchRepo, toolCall: { name: 'run_command', args: { CommandLine: "ssh h 'docker exec c python smoke.py'" } }, error: '' }, opts);
+    const savedAfterPass = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cidScpEdit}.json`), 'utf8'));
+    assert.equal(savedAfterPass.escalation.editRunFail.count, 0);
+  } finally {
+    fs.rmSync(researchRepo, { recursive: true, force: true });
+    dirs.cleanup();
+  }
+});
+
+test('PreInvocation single-channel nudges handle cache_read_tokens+input_tokens (200k/300k), planner 6-step read spin, Rung-1 mutex & PostToolUse stepIdx dedup', () => {
+  const dirs = makeTempDirs('fleet-nudges-');
+  const transcriptPath = path.join(dirs.root, 'transcript.jsonl');
+  const appendJsonl = (obj) => fs.appendFileSync(transcriptPath, `${JSON.stringify(obj)}\n`, 'utf8');
+  const opts = makeHookOpts(dirs, { transcriptPath });
+
+  try {
+    fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi', opusGateCheckpoints: { debug: true } }));
+
+    // 1. Planner 6 consecutive read_file steps after USER_INPUT -> Plan Exploration nudge once per epoch
+    const cidPlan = 'conv_nudge_plan_1';
+    appendJsonl({ step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'Investigate main branch config' });
+    for (let s = 1; s <= 6; s += 1) {
+      appendJsonl({ step_index: s * 2 - 1, type: 'PLANNER_RESPONSE', status: 'DONE', input_tokens: 5000, cache_read_tokens: 20000, tool_calls: [{ name: 'read_file', args: { Path: `/repo/f${s}.py` } }] });
+      appendJsonl({ step_index: s * 2, type: 'GENERIC', status: 'DONE', content: 'ok' });
+    }
+    const planNudge = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidPlan, transcriptPath }, opts);
+    assert.match(planNudge.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Plan Exploration\].*scout/);
+    assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidPlan, transcriptPath }, opts), {}, 'same epoch fires only once');
+
+    // 2. Context 200k / 300k bands + Rung-1 mutual exclusion
+    const tpCtx = path.join(dirs.root, 'ctx-transcript.jsonl');
+    const appendCtx = (obj) => fs.appendFileSync(tpCtx, `${JSON.stringify(obj)}\n`, 'utf8');
+    const cidCtx = 'conv_nudge_ctx_2';
+    appendCtx({ step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'Continue' });
+    appendCtx({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'edit_file', args: { Path: '/repo/a.py' } }] });
+    appendCtx({ step_index: 2, type: 'GENERIC', status: 'DONE', content: 'Edited' });
+    for (let i = 0; i < 6; i += 1) {
+      appendCtx({
+        step_index: 3 + i * 2,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        input_tokens: 8000,
+        cache_read_tokens: 210000,
+        tool_calls: [{ name: 'run_command', args: { CommandLine: JSON.stringify('node check.mjs') } }],
+      });
+      appendCtx({ step_index: 4 + i * 2, type: 'GENERIC', status: 'DONE', content: i < 3 ? 'Command exited with code 1.\n\nCommand output:\nERR_SAME: boom' : 'Command exited with code 0.\n\nCommand output:\nok' });
+    }
+    // Note step 4..8 had 3x failure on check.mjs BEFORE later exit 0 cleared? Let's test explicit Rung-1 + 218k mutex separately:
+    const tpMutex = path.join(dirs.root, 'mutex-transcript.jsonl');
+    const appendMutex = (obj) => fs.appendFileSync(tpMutex, `${JSON.stringify(obj)}\n`, 'utf8');
+    appendMutex({ step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'Fix' });
+    appendMutex({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'edit_file', args: { Path: '/repo/a.py' } }] });
+    appendMutex({ step_index: 2, type: 'GENERIC', status: 'DONE', content: 'ok' });
+    for (let i = 0; i < 6; i += 1) {
+      appendMutex({
+        step_index: 3 + i * 2,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        input_tokens: 8000,
+        cache_read_tokens: 210000,
+        tool_calls: [{ name: 'run_command', args: { CommandLine: JSON.stringify('python run.py') } }],
+      });
+      appendMutex({
+        step_index: 4 + i * 2,
+        type: 'GENERIC',
+        status: 'DONE',
+        content: i >= 3 ? 'Command exited with code 1.\n\nCommand output:\nERR_MUTEX: boom' : 'Command exited with code 0.\n\nCommand output:\nlog',
+      });
+    }
+    const r1First = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidCtx, transcriptPath: tpMutex }, { ...opts, transcriptPath: tpMutex });
+    assert.equal(r1First.injectSteps?.length, 1, 'must inject single channel only');
+    assert.match(r1First.injectSteps[0].systemMessage.systemMessage, /\[MAGA Escalation · Rung 1\]/);
+    const ctxAfterRung1 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidCtx, transcriptPath: tpMutex }, { ...opts, transcriptPath: tpMutex });
+    assert.match(ctxAfterRung1.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Context 218k\]/);
+    assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidCtx, transcriptPath: tpMutex }, { ...opts, transcriptPath: tpMutex }), {}, '200k band fires only once');
+
+    // Exceeding 300k triggers 300k band once
+    appendMutex({ step_index: 20, type: 'PLANNER_RESPONSE', status: 'DONE', input_tokens: 12000, cache_read_tokens: 320000, tool_calls: [{ name: 'read_file', args: { Path: '/repo/big.log' } }] });
+    appendMutex({ step_index: 21, type: 'GENERIC', status: 'DONE', content: 'ok' });
+    const ctx300 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidCtx, transcriptPath: tpMutex }, { ...opts, transcriptPath: tpMutex });
+    assert.match(ctx300.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Context 332k\]/);
+
+    // Subagent skips PreInvocation nudges completely
+    assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: 'conv_child_nudge', isSubagent: true, transcriptPath: tpMutex }, opts), {});
+    assert.equal(evaluateFleetPreInvocationNudge({}, ''), null);
+
+    // 3. PostToolUse(run_command) with non-empty errText skips double-counting if transcript already synced same stepIdx
+    const tpDedup = path.join(dirs.root, 'dedup-transcript.jsonl');
+    fs.writeFileSync(
+      tpDedup,
+      [
+        JSON.stringify({ step_index: 3, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args: { CommandLine: JSON.stringify('node check.mjs') } }] }),
+        JSON.stringify({ step_index: 4, type: 'GENERIC', status: 'DONE', content: 'Command exited with code 1.\n\nCommand output:\nERR_ONCE: failed' }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const cidDedup = 'conv_err_dedup_3';
+    evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidDedup,
+        stepIdx: 4,
+        transcriptPath: tpDedup,
+        toolCall: { name: 'run_command', args: { CommandLine: 'node check.mjs' } },
+        error: 'ERR_ONCE: failed',
+      },
+      { ...opts, transcriptPath: tpDedup }
+    );
+    const savedDedup = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cidDedup}.json`), 'utf8'));
+    assert.equal(savedDedup.consecutiveErrors, 1, 'must not double-count step 4 already synced from transcript');
+
+    // 4. P2-2 / Round-2 P2: Background command timeout SYSTEM_MESSAGE uses episodeOnly for <=300s (no Rung 2/errorCounts) and ignores >300s long jobs
+    const tpTimeout = path.join(dirs.root, 'timeout-transcript.jsonl');
+    const timeoutLines = [];
+    for (let i = 1; i <= 3; i += 1) {
+      timeoutLines.push(
+        JSON.stringify({
+          step_index: 10 + i,
+          type: 'SYSTEM_MESSAGE',
+          content: `<SYSTEM_MESSAGE>\nBackground command is still running after 300s: ssh h 'docker exec c python smoke.py'\n</SYSTEM_MESSAGE>`,
+        })
+      );
+    }
+    fs.writeFileSync(tpTimeout, `${timeoutLines.join('\n')}\n`, 'utf8');
+    const convTimeout = { consecutiveErrors: 0, lastErrorSig: '' };
+    const tSync = syncEscalationFromTranscript(convTimeout, tpTimeout);
+    assert.equal(tSync.processed, 3);
+    assert.equal(tSync.rung2Events.length, 0);
+    assert.equal(convTimeout.consecutiveErrors, 0);
+    assert.deepEqual(convTimeout.escalation.errorCounts, {});
+    assert.equal(convTimeout.escalation.familyEpisodes['ssh:docker:python:smoke.py']?.count, 3);
+    assert.equal(convTimeout.escalation.pendingHintKind, 'episode');
+
+    // Even 5x 300s timeouts never trigger Rung 2, and >300s (600s) long job advances cursor without counting as failure
+    for (let i = 4; i <= 5; i += 1) {
+      fs.appendFileSync(
+        tpTimeout,
+        JSON.stringify({
+          step_index: 10 + i,
+          type: 'SYSTEM_MESSAGE',
+          content: `<SYSTEM_MESSAGE>\nBackground command is still running after 300s: ssh h 'docker exec c python smoke.py'\n</SYSTEM_MESSAGE>`,
+        }) + '\n',
+        'utf8'
+      );
+    }
+    fs.appendFileSync(
+      tpTimeout,
+      JSON.stringify({
+        step_index: 20,
+        type: 'SYSTEM_MESSAGE',
+        content: `<SYSTEM_MESSAGE>\nBackground command is still running after 600s: ssh h 'docker exec c python smoke.py'\n</SYSTEM_MESSAGE>`,
+      }) + '\n',
+      'utf8'
+    );
+    const tSync2 = syncEscalationFromTranscript(convTimeout, tpTimeout);
+    assert.equal(tSync2.processed, 2, 'only the 2 new <=300s timeouts count; 600s job must be ignored');
+    assert.equal(tSync2.rung2Events.length, 0);
+    assert.equal(convTimeout.escalation.lastTranscriptStepIdx, 20);
+    assert.equal(convTimeout.escalation.familyEpisodes['ssh:docker:python:smoke.py']?.count, 5);
+    assert.equal(convTimeout.consecutiveErrors, 0);
+    assert.deepEqual(convTimeout.escalation.errorCounts, {});
   } finally {
     dirs.cleanup();
   }

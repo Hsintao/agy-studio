@@ -2,20 +2,33 @@
  * Single-Arbiter Hard-Problem Escalation Ladder for `maga-opus-gate`.
  * Standalone hook helper (Node built-ins + `./git-landing.mjs` only; zero external imports).
  *
- * State machine (per normalized error signature within an episode):
+ * State machine (within an active episode):
  * - Failures 1..2: silent (no interruption)
- * - Failure >= 3 (Rung 1): queue one-shot `PreInvocation` clean-context subagent hint (no Opus proposal yet)
- * - Failure >= Rung1+2 (or >= 5 fallback) (Rung 2): emit `debug` proposal with `recommendBoost: true`
- * - Benign read-only inspection commands (`ls`, `cat`, `git status`, ...) do NOT reset active failure counts
- * - Matching command-family success (or generic empty-cmd test clearance / clearGateState) resolves the episode
+ * - Rung 1 (3x same errorSig, OR 3x failures in same unwrapped cmdFamily within 15m, OR 3x edit(X)->run->fail loop):
+ *   queue one-shot `PreInvocation` subagent offload hint (`runner` / `scout` / `verifier`, explicit execution license)
+ * - Rung 2 (>= Rung1+2 or >= 5 same-signature fallback): emit `debug` proposal with `recommendBoost: true`
+ * - Benign read-only inspection commands (including unwrapped `ssh:ls`, `ssh:npu-smi`, `ps`, ...) preserve counts
+ * - Matching unwrapped command-family success (or unprefixed test-suite pass / clearGateState) resolves the episode
  */
 import fs from 'node:fs';
 import { sanitizePromptText, sha1Short } from './git-landing.mjs';
 
 const MAX_TRACKED_SIGNATURES = 12;
 const MAX_TRANSCRIPT_TAIL_BYTES = 512 * 1024;
+const EPISODE_WINDOW_MS = 15 * 60 * 1000;
+const MAX_UNWRAP_DEPTH = 4;
 const IN_FLIGHT_STATUSES = new Set(['RUNNING', 'PENDING', 'WAITING']);
 const ERROR_SIGNAL_RE = /\b(?:error|err_[a-z0-9_]+|fail(?:ed|ure)?|assertionerror|typeerror|syntaxerror|referenceerror|exception|fatal|panic|traceback)\b/i;
+
+const PLAN_EDIT_PATH_RE =
+  /(?:^|[\\/])(?:implementation_plan|plan|design|architecture|rfc|spec)(?:[._-][^\\/]*)?\.md$/i;
+const FILE_EDIT_TOOLS_SET = new Set([
+  'edit_file',
+  'write_file',
+  'write_to_file',
+  'replace_file_content',
+  'multi_replace_file_content',
+]);
 
 const BENIGN_READONLY_FAMILIES = new Set([
   'ls',
@@ -42,6 +55,18 @@ const BENIGN_READONLY_FAMILIES = new Set([
   'grep',
   'ag',
   'diff',
+  'ps',
+  'pgrep',
+  'nvidia-smi',
+  'npu-smi',
+  'top',
+  'free',
+  'uptime',
+  'uname',
+  'hostname',
+  'date',
+  'env',
+  'printenv',
   'git status',
   'git diff',
   'git log',
@@ -64,46 +89,637 @@ const TEST_RUNNER_FAMILIES = new Set([
   'mocha',
 ]);
 
-function stripCmdPrefixTokens(rawCmd) {
-  let s = String(rawCmd || '').trim();
-  if (!s) return '';
-  // Skip leading `cd <dir> &&` or env assignments (`KEY=VAL `)
-  s = s.replace(/^(?:cd\s+[^&;\n]+?\s*(?:&&|;)\s*)+/i, '').trim();
-  const parts = s.split(/\s+/).filter(Boolean);
-  let idx = 0;
-  while (idx < parts.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(parts[idx])) {
-    idx += 1;
+const SETUP_ONLY_BINS = new Set(['cd', 'pushd', 'popd', 'export', 'unset', 'set', 'source', '.', 'true', ':']);
+const SSH_VALUE_FLAGS = new Set([
+  '-B', '-b', '-c', '-D', '-E', '-e', '-F', '-I', '-i', '-J',
+  '-L', '-l', '-m', '-O', '-o', '-p', '-Q', '-R', '-S', '-W', '-w',
+]);
+const DOCKER_EXEC_VALUE_FLAGS = new Set([
+  '-e', '--env', '--env-file', '-w', '--workdir', '-u', '--user', '--detach-keys',
+]);
+const SRUN_VALUE_FLAGS = new Set([
+  '-A', '--account', '-c', '--cpus-per-task', '-D', '--chdir', '-d', '--dependency',
+  '-e', '--error', '-G', '--gpus', '--gres', '-J', '--job-name', '-m', '-N', '--nodes',
+  '-n', '--ntasks', '--ntasks-per-node', '-o', '--output', '-p', '--partition', '-q', '--qos',
+  '-t', '--time', '-w', '--nodelist', '-x', '--exclude', '--mem', '--mem-per-cpu',
+  '--export', '--container-image', '--container-mounts',
+]);
+const PDSH_VALUE_FLAGS = new Set(['-w', '-x', '-R', '-f', '-l', '-t', '-u', '-g', '-X', '-o']);
+const PYTHON_VALUE_FLAGS = new Set(['-W', '-X', '--check-hash-based-pycs']);
+const NODE_VALUE_FLAGS = new Set(['-r', '--require', '--import', '--loader', '--env-file', '-C', '--conditions']);
+const XARGS_VALUE_FLAGS = new Set([
+  '-a', '--arg-file', '-d', '--delimiter', '-E', '-I', '-J', '-L',
+  '--max-lines', '-n', '--max-args', '-P', '--max-procs', '-R', '-S',
+  '-s', '--max-chars', '--process-slot-var',
+]);
+const TIMEOUT_VALUE_FLAGS = new Set(['-s', '--signal', '-k', '--kill-after']);
+const STDBUF_VALUE_FLAGS = new Set(['-i', '--input', '-o', '--output', '-e', '--error']);
+const NICE_VALUE_FLAGS = new Set(['-n', '--adjustment']);
+const REMOTE_EXEC_BINS = new Set(['ssh', 'pdsh', 'clush']);
+
+export function splitTopStatements(cmd) {
+  const src = String(cmd || '');
+  const out = [];
+  let cur = '';
+  let quote = '';
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (quote === "'") {
+      cur += ch;
+      if (ch === "'") quote = '';
+      continue;
+    }
+    if (quote === '"') {
+      cur += ch;
+      if (ch === '\\' && i + 1 < src.length) cur += src[++i];
+      else if (ch === '"') quote = '';
+      continue;
+    }
+    if (ch === '\\' && i + 1 < src.length) {
+      cur += ch + src[++i];
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if ((ch === '&' && src[i + 1] === '&') || (ch === '|' && src[i + 1] === '|')) {
+      if (cur.trim()) out.push(cur.trim());
+      cur = '';
+      i += 1;
+      continue;
+    }
+    if (ch === ';' || ch === '\n' || ch === '\r') {
+      if (cur.trim()) out.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
   }
-  return parts.slice(idx).join(' ');
+  if (cur.trim()) out.push(cur.trim());
+  return out;
 }
 
-export function extractCmdFamily(cmdLine) {
-  const cleaned = stripCmdPrefixTokens(cmdLine);
-  if (!cleaned) return '';
-  const tokens = cleaned.split(/\s+/).filter(Boolean);
-  if (tokens.length === 0) return '';
-  const binRaw = tokens[0].replace(/^['"]|['"]$/g, '');
-  const bin = binRaw.split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase();
-  if (!bin) return '';
+function splitPipelineStages(stmt) {
+  const src = String(stmt || '');
+  const out = [];
+  let cur = '';
+  let quote = '';
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (quote === "'") {
+      cur += ch;
+      if (ch === "'") quote = '';
+      continue;
+    }
+    if (quote === '"') {
+      cur += ch;
+      if (ch === '\\' && i + 1 < src.length) cur += src[++i];
+      else if (ch === '"') quote = '';
+      continue;
+    }
+    if (ch === '\\' && i + 1 < src.length) {
+      cur += ch + src[++i];
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === '|') {
+      if (cur.trim()) out.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
 
+function takeFirstPipelineStage(stmt) {
+  return splitPipelineStages(stmt)[0] || '';
+}
+
+export function tokenizeSimpleShell(seg) {
+  const tokens = [];
+  const src = String(seg || '');
+  let cur = '';
+  let inTok = false;
+  let quote = '';
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (quote === "'") {
+      inTok = true;
+      if (ch === "'") quote = '';
+      else cur += ch;
+      continue;
+    }
+    if (quote === '"') {
+      inTok = true;
+      if (ch === '\\' && i + 1 < src.length) {
+        const next = src[i + 1];
+        if (next === '"' || next === '\\' || next === '$' || next === '`' || next === '\n') {
+          cur += next;
+          i += 1;
+          continue;
+        }
+      }
+      if (ch === '"') quote = '';
+      else cur += ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (inTok) {
+        tokens.push(cur);
+        cur = '';
+        inTok = false;
+      }
+      continue;
+    }
+    if (ch === '\\' && i + 1 < src.length) {
+      inTok = true;
+      cur += src[++i];
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      inTok = true;
+      quote = ch;
+      continue;
+    }
+    inTok = true;
+    cur += ch;
+  }
+  if (inTok) tokens.push(cur);
+  return tokens;
+}
+
+function stripLeadingEnvAndWrappers(tokens) {
+  let idx = 0;
+  while (idx < tokens.length) {
+    const tok = tokens[idx];
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+      idx += 1;
+      continue;
+    }
+    const b = tok.replace(/^['"]|['"]$/g, '').split(/[\\/]/).pop().toLowerCase();
+    if (b === 'env' || b === 'command' || b === 'nohup' || b === 'time' || b === 'setsid') {
+      idx += 1;
+      while (idx < tokens.length && (tokens[idx].startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]))) {
+        const f = tokens[idx];
+        idx += 1;
+        if (f === '--') break;
+        if (b === 'env' && (f === '-u' || f === '--unset' || f === '-C' || f === '--chdir') && idx < tokens.length) {
+          idx += 1;
+        }
+      }
+      continue;
+    }
+    if (b === 'timeout' || b === 'gtimeout') {
+      idx += 1;
+      while (idx < tokens.length && tokens[idx].startsWith('-')) {
+        const f = tokens[idx];
+        idx += 1;
+        if (f === '--') break;
+        if (!f.includes('=') && TIMEOUT_VALUE_FLAGS.has(f) && idx < tokens.length) idx += 1;
+      }
+      if (idx < tokens.length) idx += 1; // consume DURATION
+      continue;
+    }
+    if (b === 'stdbuf' || b === 'nice') {
+      const valueFlags = b === 'stdbuf' ? STDBUF_VALUE_FLAGS : NICE_VALUE_FLAGS;
+      idx += 1;
+      while (idx < tokens.length && tokens[idx].startsWith('-')) {
+        const f = tokens[idx];
+        idx += 1;
+        if (f === '--') break;
+        if (!f.includes('=') && valueFlags.has(f) && idx < tokens.length) idx += 1;
+      }
+      continue;
+    }
+    if (b === 'sudo') {
+      idx += 1;
+      const SUDO_VAL = new Set(['-u', '--user', '-g', '--group', '-h', '--host', '-p', '--prompt', '-C', '-r', '-t', '-U', '-T']);
+      while (idx < tokens.length && tokens[idx].startsWith('-')) {
+        const f = tokens[idx];
+        idx += 1;
+        if (f === '--') break;
+        if (!f.includes('=') && SUDO_VAL.has(f) && idx < tokens.length) idx += 1;
+      }
+      continue;
+    }
+    break;
+  }
+  return tokens.slice(idx);
+}
+
+function extractInlineShellArg(tokens) {
+  if (!tokens.length) return '';
+  const bin = tokens[0].split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase();
+  if (!['sh', 'bash', 'zsh', 'dash'].includes(bin)) return '';
+  for (let i = 1; i < tokens.length; i += 1) {
+    const t = tokens[i];
+    if (/^-[a-z]*c$/i.test(t) && typeof tokens[i + 1] === 'string') {
+      return tokens.slice(i + 1).join(' ');
+    }
+    if (!t.startsWith('-')) break;
+  }
+  return '';
+}
+
+function extractScriptBasename(tokens, valueFlags, scriptRe) {
+  for (let i = 1; i < tokens.length; i += 1) {
+    const t = tokens[i];
+    if (t === '--') {
+      const next = tokens[i + 1] || '';
+      const base = next.split(/[\\/]/).pop().toLowerCase();
+      return scriptRe.test(base) ? base : '';
+    }
+    if (t === '-e' || t === '--eval' || t === '-p' || t === '--print' || t === '-c') return '';
+    if (t.startsWith('-')) {
+      if (!t.includes('=') && valueFlags.has(t) && i + 1 < tokens.length) i += 1;
+      continue;
+    }
+    const base = t.split(/[\\/]/).pop().toLowerCase();
+    return scriptRe.test(base) ? base : '';
+  }
+  return '';
+}
+
+function normalizeBaseFamily(tokens) {
+  if (!tokens.length) return '';
+  const binRaw = tokens[0].replace(/^['"]|['"]$/g, '');
+  let bin = binRaw.split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase();
+  if (!bin) return '';
+  if (/^python3?(?:\.\d+)?$/.test(bin)) bin = 'python';
   const t1 = (tokens[1] || '').toLowerCase();
   const t2 = (tokens[2] || '').toLowerCase();
-  if (bin === 'node' && tokens.slice(1, 4).some((t) => t === '--test')) return 'node --test';
+  if (bin === 'node') {
+    if (tokens.slice(1, 4).some((t) => t === '--test')) return 'node --test';
+    const script = extractScriptBasename(tokens, NODE_VALUE_FLAGS, /\.(?:m?js|cjs|mts|ts)$/);
+    return script ? `node:${script}` : 'node';
+  }
   if ((bin === 'npm' || bin === 'pnpm' || bin === 'yarn') && (t1 === 'test' || t1 === 't' || (t1 === 'run' && /^test/.test(t2)))) {
     return t1 === 'run' && t2 ? `${bin} ${t2}` : `${bin} test`;
   }
-  if ((bin === 'python' || bin === 'python3') && t1 === '-m' && t2 === 'pytest') return 'pytest';
+  if (bin === 'python') {
+    for (let i = 1; i < tokens.length; i += 1) {
+      const t = tokens[i];
+      if (t === '-m' && typeof tokens[i + 1] === 'string') {
+        const mod = tokens[i + 1].toLowerCase();
+        return mod === 'pytest' || mod === 'py.test' ? 'pytest' : `python:${mod}`;
+      }
+      if (t === '-c') return 'python';
+      if (t.startsWith('-')) {
+        if (!t.includes('=') && PYTHON_VALUE_FLAGS.has(t) && i + 1 < tokens.length) i += 1;
+        continue;
+      }
+      const script = t.split(/[\\/]/).pop().toLowerCase();
+      return /\.py$/.test(script) ? `python:${script}` : 'python';
+    }
+    return 'python';
+  }
   if (bin === 'pytest' || bin === 'py.test') return 'pytest';
   if (bin === 'cargo' && t1 === 'test') return 'cargo test';
   if (bin === 'go' && t1 === 'test') return 'go test';
   if (bin === 'git' && t1) return `git ${t1}`;
   if (bin === 'npx' && t1) return t1;
+  if (bin === 'sh' || bin === 'bash' || bin === 'zsh') {
+    const script = extractScriptBasename(tokens, new Set(), /\.(?:sh|bash|zsh)$/);
+    return script ? `sh:${script}` : bin;
+  }
   return bin;
+}
+
+export function stripWrapperPrefixes(fam) {
+  return String(fam || '').replace(/^(?:(?:ssh|docker|srun):)+/, '');
+}
+
+function unwrapSshCommand(tokens) {
+  let i = 1;
+  while (i < tokens.length) {
+    const tok = tokens[i];
+    if (tok === '--') {
+      i += 1;
+      break;
+    }
+    if (SSH_VALUE_FLAGS.has(tok)) {
+      i += 2;
+      continue;
+    }
+    if (tok.startsWith('-') && tok.length > 2 && SSH_VALUE_FLAGS.has(tok.slice(0, 2))) {
+      i += 1;
+      continue;
+    }
+    if (tok.startsWith('-')) {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  const remoteTokens = tokens.slice(i + 1);
+  const remoteInline = extractInlineShellArg(remoteTokens);
+  return remoteInline || remoteTokens.join(' ');
+}
+
+function unwrapDockerExecCommand(tokens) {
+  let i = 2;
+  while (i < tokens.length) {
+    const tok = tokens[i];
+    if (tok === '--') {
+      i += 1;
+      break;
+    }
+    if (!tok.startsWith('-')) break;
+    if (!tok.includes('=') && DOCKER_EXEC_VALUE_FLAGS.has(tok) && i + 1 < tokens.length) {
+      i += 2;
+      continue;
+    }
+    i += 1;
+  }
+  const innerTokens = tokens.slice(i + 1);
+  const innerInline = extractInlineShellArg(innerTokens);
+  return innerInline || innerTokens.join(' ');
+}
+
+function unwrapSrunCommand(tokens) {
+  let i = 1;
+  while (i < tokens.length) {
+    const tok = tokens[i];
+    if (tok === '--') {
+      i += 1;
+      break;
+    }
+    if (!tok.startsWith('-')) break;
+    if (!tok.includes('=') && SRUN_VALUE_FLAGS.has(tok) && i + 1 < tokens.length) {
+      i += 2;
+      continue;
+    }
+    i += 1;
+  }
+  const innerTokens = tokens.slice(i);
+  const innerInline = extractInlineShellArg(innerTokens);
+  return innerInline || innerTokens.join(' ');
+}
+
+function extractBinName(token) {
+  return String(token || '')
+    .replace(/^['"]|['"]$/g, '')
+    .split(/[\\/]/)
+    .pop()
+    .replace(/\.(?:exe|cmd|bat|ps1)$/i, '')
+    .toLowerCase();
+}
+
+function collectRemoteTokens(rawTokens, rawStage, out, depth) {
+  if (depth > MAX_UNWRAP_DEPTH) return;
+  const tokens = stripLeadingEnvAndWrappers(rawTokens);
+  if (!tokens.length) return;
+  const bin = extractBinName(tokens[0]);
+  if (!bin) return;
+  if (bin === 'xargs') {
+    let i = 1;
+    while (i < tokens.length) {
+      const tok = tokens[i];
+      if (tok === '--') {
+        i += 1;
+        break;
+      }
+      if (!tok.startsWith('-')) break;
+      if (!tok.includes('=') && XARGS_VALUE_FLAGS.has(tok) && i + 1 < tokens.length) {
+        i += 2;
+        continue;
+      }
+      i += 1;
+    }
+    const innerTokens = tokens.slice(i);
+    if (innerTokens.length > 0 && depth < MAX_UNWRAP_DEPTH) {
+      collectRemoteTokens(innerTokens, rawStage, out, depth + 1);
+      return;
+    }
+  }
+  if (bin === 'docker' && (tokens[1] || '').toLowerCase() === 'exec') {
+    const inner = unwrapDockerExecCommand(tokens);
+    if (inner) collectRemoteStatements(inner, out, depth + 1);
+    return;
+  }
+  const inlineShell = extractInlineShellArg(tokens);
+  if (inlineShell) {
+    collectRemoteStatements(inlineShell, out, depth + 1);
+    return;
+  }
+  out.push({ bin, tokens, raw: rawStage });
+}
+
+function collectRemoteStatements(cmdStr, out, depth) {
+  if (!cmdStr || !cmdStr.trim() || depth > MAX_UNWRAP_DEPTH) return;
+  for (const stmt of splitTopStatements(cmdStr)) {
+    for (const stage of splitPipelineStages(stmt)) {
+      collectRemoteTokens(tokenizeSimpleShell(stage), stage, out, depth);
+    }
+  }
+}
+
+function findUnquotedHeredocOrString(line, wantHereString = false) {
+  const src = String(line || '');
+  let quote = '';
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (quote === "'") {
+      if (ch === "'") quote = '';
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '\\' && i + 1 < src.length) i += 1;
+      else if (ch === '"') quote = '';
+      continue;
+    }
+    if (ch === '\\' && i + 1 < src.length) {
+      i += 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '<' && src[i + 1] === '<' && src[i - 1] !== '<') {
+      if (wantHereString && src[i + 2] === '<') return src.slice(i + 3).trim();
+      if (!wantHereString && src[i + 2] !== '<') {
+        const m = /^<<-?\s*(?:'([^']+)'|"([^"]+)"|\\?([A-Za-z_][A-Za-z0-9_-]*))/.exec(src.slice(i));
+        if (m) return m[1] || m[2] || m[3] || '';
+      }
+      i += 1;
+    }
+  }
+  return '';
+}
+
+function splitRemoteHeredocBodies(src) {
+  const normalLines = [];
+  const remoteBodies = [];
+  let delim = '';
+  let isRemote = false;
+  let bodyLines = [];
+
+  for (const line of String(src || '').split(/\r?\n/)) {
+    if (delim) {
+      if (line.trim() === delim) {
+        if (isRemote && bodyLines.length) remoteBodies.push(bodyLines.join('\n'));
+        delim = '';
+        isRemote = false;
+        bodyLines = [];
+      } else {
+        bodyLines.push(line);
+      }
+      continue;
+    }
+    normalLines.push(line);
+    const openerDelim = findUnquotedHeredocOrString(line, false);
+    if (openerDelim) {
+      let lineIsRemote = false;
+      for (const stmt of splitTopStatements(line)) {
+        if (!findUnquotedHeredocOrString(stmt, false)) continue;
+        for (const stage of splitPipelineStages(stmt)) {
+          const tokens = stripLeadingEnvAndWrappers(tokenizeSimpleShell(stage));
+          if (tokens.length && REMOTE_EXEC_BINS.has(extractBinName(tokens[0]))) {
+            lineIsRemote = true;
+            break;
+          }
+        }
+        if (lineIsRemote) break;
+      }
+      delim = openerDelim;
+      isRemote = lineIsRemote;
+      bodyLines = [];
+    }
+  }
+  if (delim && isRemote && bodyLines.length) {
+    remoteBodies.push(bodyLines.join('\n'));
+  }
+  return { normalText: normalLines.join('\n'), remoteBodies };
+}
+
+export function extractRemoteSubcommands(cmdLine) {
+  const out = [];
+  const src = String(cmdLine || '').trim();
+  if (!src) return out;
+  const { normalText, remoteBodies } = splitRemoteHeredocBodies(src);
+  for (const stmt of splitTopStatements(normalText)) {
+    for (const stage of splitPipelineStages(stmt)) {
+      const tokens = stripLeadingEnvAndWrappers(tokenizeSimpleShell(stage));
+      if (!tokens.length) continue;
+      const bin = extractBinName(tokens[0]);
+      if (!REMOTE_EXEC_BINS.has(bin)) continue;
+      const hereStringRhs = findUnquotedHeredocOrString(stage, true);
+      if (hereStringRhs) {
+        const rhsTokens = tokenizeSimpleShell(hereStringRhs);
+        if (rhsTokens.length) collectRemoteStatements(rhsTokens.join(' '), out, 0);
+        continue;
+      }
+      if (bin === 'ssh') {
+        collectRemoteStatements(unwrapSshCommand(tokens), out, 0);
+      } else {
+        let i = 1;
+        while (i < tokens.length) {
+          const tok = tokens[i];
+          if (tok === '--') {
+            i += 1;
+            break;
+          }
+          if (!tok.startsWith('-')) break;
+          if (!tok.includes('=') && PDSH_VALUE_FLAGS.has(tok) && i + 1 < tokens.length) {
+            i += 2;
+            continue;
+          }
+          i += 1;
+        }
+        collectRemoteStatements(tokens.slice(i).join(' '), out, 0);
+      }
+    }
+  }
+  for (const body of remoteBodies) {
+    collectRemoteStatements(body, out, 0);
+  }
+  return out;
+}
+
+function resolveStatementFamily(tokens, depth) {
+  if (!tokens.length) return '';
+  const bin = tokens[0].replace(/^['"]|['"]$/g, '').split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase();
+  if (!bin || SETUP_ONLY_BINS.has(bin)) return '';
+  if (depth < MAX_UNWRAP_DEPTH) {
+    if (bin === 'ssh') {
+      const remoteCmd = unwrapSshCommand(tokens);
+      if (remoteCmd.trim()) {
+        const inner = extractCmdFamily(remoteCmd, depth + 1);
+        if (inner) return `ssh:${inner}`;
+      }
+      return 'ssh';
+    }
+    if (bin === 'docker' && (tokens[1] || '').toLowerCase() === 'exec') {
+      const innerCmd = unwrapDockerExecCommand(tokens);
+      if (innerCmd.trim()) {
+        const inner = extractCmdFamily(innerCmd, depth + 1);
+        if (inner) return `docker:${inner}`;
+      }
+      return 'docker';
+    }
+    if (bin === 'srun') {
+      const innerCmd = unwrapSrunCommand(tokens);
+      if (innerCmd.trim()) {
+        const inner = extractCmdFamily(innerCmd, depth + 1);
+        if (inner) return `srun:${inner}`;
+      }
+      return 'srun';
+    }
+    const inlineShell = extractInlineShellArg(tokens);
+    if (inlineShell.trim()) {
+      const inner = extractCmdFamily(inlineShell, depth + 1);
+      if (inner) return inner;
+    }
+  }
+  return normalizeBaseFamily(tokens);
+}
+
+export function extractCmdFamily(cmdLine, depth = 0) {
+  const src = String(cmdLine || '').trim();
+  if (!src) return '';
+
+  const statements = splitTopStatements(src);
+  let lastPrimary = '';
+  let firstBenign = '';
+  let setupFallback = '';
+
+  for (const stmt of statements) {
+    const firstStage = takeFirstPipelineStage(stmt);
+    const rawTokens = tokenizeSimpleShell(firstStage);
+    const tokens = stripLeadingEnvAndWrappers(rawTokens);
+    if (!tokens.length) continue;
+
+    const bin = tokens[0].replace(/^['"]|['"]$/g, '').split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase();
+    if (!bin) continue;
+    if (SETUP_ONLY_BINS.has(bin)) {
+      if (!setupFallback) setupFallback = bin;
+      continue;
+    }
+
+    const fam = resolveStatementFamily(tokens, depth);
+    if (!fam) continue;
+    if (BENIGN_READONLY_FAMILIES.has(stripWrapperPrefixes(fam))) {
+      if (!firstBenign) firstBenign = fam;
+    } else {
+      lastPrimary = fam;
+    }
+  }
+  return lastPrimary || firstBenign || setupFallback;
 }
 
 export function isBenignReadOnlyCommand(cmdLine) {
   const fam = extractCmdFamily(cmdLine);
-  return Boolean(fam && BENIGN_READONLY_FAMILIES.has(fam));
+  if (!fam) return false;
+  return BENIGN_READONLY_FAMILIES.has(stripWrapperPrefixes(fam));
 }
 
 export function normalizeErrorSignature(errText, cmdLine = '') {
@@ -128,6 +744,19 @@ export function normalizeErrorSignature(errText, cmdLine = '') {
   return { sigHash, sigLabel, cmdFamily };
 }
 
+function normalizeEditRunFail(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    pendingFile: String(src.pendingFile || '').slice(0, 220),
+    activeFile: String(src.activeFile || '').slice(0, 220),
+    runFamily: String(src.runFamily || '').slice(0, 64),
+    count: Math.max(0, Math.floor(Number(src.count) || 0)),
+    firstAt: Number(src.firstAt) || 0,
+    lastAt: Number(src.lastAt) || 0,
+    rung1Injected: Boolean(src.rung1Injected),
+  };
+}
+
 export function ensureEscalationState(conv) {
   const src = conv?.escalation && typeof conv.escalation === 'object' ? conv.escalation : {};
   const rawCounts = src.errorCounts && typeof src.errorCounts === 'object' && !Array.isArray(src.errorCounts)
@@ -142,7 +771,7 @@ export function ensureEscalationState(conv) {
     errorCounts[k] = {
       sigHash: k,
       sigLabel: sanitizePromptText(v.sigLabel || '', 160),
-      cmdFamily: String(v.cmdFamily || '').slice(0, 48),
+      cmdFamily: String(v.cmdFamily || '').slice(0, 64),
       count: Math.max(0, Math.floor(Number(v.count) || 0)),
       rung1Injected: Boolean(v.rung1Injected),
       rung1AtCount: Math.max(0, Math.floor(Number(v.rung1AtCount) || 0)),
@@ -151,9 +780,50 @@ export function ensureEscalationState(conv) {
       lastAt: Number(v.lastAt) || 0,
     };
   }
+
+  const rawEpisodes = src.familyEpisodes && typeof src.familyEpisodes === 'object' && !Array.isArray(src.familyEpisodes)
+    ? src.familyEpisodes
+    : {};
+  const familyEpisodes = {};
+  for (const [famKey, ep] of Object.entries(rawEpisodes)
+    .filter(([k, v]) => k && v && typeof v === 'object' && Number(v.count) > 0)
+    .sort((a, b) => Number(b[1].lastAt || 0) - Number(a[1].lastAt || 0))
+    .slice(0, MAX_TRACKED_SIGNATURES)) {
+    familyEpisodes[famKey] = {
+      cmdFamily: String(ep.cmdFamily || famKey).slice(0, 64),
+      count: Math.max(0, Math.floor(Number(ep.count) || 0)),
+      firstAt: Number(ep.firstAt) || Number(ep.lastAt) || 0,
+      lastAt: Number(ep.lastAt) || 0,
+      rung1Injected: Boolean(ep.rung1Injected),
+      lastSigLabel: sanitizePromptText(ep.lastSigLabel || '', 160),
+    };
+  }
+
+  const pendingHintSig = typeof src.pendingHintSig === 'string' && errorCounts[src.pendingHintSig] ? src.pendingHintSig : '';
+  const rawHintKind = String(src.pendingHintKind || '');
+  const pendingHintKind =
+    pendingHintSig
+      ? 'sig'
+      : rawHintKind === 'episode' || rawHintKind === 'edit_loop'
+        ? rawHintKind
+        : '';
+  const rawMeta = src.pendingHintMeta && typeof src.pendingHintMeta === 'object' ? src.pendingHintMeta : {};
+  const pendingHintMeta = pendingHintKind
+    ? {
+        count: Math.max(0, Math.floor(Number(rawMeta.count) || 0)),
+        label: sanitizePromptText(rawMeta.label || '', 160),
+        cmdFamily: String(rawMeta.cmdFamily || '').slice(0, 64),
+        file: sanitizePromptText(rawMeta.file || '', 160),
+      }
+    : { count: 0, label: '', cmdFamily: '', file: '' };
+
   const escalation = {
     errorCounts,
-    pendingHintSig: typeof src.pendingHintSig === 'string' && errorCounts[src.pendingHintSig] ? src.pendingHintSig : '',
+    familyEpisodes,
+    editRunFail: normalizeEditRunFail(src.editRunFail),
+    pendingHintSig,
+    pendingHintKind,
+    pendingHintMeta,
     lastClearedAt: Number(src.lastClearedAt) || 0,
     lastTranscriptStepIdx: Number.isInteger(src.lastTranscriptStepIdx) ? src.lastTranscriptStepIdx : -1,
   };
@@ -161,14 +831,44 @@ export function ensureEscalationState(conv) {
   return escalation;
 }
 
-export function recordCommandFailure(conv, { errText = '', cmdLine = '', now = Date.now() } = {}) {
-  const esc = ensureEscalationState(conv);
+export function recordFileEditForEscalation(conv, filePath, { now = Date.now(), isPlan = false } = {}) {
+  if (!conv || typeof conv !== 'object' || isPlan) return;
+  const raw = String(filePath || '').trim().replace(/\\/g, '/');
+  if (!raw || PLAN_EDIT_PATH_RE.test(raw)) return;
+  const st = ensureEscalationState(conv);
+  st.editRunFail.pendingFile = sanitizePromptText(raw.length > 200 ? raw.slice(-200) : raw, 220);
+  if (!st.editRunFail.lastAt) st.editRunFail.lastAt = now;
+}
+
+export function recordCommandFailure(conv, { errText = '', cmdLine = '', now = Date.now(), episodeOnly = false } = {}) {
+  const st = ensureEscalationState(conv);
   const { sigHash, sigLabel, cmdFamily } = normalizeErrorSignature(errText, cmdLine);
+  const isBenign = Boolean(cmdFamily && BENIGN_READONLY_FAMILIES.has(stripWrapperPrefixes(cmdFamily)));
+
+  let ep = null;
+  if (cmdFamily && !isBenign) {
+    const prevEp = st.familyEpisodes[cmdFamily];
+    const withinWindow = prevEp && now - (prevEp.firstAt || prevEp.lastAt || 0) <= EPISODE_WINDOW_MS;
+    ep = withinWindow
+      ? { ...prevEp, count: prevEp.count + 1, lastAt: now, lastSigLabel: sigLabel }
+      : { cmdFamily, count: 1, firstAt: now, lastAt: now, rung1Injected: false, lastSigLabel: sigLabel };
+    st.familyEpisodes[cmdFamily] = ep;
+  }
+
+  if (episodeOnly) {
+    if (!st.pendingHintSig && !st.pendingHintKind && ep && ep.count >= 3 && !ep.rung1Injected) {
+      st.pendingHintKind = 'episode';
+      st.pendingHintMeta = { count: ep.count, label: sigLabel, cmdFamily, file: '' };
+      return { rung: 1, sigHash, sigLabel, cmdFamily, count: ep.count, emitProposal: false, diffHash: '' };
+    }
+    return { rung: 0, sigHash, sigLabel, cmdFamily, count: ep?.count || 0, emitProposal: false, diffHash: '' };
+  }
+
   conv.consecutiveErrors = Math.max(0, Number(conv.consecutiveErrors) || 0) + 1;
   conv.lastErrorSig = sigLabel;
 
-  const prev = esc.errorCounts[sigHash];
-  const entry = prev
+  const prev = st.errorCounts[sigHash];
+  st.errorCounts[sigHash] = prev
     ? { ...prev, sigLabel, cmdFamily: cmdFamily || prev.cmdFamily, count: prev.count + 1, lastAt: now }
     : {
         sigHash,
@@ -181,13 +881,34 @@ export function recordCommandFailure(conv, { errText = '', cmdLine = '', now = D
         rung2DiffHash: '',
         lastAt: now,
       };
-  esc.errorCounts[sigHash] = entry;
-  ensureEscalationState(conv);
+  const refreshed = ensureEscalationState(conv);
+  const cur = refreshed.errorCounts[sigHash];
 
-  const cur = conv.escalation.errorCounts[sigHash];
+  const erf = refreshed.editRunFail;
+  if (erf.pendingFile && !isBenign) {
+    const editedFile = erf.pendingFile;
+    erf.pendingFile = '';
+    const sameFile = erf.activeFile === editedFile && now - (erf.firstAt || erf.lastAt || 0) <= EPISODE_WINDOW_MS;
+    if (sameFile) {
+      erf.count += 1;
+      erf.lastAt = now;
+      if (cmdFamily) erf.runFamily = cmdFamily;
+    } else {
+      erf.activeFile = editedFile;
+      erf.runFamily = cmdFamily || '';
+      erf.count = 1;
+      erf.firstAt = now;
+      erf.lastAt = now;
+      erf.rung1Injected = false;
+    }
+  }
+
   if (cur.count >= 3 && !cur.rung1Injected && !cur.rung1AtCount) {
     cur.rung1AtCount = cur.count;
-    conv.escalation.pendingHintSig = sigHash;
+    refreshed.pendingHintSig = sigHash;
+    refreshed.pendingHintKind = 'sig';
+    refreshed.pendingHintMeta = { count: cur.count, label: sigLabel, cmdFamily, file: '' };
+    if (ep) ep.rung1Injected = true;
     return { rung: 1, sigHash, sigLabel, cmdFamily, count: cur.count, emitProposal: false, diffHash: '' };
   }
 
@@ -196,8 +917,25 @@ export function recordCommandFailure(conv, { errText = '', cmdLine = '', now = D
     const diffHash = sha1Short(`debug:${sigHash}:r2`);
     cur.rung2Emitted = true;
     cur.rung2DiffHash = diffHash;
-    if (conv.escalation.pendingHintSig === sigHash) conv.escalation.pendingHintSig = '';
+    if (refreshed.pendingHintSig === sigHash) {
+      refreshed.pendingHintSig = '';
+      refreshed.pendingHintKind = '';
+      refreshed.pendingHintMeta = { count: 0, label: '', cmdFamily: '', file: '' };
+    }
     return { rung: 2, sigHash, sigLabel, cmdFamily, count: cur.count, emitProposal: true, diffHash };
+  }
+
+  if (!refreshed.pendingHintSig && !refreshed.pendingHintKind && !isBenign) {
+    if (erf.count >= 3 && !erf.rung1Injected && erf.activeFile) {
+      refreshed.pendingHintKind = 'edit_loop';
+      refreshed.pendingHintMeta = { count: erf.count, label: sigLabel, cmdFamily, file: erf.activeFile };
+      return { rung: 1, sigHash, sigLabel, cmdFamily, count: erf.count, emitProposal: false, diffHash: '' };
+    }
+    if (ep && ep.count >= 3 && !ep.rung1Injected) {
+      refreshed.pendingHintKind = 'episode';
+      refreshed.pendingHintMeta = { count: ep.count, label: sigLabel, cmdFamily, file: '' };
+      return { rung: 1, sigHash, sigLabel, cmdFamily, count: ep.count, emitProposal: false, diffHash: '' };
+    }
   }
 
   return { rung: 0, sigHash, sigLabel, cmdFamily, count: cur.count, emitProposal: false, diffHash: cur.rung2DiffHash || '' };
@@ -214,17 +952,44 @@ export function recordCommandSuccess(conv, { cmdLine = '', now = Date.now() } = 
   }
 
   const fam = extractCmdFamily(cmdLine);
+
   if (!fam || TEST_RUNNER_FAMILIES.has(fam)) {
     esc.errorCounts = {};
+    esc.familyEpisodes = {};
+    esc.editRunFail = normalizeEditRunFail(null);
     esc.pendingHintSig = '';
+    esc.pendingHintKind = '';
+    esc.pendingHintMeta = { count: 0, label: '', cmdFamily: '', file: '' };
     esc.lastClearedAt = now;
     return { preserved: false, shouldDismissDebug: true, hasActiveRung2: false };
   }
 
+  const matchesEditLoopRun =
+    (esc.editRunFail.runFamily && fam === esc.editRunFail.runFamily) ||
+    (esc.editRunFail.count > 0 && !esc.editRunFail.runFamily);
+  if (matchesEditLoopRun) {
+    esc.editRunFail = normalizeEditRunFail(null);
+    if (esc.pendingHintKind === 'edit_loop') {
+      esc.pendingHintKind = '';
+      esc.pendingHintMeta = { count: 0, label: '', cmdFamily: '', file: '' };
+    }
+  }
+
+  delete esc.familyEpisodes[fam];
+  if (esc.pendingHintKind === 'episode' && esc.pendingHintMeta?.cmdFamily === fam) {
+    esc.pendingHintKind = '';
+    esc.pendingHintMeta = { count: 0, label: '', cmdFamily: '', file: '' };
+  }
   for (const [k, entry] of Object.entries(esc.errorCounts)) {
     if (!entry.cmdFamily || entry.cmdFamily === fam) {
       delete esc.errorCounts[k];
-      if (esc.pendingHintSig === k) esc.pendingHintSig = '';
+      if (esc.pendingHintSig === k) {
+        esc.pendingHintSig = '';
+        if (esc.pendingHintKind === 'sig') {
+          esc.pendingHintKind = '';
+          esc.pendingHintMeta = { count: 0, label: '', cmdFamily: '', file: '' };
+        }
+      }
     }
   }
   const hasActiveRung2 = Object.values(esc.errorCounts).some((e) => e.rung2Emitted);
@@ -235,24 +1000,77 @@ export function recordCommandSuccess(conv, { cmdLine = '', now = Date.now() } = 
 export function consumePreInvocationEscalationHint(conv) {
   const esc = ensureEscalationState(conv);
   const sig = esc.pendingHintSig;
-  if (!sig) return null;
-  const entry = esc.errorCounts[sig];
+  const kind = esc.pendingHintKind;
+  const meta = esc.pendingHintMeta;
   esc.pendingHintSig = '';
-  if (!entry || entry.rung1Injected || entry.rung2Emitted) return null;
-  entry.rung1Injected = true;
-  if (!entry.rung1AtCount) entry.rung1AtCount = entry.count;
-  const safeErr = sanitizePromptText(entry.sigLabel || 'command failure', 120);
-  return {
-    injectSteps: [
-      {
-        systemMessage: {
-          systemMessage:
-            `[MAGA Escalation · Rung 1] Repeated failure (${entry.count}x: ${safeErr}). ` +
-            'Delegate clean-context root-cause tracing to a `scout` or `verifier` subagent via `invoke_subagent` with the exact error and relevant file paths before retrying inline.',
+  esc.pendingHintKind = '';
+  esc.pendingHintMeta = { count: 0, label: '', cmdFamily: '', file: '' };
+
+  if (sig) {
+    const entry = esc.errorCounts[sig];
+    if (!entry || entry.rung1Injected || entry.rung2Emitted) return null;
+    entry.rung1Injected = true;
+    if (!entry.rung1AtCount) entry.rung1AtCount = entry.count;
+    if (entry.cmdFamily && esc.familyEpisodes[entry.cmdFamily]) {
+      esc.familyEpisodes[entry.cmdFamily].rung1Injected = true;
+    }
+    const safeErr = sanitizePromptText(entry.sigLabel || 'command failure', 120);
+    const isLoopCmd = /^(?:ssh:|docker:|srun:|python|pytest|cargo|go|npm|pnpm|yarn|node)/.test(entry.cmdFamily || '');
+    const roleHint = isLoopCmd ? '`runner` (or `scout`/`verifier` if read-only)' : '`scout`, `runner`, or `verifier`';
+    return {
+      injectSteps: [
+        {
+          systemMessage: {
+            systemMessage:
+              `[MAGA Escalation · Rung 1] Repeated failure (${entry.count}x: ${safeErr}). ` +
+              `Offload this iterative run->fix loop or root-cause trace to ${roleHint} via \`invoke_subagent\` with the exact error and relevant file paths before retrying inline. ` +
+              'Delegating this step to a subagent via `invoke_subagent` IS executing the plan (not improvising past it).',
+          },
         },
-      },
-    ],
-  };
+      ],
+    };
+  }
+
+  if (kind === 'edit_loop' && meta?.file) {
+    if (esc.editRunFail.rung1Injected) return null;
+    esc.editRunFail.rung1Injected = true;
+    const safeFile = sanitizePromptText(meta.file, 120);
+    const safeErr = sanitizePromptText(meta.label || 'command failure', 110);
+    return {
+      injectSteps: [
+        {
+          systemMessage: {
+            systemMessage:
+              `[MAGA Escalation · Rung 1] Iterative edit-run-fail loop (${meta.count || esc.editRunFail.count}x on ${safeFile}; latest: ${safeErr}). ` +
+              'Offload the run->fix loop to a `runner` subagent via `invoke_subagent` (restrict editable files to the harness/script and pass env gotchas) instead of burning main context. ' +
+              'Delegating this step to a subagent via `invoke_subagent` IS executing the plan (not improvising past it).',
+          },
+        },
+      ],
+    };
+  }
+
+  if (kind === 'episode' && meta?.cmdFamily) {
+    const ep = esc.familyEpisodes[meta.cmdFamily];
+    if (!ep || ep.rung1Injected) return null;
+    ep.rung1Injected = true;
+    const safeFam = sanitizePromptText(meta.cmdFamily, 48);
+    const safeErr = sanitizePromptText(meta.label || ep.lastSigLabel || 'command failure', 110);
+    return {
+      injectSteps: [
+        {
+          systemMessage: {
+            systemMessage:
+              `[MAGA Escalation · Rung 1] Repeated command-family failures (${ep.count}x \`${safeFam}\` within 15m; latest: ${safeErr}). ` +
+              'Offload this debug/smoke loop to a `runner` subagent via `invoke_subagent` (or `scout` for read-only trace) so the main context stays clean. ' +
+              'Delegating this step to a subagent via `invoke_subagent` IS executing the plan (not improvising past it).',
+          },
+        },
+      ],
+    };
+  }
+
+  return null;
 }
 
 export function getActiveRung2Escalation(conv) {
@@ -272,7 +1090,16 @@ export function clearEscalationState(conv, now = Date.now()) {
   const prevIdx = Number.isInteger(conv?.escalation?.lastTranscriptStepIdx) ? conv.escalation.lastTranscriptStepIdx : -1;
   conv.consecutiveErrors = 0;
   conv.lastErrorSig = '';
-  conv.escalation = { errorCounts: {}, pendingHintSig: '', lastClearedAt: now, lastTranscriptStepIdx: prevIdx };
+  conv.escalation = {
+    errorCounts: {},
+    familyEpisodes: {},
+    editRunFail: normalizeEditRunFail(null),
+    pendingHintSig: '',
+    pendingHintKind: '',
+    pendingHintMeta: { count: 0, label: '', cmdFamily: '', file: '' },
+    lastClearedAt: now,
+    lastTranscriptStepIdx: prevIdx,
+  };
 }
 
 function parseTranscriptArgString(raw) {
@@ -287,7 +1114,7 @@ function parseTranscriptArgString(raw) {
   return raw;
 }
 
-function readTranscriptTailUtf8(transcriptPath, fsModule = fs) {
+export function readTranscriptTailUtf8(transcriptPath, fsModule = fs) {
   const st = fsModule.statSync(transcriptPath);
   if (st.size <= MAX_TRANSCRIPT_TAIL_BYTES) {
     return fsModule.readFileSync(transcriptPath, 'utf8');
@@ -326,7 +1153,7 @@ export function parseRunCommandOutcome(content) {
 
 export function syncEscalationFromTranscript(conv, transcriptPath, { now = Date.now(), fsModule = fs } = {}) {
   ensureEscalationState(conv);
-  const empty = { processed: 0, rung2Events: [], shouldDismissDebug: false };
+  const empty = { processed: 0, cursorAdvanced: false, rung2Events: [], shouldDismissDebug: false };
   if (!transcriptPath || typeof transcriptPath !== 'string' || !fsModule.existsSync(transcriptPath)) {
     return empty;
   }
@@ -354,6 +1181,7 @@ export function syncEscalationFromTranscript(conv, transcriptPath, { now = Date.
   let pendingTools = [];
   let toolCursor = 0;
   let processed = 0;
+  let cursorAdvanced = false;
   const rung2Events = [];
   let shouldDismissDebug = false;
 
@@ -361,11 +1189,42 @@ export function syncEscalationFromTranscript(conv, transcriptPath, { now = Date.
     const row = rows[i];
     if (row.type === 'PLANNER_RESPONSE') {
       const tcs = Array.isArray(row.tool_calls) ? row.tool_calls : Array.isArray(row.toolCalls) ? row.toolCalls : [];
-      pendingTools = tcs.map((tc) => ({
-        name: String(tc?.name || ''),
-        cmdLine: parseTranscriptArgString(tc?.args?.CommandLine ?? tc?.args?.command ?? ''),
-      }));
+      pendingTools = tcs.map((tc) => {
+        const name = String(tc?.name || '');
+        const rawEditPath = tc?.args?.Path ?? tc?.args?.path ?? tc?.args?.TargetFile ?? tc?.args?.AbsolutePath ?? '';
+        return {
+          name,
+          cmdLine: parseTranscriptArgString(tc?.args?.CommandLine ?? tc?.args?.command ?? ''),
+          editPath: FILE_EDIT_TOOLS_SET.has(name) ? parseTranscriptArgString(rawEditPath) : '',
+        };
+      });
       toolCursor = 0;
+      continue;
+    }
+
+    if (row.type === 'SYSTEM_MESSAGE') {
+      const stepIdx = Number.isInteger(row.step_index) ? row.step_index : -1;
+      if (stepIdx >= 0 && stepIdx > conv.escalation.lastTranscriptStepIdx) {
+        const timeoutMatch = /Background command is still running after (\d+)s:\s*([^\r\n]+)/i.exec(
+          String(row.content || '')
+        );
+        if (timeoutMatch) {
+          const secsNum = parseInt(timeoutMatch[1], 10);
+          const bgCmd = timeoutMatch[2].replace(/<\/SYSTEM_MESSAGE>.*$/i, '').trim();
+          conv.escalation.lastTranscriptStepIdx = stepIdx;
+          cursorAdvanced = true;
+          if (Number.isFinite(secsNum) && secsNum <= 300) {
+            processed += 1;
+            recordCommandFailure(conv, {
+              errText: `Background command timed out after ${secsNum}s`,
+              cmdLine: bgCmd,
+              now,
+              episodeOnly: true,
+            });
+            shouldDismissDebug = false;
+          }
+        }
+      }
       continue;
     }
 
@@ -378,6 +1237,14 @@ export function syncEscalationFromTranscript(conv, transcriptPath, { now = Date.
     if (statusUpper && IN_FLIGHT_STATUSES.has(statusUpper)) {
       if (i === lastGenericIdx) break;
       conv.escalation.lastTranscriptStepIdx = stepIdx;
+      cursorAdvanced = true;
+      continue;
+    }
+
+    if (meta && FILE_EDIT_TOOLS_SET.has(meta.name) && meta.editPath) {
+      recordFileEditForEscalation(conv, meta.editPath, { now });
+      conv.escalation.lastTranscriptStepIdx = stepIdx;
+      cursorAdvanced = true;
       continue;
     }
 
@@ -386,11 +1253,13 @@ export function syncEscalationFromTranscript(conv, transcriptPath, { now = Date.
     const isRunCmd = isMetaRunCmd || /Command exited with code \d+\./.test(contentStr);
     if (!isRunCmd) {
       conv.escalation.lastTranscriptStepIdx = stepIdx;
+      cursorAdvanced = true;
       continue;
     }
 
     const outcome = parseRunCommandOutcome(contentStr);
     conv.escalation.lastTranscriptStepIdx = stepIdx;
+    cursorAdvanced = true;
     if (!outcome) continue;
 
     processed += 1;
@@ -406,5 +1275,5 @@ export function syncEscalationFromTranscript(conv, transcriptPath, { now = Date.
   }
 
   const activeRung2 = rung2Events.filter((e) => Boolean(conv.escalation?.errorCounts?.[e.sigHash]?.rung2Emitted));
-  return { processed, rung2Events: activeRung2, shouldDismissDebug };
+  return { processed, cursorAdvanced, rung2Events: activeRung2, shouldDismissDebug };
 }
