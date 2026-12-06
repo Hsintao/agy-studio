@@ -19,6 +19,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     formatResetLabel,
     localizeGroupShortName,
     detectDefaultGroupIndex,
+    getQuotaDisplayMode,
     formatQuotaUsedPctStr,
   } = metricsQuota;
 
@@ -405,7 +406,9 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     const ctxSig = stats
       ? `${stats.ctx}/${stats.limit}|${stats.cached}|${stats.uncached}|${stats.lastCacheRate}|${stats.sessionCacheRate}|${stats.turns}/${stats.calls}|${stats.totalThink}|${stats.totalResp}|${compactStatus}|${paneRunning ? 1 : 0}|${summaryLabel}`
       : `noctx|${compactStatus}|${paneRunning ? 1 : 0}`;
-    const quotaSig = `${rtState.cachedUserTierName}|${ovPrimaryIdx}|${curModelLabel}|m${minuteBucket}|${groups
+    const quotaDisplayMode = typeof getQuotaDisplayMode === 'function' ? getQuotaDisplayMode() : 'used';
+    const isRemainingMode = quotaDisplayMode === 'remaining';
+    const quotaSig = `${quotaDisplayMode}|${rtState.cachedUserTierName}|${ovPrimaryIdx}|${curModelLabel}|m${minuteBucket}|${groups
       .map((g) => `${g.displayName}:${(g.buckets || []).map((b) => `${b.window}=${b.remaining?.value ?? b.remainingFraction}:${b.resetTime?.seconds ?? ''}`).join(',')}`)
       .join(';')}`;
     const subSig = mergedChildren.map((c) => `${c.id}:${c.running ? 1 : 0}:${c.title}:${c.calls}`).join('|');
@@ -642,11 +645,13 @@ export function createOverviewPanelModule(rt, metricsQuota) {
                   ? b.remainingFraction
                   : 1;
             const usedRaw = Math.max(0, Math.min(100, (1 - rem) * 100));
+            const remRaw = Math.max(0, Math.min(100, 100 - usedRaw));
             const usedPctStr = fmtOvQuotaPct(usedRaw);
-            const remPctStr = fmtOvQuotaPct(100 - usedRaw);
+            const remPctStr = fmtOvQuotaPct(remRaw);
+            const barRaw = isRemainingMode ? remRaw : usedRaw;
             const winTag = localizeQuotaWindowTag(b.window, b.displayName || '');
             const col = ovQuotaUsedColor(usedRaw, grp.displayName);
-            const litCount = usedRaw <= 0 ? 0 : Math.min(20, Math.max(1, Math.round(usedRaw / 5)));
+            const litCount = barRaw <= 0 ? 0 : Math.min(20, Math.max(1, Math.round(barRaw / 5)));
             const segsHtml = Array.from({ length: 20 }, (_, i) =>
               `<span class="ag-ov-seg" style="background:${i < litCount ? col : 'var(--ag-ov-track)'}"></span>`
             ).join('');
@@ -659,13 +664,19 @@ export function createOverviewPanelModule(rt, metricsQuota) {
                   </div>`
                 : '';
             const resetTxt = formatResetLabel(b, usedRaw);
-            return `<div class="ag-ov-quota-box" title="${escapeHtml(L(`已用 ${usedPctStr}% · 剩余 ${remPctStr}%`, `${usedPctStr}% used · ${remPctStr}% left`))}">
+            const boxTip = isRemainingMode
+              ? L(`可用 ${remPctStr}% · 已用 ${usedPctStr}%`, `${remPctStr}% left · ${usedPctStr}% used`)
+              : L(`已用 ${usedPctStr}% · 剩余 ${remPctStr}%`, `${usedPctStr}% used · ${remPctStr}% left`);
+            const pctLabel = isRemainingMode
+              ? `${remPctStr}% ${L('可用', 'left')}`
+              : `${usedPctStr}% ${L('已用', 'used')}`;
+            return `<div class="ag-ov-quota-box" title="${escapeHtml(boxTip)}">
               <div class="ag-ov-kv-row">
                 <span class="ag-ov-row-left">
                   <i class="ag-ov-qdot" style="background:${col}"></i>
                   <span class="ag-ov-qtitle">${escapeHtml(gShort)} · ${escapeHtml(winTag)}</span>
                 </span>
-                <span class="ag-ov-qpct">${usedPctStr}% ${L('已用', 'used')}</span>
+                <span class="ag-ov-qpct">${escapeHtml(pctLabel)}</span>
               </div>
               <div class="ag-ov-seg-bar">${segsHtml}</div>
               ${cursorHtml}
@@ -691,19 +702,23 @@ export function createOverviewPanelModule(rt, metricsQuota) {
                 ? b.remainingFraction
                 : 1;
           const usedRaw = Math.max(0, Math.min(100, (1 - rem) * 100));
+          const remRaw = Math.max(0, Math.min(100, 100 - usedRaw));
           const usedPctStr = fmtOvQuotaPct(usedRaw);
-          const remPctStr = fmtOvQuotaPct(100 - usedRaw);
+          const remPctStr = fmtOvQuotaPct(remRaw);
+          const barRaw = isRemainingMode ? remRaw : usedRaw;
+          const displayPctStr = isRemainingMode ? remPctStr : usedPctStr;
           const winTag = localizeQuotaWindowTag(b.window, b.displayName || '');
           const col = ovQuotaUsedColor(usedRaw, g.displayName);
           const resetTxt = formatResetLabel(b, usedRaw);
-          const rowTip = resetTxt
-            ? L(`已用 ${usedPctStr}% · 剩余 ${remPctStr}% · ${resetTxt}`, `${usedPctStr}% used · ${remPctStr}% left · ${resetTxt}`)
+          const rowTipBase = isRemainingMode
+            ? L(`可用 ${remPctStr}% · 已用 ${usedPctStr}%`, `${remPctStr}% left · ${usedPctStr}% used`)
             : L(`已用 ${usedPctStr}% · 剩余 ${remPctStr}%`, `${usedPctStr}% used · ${remPctStr}% left`);
+          const rowTip = resetTxt ? `${rowTipBase} · ${resetTxt}` : rowTipBase;
           otherRows.push(`<div class="ag-ov-other-pool-row" title="${escapeHtml(rowTip)}">
             <span class="ag-ov-muted ag-ov-trunc">${escapeHtml(gShort)}${winTag ? ` · ${escapeHtml(winTag)}` : ''}</span>
             <span class="ag-ov-mini-meter-wrap">
-              <span class="ag-ov-mini-track"><span class="ag-ov-mini-fill" style="width:${usedRaw.toFixed(1)}%;background:${col}"></span></span>
-              <span class="ag-ov-mini-pct">${usedPctStr}%</span>
+              <span class="ag-ov-mini-track"><span class="ag-ov-mini-fill" style="width:${barRaw.toFixed(1)}%;background:${col}"></span></span>
+              <span class="ag-ov-mini-pct">${displayPctStr}%</span>
             </span>
           </div>`);
         }
@@ -924,8 +939,12 @@ export function createOverviewPanelModule(rt, metricsQuota) {
       scheduleAutoQuotaRefresh(150, 4000);
     }
   }
+  function onQuotaDisplayModeChanged() {
+    if (!rtState.disposed && FEAT.overviewPanel) renderOverviewPanel(true);
+  }
   window.addEventListener('focus', onQuotaVisibilityOrFocus);
   document.addEventListener('visibilitychange', onQuotaVisibilityOrFocus);
+  window.addEventListener('agy:quota-display-mode-changed', onQuotaDisplayModeChanged);
 
   function stopOverviewMinuteTicker() {
     if (ovMinuteTickerId) {
@@ -1052,6 +1071,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
   function dispose() {
     window.removeEventListener('focus', onQuotaVisibilityOrFocus);
     document.removeEventListener('visibilitychange', onQuotaVisibilityOrFocus);
+    window.removeEventListener('agy:quota-display-mode-changed', onQuotaDisplayModeChanged);
     teardownOverviewPanel();
   }
 

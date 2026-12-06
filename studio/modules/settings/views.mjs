@@ -931,6 +931,17 @@ export function renderL2Workspace(p, base, { state, L }) {
         }
         ${renderSwitchRow('subagentFooterEnabled', 'studio', L('子代理侧栏胶囊与分屏联动', 'Subagent Side-Panel Metrics'), L('在右侧子代理分屏底栏显示模型、上下文与速度胶囊，并协调概览与侧栏切换', 'Shows model, context & speed capsules in the subagent side panel and coordinates split-pane handoff'), p.subagentFooterEnabled)}
         ${renderSwitchRow('claudeUxContextRing', 'base', L('上下文圆环与限额浮层', 'Context Ring & Quota Popover'), L('在模型胶囊旁显示实时上下文占用与账号 5h/周限额、一键压缩', 'Shows context ring beside model picker with quotas & Compact'), base.modules?.claudeUxContextRing !== false)}
+        ${renderSegRow(
+          'quotaDisplayMode',
+          'studio',
+          L('额度显示方式', 'Quota Display Mode'),
+          L('控制概览面板与限额浮层中的额度百分比及进度条按「已用」还是「可用」显示', 'Show plan quota percentages and progress bars as Used (default) or Available'),
+          [
+            ['used', L('已用（默认）', 'Used')],
+            ['remaining', L('可用（剩余）', 'Available')],
+          ],
+          p.quotaDisplayMode || 'used'
+        )}
       </div>
 
       <div class="agy-ms-sec-hdr">${esc(L('侧边栏与工作区页面', 'Sidebar & Pages'))}</div>
