@@ -7,6 +7,11 @@ import path from 'node:path';
 import { REMOTE_PWA_DIST } from './build.mjs';
 import { ALLOWED_TRANSPORT_SET, normalizeProxyConfig, proxyBackendUrl } from '../remote/gateway/config.mjs';
 import { PID_FILE as DAEMON_PID_FILE, STATE_DIR } from '../core/daemon/env.mjs';
+import {
+  discoverCloudflaredService,
+  probeCloudflaredReady,
+  readTunnelWatchdogStatus,
+} from '../core/daemon/remote/tunnel-watchdog.mjs';
 import { WIN_TASK_NAME, getWinStartupVbsPath, inspectWinCoreDaemon } from '../core/daemon/win-service.mjs';
 import {
   getRemotePaths,
@@ -464,6 +469,33 @@ export async function handleRemoteCommand(subArgs) {
       }
     }
 
+    let tunnel = null;
+    if (cfg.transport === 'cloudflare-access') {
+      const watchdog = readTunnelWatchdogStatus(REMOTE_DIR);
+      const liveAllowed = !process.env.MAGA_REMOTE_STATE_DIR || process.env.AGY_CLOUDFLARED_PROBE === '1';
+      const service = liveAllowed ? discoverCloudflaredService() : (watchdog?.service || null);
+      const readyRes = liveAllowed
+        ? await probeCloudflaredReady({ metricsAddr: service.metricsAddr, timeoutMs: 1200 }).catch(() => null)
+        : null;
+      if (watchdog || readyRes) {
+        tunnel = {
+          ready: readyRes ? Boolean(readyRes.ok) && readyRes.readyConnections !== 0 : Boolean(watchdog?.ready),
+          reachable: readyRes ? Boolean(readyRes.reachable) : Boolean(watchdog?.reachable),
+          readyConnections: readyRes ? readyRes.readyConnections : (watchdog?.readyConnections ?? null),
+          connectorId: readyRes?.connectorId ?? watchdog?.connectorId ?? null,
+          protocol: service?.protocol ?? null,
+          edgeIpVersion: service?.edgeIpVersion ?? null,
+          kind: service?.kind ?? null,
+          label: service?.label ?? service?.serviceName ?? null,
+          metricsAddr: service?.metricsAddr ?? null,
+          lastRestartAt: watchdog?.lastRestartAt ?? null,
+          lastRestartReason: watchdog?.lastRestartReason ?? null,
+          lastRestartOk: watchdog?.lastRestartOk ?? null,
+          restartsLastHour: watchdog?.restartsLastHour ?? 0,
+        };
+      }
+    }
+
     return {
       ok: true,
       command: 'remote status',
@@ -479,6 +511,7 @@ export async function handleRemoteCommand(subArgs) {
         health,
         note,
       },
+      ...(tunnel ? { tunnel } : {}),
       gatewayFingerprint: readGatewayFingerprintFromIdentity(identity) || null,
       deviceCount: devices.length,
       activeDeviceCount: devices.filter((d) => !d?.revokedAt).length,

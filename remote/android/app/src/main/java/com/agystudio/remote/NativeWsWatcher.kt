@@ -1,6 +1,10 @@
 package com.agystudio.remote
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.Build
 import android.util.Base64
 import android.webkit.CookieManager
 import org.json.JSONArray
@@ -32,6 +36,13 @@ object NativeWsWatcher {
     private const val SO_TIMEOUT_MS = 135_000
     private const val COMPLETION_SETTLE_MS = 4_500L
     private const val COMPLETION_COOLDOWN_MS = 20_000L
+    private val AUTH_ERROR_PATTERN = Regex("access|login|cloudflare|cf_jwt", RegexOption.IGNORE_CASE)
+
+    sealed class ChallengeResult {
+        data class Ok(val nonce: String) : ChallengeResult()
+        data class AuthExpired(val reason: String) : ChallengeResult()
+        data class TransientError(val code: Int, val reason: String) : ChallengeResult()
+    }
 
     private data class ConvoRec(
         val id: String,
@@ -81,6 +92,53 @@ object NativeWsWatcher {
     private var connHint: String = ""
     @Volatile
     private var authHalted: Boolean = false
+    @Volatile
+    private var authHaltReason: String = ""
+    @Volatile
+    private var authExpiredNotified: Boolean = false
+    @Volatile
+    private var networkCallbackRegistered: Boolean = false
+    @Volatile
+    private var lastBgNetworkHandle: Long = -1L
+    @Volatile
+    private var lastBgTransport: String = ""
+    @Volatile
+    private var networkChangedFlag: Boolean = false
+
+    private val bgNetworkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val handle = network.networkHandle
+            val prevHandle = lastBgNetworkHandle
+            lastBgNetworkHandle = handle
+            val cm = appCtx?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val nextTransport = runCatching { transportLabel(cm?.getNetworkCapabilities(network)) }.getOrDefault("")
+            if (nextTransport.isNotEmpty()) lastBgTransport = nextTransport
+            if (!appInForeground && prevHandle != handle) {
+                notifyNetworkAvailable()
+            }
+        }
+
+        override fun onLost(network: Network) {
+            if (lastBgNetworkHandle == network.networkHandle) {
+                lastBgNetworkHandle = -1L
+                lastBgTransport = "none"
+            }
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            val handle = network.networkHandle
+            val nextTransport = transportLabel(networkCapabilities)
+            val prevHandle = lastBgNetworkHandle
+            val prevTransport = lastBgTransport
+            lastBgNetworkHandle = handle
+            if (nextTransport.isNotEmpty()) lastBgTransport = nextTransport
+            val hasInternet = nextTransport.isNotEmpty() && nextTransport != "none"
+            val changed = prevHandle != handle || (nextTransport != prevTransport && prevTransport.isNotEmpty())
+            if (!appInForeground && hasInternet && changed) {
+                notifyNetworkAvailable()
+            }
+        }
+    }
 
     private val conversations = ConcurrentHashMap<String, ConvoRec>()
     private val projectsById = ConcurrentHashMap<String, String>()
@@ -90,9 +148,14 @@ object NativeWsWatcher {
     private val unreadIds = ConcurrentHashMap.newKeySet<String>()
 
     fun start(context: Context) {
-        appCtx = context.applicationContext
+        val ctx = context.applicationContext
+        appCtx = ctx
         appInForeground = MainActivity.isInForeground
         authHalted = false
+        authHaltReason = ""
+        authExpiredNotified = false
+        networkChangedFlag = false
+        registerNetworkCallback(ctx)
         if (!runningFlag.compareAndSet(false, true)) {
             wakeLoop()
             return
@@ -106,6 +169,7 @@ object NativeWsWatcher {
 
     fun stop() {
         runningFlag.set(false)
+        unregisterNetworkCallback()
         cancelAllPendingCompletions()
         closeActiveSocket()
         wakeLoop()
@@ -113,6 +177,11 @@ object NativeWsWatcher {
         workerThread = null
         seeded = false
         authHalted = false
+        authHaltReason = ""
+        authExpiredNotified = false
+        networkChangedFlag = false
+        lastBgNetworkHandle = -1L
+        lastBgTransport = ""
         conversations.clear()
         prevStateById.clear()
         lastCompletedNotifAt.clear()
@@ -123,11 +192,13 @@ object NativeWsWatcher {
         appInForeground = inForeground
         if (inForeground) {
             // Pause native watcher socket immediately while WebView owns the foreground connection
+            authExpiredNotified = false
             cancelAllPendingCompletions()
             closeActiveSocket()
             seeded = false
         } else {
             authHalted = false
+            authHaltReason = ""
             wakeLoop()
         }
     }
@@ -135,9 +206,55 @@ object NativeWsWatcher {
     fun kickReconnect() {
         if (!runningFlag.get() || appInForeground) return
         authHalted = false
+        authHaltReason = ""
         if (activeSocket == null) {
             wakeLoop()
             workerThread?.interrupt()
+        }
+    }
+
+    fun notifyNetworkAvailable() {
+        if (!runningFlag.get() || appInForeground || authHalted) return
+        networkChangedFlag = true
+        wakeLoop()
+        if (activeSocket == null) {
+            workerThread?.interrupt()
+        }
+    }
+
+    private fun transportLabel(caps: NetworkCapabilities?): String {
+        if (caps == null) return ""
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return "none"
+        val base = when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+            else -> "other"
+        }
+        return if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) "$base+vpn" else base
+    }
+
+    private fun registerNetworkCallback(ctx: Context) {
+        if (networkCallbackRegistered || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching {
+            val active = cm.activeNetwork
+            if (active != null) {
+                lastBgNetworkHandle = active.networkHandle
+                lastBgTransport = transportLabel(cm.getNetworkCapabilities(active))
+            }
+            cm.registerDefaultNetworkCallback(bgNetworkCallback)
+            networkCallbackRegistered = true
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        if (!networkCallbackRegistered) return
+        networkCallbackRegistered = false
+        val ctx = appCtx ?: return
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching {
+            cm.unregisterNetworkCallback(bgNetworkCallback)
         }
     }
 
@@ -212,6 +329,7 @@ object NativeWsWatcher {
             }
 
             try {
+                networkChangedFlag = false
                 seeded = false
                 connHint = "连接中"
                 pushKeepAliveIfBackground(ctx)
@@ -228,16 +346,26 @@ object NativeWsWatcher {
             }
 
             if (!runningFlag.get() || appInForeground || authHalted) continue
+            if (networkChangedFlag) {
+                networkChangedFlag = false
+                backoffMs = 2_000L
+                continue
+            }
             connHint = "重连中"
             pushKeepAliveIfBackground(ctx)
             sleepInterruptibly(backoffMs)
-            backoffMs = (backoffMs * 2L).coerceAtMost(30_000L)
+            if (networkChangedFlag) {
+                networkChangedFlag = false
+                backoffMs = 2_000L
+            } else {
+                backoffMs = (backoffMs * 2L).coerceAtMost(30_000L)
+            }
         }
     }
 
     private fun sleepInterruptibly(ms: Long) {
         synchronized(fgLock) {
-            if (!runningFlag.get() || appInForeground) return
+            if (!runningFlag.get() || appInForeground || authHalted || networkChangedFlag) return
             try {
                 fgLock.wait(ms)
             } catch (_: InterruptedException) {
@@ -245,7 +373,7 @@ object NativeWsWatcher {
         }
     }
 
-    private fun fetchChallengeNonce(serverUrl: String, cookie: String): String? {
+    private fun fetchChallengeNonce(serverUrl: String, cookie: String): ChallengeResult {
         val url = URL("$serverUrl/api/auth/challenge")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -261,13 +389,57 @@ object NativeWsWatcher {
             }
         }
         return try {
-            if (conn.responseCode != HttpURLConnection.HTTP_OK) return null
-            val ct = conn.contentType.orEmpty().lowercase(Locale.US)
-            if (ct.contains("text/html")) return null
-            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val json = JSONObject(body)
-            if (!json.optBoolean("ok", false)) return null
-            json.optString("nonce", "").trim().takeIf { it.isNotEmpty() }
+            val code = conn.responseCode
+            when (code) {
+                301, 302, 303, 307, 308 -> ChallengeResult.AuthExpired("http_${code}")
+                401, 403 -> {
+                    val ct = conn.contentType.orEmpty().lowercase(Locale.US)
+                    if (ct.contains("text/html")) {
+                        return ChallengeResult.AuthExpired("http_${code}")
+                    }
+                    val errBody = runCatching {
+                        (conn.errorStream ?: conn.inputStream)
+                            ?.bufferedReader(Charsets.UTF_8)
+                            ?.use { it.readText() }
+                            .orEmpty()
+                    }.getOrDefault("")
+                    val errCode = runCatching { JSONObject(errBody).optString("error", "").trim() }.getOrDefault("")
+                    val isCfEdge = conn.getHeaderField("Server").orEmpty().contains("cloudflare", ignoreCase = true) ||
+                        conn.getHeaderField("CF-RAY") != null
+                    if (code == 401 ||
+                        errCode.isEmpty() ||
+                        AUTH_ERROR_PATTERN.containsMatchIn(errCode) ||
+                        isCfEdge
+                    ) {
+                        ChallengeResult.AuthExpired("http_${code}")
+                    } else {
+                        ChallengeResult.TransientError(code, errCode)
+                    }
+                }
+                502, 503, 504, in 520..524, 530, in 500..599 -> ChallengeResult.TransientError(code, "http_${code}")
+                HttpURLConnection.HTTP_OK -> {
+                    val ct = conn.contentType.orEmpty().lowercase(Locale.US)
+                    if (ct.contains("text/html")) {
+                        return ChallengeResult.AuthExpired("html_login_page")
+                    }
+                    val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    if (body.trimStart().startsWith("<")) {
+                        return ChallengeResult.AuthExpired("html_login_page")
+                    }
+                    val json = runCatching { JSONObject(body) }.getOrNull()
+                        ?: return ChallengeResult.TransientError(code, "invalid_challenge")
+                    if (!json.optBoolean("ok", false)) {
+                        return ChallengeResult.TransientError(code, "invalid_challenge")
+                    }
+                    val nonce = json.optString("nonce", "").trim()
+                    if (nonce.isEmpty()) {
+                        ChallengeResult.TransientError(code, "invalid_challenge")
+                    } else {
+                        ChallengeResult.Ok(nonce)
+                    }
+                }
+                else -> ChallengeResult.TransientError(code, "http_${code}")
+            }
         } finally {
             conn.disconnect()
         }
@@ -290,7 +462,28 @@ object NativeWsWatcher {
         val canonicalOrigin = "${parsed.protocol.lowercase(Locale.US)}://$hostHeader"
 
         val cookie = runCatching { CookieManager.getInstance().getCookie(serverUrl).orEmpty() }.getOrDefault("")
-        val nonce = fetchChallengeNonce(serverUrl, cookie) ?: return false
+        val nonce = when (val ch = fetchChallengeNonce(serverUrl, cookie)) {
+            is ChallengeResult.Ok -> ch.nonce
+            is ChallengeResult.AuthExpired -> {
+                authHalted = true
+                authHaltReason = "auth_expired"
+                connHint = "需重登"
+                pushKeepAliveIfBackground(ctx)
+                if (!authExpiredNotified) {
+                    authExpiredNotified = true
+                    NotificationHelper.showNotification(
+                        ctx,
+                        "AGY Remote 登录态已过期",
+                        "点击打开应用重新验证 Cloudflare Access",
+                        "agy_auth_expired",
+                        "approval",
+                        ""
+                    )
+                }
+                return false
+            }
+            is ChallengeResult.TransientError -> return false
+        }
         val signedText = "maga-remote/1:hello:$nonce:$deviceId:0:"
         val sig = NativeCrypto.signP1363Base64Url(signedText) ?: return false
 
@@ -502,6 +695,8 @@ object NativeWsWatcher {
             }
             "welcome" -> {
                 connHint = ""
+                authHaltReason = ""
+                authExpiredNotified = false
                 ingestProjects(msg.optJSONArray("projects"))
                 conversations.clear()
                 val arr = msg.optJSONArray("conversations")
@@ -556,6 +751,7 @@ object NativeWsWatcher {
                 val err = msg.optString("error", "")
                 if (err == "watcher_not_bound" || err == "device_revoked" || err == "unknown_device") {
                     authHalted = true
+                    authHaltReason = err
                     connHint = if (err == "watcher_not_bound") "待绑定" else "需配对"
                     pushKeepAliveIfBackground(ctx)
                     closeActiveSocket()

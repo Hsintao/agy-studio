@@ -5,7 +5,6 @@
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { REPO_ROOT, attachedTargets } from '../env.mjs';
 import {
@@ -30,6 +29,14 @@ import {
   isPosixPermsEnforced,
   readProcessCommandLineAsync,
 } from '../../../remote/shared/fs-paths.mjs';
+import {
+  detectLocalLanIps,
+  discoverCloudflaredService,
+  probeCloudflaredReady,
+  readTunnelWatchdogStatus,
+} from './tunnel-watchdog.mjs';
+
+export { detectLocalLanIps };
 
 export const REMOTE_SETTINGS_RPC_ACTIONS = new Set([
   'getRemoteControlStatus',
@@ -105,28 +112,67 @@ function isLoopbackHost(host) {
   return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
 }
 
-export function detectLocalLanIps(ifacesOverride = null) {
-  const ifaces = ifacesOverride || os.networkInterfaces();
-  const ips = [];
-  const seen = new Set();
-  for (const [name, list] of Object.entries(ifaces || {})) {
-    if (/docker|veth|br-|wsl|hyper-v|vethernet|tailscale|utun|tun|tap|loopback/i.test(name)) continue;
-    for (const info of Array.isArray(list) ? list : []) {
-      if (!info || info.internal) continue;
-      const fam = info.family === 'IPv4' || info.family === 4;
-      if (!fam) continue;
-      const addr = String(info.address || '').trim();
-      const parts = addr.split('.').map(Number);
-      if (parts.length !== 4) continue;
-      const [a, b] = parts;
-      const isPrivate = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
-      if (isPrivate && !seen.has(addr)) {
-        seen.add(addr);
-        ips.push(addr);
-      }
-    }
+async function resolveTunnelInfo(remoteDir, cfg, opts = {}) {
+  if (cfg?.transport !== 'cloudflare-access') return null;
+  const watchdog = readTunnelWatchdogStatus(remoteDir);
+  const isLiveEnv = !opts.remoteDir && !opts.launchAgentsDir;
+  const hasExplicitProbeOpt =
+    opts.probeTunnel === true ||
+    typeof opts.probeReady === 'function' ||
+    Boolean(opts.launchAgentsDir) ||
+    typeof opts.discoverService === 'function';
+  const shouldProbe = opts.probeTunnel !== false && (hasExplicitProbeOpt || isLiveEnv);
+
+  if (!shouldProbe && !watchdog) return null;
+  if (!shouldProbe && watchdog) {
+    return {
+      probed: false,
+      ready: Boolean(watchdog.ready) && watchdog.readyConnections !== 0,
+      reachable: Boolean(watchdog.reachable),
+      status: watchdog.ready ? 200 : null,
+      readyConnections: watchdog.readyConnections ?? null,
+      connectorId: watchdog.connectorId ?? null,
+      error: watchdog.probeError ?? null,
+      service: watchdog.service ?? null,
+      lastRestartAt: watchdog.lastRestartAt ?? null,
+      lastRestartReason: watchdog.lastRestartReason ?? null,
+      lastRestartOk: watchdog.lastRestartOk ?? null,
+      restartsLastHour: watchdog.restartsLastHour ?? 0,
+      updatedAt: watchdog.updatedAt ?? null,
+    };
   }
-  return ips;
+
+  const service =
+    typeof opts.discoverService === 'function'
+      ? await opts.discoverService()
+      : (isLiveEnv || opts.launchAgentsDir)
+        ? discoverCloudflaredService({
+            platform: opts.platform,
+            launchAgentsDir: opts.launchAgentsDir,
+            env: opts.env,
+          })
+        : (watchdog?.service || { kind: 'probe-only', protocol: 'auto', edgeIpVersion: 'auto', metricsAddr: '127.0.0.1:20241' });
+
+  const readyRes =
+    typeof opts.probeReady === 'function'
+      ? await opts.probeReady({ metricsAddr: service.metricsAddr, service })
+      : await probeCloudflaredReady({ metricsAddr: service.metricsAddr, fetchFn: opts.fetchFn });
+
+  return {
+    probed: true,
+    ready: Boolean(readyRes?.ok) && readyRes?.readyConnections !== 0,
+    reachable: Boolean(readyRes?.reachable),
+    status: readyRes?.status ?? null,
+    readyConnections: readyRes?.readyConnections ?? null,
+    connectorId: readyRes?.connectorId ?? watchdog?.connectorId ?? null,
+    error: readyRes?.error ?? null,
+    service,
+    lastRestartAt: watchdog?.lastRestartAt ?? null,
+    lastRestartReason: watchdog?.lastRestartReason ?? null,
+    lastRestartOk: watchdog?.lastRestartOk ?? null,
+    restartsLastHour: watchdog?.restartsLastHour ?? 0,
+    updatedAt: watchdog?.updatedAt ?? null,
+  };
 }
 
 function pickBestLanIpForPeer(peerIp, lanIps) {
@@ -329,11 +375,13 @@ export async function getRemoteControlStatus(opts = {}) {
   const hostCount = readHostAttachmentCount(opts);
   const diag = inspectRemoteConfigAndPermissions(remoteDir, cfg, pwaDistDir, gwInfo, healthStatus);
   const detectedLanIps = Array.isArray(opts.detectedLanIps) ? opts.detectedLanIps : detectLocalLanIps();
+  const tunnel = await resolveTunnelInfo(remoteDir, cfg, opts);
 
   return {
     ok: true,
     configured: fs.existsSync(paths.configFile),
     detectedLanIps,
+    tunnel,
     config: {
       ...(cfg.proxy ? { proxyListenIp: cfg.proxy.listenIp, proxyPeerIp: cfg.proxy.peerIp, proxyOrigin: cfg.proxy.origin, proxyTokenConfigured: Boolean(cfg.proxy.tokenHash) } : {}),
       enabled: Boolean(cfg.enabled),
@@ -611,9 +659,10 @@ export async function runRemoteDiagnostics(opts = {}) {
   const diag = inspectRemoteConfigAndPermissions(remoteDir, cfg, pwaDistDir, gwInfo, healthStatus);
 
   const checkBin = typeof opts.checkBinary === 'function' ? opts.checkBinary : defaultCheckBinary;
-  const [cloudflared, tailscale] = await Promise.all([
+  const [cloudflared, tailscale, tunnel] = await Promise.all([
     checkBin('cloudflared').catch(() => false),
     checkBin('tailscale').catch(() => false),
+    resolveTunnelInfo(remoteDir, cfg, opts).catch(() => null),
   ]);
 
   const items = [...diag.items];
@@ -624,6 +673,26 @@ export async function runRemoteDiagnostics(opts = {}) {
       code: 'cloudflared_missing',
       message: 'cloudflared CLI not found in PATH (brew install cloudflared)',
     });
+  }
+  if (cfg.transport === 'cloudflare-access' && tunnel) {
+    if (!tunnel.ready || tunnel.readyConnections === 0) {
+      items.push({
+        id: 'cf_tunnel_unready',
+        level: 'warn',
+        code: 'cloudflared_unready',
+        message: tunnel.reachable
+          ? `cloudflared has 0 ready connections (${tunnel.service?.metricsAddr || '127.0.0.1:20241'})`
+          : `cloudflared metrics endpoint unreachable (${tunnel.service?.metricsAddr || '127.0.0.1:20241'})`,
+      });
+    }
+    if (tunnel.service?.protocol && tunnel.service.protocol !== 'http2') {
+      items.push({
+        id: 'cf_tunnel_quic',
+        level: 'warn',
+        code: 'cloudflared_quic_unstable',
+        message: `cloudflared is using "${tunnel.service.protocol}" transport; "--protocol http2" is recommended for macOS sleep/Wi-Fi resilience`,
+      });
+    }
   }
   if (cfg.transport === 'tailscale-serve' && !tailscale) {
     items.push({
@@ -638,6 +707,7 @@ export async function runRemoteDiagnostics(opts = {}) {
     ok: !items.some((x) => x.level === 'error'),
     items,
     binaries: { cloudflared: Boolean(cloudflared), tailscale: Boolean(tailscale) },
+    tunnel,
     healthStatus,
     gatewayRunning: gwInfo.running,
     pwaBuilt: diag.pwaBuilt,

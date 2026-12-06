@@ -140,6 +140,23 @@ export function renderL2Remote(state, { L }) {
   const tunnelTarget = `http://127.0.0.1:${port}`;
   let transportFieldsHtml = '';
   if (transport === 'cloudflare-access') {
+    const tun = st?.tunnel && typeof st.tunnel === 'object' ? st.tunnel : null;
+    let tunnelStatusHtml = '';
+    if (tun) {
+      const connLabel = tun.ready
+        ? L(`Tunnel 就绪 (${tun.readyConnections ?? '?'} 连接)`, `Tunnel ready (${tun.readyConnections ?? '?'} conn)`)
+        : tun.reachable
+          ? L('Tunnel 未就绪 (0 连接)', 'Tunnel unready (0 conn)')
+          : L('cloudflared 指标端口不可达', 'cloudflared metrics unreachable');
+      const proto = tun.service?.protocol || tun.protocol;
+      const protoPart = proto ? ` · ${L('协议', 'protocol')}: ${proto}` : '';
+      const restartTime = tun.lastRestartAt ? formatTsShort(tun.lastRestartAt) : '';
+      const restartPart = tun.lastRestartAt
+        ? ` · ${L('最近重启', 'Last restart')}: ${restartTime || String(tun.lastRestartAt)}${tun.lastRestartReason ? ` (${tun.lastRestartReason})` : ''}`
+        : '';
+      tunnelStatusHtml = `
+        <div class="agy-ms-row-desc" data-ms-remote-tunnel-status>${esc(`${connLabel}${protoPart}${restartPart}`)}</div>`;
+    }
     transportFieldsHtml = `
       <div class="agy-ms-field">
         <div class="agy-ms-row-title">${esc(L('公网访问域名 URL（HTTPS）', 'Public HTTPS URL'))}</div>
@@ -158,7 +175,7 @@ export function renderL2Remote(state, { L }) {
         <div class="agy-ms-remote-tunnel-hint">
           <span>${esc(L('cloudflared 本地源站地址', 'cloudflared origin'))}: <code>${esc(tunnelTarget)}</code></span>
           <button type="button" class="agy-ms-btn" data-ms-remote-action="copy-tunnel-target">${esc(L('复制', 'Copy'))}</button>
-        </div>
+        </div>${tunnelStatusHtml}
       </div>`;
   } else if (transport === 'trusted-proxy') {
     const detectedLanIps = Array.isArray(st?.detectedLanIps) ? st.detectedLanIps : [];

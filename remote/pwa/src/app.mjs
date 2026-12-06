@@ -44,6 +44,7 @@ import {
   defaultOverviewCollapsed,
   layoutButtonLabel,
   loadComposerFooterVis,
+  navigateToReauth,
   readStoredJsonSet,
   readStoredPref,
   renderConnectionNoticeBar,
@@ -1133,11 +1134,7 @@ function renderTopStatus() {
     alertManager,
     onRepair: () => handleUnpairDevice(),
     onReconnect: () => tapSession.getWsClient()?.reconnectNow?.(),
-    onRelogin: () => {
-      try {
-        window.location.reload();
-      } catch {}
-    },
+    onRelogin: () => navigateToReauth(),
   });
   syncComposerControls();
 }
@@ -1458,6 +1455,18 @@ async function boot() {
       .register('/sw.js', { scope: '/', updateViaCache: 'none' })
       .then((reg) => reg?.update?.().catch(() => {}))
       .catch(() => {});
+  }
+
+  if (window.location.search) {
+    const searchParams = new URLSearchParams(window.location.search);
+    if (searchParams.has('reauth')) {
+      searchParams.delete('reauth');
+      const nextSearch = searchParams.toString();
+      const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash || ''}`;
+      try {
+        window.history.replaceState(null, '', cleanUrl);
+      } catch {}
+    }
   }
 
   const rawHash = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : window.location.hash;
