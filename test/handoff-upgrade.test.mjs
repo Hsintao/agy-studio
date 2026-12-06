@@ -44,9 +44,13 @@ const {
   pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'charter-distill.mjs')).href
 );
 const {
+  PINNED_TARGET_ID_PREFIX,
+  applyPinnedTargetsToGoal,
   computeTextTokenSet,
+  extractPinnedQuantitativeTargets,
   inheritStableDistilledIds,
   mergeDistilledSummaryIntoDoc,
+  mergePinnedTargets,
   resolveLineageChainTip,
   textJaccard,
 } = await import(
@@ -2378,6 +2382,264 @@ test('Pillar 1 charter-distill & lineage-charter: O(1) sealed cache, structural 
     const latestTipDec = postOverflowDoc.decisions.find((d) => d.hopCid === 'h9-9' && d.stepIdx === 127);
     assert.equal(latestTipDec?.supersededBy, '', 'tip decision must never be marked superseded by an older ancestor decision');
     assert.ok(ancOverflowView.view);
+  } finally {
+    clearPendingHandoffNonces();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('A3 Charter Quantitative Target Retention: strict USER_EXPLICIT extraction, noise exclusion, in-place override, Flash retention, userGoalOverride & dismissedIds', async () => {
+  clearPendingHandoffNonces();
+
+  // 1. Unit checks on extractPinnedQuantitativeTargets & applyPinnedTargetsToGoal
+  const extracted = extractPinnedQuantitativeTargets([
+    { source: 'USER_EXPLICIT', type: 'USER_INPUT', hopCid: 'h0', stepIdx: 1, content: '<USER_REQUEST>视频>=2.0、图像提升>=1.5</USER_REQUEST>' },
+    { source: 'USER_EXPLICIT', type: 'USER_INPUT', hopCid: 'h0', stepIdx: 2, content: '进度 50%，已完成 80%，用 C++ 实现 PR 1 + PR 2，items > 5，access >= 1，PR 1 + 2%' },
+    { source: 'MODEL', type: 'PLANNER_RESPONSE', hopCid: 'h0', stepIdx: 3, thinking: '视频>=9.9', content: '图像提升>=9.9' },
+    { source: 'USER', type: 'USER_INPUT', hopCid: 'h0', stepIdx: 4, content: '视频>=8.8' },
+    { source: 'USER_EXPLICIT', type: 'USER_INPUT', hopCid: 'h0', stepIdx: 5, content: '<SYSTEM_MESSAGE>\n图像提升>=7.7\n</SYSTEM_MESSAGE>' },
+    { source: 'USER_EXPLICIT', type: 'USER_INPUT', hopCid: 'h0', stepIdx: 6, content: '<USER_REQUEST>accuracy +2.5pp and latency <= 120ms (chat 11111111-2222-3333-4444-555555555555)</USER_REQUEST>' },
+    { source: 'USER_EXPLICIT', type: 'USER_INPUT', hopCid: 'h1', stepIdx: 1, content: '<USER_REQUEST>图像提升>=2.2</USER_REQUEST>' },
+    { source: 'USER_EXPLICIT', type: 'USER_INPUT', hopCid: 'h1', stepIdx: 2, content: '<USER_REQUEST>bleu >= 35</USER_REQUEST>' },
+  ]);
+  assert.equal(extracted.length, 4, 'caps at 4 distinct normalized targets after in-place replacement');
+  assert.equal(extracted.some((t) => t.text.includes('1.5')), false, 'older 图像提升>=1.5 overwritten in-place by >=2.2');
+  assert.equal(extracted.some((t) => t.text.includes('2.2')), true);
+  assert.equal(extracted.some((t) => t.text.includes('latency <= 120ms')), true);
+  assert.equal(extracted.some((t) => t.text.includes('bleu >= 35')), true);
+  assert.equal(extracted.some((t) => /50%|80%|C\+\+|PR 1|9\.9|8\.8|7\.7|items|access/.test(t.text)), false);
+  assert.equal(extracted.every((t) => t.id.startsWith(PINNED_TARGET_ID_PREFIX) && t.text.length <= 80), true);
+  assert.equal(extracted.some((t) => /11111111-2222/.test(t.text)), false, 'UUIDs stripped from target snippets');
+
+  // Shared numeric value across two distinct modalities must not suppress missing target
+  const mergedBoth = applyPinnedTargetsToGoal('优化视频>=2.0 图像性能', [
+    { id: 'ptgt:v', key: '视频:ge', text: '视频>=2.0' },
+    { id: 'ptgt:i', key: '图像:提升', text: '图像提升>=2.0' },
+  ]);
+  assert.match(mergedBoth, /视频>=2\.0/);
+  assert.match(mergedBoth, /图像提升>=2\.0/);
+
+  // Space-separated fallback goal updates stale numeric constraint cleanly without piling up
+  const updatedSpaceGoal = applyPinnedTargetsToGoal('视频>=2.0 图像提升>=1.5', [
+    { id: 'ptgt:v', key: '视频:ge', text: '视频>=2.0' },
+    { id: 'ptgt:i', key: '图像:提升', text: '图像提升>=2.2' },
+  ]);
+  assert.equal(updatedSpaceGoal, '视频>=2.0 图像提升>=2.2');
+
+  // mergePinnedTargets protects newer hop update from older hop re-scan
+  const hopOrderMap = new Map([['h0', 0], ['h1', 1]]);
+  const mergedOrder = mergePinnedTargets(
+    [{ id: 'ptgt:1', key: '图像:提升', text: '图像提升>=2.2', hopCid: 'h1', stepIdx: 1, ts: 200 }],
+    [{ id: 'ptgt:1', key: '图像:提升', text: '图像提升>=1.5', hopCid: 'h0', stepIdx: 9, ts: 100 }],
+    { hopOrderMap }
+  );
+  assert.equal(mergedOrder.length, 1);
+  assert.equal(mergedOrder[0].text, '图像提升>=2.2');
+
+  // 2. End-to-end multi-hop Charter + Flash generalization + handoffPrompt + update + dismiss + userGoalOverride
+  const { root, stateDir, brainDir, conversationsDir } = createTempHandoffEnv('agy-charter-a3-');
+  const configFile = path.join(root, 'suggestions-cfg.json');
+  fs.writeFileSync(configFile, JSON.stringify({ apiKey: 'test-a3-key-1234', model: 'gemini-3.8-flash' }), 'utf8');
+
+  let flashCalls = 0;
+  const flashInputSeen = [];
+  const charterFetchImpl = async (_url, init) => {
+    flashCalls += 1;
+    const body = JSON.parse(init.body);
+    const compact = JSON.parse(body.contents[0].parts[0].text);
+    flashInputSeen.push(compact);
+    return {
+      ok: true,
+      json: async () => ({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    goal: '统一提升多模态模型整体评测能力',
+                    currentState: '正在执行多模态指标消融与验证',
+                    milestones: [
+                      { stage: 'H0', title: '完成多模态基线训练准备', status: 'done' },
+                      { stage: 'H1', title: '推进图像与视频指标迭代', status: 'active' },
+                    ],
+                    guardrails: ['保持公平评测口径'],
+                    tombstones: [],
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    };
+  };
+
+  const opts = { stateDir, brainDir, conversationsDir, configFile, charterFetchImpl };
+  const paths = { stateDir, brainDir, conversationsDir };
+  const writeTx = (cid, steps) => {
+    const dir = path.join(brainDir, cid, '.system_generated', 'logs');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'transcript_full.jsonl'), `${steps.map((s) => JSON.stringify(s)).join('\n')}\n`, 'utf8');
+  };
+
+  try {
+    writeTx('qt-0', [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>推进多模态能力优化，要求视频>=2.0、图像提升>=1.5</USER_REQUEST>' },
+      { step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>进度 50%，已完成 80%，用 C++ 实现 PR 1 + PR 2</USER_REQUEST>' },
+      { step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', thinking: '视频>=9.9', content: '可以考虑将图像提升>=9.9' },
+      { step_index: 4, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<SYSTEM_MESSAGE>图像提升>=8.8</SYSTEM_MESSAGE>' },
+    ]);
+    registerPendingHandoffNonce({ nonce: 'a3000001', fromCid: 'qt-0', compactionCount: 2 });
+    recordHandoffLineage({ fromCid: 'qt-0', toCid: 'qt-1', nonce: 'a3000001', fromTitle: 'MM Run', title: 'MM Run · 续' }, opts);
+    writeTx('qt-1', [
+      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST># Milestone Continuation\n## Next Instruction\ncontinue directly with the unfinished next step</USER_REQUEST>' },
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>先复核视频与图像测试日志</USER_REQUEST>' },
+    ]);
+
+    // First build kicks off Flash distillation (which generalizes away >=2.0 & >=1.5)
+    buildCharterViewModel('qt-1', paths, { opts: { ...opts, now: 1_800_000_000_000 } });
+    await new Promise((r) => setTimeout(r, 35));
+    assert.equal(flashCalls, 1);
+    assert.deepEqual(flashInputSeen[0].pinnedTargets, ['要求视频>=2.0', '图像提升>=1.5']);
+
+    const afterFlash = buildCharterViewModel('qt-1', paths, { opts: { ...opts, now: 1_800_000_005_000 } });
+    assert.equal(afterFlash.view.distillStatus, 'ready');
+    assert.equal(afterFlash.view.pinnedTargets.length, 2);
+    assert.match(afterFlash.view.effectiveGoal, /视频>=2\.0/);
+    assert.match(afterFlash.view.effectiveGoal, /图像提升>=1\.5/);
+    assert.doesNotMatch(afterFlash.view.effectiveGoal, /9\.9|8\.8|50%|80%|C\+\+|PR 1/);
+
+    const ho = await createMilestoneHandoff(
+      { cascadeId: 'qt-1', userInitiated: true, promptOnly: true },
+      { ...opts, gitSnapshotOverride: null, activeParentSchedulesOverride: [], skipDistill: true }
+    );
+    assert.match(ho.handoffPrompt, /Pinned Quantitative Targets[\s\S]*视频>=2\.0[\s\S]*图像提升>=1\.5/);
+
+    // Hop 2 updates 图像提升>=1.5 -> 图像提升>=2.2 (same normalized key replaces older entry in-place)
+    registerPendingHandoffNonce({ nonce: 'a3000002', fromCid: 'qt-1', compactionCount: 2 });
+    recordHandoffLineage({ fromCid: 'qt-1', toCid: 'qt-2', nonce: 'a3000002', fromTitle: 'MM Run · 续', title: 'MM Run · 续2' }, opts);
+    writeTx('qt-2', [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>最新要求：图像提升>=2.2</USER_REQUEST>' },
+    ]);
+
+    const afterUpdate = syncAndBuildLineageCharter('qt-2', paths, { persist: true, opts: { ...opts, skipDistill: true } });
+    assert.equal(afterUpdate.pinnedTargets.length, 2, 'overwrite keeps single entry per normalized key');
+    const imgTarget = afterUpdate.pinnedTargets.find((t) => t.key === '图像:提升');
+    assert.ok(imgTarget && imgTarget.text.includes('>=2.2'));
+    assert.equal(afterUpdate.pinnedTargets.some((t) => t.text.includes('1.5')), false, 'stale >=1.5 removed');
+    assert.match(afterUpdate.effectiveGoal, /视频>=2\.0/);
+    assert.match(afterUpdate.effectiveGoal, /图像提升>=2\.2/);
+    assert.doesNotMatch(afterUpdate.effectiveGoal, /1\.5/);
+
+    // Dismiss ptgt:* target via updateLineageCharter (`op: 'dismiss'` and `op: 'dismissTarget'`) -> stays dead across sync & redistill
+    const dismissRes = updateLineageCharter({ cascadeId: 'qt-2', op: 'dismiss', id: imgTarget.id }, paths, opts);
+    assert.equal(dismissRes.ok, true);
+    assert.equal(dismissRes.view.pinnedTargets.some((t) => t.id === imgTarget.id), false);
+
+    const afterDismissSync = await redistillLineageCharter({ cascadeId: 'qt-2' }, paths, { ...opts, now: 1_800_000_060_000 });
+    assert.equal(afterDismissSync.view.pinnedTargets.some((t) => t.id === imgTarget.id), false, 'dismissed ptgt:* must stay dead');
+    assert.doesNotMatch(afterDismissSync.view.effectiveGoal, /2\.2/);
+    assert.match(afterDismissSync.view.effectiveGoal, /视频>=2\.0/);
+
+    // Explicit userGoalOverride is highest authority -> never append pinnedTargets over override
+    const overrideRes = updateLineageCharter({ cascadeId: 'qt-2', op: 'setGoal', text: '用户锁定目标：仅压低推理延迟' }, paths, opts);
+    assert.equal(overrideRes.ok, true);
+    assert.equal(overrideRes.view.effectiveGoal, '用户锁定目标：仅压低推理延迟');
+
+    const afterOverrideRedistill = await redistillLineageCharter({ cascadeId: 'qt-2' }, paths, { ...opts, now: 1_800_000_120_000 });
+    assert.equal(afterOverrideRedistill.view.effectiveGoal, '用户锁定目标：仅压低推理延迟', 'userGoalOverride remains untouched');
+    const syncedOverride = syncAndBuildLineageCharter('qt-2', paths, { persist: false, opts: { ...opts, skipDistill: true } });
+    assert.equal(syncedOverride.effectiveGoal, '用户锁定目标：仅压低推理延迟');
+    assert.doesNotMatch(syncedOverride.charterMarkdown, /Pinned Quantitative Targets/);
+
+    // Real-world phrasing without units (`相对baseline+2`, `相对baseline+1.5`) + one-time legacy backfill without re-merging old decisions
+    const legacyRaw = extractPinnedQuantitativeTargets([
+      { source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>我们的终极目标是视频相对baseline+2，图像相对baseline+1.5</USER_REQUEST>' },
+      { source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>增加 +5 files 用于单元测试</USER_REQUEST>' },
+    ]);
+    assert.equal(legacyRaw.length, 2);
+    assert.ok(legacyRaw.some((t) => t.key.includes('视频') && t.text.includes('+2')));
+    assert.ok(legacyRaw.some((t) => t.key.includes('图像') && t.text.includes('+1.5')));
+    assert.equal(legacyRaw.some((t) => t.text.includes('+5')), false);
+
+    writeTx('qt-leg-0', [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>我们的终极目标是视频相对baseline+2，图像相对baseline+1.5</USER_REQUEST>' },
+    ]);
+    registerPendingHandoffNonce({ nonce: 'a3000003', fromCid: 'qt-leg-0', compactionCount: 1 });
+    recordHandoffLineage({ fromCid: 'qt-leg-0', toCid: 'qt-leg-1', nonce: 'a3000003', fromTitle: 'Legacy', title: 'Legacy · 续' }, opts);
+    writeTx('qt-leg-1', [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>继续优化架构</USER_REQUEST>' },
+    ]);
+    const leg0Size = fs.statSync(path.join(brainDir, 'qt-leg-0', '.system_generated', 'logs', 'transcript_full.jsonl')).size;
+    fs.writeFileSync(
+      path.join(stateDir, 'lineage-charter', 'qt-leg-0.json'),
+      JSON.stringify({
+        schema: 1,
+        rootCid: 'qt-leg-0',
+        rootUserGoal: 'Legacy root goal',
+        userGoalOverride: '',
+        revision: 0,
+        hopWatermarks: { 'qt-leg-0': { offset: leg0Size, size: leg0Size } },
+        decisions: [{ hopCid: 'qt-leg-1', stepIdx: 1, proposalAnchor: 'p', userVerdict: 'tip decision', topicKey: '', isPivot: false, supersededBy: '' }],
+        guardrails: [],
+        derivedSummary: { distillVersion: 3, goal: '泛化后的通用研究目标', milestones: [], guardrails: [], tombstones: [] },
+      }),
+      'utf8'
+    );
+    const backfilled = syncAndBuildLineageCharter('qt-leg-1', paths, { persist: true, opts: { ...opts, skipDistill: true } });
+    assert.equal(backfilled.pinnedTargets.length, 2, 'legacy charter without pinnedTargets backfills ancestor hops');
+    assert.match(backfilled.effectiveGoal, /\+2/);
+    assert.match(backfilled.effectiveGoal, /\+1\.5/);
+    assert.equal(backfilled.decisions.length, 1, 'backfill must NOT resurrect old ancestor decisions');
+
+    // E2E regression 1: parenthetical progress notes must not drop adjacent targets + `延迟 <= 25ms` extraction
+    const parenTargets = extractPinnedQuantitativeTargets([
+      {
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        content:
+          '<USER_REQUEST>要求延迟 <= 25ms，视频吞吐相对baseline+2，图像精度相对baseline+1.5（目前开发进度 50%）。</USER_REQUEST>',
+      },
+    ]);
+    assert.equal(parenTargets.length, 3);
+    assert.ok(parenTargets.some((t) => t.key === '延迟:ms' && t.text.includes('<= 25ms')));
+    assert.ok(parenTargets.some((t) => t.key.includes('视频') && t.text.includes('+2')));
+    assert.ok(parenTargets.some((t) => t.key.includes('图像') && t.text.includes('+1.5')));
+
+    // E2E regression 2: multiline `# Milestone Continuation ... ## Next Instruction` step 0 updates pinnedTargets + distill evidence
+    writeTx('qt-next-0', [
+      {
+        step_index: 0,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        content:
+          '<USER_REQUEST>要求延迟 <= 25ms，视频吞吐相对baseline+2，图像精度相对baseline+1.5（目前开发进度 50%）。</USER_REQUEST>',
+      },
+    ]);
+    registerPendingHandoffNonce({ nonce: 'a3000004', fromCid: 'qt-next-0', compactionCount: 1 });
+    recordHandoffLineage(
+      { fromCid: 'qt-next-0', toCid: 'qt-next-1', nonce: 'a3000004', fromTitle: 'Paren', title: 'Paren · 续' },
+      opts
+    );
+    writeTx('qt-next-1', [
+      {
+        step_index: 0,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        content:
+          '<USER_REQUEST>\n# Milestone Continuation (Seeded from conversation://qt-next-0, G=1, phase:EXECUTING)\n## Next Instruction\n更新量化目标：现在要求图像精度相对baseline+2.2（替换之前的+1.5），延迟保持 <= 25ms。</USER_REQUEST>',
+      },
+    ]);
+    const nextChar = syncAndBuildLineageCharter('qt-next-1', paths, { persist: true, opts: { ...opts, skipDistill: true } });
+    assert.equal(nextChar.pinnedTargets.length, 3);
+    assert.ok(nextChar.pinnedTargets.some((t) => t.key.includes('图像') && t.text.includes('+2.2')));
+    assert.equal(nextChar.pinnedTargets.some((t) => t.text.includes('+1.5')), false, 'step 0 Next Instruction replaces +1.5');
+    assert.ok(nextChar.pinnedTargets.some((t) => t.key === '延迟:ms' && t.text.includes('<= 25ms')));
+    assert.ok(nextChar.pinnedTargets.some((t) => t.key.includes('视频') && t.text.includes('+2')));
+    const nextEvidence = collectChainDistillEvidence(nextChar.hopNodes, paths);
+    const hop1Evidence = nextEvidence.hops.find((h) => (h.fullCid || h.cid) === 'qt-next-1');
+    assert.ok(hop1Evidence?.userTurns?.some((u) => String(u).includes('+2.2')), 'distill evidence preserves step 0 Next Instruction');
   } finally {
     clearPendingHandoffNonces();
     fs.rmSync(root, { recursive: true, force: true });

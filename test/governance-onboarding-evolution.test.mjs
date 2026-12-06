@@ -18,6 +18,7 @@ import {
   buildInitialRecommendationFingerprint,
   dismissEvolutionFingerprint,
   evaluateGovernanceEvolution,
+  extractStructuralSignals,
   getDismissedFingerprintsForRepo,
   getEvolutionStateFilePath,
   inferGuardDenyRuleCode,
@@ -156,159 +157,30 @@ test('Suite 1: Unified snapshots push/cap/rollback cross-compatibility & corrupt
   }
 });
 
-test('Suite 2: Evolution engine upward drift, downward 7d relaxation, hard floors & sticky Windows/POSIX dismissal', () => {
+test('Suite 2: Evolution engine downward 7d relaxation, hard floors & sticky Windows/POSIX dismissal', () => {
   const stateDir = makeTempDir('maga-gov-s2-state-');
   const now = 1_750_000_000_000;
   try {
-    const baseEntry = {
-      mode: 'observe',
-      archetype: 'prototype',
-      traits: { liveCheckout: false, shared: false, remoteBlast: false },
-      gates: { review: 'off', shellLocks: 'hook' },
-      displayRoot: '/tmp/demo-app',
-      commonDir: '/tmp/demo-app/.git',
-      updatedAt: now - 3 * 24 * 60 * 60 * 1000,
-    };
-
-    // 1. Suppress intent-only signals & pure archetype-only shift with no mode/gate raise
-    const intentOnly = evaluateGovernanceEvolution({
-      currentEntry: baseEntry,
-      probe: {
-        archetype: 'app',
-        confidence: 'high',
-        traits: { liveCheckout: false, shared: true, remoteBlast: false },
-        signals: ['Intent mentions multi-person collaboration', 'intent: team'],
-      },
-      recommendation: {
-        archetype: 'app',
-        mode: 'protect-main',
-        traits: { liveCheckout: false, shared: true, remoteBlast: false },
-        gates: { review: 'semi', shellLocks: 'hook' },
-      },
-      now,
-    });
-    assert.equal(intentOnly, null, 'intent-only signals must not trigger upward evolution');
-
-    const archOnlyNoRaise = evaluateGovernanceEvolution({
-      currentEntry: { ...baseEntry, archetype: 'unclassified' },
-      probe: {
-        archetype: 'docs',
-        confidence: 'high',
-        traits: { liveCheckout: false, shared: false, remoteBlast: false },
-        signals: ['Documentation/manuscript structure detected'],
-      },
-      recommendation: {
-        archetype: 'docs',
-        mode: 'observe',
-        traits: { liveCheckout: false, shared: false, remoteBlast: false },
-        gates: { review: 'off', shellLocks: 'hook' },
-      },
-      now,
-    });
-    assert.equal(archOnlyNoRaise, null, 'archetype shift without new trait or tier/gate raise must stay quiet');
-
-    // 2. Structural shared trait flips false->true & raises mode => stays silent by default; triggers when opted in
-    const sharedProbe = {
-      archetype: 'app',
-      confidence: 'high',
-      traits: { liveCheckout: false, shared: true, remoteBlast: false },
-      signals: ['CI or team collaboration markers (.github/workflows / CODEOWNERS)', 'package.json detected'],
-    };
-    const sharedRec = {
-      archetype: 'app',
-      mode: 'protect-main',
-      traits: { liveCheckout: false, shared: true, remoteBlast: false },
-      gates: { review: 'semi', shellLocks: 'hook' },
-      evidence: ['Shared repo/CI signals recommend protecting main branch'],
-    };
-    assert.equal(
-      evaluateGovernanceEvolution({
-        currentEntry: baseEntry,
-        probe: sharedProbe,
-        recommendation: sharedRec,
-        now,
-      }),
-      null,
-      'upward structural drift is disabled by default unless opted in'
+    // 1. Structural signal filtering & initial recommendation fingerprinting
+    assert.deepEqual(
+      extractStructuralSignals([
+        'intent: team',
+        'Intent mentions multi-person collaboration',
+        'sibling project uses protect-main',
+        'name: demo',
+        'hint: git',
+        'CI or team collaboration markers (.github/workflows / CODEOWNERS)',
+        'package.json detected',
+      ]),
+      ['CI or team collaboration markers (.github/workflows / CODEOWNERS)', 'package.json detected']
     );
-    assert.equal(
-      evaluateGovernanceEvolution({
-        currentEntry: { ...baseEntry, traits: undefined },
-        probe: sharedProbe,
-        recommendation: sharedRec,
-        now,
-        enableUpwardEvolution: true,
-      }),
-      null,
-      'legacy entry without baseline traits must not trigger bogus upward drift'
+    const initFp = buildInitialRecommendationFingerprint(
+      { mode: 'protect-main' },
+      { hasGit: false, signals: ['intent: team', 'package.json detected'] }
     );
-    const upShared = evaluateGovernanceEvolution({
-      currentEntry: baseEntry,
-      probe: sharedProbe,
-      recommendation: sharedRec,
-      now,
-      enableUpwardEvolution: true,
-    });
-    assert.ok(upShared);
-    assert.equal(upShared.direction, 'up');
-    assert.equal(upShared.suggestedMode, 'protect-main');
-    assert.deepEqual(upShared.newTraits, ['shared']);
+    assert.equal(initFp, 'init:nogit:protect-main:package.json detected');
 
-    // Dismiss sticky & verify reload persistence + Windows case folding
-    const winKeyUpper = 'C:\\Users\\Alice\\Dev\\Repo\\.git';
-    const winKeyLower = 'c:/users/alice/dev/repo/.git';
-    assert.equal(
-      normalizeEvolutionRepoKey(winKeyUpper, { platform: 'win32' }),
-      normalizeEvolutionRepoKey(winKeyLower, { platform: 'win32' })
-    );
-    const disRes = dismissEvolutionFingerprint(
-      winKeyUpper,
-      { fingerprint: upShared.fingerprint, direction: 'up', reason: 'stay observe' },
-      { stateDir, platform: 'win32' }
-    );
-    assert.equal(disRes.ok, true);
-    const reloadedState = readEvolutionState({ stateDir });
-    const winDismissed = getDismissedFingerprintsForRepo(winKeyLower, reloadedState, { platform: 'win32' });
-    assert.equal(
-      evaluateGovernanceEvolution({
-        currentEntry: baseEntry,
-        probe: sharedProbe,
-        recommendation: sharedRec,
-        now,
-        dismissedFingerprints: winDismissed,
-        enableUpwardEvolution: true,
-      }),
-      null,
-      'dismissed upward proposal stays quiet across reloads and Windows case variants'
-    );
-
-    // Resurfaces when a genuinely NEW structural signal (liveCheckout) appears
-    const liveProposal = evaluateGovernanceEvolution({
-      currentEntry: baseEntry,
-      probe: {
-        archetype: 'app',
-        confidence: 'high',
-        traits: { liveCheckout: true, shared: true, remoteBlast: false },
-        signals: [
-          'CI or team collaboration markers (.github/workflows / CODEOWNERS)',
-          'LaunchAgent (com.demo.daemon.plist) targets this checkout',
-        ],
-      },
-      recommendation: {
-        archetype: 'app',
-        mode: 'worktree-only',
-        traits: { liveCheckout: true, shared: true, remoteBlast: false },
-        gates: { review: 'semi', shellLocks: 'hook' },
-        evidence: ['Live process/daemon in primary checkout requires worktree-only isolation'],
-      },
-      now,
-      dismissedFingerprints: winDismissed,
-      enableUpwardEvolution: true,
-    });
-    assert.ok(liveProposal);
-    assert.equal(liveProposal.suggestedMode, 'worktree-only');
-
-    // 3. Downward friction relaxation & hard floor enforcement
+    // 2. Downward friction relaxation & hard floor enforcement
     const wtEntry = {
       mode: 'worktree-only',
       archetype: 'app',
@@ -391,15 +263,32 @@ test('Suite 2: Evolution engine upward drift, downward 7d relaxation, hard floor
     assert.equal(downB5.rule, 'worktree_primary_write');
     assert.match(downB5.fingerprint, /:b5$/);
 
+    // Dismiss sticky & verify reload persistence + Windows case folding
+    const winKeyUpper = 'C:\\Users\\Alice\\Dev\\Repo\\.git';
+    const winKeyLower = 'c:/users/alice/dev/repo/.git';
+    assert.equal(
+      normalizeEvolutionRepoKey(winKeyUpper, { platform: 'win32' }),
+      normalizeEvolutionRepoKey(winKeyLower, { platform: 'win32' })
+    );
+    const disRes = dismissEvolutionFingerprint(
+      winKeyUpper,
+      { fingerprint: downB5.fingerprint, direction: 'down', reason: 'stay worktree-only' },
+      { stateDir, platform: 'win32' }
+    );
+    assert.equal(disRes.ok, true);
+    const reloadedState = readEvolutionState({ stateDir });
+    const winDismissed = getDismissedFingerprintsForRepo(winKeyLower, reloadedState, { platform: 'win32' });
+
     // Dismissing b5 suppresses 6 hits, but resurfaces cleanly at next bucket (>= 20 hits -> :b20)
     assert.equal(
       evaluateGovernanceEvolution({
         currentEntry: wtEntry,
         guardEvents: mkEvents(6, { distinct: 4 }),
         now,
-        dismissedFingerprints: new Set([downB5.fingerprint]),
+        dismissedFingerprints: winDismissed,
       }),
-      null
+      null,
+      'dismissed downward proposal stays quiet across reloads and Windows case variants'
     );
     const downB20 = evaluateGovernanceEvolution({
       currentEntry: wtEntry,
@@ -643,11 +532,11 @@ test('Suite 4: Daemon RPCs cover non-Git badge, safe initProjectGit (without sta
       fs.rmSync(guardedRepo, { recursive: true, force: true });
     }
 
-    // 5. Configured repo structural evolution -> default off -> opt-in surfaces -> dismiss -> rollback
+    // 5. Configured repo downward 7d friction evolution -> surfaces -> dismiss -> rollback
     const evoSet = await setGitWorkflowPolicy(
       {
         dirPath: nonGitDir,
-        mode: 'observe',
+        mode: 'protect-main',
         archetype: 'prototype',
         traits: { liveCheckout: false, shared: false, remoteBlast: false },
         gates: { review: 'off', shellLocks: 'hook' },
@@ -656,22 +545,35 @@ test('Suite 4: Daemon RPCs cover non-Git badge, safe initProjectGit (without sta
     );
     assert.equal(evoSet.ok, true);
 
-    fs.mkdirSync(path.join(nonGitDir, '.github', 'workflows'), { recursive: true });
-    fs.writeFileSync(path.join(nonGitDir, '.github', 'workflows', 'ci.yml'), 'on: [push]\n', 'utf8');
-    const badgeDefaultQuiet = await getProjectWorkflowPolicyBadgeAsync(nonGitDir, opts);
-    assert.equal(badgeDefaultQuiet.evolution, null, 'upward evolution stays off by default');
-    const badgeEvo = await getProjectWorkflowPolicyBadgeAsync(nonGitDir, { ...opts, enableUpwardEvolution: true });
-    assert.ok(badgeEvo.evolution, 'adding .github/workflows surfaces opt-in upward evolution');
-    assert.equal(badgeEvo.evolution.direction, 'up');
-    assert.equal(badgeEvo.evolution.suggestedMode, 'protect-main');
+    const evoTsBase = Date.now() + 5_000;
+    const evoNow = evoTsBase + 60_000;
+    fs.writeFileSync(
+      eventsFile,
+      JSON.stringify({
+        schema: 1,
+        events: Array.from({ length: 6 }, (_, i) => ({
+          ts: evoTsBase + i * 1000,
+          cid: `cid-s4-${(i % 3) + 1}`,
+          repo: nonGitDir,
+          commonDir: path.join(nonGitDir, '.git'),
+          mode: 'protect-main',
+          rule: 'protect_main_write',
+        })),
+      }),
+      'utf8'
+    );
+    const badgeEvo = await getProjectWorkflowPolicyBadgeAsync(nonGitDir, { ...opts, now: evoNow });
+    assert.ok(badgeEvo.evolution, '7d friction denies surface downward relaxation evolution');
+    assert.equal(badgeEvo.evolution.direction, 'down');
+    assert.equal(badgeEvo.evolution.suggestedMode, 'observe');
 
     const disRpc = await handleGitWorkflowRpc(
       'dismissGovernanceEvolution',
-      { dirPath: nonGitDir, fingerprint: badgeEvo.evolution.fingerprint, direction: 'up', reason: 'not now' },
+      { dirPath: nonGitDir, fingerprint: badgeEvo.evolution.fingerprint, direction: 'down', reason: 'keep protect-main' },
       opts
     );
     assert.equal(disRpc.ok, true);
-    const badgeAfterDismiss = await getProjectWorkflowPolicyBadgeAsync(nonGitDir, { ...opts, enableUpwardEvolution: true });
+    const badgeAfterDismiss = await getProjectWorkflowPolicyBadgeAsync(nonGitDir, { ...opts, now: evoNow });
     assert.equal(badgeAfterDismiss.evolution, null, 'dismissed evolution must stay hidden');
 
     // Rollback RPC restores prior `worktree-only` entry

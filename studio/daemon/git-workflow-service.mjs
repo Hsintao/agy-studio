@@ -544,7 +544,6 @@ export async function getProjectWorkflowPolicyBadgeAsync(dirPath, opts = {}) {
       now: opts.now || Date.now(),
       dismissedFingerprints: dismissedSet,
       platform: opts.platform,
-      enableUpwardEvolution: opts.enableUpwardEvolution === true,
     });
   }
   return badge;

@@ -47,7 +47,7 @@ export function sanitizeUntrustedSummaryBlock(rawText, maxLen = 40_000) {
     .slice(0, maxLen);
 }
 
-export function extractCleanHandoffUserRequest(rawContent) {
+export function unwrapHandoffUserRequestLines(rawContent) {
   let s = String(rawContent || '');
   const m = s.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
   if (m) s = m[1];
@@ -56,7 +56,11 @@ export function extractCleanHandoffUserRequest(rawContent) {
       .replace(/<CONTEXT_SUMMARY>[\s\S]*?<\/CONTEXT_SUMMARY>/gi, '')
       .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, '');
   }
-  return s.replace(/\s+/g, ' ').trim();
+  return s.trim();
+}
+
+export function extractCleanHandoffUserRequest(rawContent) {
+  return unwrapHandoffUserRequestLines(rawContent).replace(/\s+/g, ' ').trim();
 }
 
 function extractTailPreservingCheckpoint(rawContent, maxBudget = MAX_CHECKPOINT_CHARS) {

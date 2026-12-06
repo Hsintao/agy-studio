@@ -753,88 +753,44 @@ test('sanitizeProjectGates, evaluateGovernanceEvolution, and setGitWorkflowPolic
 
   // 2. evaluateGovernanceEvolution emits 'inherit' + reviewSource:'auto' for non-off repos, preserves 'off' & user pins
   const now = 1_750_000_000_000;
-  const baseEntry = {
-    mode: 'observe',
-    archetype: 'prototype',
-    traits: { liveCheckout: false, shared: false, remoteBlast: false },
-    gates: { review: 'off', shellLocks: 'hook' },
-    displayRoot: '/tmp/evo-inherit-repo',
-    commonDir: '/tmp/evo-inherit-repo/.git',
-    updatedAt: now - 3 * 24 * 60 * 60 * 1000,
-  };
-  const sharedProbe = {
+  const downEvents = Array.from({ length: 6 }, (_, i) => ({
+    ts: now - 60_000 + i * 1000,
+    cid: `cid-${(i % 4) + 1}`,
+    repo: '/tmp/wt-down',
+    commonDir: '/tmp/wt-down/.git',
+    mode: 'worktree-only',
+    tool: 'edit_file',
+    reason: "[AGY Studio Worktree Policy] Primary checkout stays on protected branch 'main'.",
+  }));
+  const downBaseEntry = {
+    mode: 'worktree-only',
     archetype: 'app',
-    confidence: 'high',
-    traits: { liveCheckout: false, shared: true, remoteBlast: false },
-    signals: ['CI or team collaboration markers (.github/workflows / CODEOWNERS)'],
+    traits: { liveCheckout: false, shared: false, remoteBlast: false },
+    displayRoot: '/tmp/wt-down',
+    commonDir: '/tmp/wt-down/.git',
+    updatedAt: now - 5 * 24 * 60 * 60 * 1000,
   };
-  const upInherit = evaluateGovernanceEvolution({
-    currentEntry: baseEntry,
-    probe: sharedProbe,
-    recommendation: {
-      archetype: 'app',
-      mode: 'protect-main',
-      traits: { liveCheckout: false, shared: true, remoteBlast: false },
-      gates: { review: 'semi', shellLocks: 'hook' },
-      evidence: ['Shared repo/CI signals'],
-    },
-    now,
-    enableUpwardEvolution: true,
-  });
-  assert.deepEqual(upInherit?.suggestedGates, { review: 'inherit', reviewSource: 'auto', shellLocks: 'hook' });
-
-  const upUserPin = evaluateGovernanceEvolution({
-    currentEntry: { ...baseEntry, gates: { review: 'off', reviewSource: 'user', shellLocks: 'hook' } },
-    probe: sharedProbe,
-    recommendation: {
-      archetype: 'app',
-      mode: 'protect-main',
-      traits: { liveCheckout: false, shared: true, remoteBlast: false },
-      gates: { review: 'semi', shellLocks: 'hook' },
-      evidence: ['Shared repo/CI signals'],
-    },
-    now,
-    enableUpwardEvolution: true,
-  });
-  assert.deepEqual(upUserPin?.suggestedGates, { review: 'off', reviewSource: 'user', shellLocks: 'hook' });
-
-  const upKeepOff = evaluateGovernanceEvolution({
-    currentEntry: baseEntry,
-    probe: { ...sharedProbe, archetype: 'docs' },
-    recommendation: {
-      archetype: 'docs',
-      mode: 'protect-main',
-      traits: { liveCheckout: false, shared: true, remoteBlast: false },
-      gates: { review: 'off', shellLocks: 'hook' },
-      evidence: ['Shared repo/CI signals'],
-    },
-    now,
-    enableUpwardEvolution: true,
-  });
-  assert.deepEqual(upKeepOff?.suggestedGates, { review: 'off', reviewSource: 'auto', shellLocks: 'hook' });
 
   const downInherit = evaluateGovernanceEvolution({
-    currentEntry: {
-      mode: 'worktree-only',
-      archetype: 'app',
-      traits: { liveCheckout: false, shared: false, remoteBlast: false },
-      gates: { review: 'semi', shellLocks: 'hook' },
-      displayRoot: '/tmp/wt-down',
-      commonDir: '/tmp/wt-down/.git',
-      updatedAt: now - 5 * 24 * 60 * 60 * 1000,
-    },
-    guardEvents: Array.from({ length: 6 }, (_, i) => ({
-      ts: now - 60_000 + i * 1000,
-      cid: `cid-${(i % 4) + 1}`,
-      repo: '/tmp/wt-down',
-      commonDir: '/tmp/wt-down/.git',
-      mode: 'worktree-only',
-      tool: 'edit_file',
-      reason: "[AGY Studio Worktree Policy] Primary checkout stays on protected branch 'main'.",
-    })),
+    currentEntry: { ...downBaseEntry, gates: { review: 'semi', shellLocks: 'hook' } },
+    guardEvents: downEvents,
     now,
   });
   assert.deepEqual(downInherit?.suggestedGates, { review: 'inherit', reviewSource: 'auto', shellLocks: 'hook' });
+
+  const downUserPin = evaluateGovernanceEvolution({
+    currentEntry: { ...downBaseEntry, gates: { review: 'off', reviewSource: 'user', shellLocks: 'hook' } },
+    guardEvents: downEvents,
+    now,
+  });
+  assert.deepEqual(downUserPin?.suggestedGates, { review: 'off', reviewSource: 'user', shellLocks: 'hook' });
+
+  const downKeepOff = evaluateGovernanceEvolution({
+    currentEntry: { ...downBaseEntry, archetype: 'docs', gates: { review: 'off', shellLocks: 'hook' } },
+    guardEvents: downEvents,
+    now,
+  });
+  assert.deepEqual(downKeepOff?.suggestedGates, { review: 'off', reviewSource: 'auto', shellLocks: 'hook' });
 
   // 3. setGitWorkflowPolicy tags reviewSource:'auto' on evolution updates and 'user' on manual updates
   const { dir: repo } = createTempRepo('maga-agov-src-');
@@ -848,7 +804,7 @@ test('sanitizeProjectGates, evaluateGovernanceEvolution, and setGitWorkflowPolic
         mode: 'worktree-only',
         archetype: 'app',
         gates: { review: 'inherit', shellLocks: 'hook' },
-        overrideReason: 'evolution:up:worktree-only',
+        overrideReason: 'evolution:down:protect-main',
       },
       { stateDir, policyFile, allowUnregistered: true }
     );
@@ -879,19 +835,11 @@ test('sanitizeProjectGates, evaluateGovernanceEvolution, and setGitWorkflowPolic
     // 4. evaluateGovernanceEvolution & gov.mjs apply preserve existing gates.remoteKill
     const evoPreserve = evaluateGovernanceEvolution({
       currentEntry: {
-        ...baseEntry,
-        gates: { review: 'off', shellLocks: 'hook', remoteKill: 'dedicated' },
+        ...downBaseEntry,
+        gates: { review: 'semi', shellLocks: 'hook', remoteKill: 'dedicated' },
       },
-      probe: sharedProbe,
-      recommendation: {
-        archetype: 'app',
-        mode: 'protect-main',
-        traits: { liveCheckout: false, shared: true, remoteBlast: false },
-        gates: { review: 'semi', shellLocks: 'hook' },
-        evidence: ['Shared repo/CI signals'],
-      },
+      guardEvents: downEvents,
       now,
-      enableUpwardEvolution: true,
     });
     assert.deepEqual(evoPreserve?.suggestedGates, {
       review: 'inherit',

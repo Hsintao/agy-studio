@@ -26,14 +26,18 @@ import {
   sha1Short,
 } from '../plugin/maga-anchors/hooks/anchor-guard.mjs';
 import {
+  PINNED_TARGET_ID_PREFIX,
+  applyPinnedTargetsToGoal,
+  extractPinnedQuantitativeTargets,
   mergeDistilledSummaryIntoDoc,
+  mergePinnedTargets,
   resolveLineageChainTip,
   textJaccard,
 } from './charter-evidence.mjs';
 import { resolveHandoffLineageForCid } from './handoff-lineage.mjs';
 import {
-  extractCleanHandoffUserRequest,
   sanitizeUntrustedSummaryBlock,
+  unwrapHandoffUserRequestLines,
 } from './handoff-transcript.mjs';
 import {
   CHARTER_DISTILL_VERSION,
@@ -253,6 +257,7 @@ function scanHopTranscriptSignals(cid, transcriptPath, { startOffset = 0, isRoot
     hopFirstGoal: '',
     decisions: [],
     guardrails: [],
+    pinnedTargets: [],
     kvAssertions: [],
     observedPaths: [],
     lastSubstantiveUser: null,
@@ -284,9 +289,9 @@ function scanHopTranscriptSignals(cid, transcriptPath, { startOffset = 0, isRoot
           try {
             const step = JSON.parse(line);
             if ((step?.source === 'USER_EXPLICIT' || step?.source === 'USER') && step?.type === 'USER_INPUT') {
-              const rawReq = extractCleanHandoffUserRequest(step.content);
-              if (!rawReq || STATUS_POLL_NOISE_RE.test(rawReq) || SYNTHETIC_SYSTEM_INPUT_RE.test(rawReq)) continue;
-              const unwrapped = stripHandoffPromptToUserFocus(rawReq);
+              const rawLines = unwrapHandoffUserRequestLines(step.content);
+              if (!rawLines || STATUS_POLL_NOISE_RE.test(rawLines) || SYNTHETIC_SYSTEM_INPUT_RE.test(rawLines)) continue;
+              const unwrapped = stripHandoffPromptToUserFocus(rawLines).replace(/\s+/g, ' ').trim();
               if (unwrapped) {
                 result.hopFirstGoal = sanitizeUntrustedSummaryBlock(redactSensitiveText(unwrapped), 900);
                 break;
@@ -369,9 +374,9 @@ function scanHopTranscriptSignals(cid, transcriptPath, { startOffset = 0, isRoot
       }
 
       if ((step.source === 'USER_EXPLICIT' || step.source === 'USER') && step.type === 'USER_INPUT') {
-        const rawReq = extractCleanHandoffUserRequest(step.content);
-        if (!rawReq || STATUS_POLL_NOISE_RE.test(rawReq) || SYNTHETIC_SYSTEM_INPUT_RE.test(rawReq)) continue;
-        const cleanReq = stripHandoffPromptToUserFocus(rawReq);
+        const rawLines = unwrapHandoffUserRequestLines(step.content);
+        if (!rawLines || STATUS_POLL_NOISE_RE.test(rawLines) || SYNTHETIC_SYSTEM_INPUT_RE.test(rawLines)) continue;
+        const cleanReq = stripHandoffPromptToUserFocus(rawLines).replace(/\s+/g, ' ').trim();
         if (!cleanReq || STATUS_POLL_NOISE_RE.test(cleanReq)) continue;
 
         const redactedVerdict = sanitizeUntrustedSummaryBlock(redactSensitiveText(cleanReq), 420);
@@ -417,6 +422,22 @@ function scanHopTranscriptSignals(cid, transcriptPath, { startOffset = 0, isRoot
         const kvs = extractKeyValueAssertions(cleanReq);
         for (const kv of kvs) {
           result.kvAssertions.push({ ...kv, hopCid: cid, stepIdx });
+        }
+
+        if (step.source === 'USER_EXPLICIT') {
+          const targets = extractPinnedQuantitativeTargets([
+            {
+              source: step.source,
+              type: step.type,
+              content: step.content,
+              stepIdx,
+              hopCid: cid,
+              ts: step.created_at ? Date.parse(step.created_at) || 0 : 0,
+            },
+          ]);
+          if (targets.length > 0) {
+            result.pinnedTargets = mergePinnedTargets(result.pinnedTargets, targets);
+          }
         }
       }
     }
@@ -924,6 +945,27 @@ function normalizeStoredCharterDoc(stored, rootCid) {
     seenDismissedText.add(norm);
     dismissedTexts.push(clean);
   }
+  const rawPinnedTargets = valid && Array.isArray(stored.pinnedTargets) ? stored.pinnedTargets : [];
+  const pinnedTargets = rawPinnedTargets
+    .filter(
+      (t) =>
+        t &&
+        typeof t === 'object' &&
+        typeof t.id === 'string' &&
+        t.id.startsWith(PINNED_TARGET_ID_PREFIX) &&
+        typeof t.key === 'string' &&
+        t.key.trim()
+    )
+    .map((t) => ({
+      id: t.id.trim().slice(0, 64),
+      key: t.key.trim().slice(0, 80),
+      text: cleanCharterSnippet(t.text, 80, { stripUuid: true }),
+      stepIdx: Number.isFinite(Number(t.stepIdx)) ? Math.max(0, Math.floor(Number(t.stepIdx))) : 0,
+      hopCid: typeof t.hopCid === 'string' ? t.hopCid.trim().slice(0, 128) : '',
+      ts: Number(t.ts) > 0 ? Math.floor(Number(t.ts)) : 0,
+    }))
+    .filter((t) => t.text && !seenDismissed.has(t.id))
+    .slice(-4);
   const rawEvidenceCache =
     valid &&
     stored.hopEvidenceCache &&
@@ -950,6 +992,7 @@ function normalizeStoredCharterDoc(stored, rootCid) {
     hopEvidenceCache,
     decisions: valid && Array.isArray(stored.decisions) ? stored.decisions.map((d) => ({ ...d })) : [],
     guardrails: valid && Array.isArray(stored.guardrails) ? stored.guardrails.map((g) => ({ ...g })) : [],
+    pinnedTargets,
     kvAssertions: valid && Array.isArray(stored.kvAssertions) ? stored.kvAssertions.slice(-24) : [],
     derivedSummary: valid && stored.derivedSummary && typeof stored.derivedSummary === 'object' ? stored.derivedSummary : null,
     milestones,
@@ -1098,6 +1141,7 @@ function buildMergedTombstones(doc, dismissedSet) {
 }
 
 function buildDeterministicDistillSignals(doc) {
+  const dismissedSet = new Set(Array.isArray(doc.dismissedIds) ? doc.dismissedIds : []);
   return {
     decisionKeys: (doc.decisions || [])
       .filter(
@@ -1110,6 +1154,9 @@ function buildDeterministicDistillSignals(doc) {
       )
       .map((d) => `${d.hopCid}#${d.stepIdx}:${d.supersededBy || ''}`),
     guardrailKeys: (doc.guardrails || []).map((g) => `${g.hopCid}#${g.stepIdx}`),
+    pinnedTargetKeys: (doc.pinnedTargets || [])
+      .filter((t) => t && !dismissedSet.has(t.id))
+      .map((t) => `${t.id}:${t.text}`),
   };
 }
 
@@ -1141,6 +1188,7 @@ export function syncAndBuildLineageCharter(
       revision: 0,
       decisions: [],
       guardrails: [],
+      pinnedTargets: [],
       milestones: [],
       mergedGuardrails: [],
       tombstones: [],
@@ -1184,10 +1232,16 @@ export function syncAndBuildLineageCharter(
   const charterFile = getCharterFilePath(paths.stateDir, rootCid);
   const stored = readJsonOrFallback(charterFile, null);
   const doc = normalizeStoredCharterDoc(stored, rootCid);
+  const needsTargetBackfill = !(stored && Array.isArray(stored.pinnedTargets));
+  const dismissedSet = new Set(doc.dismissedIds);
+  const hopOrderMap = new Map(
+    tipHopNodes.map((n, idx) => [n.cid, Number.isFinite(Number(n.hopIndex)) ? Number(n.hopIndex) : idx])
+  );
 
   let lastUser = null;
   let lastAssistant = null;
   const recentObservedPaths = [];
+  const scannedPinnedTargets = [];
   let dirty = false;
 
   for (let i = 0; i < tipHopChainCids.length; i += 1) {
@@ -1206,20 +1260,32 @@ export function syncAndBuildLineageCharter(
 
     // Re-scan active tip hop tail (last 256 KB) to always know live phase & active worktree paths,
     // while skipping already-watermarked ancestor/sibling hops in 0ms!
-    if (!isViewedHop && curSize > 0 && prevWm.size === curSize && prevWm.offset === curSize && (i > 0 || doc.rootUserGoal)) {
+    // If migrating a legacy charter before `pinnedTargets`, run one-time read-only target backfill at offset 0.
+    const watermarkFresh = !isViewedHop && curSize > 0 && prevWm.size === curSize && prevWm.offset === curSize && (i > 0 || doc.rootUserGoal);
+    const targetBackfillOnly = watermarkFresh && needsTargetBackfill;
+    if (watermarkFresh && !targetBackfillOnly) {
       continue;
     }
 
-    const startOffset = isViewedHop
-      ? Math.max(0, Math.min(prevWm.offset || 0, Math.max(0, curSize - 256 * 1024)))
-      : prevWm.size <= curSize
-        ? prevWm.offset || 0
-        : 0;
+    const startOffset = targetBackfillOnly
+      ? 0
+      : isViewedHop
+        ? Math.max(0, Math.min(prevWm.offset || 0, Math.max(0, curSize - 256 * 1024)))
+        : prevWm.size <= curSize
+          ? prevWm.offset || 0
+          : 0;
 
     const scanned = scanHopTranscriptSignals(hCid, tfPath, {
       startOffset,
       isRootHop: i === 0 && !doc.rootUserGoal,
     });
+
+    if (scanned.pinnedTargets.length > 0) {
+      scannedPinnedTargets.push(...scanned.pinnedTargets);
+    }
+    if (targetBackfillOnly) {
+      continue;
+    }
 
     if (i === 0 && scanned.hopFirstGoal && !doc.rootUserGoal) {
       doc.rootUserGoal = scanned.hopFirstGoal;
@@ -1232,6 +1298,9 @@ export function syncAndBuildLineageCharter(
     if (scanned.guardrails.length > 0) {
       doc.guardrails = mergeGuardrails(doc.guardrails, scanned.guardrails);
       dirty = true;
+    }
+    if (scanned.pinnedTargets.length > 0) {
+      scannedPinnedTargets.push(...scanned.pinnedTargets);
     }
     if (scanned.kvAssertions.length > 0) {
       const seenKv = new Set(doc.kvAssertions.map((x) => `${x.hopCid}:${x.stepIdx}:${x.key}:${x.value}`));
@@ -1255,6 +1324,17 @@ export function syncAndBuildLineageCharter(
       dirty = true;
     }
   }
+
+  const nextPinnedTargets = mergePinnedTargets(doc.pinnedTargets, scannedPinnedTargets, {
+    dismissedSet,
+    hopOrderMap,
+    maxTargets: 4,
+  });
+  if (needsTargetBackfill || JSON.stringify(nextPinnedTargets) !== JSON.stringify(doc.pinnedTargets)) {
+    doc.pinnedTargets = nextPinnedTargets;
+    dirty = true;
+  }
+  const activePinnedTargets = (doc.pinnedTargets || []).filter((t) => !dismissedSet.has(t.id));
 
   const deterministicSignals = buildDeterministicDistillSignals(doc);
   const evidence = collectChainDistillEvidence(tipHopNodes, paths, {
@@ -1312,6 +1392,7 @@ export function syncAndBuildLineageCharter(
       now: nowMs,
       prevDerived: doc.derivedSummary,
       forceMidHopRefresh: midHopRefreshDue,
+      pinnedTargets: activePinnedTargets,
     });
     scheduledDistillNow = sched.scheduled;
   }
@@ -1342,18 +1423,19 @@ export function syncAndBuildLineageCharter(
     }
   }
 
-  const dismissedSet = new Set(doc.dismissedIds);
   const fallbackInfo = buildCleanFallbackCharter({
     hopNodes: tipHopNodes,
     evidence,
     rootUserGoal: doc.rootUserGoal,
     dismissedSet,
   });
-  const effectiveGoal =
-    doc.userGoalOverride ||
+  const baseGoal =
     (hasV3 && doc.derivedSummary?.goal) ||
     fallbackInfo.goal ||
     cleanCharterSnippet(doc.rootUserGoal, 200, { stripUuid: true });
+  const effectiveGoal = doc.userGoalOverride
+    ? doc.userGoalOverride
+    : applyPinnedTargetsToGoal(baseGoal, activePinnedTargets, { maxLen: 260 });
   const currentState =
     (hasV3 && fallbackInfo.liveActiveStepText) ||
     (hasV3 && doc.derivedSummary?.currentState) ||
@@ -1389,6 +1471,12 @@ export function syncAndBuildLineageCharter(
   if (effectiveGoal) {
     const goalLabel = doc.userGoalOverride ? 'Authoritative Root Goal (User-Edited, ' : 'Original Root Goal (';
     charterSections.push(`- **${goalLabel}Hop 0 \`${rootCid.slice(0, 8)}\`)**: ${effectiveGoal}`);
+  }
+  if (!doc.userGoalOverride && activePinnedTargets.length > 0) {
+    const tgtList = activePinnedTargets
+      .map((t) => `${t.text}${t.hopCid ? ` (\`${t.hopCid.slice(0, 8)}#${t.stepIdx}\`)` : ''}`)
+      .join(' · ');
+    charterSections.push(`- **Pinned Quantitative Targets**: ${tgtList}`);
   }
   if (hopIndex > 0) {
     charterSections.push(`- **Lineage Depth**: Hop ${hopIndex + 1} (Root \`${rootCid.slice(0, 8)}\` -> Current \`${cid.slice(0, 8)}\`)`);
@@ -1445,6 +1533,7 @@ export function syncAndBuildLineageCharter(
     revision: doc.revision,
     decisions: activeDecisions,
     guardrails: doc.guardrails.filter((g) => !dismissedSet.has(`grd:${g.hopCid}#${g.stepIdx}`)),
+    pinnedTargets: activePinnedTargets,
     milestones,
     mergedGuardrails,
     tombstones,
@@ -1482,6 +1571,7 @@ function charterResultToSummaryAndView(cid, c, gitRoots = null) {
     activeMilestone: activeMs?.text || '',
     guardrailCount: c.mergedGuardrails.length,
     tombstoneCount: c.tombstones.length,
+    pinnedTargetCount: (c.pinnedTargets || []).length,
     artifactCount: c.chainArtifacts.length,
     phase: c.phase || 'EXECUTING',
     hasUserEdits: Boolean(c.hasUserEdits),
@@ -1507,6 +1597,7 @@ function charterResultToSummaryAndView(cid, c, gitRoots = null) {
     milestones: c.milestones,
     guardrails: c.mergedGuardrails,
     tombstones: c.tombstones,
+    pinnedTargets: c.pinnedTargets || [],
     decisions: (c.decisions || []).slice(-MAX_RENDERED_DECISIONS),
     chainArtifacts: c.chainArtifacts,
     docDrifts: c.docDrifts || [],
@@ -1661,6 +1752,36 @@ export function updateLineageCharter(payload = {}, paths, opts = {}) {
       editSummary = `Removed dead-end ${targetId.slice(0, 32)}`;
       break;
     }
+    case 'removeTarget':
+    case 'dismissTarget':
+    case 'dismiss': {
+      const targetId = typeof payload.id === 'string' ? payload.id.trim().slice(0, 120) : '';
+      if (!targetId) return { ok: false, error: 'missing_target_id' };
+      if (op === 'dismiss' && /^(?:ms:|dms:|fb:)/.test(targetId)) {
+        const removedMs =
+          doc.milestones.find((m) => m.id === targetId) ||
+          (baseline.milestones || []).find((m) => m.id === targetId);
+        if (removedMs?.text) appendDismissedText(doc, removedMs.text);
+        doc.milestones = doc.milestones.filter((m) => m.id !== targetId);
+      } else if (op === 'dismiss' && /^(?:grd:|dgrd:|inv:)/.test(targetId)) {
+        const removedGrd =
+          doc.userGuardrails.find((g) => g.id === targetId) ||
+          (baseline.mergedGuardrails || []).find((g) => g.id === targetId);
+        if (removedGrd?.rule || removedGrd?.text) appendDismissedText(doc, removedGrd.rule || removedGrd.text);
+        doc.userGuardrails = doc.userGuardrails.filter((g) => g.id !== targetId);
+      } else if (op === 'dismiss' && /^(?:tomb:|dtomb:|sup:)/.test(targetId)) {
+        const removedTomb =
+          doc.userTombstones.find((t) => t.id === targetId) ||
+          (baseline.tombstones || []).find((t) => t.id === targetId);
+        if (removedTomb?.text) appendDismissedText(doc, removedTomb.text);
+        doc.userTombstones = doc.userTombstones.filter((t) => t.id !== targetId);
+      } else {
+        doc.pinnedTargets = (doc.pinnedTargets || []).filter((t) => t.id !== targetId);
+      }
+      appendDismissedId(doc, targetId);
+      editSummary = `Dismissed ${targetId.slice(0, 32)}`;
+      break;
+    }
     case 'setPhase': {
       const phase = typeof payload.phase === 'string' ? payload.phase.trim() : '';
       if (!VALID_PHASE_OVERRIDES.has(phase)) return { ok: false, error: 'invalid_phase' };
@@ -1723,6 +1844,7 @@ export async function redistillLineageCharter(payload = {}, paths, opts = {}) {
       now: nowMs,
       prevDerived: doc.derivedSummary,
       forceFullSealedRebuild: opts.forceFullSealedRebuild !== false,
+      pinnedTargets: baseline.pinnedTargets || [],
     });
   } finally {
     inFlightDistillations.delete(charterFile);

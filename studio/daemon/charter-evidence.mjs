@@ -10,7 +10,9 @@ import {
   redactSensitiveText,
   sha1Short,
 } from '../plugin/maga-anchors/hooks/anchor-guard.mjs';
+import { cleanCharterSnippet, truncateAtNaturalBoundary } from './charter-distill.mjs';
 import { resolveHandoffLineageForCid } from './handoff-lineage.mjs';
+import { sanitizeUntrustedSummaryBlock } from './handoff-transcript.mjs';
 
 const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
 const MAX_FORWARD_HOPS = 16;
@@ -506,4 +508,485 @@ export function mergeDistilledSummaryIntoDoc(
   base.derivedSummary = inheritedDistilled || null;
   base.updatedAtMs = Number(now) > 0 ? Math.floor(Number(now)) : Date.now();
   return base;
+}
+
+export const PINNED_TARGET_ID_PREFIX = 'ptgt:';
+const MAX_PINNED_TARGETS = 4;
+
+const SYNTHETIC_TARGET_SYSTEM_RE =
+  /^(?:\[(?:Message|board|plan review|MAGA\b|AGY Studio\b)|The following is a <SYSTEM_MESSAGE>|<SYSTEM_MESSAGE>)/i;
+const SYNTHETIC_TARGET_HANDOFF_RE =
+  /^#\s*(?:Milestone Continuation|Fork\s*&\s*Race Contender Assignment)\b/i;
+const TARGET_PROGRESS_SKIP_RE =
+  /(?:进度|已完成|完成度|占比|(?<![A-Za-z])(?:progress|done)(?![A-Za-z]))/i;
+const TARGET_METRIC_KEYWORD_RE =
+  /(?:目标|提升|增益|增长|下降|低于|高于|不少于|超过|达到|指标|精度|成绩|视频|图像|图片|视觉|基准|(?<![A-Za-z])(?:baseline|target|score|accuracy|acc|map|ap|pp|bench(?:mark)?|latency|tok\/s|loc|ms|fps|loss|bleu|rouge)(?![A-Za-z]))/i;
+const TARGET_COMPARATOR_RE =
+  /(?:>=|<=|≥|≤|(?<![-=<>])>|(?<![-=<>])<)\s*-?\d+(?:\.\d+)?(?!\.\s)(?:\s*(?:pp|x|ms|s|fps|tok\/s|%|分|倍)(?![A-Za-z0-9_]))?/i;
+const TARGET_PLUS_UNIT_RE =
+  /(?<!\d)(?<!\d\s)(?<![+.-])\+\d+(?:\.\d+)?(?:\s*(?:pp|x|ms|s|fps|tok\/s|%|分|倍))(?![A-Za-z0-9_+])/i;
+const TARGET_PLUS_ATTACHED_RE =
+  /(?<=(?:baseline|target|相对|提升|增益|增长|视频|图像|图片)\s*)\+\d+(?:\.\d+)?(?![A-Za-z0-9_+])/i;
+
+const TARGET_DOMAIN_RE =
+  /(视频|图像|图片|视觉|文本|语音|音频|代码|多模态|(?<![A-Za-z])(?:video|image|vision|text|audio|speech|code|multimodal)(?![A-Za-z]))/i;
+const TARGET_HYPHEN_BENCH_RE =
+  /(?<![A-Za-z0-9-])([A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+)(?![A-Za-z0-9-])/;
+const TARGET_NAMED_BENCH_CTX_RE =
+  /(?<![A-Za-z0-9-])([A-Za-z][A-Za-z0-9_-]{1,24})\s*(?:基准|bench(?:mark)?|评测|数据集)/i;
+
+const NON_BENCH_TOKENS = new Set([
+  'tok-s',
+  'utf-8',
+  'x-goog-api-key',
+  'user-explicit',
+  'user-input',
+]);
+
+function unwrapUserTurnTextForTargets(rawContent) {
+  let s = String(rawContent || '');
+  if (!s.trim()) return '';
+  if (SYNTHETIC_TARGET_SYSTEM_RE.test(s.trim())) return '';
+  s = s
+    .replace(/<SYSTEM_MESSAGE>[\s\S]*?(?:<\/SYSTEM_MESSAGE>|$)/gi, '\n')
+    .replace(/<CONTEXT_SUMMARY>[\s\S]*?(?:<\/CONTEXT_SUMMARY>|$)/gi, '\n')
+    .replace(/<ADDITIONAL_METADATA>[\s\S]*?(?:<\/ADDITIONAL_METADATA>|$)/gi, '\n')
+    .replace(/<untrusted_reference\b[^>]*>[\s\S]*?(?:<\/untrusted_reference>|$)/gi, '\n');
+  const reqMatch = s.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
+  if (reqMatch) s = reqMatch[1];
+  s = s.trim();
+  if (!s || SYNTHETIC_TARGET_SYSTEM_RE.test(s)) return '';
+  if (SYNTHETIC_TARGET_HANDOFF_RE.test(s)) {
+    const nextIdx = s.search(/^##\s+Next Instruction\b/im);
+    if (nextIdx === -1) return '';
+    const afterHdr = s.slice(nextIdx).replace(/^##\s+Next Instruction[^\n]*\n?/i, '').trim();
+    if (
+      !afterHdr ||
+      /continue directly with the unfinished next step/i.test(afterHdr) ||
+      /wait for my next instruction/i.test(afterHdr) ||
+      /Summarize the pending options/i.test(afterHdr)
+    ) {
+      return '';
+    }
+    s = afterHdr.replace(/^Verify repository ground truth[^\n]*\n?/i, '').trim();
+  }
+  s = s
+    .replace(/```[\s\S]*?```/g, '\n')
+    .replace(/^\s*\|.*\|\s*$/gm, '\n')
+    .replace(/<\/?[a-zA-Z][^>\n]{0,60}>/g, ' ');
+  return s.trim();
+}
+
+function findTargetConstraintMatch(clause) {
+  const cmpMatch = TARGET_COMPARATOR_RE.exec(clause);
+  const plusUnitMatch = TARGET_PLUS_UNIT_RE.exec(clause);
+  const plusAttachedMatch = TARGET_PLUS_ATTACHED_RE.exec(clause);
+  const plusMatch =
+    plusUnitMatch && plusAttachedMatch
+      ? plusUnitMatch.index <= plusAttachedMatch.index
+        ? plusUnitMatch
+        : plusAttachedMatch
+      : plusUnitMatch || plusAttachedMatch;
+  let picked = null;
+  if (cmpMatch && plusMatch) {
+    picked = cmpMatch.index <= plusMatch.index
+      ? { match: cmpMatch, kind: 'cmp' }
+      : { match: plusMatch, kind: 'plus' };
+  } else if (cmpMatch) {
+    picked = { match: cmpMatch, kind: 'cmp' };
+  } else if (plusMatch) {
+    picked = { match: plusMatch, kind: 'plus' };
+  }
+  if (!picked) return null;
+
+  const rawSpan = picked.match[0];
+  const opMatch = rawSpan.match(/^(>=|<=|≥|≤|>|<|\+)/);
+  const op = opMatch ? opMatch[1] : '';
+  const numMatch = rawSpan.match(/-?\d+(?:\.\d+)?/);
+  const num = numMatch ? numMatch[0] : '';
+  const unitMatch = rawSpan.match(/(pp|x|ms|s|fps|tok\/s|%|分|倍)\s*$/i);
+  const unit = unitMatch ? unitMatch[1].toLowerCase() : '';
+  const dir = op === '>=' || op === '≥' || op === '>'
+    ? 'ge'
+    : op === '<=' || op === '≤' || op === '<'
+      ? 'le'
+      : 'delta';
+  return {
+    index: picked.match.index,
+    end: picked.match.index + rawSpan.length,
+    rawSpan,
+    op,
+    dir,
+    num,
+    unit,
+  };
+}
+
+function splitClauseIntoTargetUnits(rawText) {
+  const cleanedLines = String(rawText || '')
+    .split(/\r?\n+/)
+    .map((l) => l.replace(/^\s*(?:[-*•]+|>(?=\s*\d+\.\s)|\+(?=\s))\s*/, '').trim())
+    .filter(Boolean);
+  const initialClauses = [];
+  for (const line of cleanedLines) {
+    for (const part of line.split(/[。！？!?；;，,、()（）]+/)) {
+      const trimmed = part.trim();
+      if (trimmed) initialClauses.push(trimmed);
+    }
+  }
+
+  // Split compound clauses joined by `and` / `&&` / `且` when both halves have a constraint
+  const conjClauses = [];
+  for (const c of initialClauses) {
+    const parts = c.split(/\s+(?:and|&&)\s+|(?:并且|而且|同时|以及|(?<=[\d%x分倍s])\s*且\s*)/i);
+    if (parts.length > 1 && parts.filter((p) => findTargetConstraintMatch(p)).length >= 2) {
+      for (const p of parts) {
+        if (p.trim()) conjClauses.push(p.trim());
+      }
+    } else {
+      conjClauses.push(c);
+    }
+  }
+
+  // Split space-flattened multi-target turns (e.g., `"视频>=2.0 图像提升>=1.5"`)
+  const out = [];
+  for (let cur of conjClauses) {
+    let guard = 0;
+    while (cur && guard < 8) {
+      guard += 1;
+      const first = findTargetConstraintMatch(cur);
+      if (!first) {
+        out.push(cur);
+        cur = '';
+        break;
+      }
+      const tail = cur.slice(first.end);
+      const second = tail ? findTargetConstraintMatch(tail) : null;
+      if (second && /^\s+/.test(tail)) {
+        out.push(cur.slice(0, first.end).trim());
+        cur = tail.trim();
+      } else {
+        out.push(cur);
+        cur = '';
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+function extractCanonicalMetricNoun(clause) {
+  if (/(?<![A-Za-z])latency(?![A-Za-z])/i.test(clause)) return 'latency';
+  if (/延迟/.test(clause)) return '延迟';
+  if (/(?<![A-Za-z])tok\/s(?![A-Za-z])/i.test(clause)) return 'tok/s';
+  if (/(?<![A-Za-z])fps(?![A-Za-z])/i.test(clause)) return 'fps';
+  if (/(?<![A-Za-z])loss(?![A-Za-z])/i.test(clause)) return 'loss';
+  if (/(?<![A-Za-z])bleu(?![A-Za-z])/i.test(clause)) return 'bleu';
+  if (/(?<![A-Za-z])rouge(?![A-Za-z])/i.test(clause)) return 'rouge';
+  if (/(?<![A-Za-z])(?:accuracy|acc)(?![A-Za-z])/i.test(clause)) return 'acc';
+  if (/(?<![A-Za-z])map(?![A-Za-z])/i.test(clause)) return 'map';
+  if (/(?<![A-Za-z])ap(?![A-Za-z])/i.test(clause)) return 'ap';
+  if (/(?<![A-Za-z])score(?![A-Za-z])/i.test(clause)) return 'score';
+  if (/(?<![A-Za-z])loc(?![A-Za-z])/i.test(clause)) return 'loc';
+  if (/提升|增益|增长/.test(clause)) return '提升';
+  if (/下降/.test(clause)) return '下降';
+  if (/精度/.test(clause)) return '精度';
+  if (/成绩/.test(clause)) return '成绩';
+  if (/指标/.test(clause)) return '指标';
+  if (/基准|(?<![A-Za-z])bench(?:mark)?(?![A-Za-z])/i.test(clause)) return '基准';
+  return '';
+}
+
+function extractCanonicalBenchmarkNoun(clause) {
+  const parts = [];
+  const ctxBench = clause.match(TARGET_NAMED_BENCH_CTX_RE);
+  if (ctxBench?.[1] && !NON_BENCH_TOKENS.has(ctxBench[1].toLowerCase())) {
+    parts.push(ctxBench[1].toLowerCase());
+  } else {
+    const hyphBench = clause.match(TARGET_HYPHEN_BENCH_RE);
+    if (hyphBench?.[1] && !NON_BENCH_TOKENS.has(hyphBench[1].toLowerCase())) {
+      parts.push(hyphBench[1].toLowerCase());
+    }
+  }
+
+  const dom = clause.match(TARGET_DOMAIN_RE);
+  if (dom?.[1]) {
+    const normDom = dom[1] === '图片' ? '图像' : dom[1].toLowerCase();
+    if (!parts.includes(normDom)) parts.push(normDom);
+  }
+  return parts.join(':');
+}
+
+function parseClauseQuantitativeTarget(clause) {
+  if (!clause || TARGET_PROGRESS_SKIP_RE.test(clause)) return null;
+  if (!TARGET_METRIC_KEYWORD_RE.test(clause)) return null;
+  const constraint = findTargetConstraintMatch(clause);
+  if (!constraint || !constraint.num) return null;
+
+  const benchKey = extractCanonicalBenchmarkNoun(clause);
+  const metricKey = extractCanonicalMetricNoun(clause);
+  let key = '';
+  if (benchKey && metricKey) {
+    key = benchKey === metricKey ? `${metricKey}:${constraint.unit || constraint.dir}` : `${benchKey}:${metricKey}`;
+  } else if (benchKey) {
+    key = `${benchKey}:${constraint.unit || constraint.dir}`;
+  } else if (metricKey) {
+    key = `${metricKey}:${constraint.unit || constraint.dir}`;
+  } else {
+    key = `target:${constraint.unit || constraint.dir}`;
+  }
+
+  let focused = clause;
+  if (clause.length > 80) {
+    const winStart = Math.max(0, Math.min(constraint.index, Math.max(0, constraint.end - 72)));
+    focused = clause.slice(winStart, Math.min(clause.length, winStart + 80));
+  }
+  const text = cleanCharterSnippet(focused, 80, { stripUuid: true });
+  if (!text || !text.includes(constraint.num)) return null;
+
+  return {
+    id: `${PINNED_TARGET_ID_PREFIX}${sha1Short(key)}`,
+    key,
+    text,
+    constraint,
+  };
+}
+
+/**
+ * Extracts up to 4 deduplicated quantitative targets strictly from `USER_EXPLICIT` turns.
+ * Newer turns with the same normalized `(benchmark, metric)` key replace older entries in-place.
+ */
+export function extractPinnedQuantitativeTargets(userTurns) {
+  const turns = Array.isArray(userTurns) ? userTurns : [];
+  const entries = [];
+  const indexByKey = new Map();
+  let seqCounter = 0;
+
+  for (let i = 0; i < turns.length; i += 1) {
+    const item = turns[i];
+    if (item === null || item === undefined) continue;
+
+    let rawContent = '';
+    let stepIdx = i;
+    let hopCid = '';
+    let ts = 0;
+
+    if (typeof item === 'string') {
+      rawContent = item;
+    } else if (typeof item === 'object') {
+      // Strictly USER_EXPLICIT only (never assistant text, SYSTEM, or thinking)
+      if ('source' in item && item.source !== undefined && item.source !== 'USER_EXPLICIT') continue;
+      if ('type' in item && item.type !== undefined && item.type !== 'USER_INPUT') continue;
+      rawContent = typeof item.text === 'string' ? item.text : typeof item.content === 'string' ? item.content : '';
+      if (Number.isFinite(Number(item.stepIdx))) stepIdx = Math.max(0, Math.floor(Number(item.stepIdx)));
+      else if (Number.isFinite(Number(item.step_index))) stepIdx = Math.max(0, Math.floor(Number(item.step_index)));
+      hopCid = getSafeCid(item.hopCid || item.cid) || (typeof item.hopCid === 'string' ? item.hopCid.trim().slice(0, 128) : '');
+      if (Number(item.ts) > 0) ts = Math.floor(Number(item.ts));
+      else if (item.created_at) {
+        const parsedTs = Date.parse(item.created_at);
+        if (Number.isFinite(parsedTs) && parsedTs > 0) ts = Math.floor(parsedTs);
+      }
+    } else {
+      continue;
+    }
+
+    const unwrapped = unwrapUserTurnTextForTargets(rawContent);
+    if (!unwrapped) continue;
+
+    const clauses = splitClauseIntoTargetUnits(unwrapped);
+    for (const clause of clauses) {
+      const parsed = parseClauseQuantitativeTarget(clause);
+      if (!parsed) continue;
+      seqCounter += 1;
+      const rec = {
+        id: parsed.id,
+        key: parsed.key,
+        text: parsed.text,
+        stepIdx,
+        hopCid,
+        ts,
+        _seq: seqCounter,
+      };
+      if (indexByKey.has(parsed.key)) {
+        entries[indexByKey.get(parsed.key)] = rec;
+      } else {
+        indexByKey.set(parsed.key, entries.length);
+        entries.push(rec);
+      }
+    }
+  }
+
+  let finalList = entries;
+  if (entries.length > MAX_PINNED_TARGETS) {
+    const keepSeqs = new Set(
+      [...entries]
+        .sort((a, b) => b._seq - a._seq)
+        .slice(0, MAX_PINNED_TARGETS)
+        .map((e) => e._seq)
+    );
+    finalList = entries.filter((e) => keepSeqs.has(e._seq));
+  }
+
+  return finalList.map(({ _seq, ...publicFields }) => publicFields);
+}
+
+/**
+ * Merges newly scanned `pinnedTargets` into `existingTargets` across hops without letting
+ * older ancestor hops overwrite newer tip updates, while enforcing `dismissedSet` and max 4 cap.
+ */
+export function mergePinnedTargets(
+  existingTargets = [],
+  newTargets = [],
+  { dismissedSet = new Set(), hopOrderMap = null, maxTargets = MAX_PINNED_TARGETS } = {}
+) {
+  const out = [];
+  const idxByKey = new Map();
+  let seq = 0;
+
+  const rankOf = (t) => {
+    const hopRank =
+      hopOrderMap && t?.hopCid && hopOrderMap.has(t.hopCid)
+        ? hopOrderMap.get(t.hopCid)
+        : Number.MAX_SAFE_INTEGER;
+    const step = Number.isFinite(Number(t?.stepIdx)) ? Number(t.stepIdx) : 0;
+    return { hopRank, step };
+  };
+
+  const isNewerOrEqual = (cand, prev) => {
+    if (!prev) return true;
+    const a = rankOf(cand);
+    const b = rankOf(prev);
+    if (a.hopRank !== Number.MAX_SAFE_INTEGER && b.hopRank !== Number.MAX_SAFE_INTEGER) {
+      if (a.hopRank !== b.hopRank) return a.hopRank > b.hopRank;
+      return a.step >= b.step;
+    }
+    if (cand.hopCid && prev.hopCid && cand.hopCid === prev.hopCid) {
+      return a.step >= b.step;
+    }
+    return true;
+  };
+
+  const upsert = (raw, isIncoming) => {
+    if (!raw || typeof raw !== 'object' || !raw.id || !raw.key || !raw.text) return;
+    if (dismissedSet.has(raw.id)) return;
+    const cleanText = cleanCharterSnippet(raw.text, 80, { stripUuid: true });
+    if (!cleanText) return;
+    seq += 1;
+    const rec = {
+      id: String(raw.id).trim().slice(0, 64),
+      key: String(raw.key).trim().slice(0, 80),
+      text: cleanText,
+      stepIdx: Number.isFinite(Number(raw.stepIdx)) ? Math.max(0, Math.floor(Number(raw.stepIdx))) : 0,
+      hopCid: typeof raw.hopCid === 'string' ? raw.hopCid.trim().slice(0, 128) : '',
+      ts: Number(raw.ts) > 0 ? Math.floor(Number(raw.ts)) : 0,
+      _seq: seq,
+    };
+    if (idxByKey.has(rec.key)) {
+      const idx = idxByKey.get(rec.key);
+      if (!isIncoming || isNewerOrEqual(rec, out[idx])) {
+        out[idx] = rec;
+      }
+    } else {
+      idxByKey.set(rec.key, out.length);
+      out.push(rec);
+    }
+  };
+
+  for (const t of Array.isArray(existingTargets) ? existingTargets : []) upsert(t, false);
+  for (const t of Array.isArray(newTargets) ? newTargets : []) upsert(t, true);
+
+  let capped = out;
+  if (out.length > maxTargets) {
+    const keepSeqs = new Set(
+      [...out]
+        .sort((a, b) => b._seq - a._seq)
+        .slice(0, maxTargets)
+        .map((e) => e._seq)
+    );
+    capped = out.filter((e) => keepSeqs.has(e._seq));
+  }
+
+  return capped.map(({ _seq, ...publicFields }) => publicFields);
+}
+
+function isSameComparatorGroup(opA, opB) {
+  const norm = (op) => (op === '≥' ? '>=' : op === '≤' ? '<=' : op);
+  return norm(opA) === norm(opB);
+}
+
+function goalContainsTargetConstraint(goal, target) {
+  if (!goal || !target?.text) return false;
+  const normGoal = String(goal).replace(/\s+/g, '');
+  const normText = String(target.text).replace(/\s+/g, '');
+  if (normText && normGoal.includes(normText)) return true;
+
+  const targetConstraint = findTargetConstraintMatch(target.text);
+  if (!targetConstraint || !targetConstraint.num) return false;
+
+  const parsedUnits = splitClauseIntoTargetUnits(goal)
+    .map(parseClauseQuantitativeTarget)
+    .filter(Boolean);
+  return parsedUnits.some(
+    (pg) =>
+      pg.key === target.key &&
+      pg.constraint.num === targetConstraint.num &&
+      isSameComparatorGroup(pg.constraint.op, targetConstraint.op) &&
+      pg.constraint.unit === targetConstraint.unit
+  );
+}
+
+/**
+ * Updates stale numeric constraints matching active `pinnedTargets` keys inside `baseGoal`
+ * and appends any missing quantitative constraints within `maxLen` without truncating targets.
+ */
+export function applyPinnedTargetsToGoal(baseGoal, activeTargets = [], { maxLen = 260 } = {}) {
+  const targets = Array.isArray(activeTargets) ? activeTargets.filter((t) => t && t.text) : [];
+  let working = String(baseGoal || '').trim();
+  if (targets.length === 0) return working;
+
+  const byKey = new Map(targets.map((t) => [t.key, t]));
+  // Replace stale constraints inside baseGoal clauses that share the same normalized key
+  if (working) {
+    const parts = working.split(/([。！？!?；;，,、\n]+)/);
+    for (let i = 0; i < parts.length; i += 2) {
+      let seg = parts[i];
+      if (!seg) continue;
+      const units = splitClauseIntoTargetUnits(seg);
+      for (const unit of units) {
+        const parsed = parseClauseQuantitativeTarget(unit);
+        if (!parsed) continue;
+        const active = byKey.get(parsed.key);
+        if (!active) continue;
+        const activeC = findTargetConstraintMatch(active.text);
+        if (!activeC) continue;
+        if (parsed.constraint.num !== activeC.num || parsed.constraint.op !== activeC.op) {
+          const updatedUnit = `${unit.slice(0, parsed.constraint.index)}${activeC.rawSpan}${unit.slice(parsed.constraint.end)}`;
+          seg = seg.replace(unit, updatedUnit);
+        }
+      }
+      parts[i] = seg;
+    }
+    working = parts.join('').trim();
+  }
+
+  const missing = [];
+  for (const t of targets) {
+    if (!goalContainsTargetConstraint(working, t)) {
+      missing.push(t.text);
+    }
+  }
+  if (missing.length === 0) {
+    return sanitizeUntrustedSummaryBlock(redactSensitiveText(working), maxLen);
+  }
+
+  const suffixText = missing.join('; ');
+  if (!working) {
+    return sanitizeUntrustedSummaryBlock(redactSensitiveText(suffixText), maxLen);
+  }
+
+  const bracketed = ` [${suffixText}]`;
+  const maxBaseLen = Math.max(32, maxLen - bracketed.length);
+  const trimmedBase =
+    working.length > maxBaseLen ? truncateAtNaturalBoundary(working, maxBaseLen) : working;
+  return sanitizeUntrustedSummaryBlock(redactSensitiveText(`${trimmedBase}${bracketed}`), maxLen);
 }

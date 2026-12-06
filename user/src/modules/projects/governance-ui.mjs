@@ -69,17 +69,6 @@ export function createProjectGovernanceUi(ctx) {
         `Past 7d: ${Number(evo.hitCount)} blocks across ${Number(evo.sessionCount || 0)} sessions`
       );
     }
-    if (evo.direction === 'up' && Array.isArray(evo.newTraits) && evo.newTraits.length > 0) {
-      const traitLabels = evo.newTraits
-        .map((t) => {
-          if (t === 'liveCheckout') return L('检测到常驻服务/守护进程', 'Live daemon/service detected');
-          if (t === 'shared') return L('检测到协作/CI 配置', 'Collaboration/CI markers detected');
-          if (t === 'remoteBlast') return L('检测到远端/生产基础设施配置', 'Remote/infra markers detected');
-          return '';
-        })
-        .filter(Boolean);
-      if (traitLabels.length > 0) return traitLabels.join(' · ');
-    }
     return '';
   }
 
@@ -136,33 +125,27 @@ export function createProjectGovernanceUi(ctx) {
     }
 
     if (showEvo) {
-      const isUp = evo.direction === 'up';
       const plain = Boolean(evo.plainLanguageMode);
       const fromLbl = formatModeLabel(evo.currentMode, plain);
       const toLbl = formatModeLabel(evo.suggestedMode, plain);
       const topReason = formatLocalizedEvoReason(evo);
-      const baseTxt = isUp
-        ? L(
-            `项目结构变化：建议从 ${fromLbl} 升级至 ${toLbl}${topReason ? `（${topReason}）` : ''}`,
-            `Structure grew: upgrade ${fromLbl} -> ${toLbl}${topReason ? ` (${topReason})` : ''}`
-          )
-        : L(
-            `规则摩擦较多：建议从 ${fromLbl} 放宽至 ${toLbl}${topReason ? `（${topReason}）` : ''}`,
-            `Frequent blocks: relax ${fromLbl} -> ${toLbl}${topReason ? ` (${topReason})` : ''}`
-          );
+      const baseTxt = L(
+        `规则摩擦较多：建议从 ${fromLbl} 放宽至 ${toLbl}${topReason ? `（${topReason}）` : ''}`,
+        `Frequent blocks: relax ${fromLbl} -> ${toLbl}${topReason ? ` (${topReason})` : ''}`
+      );
       const replayTxt = buildReplaySummaryTxt(project.dirPath, plain);
-      const acceptLbl = isUp ? L('采纳升级', 'Apply upgrade') : L('采纳放宽', 'Apply relax');
+      const acceptLbl = L('采纳放宽', 'Apply relax');
       const replayBtnLbl = replayBusy
         ? L('分析中…', 'Analyzing…')
         : plain
           ? L('看看会有什么不同', 'See difference')
           : L('回放检验', 'Replay check');
-      return `<div class="ag-pd-section ag-pd-gov-card" data-ag-pd-gov-card="true" data-kind="${isUp ? 'up' : 'down'}">
+      return `<div class="ag-pd-section ag-pd-gov-card" data-ag-pd-gov-card="true" data-kind="down">
         <div class="ag-pd-sec-hdr">
           <span class="ag-pd-sec-title">${L('协作与保护', 'Governance')}</span>
-          <span class="ag-pd-gov-pill" data-kind="${isUp ? 'up' : 'down'}">${escapeHtml(isUp ? L('建议升级', 'Upgrade') : L('建议放宽', 'Relax'))}</span>
+          <span class="ag-pd-gov-pill" data-kind="down">${escapeHtml(L('建议放宽', 'Relax'))}</span>
         </div>
-        <div class="ag-pd-wt-nudge ag-pd-gov-nudge" data-kind="${isUp ? 'up' : 'down'}">
+        <div class="ag-pd-wt-nudge ag-pd-gov-nudge" data-kind="down">
           <span class="ag-pd-wt-nudge-txt">${escapeHtml(`${baseTxt}${replayTxt}`)}</span>
           <div class="ag-pd-wt-nudge-acts">
             <button type="button" class="ag-pd-wt-nudge-btn is-strong" data-ag-pd-gov-accept-evo="true"${busy ? ' disabled' : ''}>${escapeHtml(acceptLbl)}</button>
@@ -371,9 +354,7 @@ export function createProjectGovernanceUi(ctx) {
               : {}),
             overrideReason: `evolution:${evo.direction}:${evo.suggestedMode}`,
           },
-          evo.direction === 'up'
-            ? L(`已升级策略为 ${evo.suggestedMode}`, `Upgraded guard to ${evo.suggestedMode}`)
-            : L(`已放宽策略为 ${evo.suggestedMode}`, `Relaxed guard to ${evo.suggestedMode}`)
+          L(`已放宽策略为 ${evo.suggestedMode}`, `Relaxed guard to ${evo.suggestedMode}`)
         );
       });
     });
@@ -480,10 +461,7 @@ export function createProjectGovernanceUi(ctx) {
 
     const evo = wfPolicy.gitState === 'ready' && wfPolicy.source === 'project' ? wfPolicy.evolution || null : null;
     if (evo && !isFpDismissed(project.dirPath, evo.fingerprint, null)) {
-      const isUp = evo.direction === 'up';
-      const label = isUp
-        ? L(`治理: 建议升级 · 查看`, `Guard: Upgrade · View`)
-        : L(`治理: 建议放宽 · 查看`, `Guard: Relax · View`);
+      const label = L('治理: 建议放宽 · 查看', 'Guard: Relax · View');
       const evoReason = formatLocalizedEvoReason(evo);
       const title = evoReason
         ? `${evoReason} · ${L('点击在项目驾驶舱处理', 'Click to review in Project Cockpit')}`

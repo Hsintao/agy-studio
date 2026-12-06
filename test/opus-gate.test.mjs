@@ -37,6 +37,7 @@ const {
   GATE_DEFAULT_PREFS,
   evaluateHookEvent,
   evaluatePreflight,
+  evaluateSwarmModelDecl,
   clearGateState,
   isSelfOrHigherModel,
   detectLandingAction,
@@ -2068,6 +2069,183 @@ test('opus-gate-pill localizes pre-landing and pre-plan proposal reasons in zh-C
   });
 });
 
+test('A2: PreToolUse(swarm) enforces Opus/Carbon model family even during active plan-gate without false positives, and PostToolUse warns on read-back mismatch', () => {
+  const gateHooksCfg = JSON.parse(
+    fs.readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks.json'), 'utf8')
+  );
+  assert.match(gateHooksCfg['maga-opus-gate'].PreToolUse[0].matcher, /\bswarm\b/);
+  const gateSrcLines = fs.readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'gate-check.mjs'), 'utf8').split('\n').length;
+  assert.ok(gateSrcLines < 1500, `gate-check.mjs must stay < 1500 lines (got ${gateSrcLines})`);
+
+  const dirs = makeTempDirs('og-swarm-model-');
+  const hookOpts = (extra = {}) => ({
+    stateDir: dirs.stateDir,
+    studioPrefsFile: dirs.studioPrefsFile,
+    quotaStateFile: dirs.quotaStateFile,
+    proposalsDir: dirs.proposalsDir,
+    pluginDataDir: dirs.pluginDataDir,
+    now: 995_000,
+    ...extra,
+  });
+
+  try {
+    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateModel: 'opus' }));
+    fs.writeFileSync(
+      dirs.quotaStateFile,
+      JSON.stringify({ schema: 1, updatedAt: 995_000, claude: { fiveHourRemainingPct: 90, weeklyRemainingPct: 90 } })
+    );
+
+    // 1. Denied when name/brief declares Opus or Carbon without matching model
+    const denyMissing = evaluateHookEvent(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: 'conv_swarm_guard_1',
+        toolCall: { name: 'swarm', args: { action: 'add', name: 'review-opus', brief: 'Review plan' } },
+      },
+      hookOpts()
+    );
+    assert.equal(denyMissing.decision, 'deny');
+    assert.match(denyMissing.reason, /claude-opus-5-5-high/);
+
+    const denyWrongFamily = evaluateHookEvent(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: 'conv_swarm_guard_1',
+        toolCall: { name: 'swarm', args: { action: 'add', name: 'review-opus', model: 'gemini-4-hydrogen-xhigh', brief: 'Review' } },
+      },
+      hookOpts()
+    );
+    assert.equal(denyWrongFamily.decision, 'deny');
+
+    const denyCarbon = evaluateSwarmModelDecl({ action: 'add', name: 'review-carbon', model: 'claude-opus-5-5-high' });
+    assert.equal(denyCarbon.decision, 'deny');
+    assert.match(denyCarbon.reason, /gemini-4-carbon-high/);
+
+    const denyModelAction = evaluateSwarmModelDecl({ action: 'model', name: 'opus-arch', model: '' });
+    assert.equal(denyModelAction.decision, 'deny');
+
+    const denyZhBrief = evaluateSwarmModelDecl({
+      action: 'add',
+      name: 'architect-1',
+      brief: '你是 **Claude Opus** 架构审阅员，负责评审架构设计。',
+    });
+    assert.equal(denyZhBrief.decision, 'deny');
+
+    const denyEnBriefCarbon = evaluateSwarmModelDecl({
+      action: 'add',
+      name: 'reviewer-2',
+      brief: 'You are Gemini 4 Carbon deep reviewer.',
+    });
+    assert.equal(denyEnBriefCarbon.decision, 'deny');
+
+    // 2. Display names & exact IDs allowed; ordinary brief mentioning maga-opus-gate allowed (zero false positives)
+    assert.deepEqual(
+      evaluateSwarmModelDecl({ action: 'add', name: 'review-opus', model: 'Claude Opus 5.5 (High)' }),
+      { decision: 'allow' }
+    );
+    assert.deepEqual(
+      evaluateSwarmModelDecl({ action: 'add', name: 'review-carbon', model: 'gemini-4-carbon-high' }),
+      { decision: 'allow' }
+    );
+    assert.deepEqual(
+      evaluateSwarmModelDecl({
+        action: 'add',
+        name: 'worker-1',
+        brief: 'Inspect studio/plugin/maga-opus-gate/hooks/gate-check.mjs and fix test assertions.',
+      }),
+      { decision: 'allow' }
+    );
+    assert.deepEqual(
+      evaluateSwarmModelDecl({
+        action: 'add',
+        name: 'review-1',
+        brief: 'Role: Bold MLLM co-architect (`claude-opus-5-5-high`).',
+      }).decision,
+      'deny',
+      'explicit claude-opus-* model ID in brief header without model arg is denied'
+    );
+    assert.deepEqual(
+      evaluateSwarmModelDecl({ action: 'status', name: 'review-opus' }),
+      { decision: 'allow' }
+    );
+
+    // 3. Active plan-gate does NOT self-lock PreToolUse(swarm)
+    const cidPlan = 'conv_swarm_plan_active';
+    const complexPlan = '# Swarm Guard Plan\n1. Update gate-check.mjs\n2. Update hooks.json\n3. Update tests\n4. Run verify';
+    const planDeny = evaluateHookEvent(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: cidPlan,
+        cwd: REPO,
+        toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan } },
+      },
+      hookOpts()
+    );
+    assert.equal(planDeny.decision, 'deny');
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: cidPlan,
+          cwd: REPO,
+          toolCall: {
+            name: 'swarm',
+            args: { action: 'add', name: 'review-opus', model: 'claude-opus-5-5-high', brief: 'Review saved plan' },
+          },
+        },
+        hookOpts()
+      ),
+      { decision: 'allow' }
+    );
+
+    // 4. PostToolUse(swarm) read-back verification warns on model family mismatch & clears cleanly when matched
+    const postMismatch = evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidPlan,
+        cwd: REPO,
+        toolCall: {
+          name: 'swarm',
+          args: { action: 'add', name: 'review-opus', model: 'claude-opus-5-5-high' },
+        },
+        toolResult: {
+          output: JSON.stringify({
+            status: 'added',
+            name: 'review-opus',
+            model: 'gemini-4-hydrogen-tiered-xhigh',
+          }),
+        },
+      },
+      hookOpts()
+    );
+    assert.equal(postMismatch.systemMessage, '');
+    assert.match(postMismatch.metadata?.user_markdown || '', /gemini-4-hydrogen-tiered-xhigh/);
+
+    const postMatch = evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: 'conv_swarm_match_2',
+        cwd: REPO,
+        toolCall: {
+          name: 'swarm',
+          args: { action: 'add', name: 'review-opus', model: 'claude-opus-5-5-high' },
+        },
+        toolResult: {
+          output: JSON.stringify({
+            status: 'added',
+            name: 'review-opus',
+            model: 'claude-opus-5-5-high',
+          }),
+        },
+      },
+      hookOpts()
+    );
+    assert.deepEqual(postMatch, {});
+  } finally {
+    dirs.cleanup();
+  }
+});
+
 test('PreToolUse never blocks landing in auto mode and surfaces optional high-risk proposal cleanly without burning autoCalls', () => {
   const dirs = makeTempDirs('og-autocap-');
   const cid = 'conv_autocap_8888';
@@ -3022,4 +3200,181 @@ test('opus-gate-pill & autonomy-pill hold pending review proposals until subagen
       studioPrefs.dispose();
     }
   });
+});
+
+test('A2: PreToolUse(swarm) enforces Opus/Carbon model family even during active plan-gate without false positives, and PostToolUse warns on read-back mismatch', () => {
+  const gateHooksCfg = JSON.parse(
+    fs.readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks.json'), 'utf8')
+  );
+  assert.match(gateHooksCfg['maga-opus-gate'].PreToolUse[0].matcher, /\bswarm\b/);
+  const gateSrcLines = fs.readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'gate-check.mjs'), 'utf8').split('\n').length;
+  assert.ok(gateSrcLines < 1500, `gate-check.mjs must stay < 1500 lines (got ${gateSrcLines})`);
+
+  const dirs = makeTempDirs('og-swarm-model-');
+  const hookOpts = (extra = {}) => ({
+    stateDir: dirs.stateDir,
+    studioPrefsFile: dirs.studioPrefsFile,
+    quotaStateFile: dirs.quotaStateFile,
+    proposalsDir: dirs.proposalsDir,
+    pluginDataDir: dirs.pluginDataDir,
+    now: 995_000,
+    ...extra,
+  });
+
+  try {
+    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateModel: 'opus' }));
+    fs.writeFileSync(
+      dirs.quotaStateFile,
+      JSON.stringify({ schema: 1, updatedAt: 995_000, claude: { fiveHourRemainingPct: 90, weeklyRemainingPct: 90 } })
+    );
+
+    // 1. Denied when name/brief declares Opus or Carbon without matching model
+    const denyMissing = evaluateHookEvent(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: 'conv_swarm_guard_1',
+        toolCall: { name: 'swarm', args: { action: 'add', name: 'review-opus', brief: 'Review plan' } },
+      },
+      hookOpts()
+    );
+    assert.equal(denyMissing.decision, 'deny');
+    assert.match(denyMissing.reason, /claude-opus-5-5-high/);
+
+    const denyWrongFamily = evaluateHookEvent(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: 'conv_swarm_guard_1',
+        toolCall: { name: 'swarm', args: { action: 'add', name: 'review-opus', model: 'gemini-4-hydrogen-xhigh', brief: 'Review' } },
+      },
+      hookOpts()
+    );
+    assert.equal(denyWrongFamily.decision, 'deny');
+
+    const denyCarbon = evaluateSwarmModelDecl({ action: 'add', name: 'review-carbon', model: 'claude-opus-5-5-high' });
+    assert.equal(denyCarbon.decision, 'deny');
+    assert.match(denyCarbon.reason, /gemini-4-carbon-high/);
+
+    const denyModelAction = evaluateSwarmModelDecl({ action: 'model', name: 'opus-arch', model: '' });
+    assert.equal(denyModelAction.decision, 'deny');
+
+    const denyZhBrief = evaluateSwarmModelDecl({
+      action: 'add',
+      name: 'architect-1',
+      brief: '你是 **Claude Opus** 架构审阅员，负责评审架构设计。',
+    });
+    assert.equal(denyZhBrief.decision, 'deny');
+
+    const denyEnBriefCarbon = evaluateSwarmModelDecl({
+      action: 'add',
+      name: 'reviewer-2',
+      brief: 'You are Gemini 4 Carbon deep reviewer.',
+    });
+    assert.equal(denyEnBriefCarbon.decision, 'deny');
+
+    // 2. Display names & exact IDs allowed; ordinary brief mentioning maga-opus-gate allowed (zero false positives)
+    assert.deepEqual(
+      evaluateSwarmModelDecl({ action: 'add', name: 'review-opus', model: 'Claude Opus 5.5 (High)' }),
+      { decision: 'allow' }
+    );
+    assert.deepEqual(
+      evaluateSwarmModelDecl({ action: 'add', name: 'review-carbon', model: 'gemini-4-carbon-high' }),
+      { decision: 'allow' }
+    );
+    assert.deepEqual(
+      evaluateSwarmModelDecl({
+        action: 'add',
+        name: 'worker-1',
+        brief: 'Inspect studio/plugin/maga-opus-gate/hooks/gate-check.mjs and fix test assertions.',
+      }),
+      { decision: 'allow' }
+    );
+    assert.deepEqual(
+      evaluateSwarmModelDecl({
+        action: 'add',
+        name: 'review-1',
+        brief: 'Role: Bold MLLM co-architect (`claude-opus-5-5-high`).',
+      }).decision,
+      'deny',
+      'explicit claude-opus-* model ID in brief header without model arg is denied'
+    );
+    assert.deepEqual(
+      evaluateSwarmModelDecl({ action: 'status', name: 'review-opus' }),
+      { decision: 'allow' }
+    );
+
+    // 3. Active plan-gate does NOT self-lock PreToolUse(swarm)
+    const cidPlan = 'conv_swarm_plan_active';
+    const complexPlan = '# Swarm Guard Plan\n1. Update gate-check.mjs\n2. Update hooks.json\n3. Update tests\n4. Run verify';
+    const planDeny = evaluateHookEvent(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: cidPlan,
+        cwd: REPO,
+        toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan } },
+      },
+      hookOpts()
+    );
+    assert.equal(planDeny.decision, 'deny');
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: cidPlan,
+          cwd: REPO,
+          toolCall: {
+            name: 'swarm',
+            args: { action: 'add', name: 'review-opus', model: 'claude-opus-5-5-high', brief: 'Review saved plan' },
+          },
+        },
+        hookOpts()
+      ),
+      { decision: 'allow' }
+    );
+
+    // 4. PostToolUse(swarm) read-back verification warns on model family mismatch & clears cleanly when matched
+    const postMismatch = evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidPlan,
+        cwd: REPO,
+        toolCall: {
+          name: 'swarm',
+          args: { action: 'add', name: 'review-opus', model: 'claude-opus-5-5-high' },
+        },
+        toolResult: {
+          output: JSON.stringify({
+            status: 'added',
+            name: 'review-opus',
+            model: 'gemini-4-hydrogen-tiered-xhigh',
+          }),
+        },
+      },
+      hookOpts()
+    );
+    assert.equal(postMismatch.systemMessage, '');
+    assert.match(postMismatch.metadata?.user_markdown || '', /gemini-4-hydrogen-tiered-xhigh/);
+
+    const postMatch = evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: 'conv_swarm_match_2',
+        cwd: REPO,
+        toolCall: {
+          name: 'swarm',
+          args: { action: 'add', name: 'review-opus', model: 'claude-opus-5-5-high' },
+        },
+        toolResult: {
+          output: JSON.stringify({
+            status: 'added',
+            name: 'review-opus',
+            model: 'claude-opus-5-5-high',
+          }),
+        },
+      },
+      hookOpts()
+    );
+    assert.deepEqual(postMatch, {});
+  } finally {
+    dirs.cleanup();
+  }
 });

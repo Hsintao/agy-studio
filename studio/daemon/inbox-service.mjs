@@ -27,7 +27,6 @@ import {
   OPUS_GATE_PROPOSALS_DIR,
   STATE_DIR,
   readJsonOrFallback,
-  writeAtomicUtf8,
 } from '../../core/daemon/env.mjs';
 import {
   normalizeWaitingStepsWithSha,
@@ -50,7 +49,6 @@ import {
   verifyWaitingStepAgainstLocks,
 } from './inbox-git-scan.mjs';
 import {
-  dismissOpusGateProposal,
   isSubagentConversationFromDb,
   loadQuotaState,
   resolveReviewerSpec,
@@ -60,7 +58,6 @@ import { formatRemoteSafePath, redactCommandText, sanitizeInline } from './recei
 export { invalidateInboxGitCache, resetInboxGitCache };
 
 export const INBOX_SCHEMA_VERSION = 1;
-export const INBOX_ACTIONS = new Set(['getDecisionInbox', 'dismissInboxItem']);
 export const BLOCKING_INBOX_KINDS = new Set(['lock', 'approval', 'question']);
 export const VALID_INBOX_KINDS = new Set(['lock', 'approval', 'question', 'swarm_alert', 'review', 'landable']);
 
@@ -75,7 +72,6 @@ const DEFAULT_STALL_THRESHOLD_MS = 10 * 60 * 1000;
 const MAX_EFFECTIVE_STALL_THRESHOLD_MS = 300_000;
 const UNBOUND_WORKTREE_COOLDOWN_MS = 60 * 1000;
 const DISMISSAL_TTL_MS = 24 * 60 * 60 * 1000;
-const MAX_DISMISSAL_ENTRIES = 200;
 const SAFE_ITEM_ID_RE = /^[A-Za-z0-9._:-]{4,160}$/;
 
 function parseTimestampMs(raw) {
@@ -166,20 +162,6 @@ export function loadInboxDismissals(opts = {}) {
   return alive;
 }
 
-function saveInboxDismissals(entries, opts = {}) {
-  const filePath = getDismissalsFile(opts);
-  const pairs = Object.entries(entries)
-    .sort((a, b) => Number(b[1]?.dismissedAt || 0) - Number(a[1]?.dismissedAt || 0))
-    .slice(0, MAX_DISMISSAL_ENTRIES);
-  const payload = {
-    schema: 1,
-    updatedAt: Number(opts.now) > 0 ? Number(opts.now) : Date.now(),
-    entries: Object.fromEntries(pairs),
-  };
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  writeAtomicUtf8(filePath, `${JSON.stringify(payload, null, 2)}\n`);
-}
-
 function isItemDismissed(dismissals, item) {
   if (!item || BLOCKING_INBOX_KINDS.has(item.kind)) return false;
   const rec = dismissals[item.id];
@@ -199,54 +181,6 @@ function isItemDismissed(dismissals, item) {
   }
   if (!rec.fingerprint || !item.fingerprint) return true;
   return rec.fingerprint === item.fingerprint;
-}
-
-export function dismissInboxItem(payload = {}, opts = {}) {
-  const id = typeof payload?.id === 'string' ? payload.id.trim() : '';
-  if (!SAFE_ITEM_ID_RE.test(id)) {
-    return { ok: false, error: 'invalid_item_id' };
-  }
-  const kind = typeof payload?.kind === 'string' ? payload.kind.trim() : '';
-  const inferredKind = kind || id.split(':')[0] || '';
-  if (BLOCKING_INBOX_KINDS.has(inferredKind)) {
-    return { ok: false, error: 'blocking_item_not_dismissible' };
-  }
-  if (inferredKind && !VALID_INBOX_KINDS.has(inferredKind)) {
-    return { ok: false, error: 'invalid_item_kind' };
-  }
-
-  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
-  const cid = typeof payload?.cid === 'string' ? payload.cid.trim() : '';
-
-  // For active opus-gate proposals, also dismiss the underlying proposal via CAS
-  if (inferredKind === 'review' && id.startsWith('review:proposal:') && cid && SAFE_CID_RE.test(cid)) {
-    const propRes = dismissOpusGateProposal(
-      {
-        cascadeId: cid,
-        diffHash: typeof payload?.diffHash === 'string' ? payload.diffHash.trim() : '',
-        ts: Number(payload?.ts || 0),
-        strictCas: Boolean(payload?.diffHash || payload?.ts),
-      },
-      opts.proposalsDir ? { proposalsDir: opts.proposalsDir } : opts.stateDir ? { proposalsDir: path.join(opts.stateDir, 'opus-gate-proposals') } : {}
-    );
-    if (!propRes?.ok) {
-      return { ok: false, error: propRes?.error || 'proposal_dismiss_failed' };
-    }
-    if (propRes.matched === false && propRes.currentPresent) {
-      return { ok: false, error: 'proposal_updated', matched: false };
-    }
-  }
-
-  const suppressedFiles = sanitizeSuppressedFiles(payload?.collisionFiles || payload?.suppressedFiles);
-  const dismissals = loadInboxDismissals({ ...opts, now });
-  dismissals[id] = {
-    dismissedAt: now,
-    fingerprint: typeof payload?.fingerprint === 'string' ? payload.fingerprint.trim().slice(0, 64) : '',
-    kind: inferredKind,
-    ...(suppressedFiles.length > 0 ? { suppressedFiles } : {}),
-  };
-  saveInboxDismissals(dismissals, { ...opts, now });
-  return { ok: true, id, kind: inferredKind, dismissedAt: now };
 }
 
 /* ---- Untrusted Live Conversation Sanitizer (P1-2 + P2-1) ---- */
@@ -1373,24 +1307,4 @@ export function sanitizeInboxForRemote(inbox, { homeDir = HOME } = {}) {
     },
     items,
   };
-}
-
-/* ---- Desktop RPC Entrypoint ---- */
-
-export async function handleInboxRpc(action, payload = {}, opts = {}) {
-  if (action === 'getDecisionInbox') {
-    return buildDecisionInbox(
-      {
-        force: Boolean(payload?.force),
-        fastOnly: Boolean(payload?.fastOnly),
-        projectId: typeof payload?.projectId === 'string' ? payload.projectId : '',
-        liveConversations: Array.isArray(payload?.liveConversations) ? payload.liveConversations : undefined,
-      },
-      opts
-    );
-  }
-  if (action === 'dismissInboxItem') {
-    return dismissInboxItem(payload, opts);
-  }
-  return { ok: false, error: `unknown_inbox_action:${action}` };
 }

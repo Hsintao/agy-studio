@@ -26,8 +26,6 @@ const {
   BLOCKING_INBOX_KINDS,
   INBOX_SCHEMA_VERSION,
   buildDecisionInbox,
-  dismissInboxItem,
-  handleInboxRpc,
   invalidateInboxGitCache,
   resetInboxGitCache,
   sanitizeInboxForRemote,
@@ -554,16 +552,19 @@ test('Daemon Inbox Aggregator: all 6 kinds, priority sort, anti-spoofing locks.j
     );
     assert.equal(inboxAfterInv.gitFromCache, false, 'invalidateInboxGitCache forces fresh scan');
 
-    // Dismissal semantics (P2-3): blocking items rejected; landable dismissed then resurfaced on new commit
-    const blockDis = dismissInboxItem({ id: inbox.items[0].id, kind: 'lock' }, { stateDir: env.stateDir, now });
-    assert.equal(blockDis.ok, false);
-    assert.equal(blockDis.error, 'blocking_item_not_dismissible');
-
-    const landDis = dismissInboxItem(
-      { id: landItem.id, kind: 'landable', fingerprint: landItem.fingerprint },
-      { stateDir: env.stateDir, now }
+    // Persisted dismissal semantics: blocking items stay visible; landable hidden while fingerprint matches and resurfaces on new commit
+    fs.writeFileSync(
+      path.join(env.stateDir, 'inbox-dismissals.json'),
+      JSON.stringify({
+        schema: 1,
+        updatedAt: now,
+        entries: {
+          [inbox.items[0].id]: { dismissedAt: now, fingerprint: inbox.items[0].fingerprint, kind: 'lock' },
+          [landItem.id]: { dismissedAt: now, fingerprint: landItem.fingerprint, kind: 'landable' },
+        },
+      }),
+      'utf8'
     );
-    assert.equal(landDis.ok, true);
 
     const inboxAfterDis = await buildDecisionInbox(
       { liveConversations },
@@ -580,6 +581,7 @@ test('Daemon Inbox Aggregator: all 6 kinds, priority sort, anti-spoofing locks.j
         now: now + 5000,
       }
     );
+    assert.equal(inboxAfterDis.counts.lock, 1, 'blocking lock item cannot be suppressed by dismissal ledger');
     assert.equal(inboxAfterDis.counts.landable, 0, 'dismissed landable hidden while headSha unchanged');
 
     // Make a new commit on feat/alpha -> fingerprint changes -> landable auto-resurfaces!
@@ -604,11 +606,6 @@ test('Daemon Inbox Aggregator: all 6 kinds, priority sort, anti-spoofing locks.j
       }
     );
     assert.equal(inboxResurfaced.counts.landable, 1, 'landable resurfaces automatically after new commit changes headSha');
-
-    // RPC wrapper test
-    const rpcRes = await handleInboxRpc('dismissInboxItem', { id: 'approval:abc:123', kind: 'approval' }, { stateDir: env.stateDir, now });
-    assert.equal(rpcRes.ok, false);
-    assert.equal(rpcRes.error, 'blocking_item_not_dismissible');
 
     // Remote studio.inbox: fail-closed unknown_project & strict allowlist sanitization (P1-3)
     await assert.rejects(
@@ -1042,27 +1039,7 @@ test('Opus audit corner cases: active-run landable suppression, server-side land
     const revItem = inboxIdle.items.find((i) => i.kind === 'review' && i.cid === cidAlpha);
     assert.ok(revItem, 'review proposal appears once chat & subagents are idle');
 
-    // 4. P2-10: dismissInboxItem reports proposal_updated when a newer proposal overwrote the slot
-    fs.writeFileSync(
-      path.join(env.stateDir, 'opus-gate-proposals', `${cidAlpha}.json`),
-      JSON.stringify({ kind: 'risk', diffHash: 'hash-v2-newer', ts: now - 10_000, reason: 'Newer diff', reviewerModel: 'opus' }),
-      'utf8'
-    );
-    const staleDismiss = dismissInboxItem(
-      {
-        id: revItem.id,
-        kind: 'review',
-        cid: cidAlpha,
-        fingerprint: revItem.fingerprint,
-        diffHash: 'hash-v1',
-        ts: now - 30_000,
-      },
-      { stateDir: env.stateDir, now }
-    );
-    assert.equal(staleDismiss.ok, false);
-    assert.equal(staleDismiss.error, 'proposal_updated');
-
-    // 5. P0-2: New commit on nested branch `feat/alpha` immediately busts 20s Git cache via reflog/ref signature
+    // 4. P0-2: New commit on nested branch `feat/alpha` immediately busts 20s Git cache via reflog/ref signature
     fs.writeFileSync(path.join(env.wtAlpha, 'alpha.js'), 'export const a = 2;\n', 'utf8');
     gitSync(env.wtAlpha, ['add', 'alpha.js']);
     gitSync(env.wtAlpha, ['commit', '-m', 'feat: second nested-branch commit']);
@@ -1333,13 +1310,19 @@ test('Pillar 2 Inbox: 300s command timeout cap, unmasked sibling silence, per-ch
     assert.ok(cmdAlert, '300s cap surfaces 6m-silent command even with 900s notificationTimeoutSec');
     assert.match(cmdAlert.summary, /^Command silent 6m · npm run e2e$/);
 
-    // Dismissing step 5 leaves step 9 active
+    // Persisted step-5 dismissal leaves step 9 active
     const step5 = childAlerts.find((it) => it.meta.stepIdx === 5);
-    const dis = dismissInboxItem(
-      { id: step5.id, kind: 'swarm_alert', fingerprint: step5.fingerprint },
-      { stateDir: env.stateDir, now }
+    fs.writeFileSync(
+      path.join(env.stateDir, 'inbox-dismissals.json'),
+      JSON.stringify({
+        schema: 1,
+        updatedAt: now,
+        entries: {
+          [step5.id]: { dismissedAt: now, fingerprint: step5.fingerprint, kind: 'swarm_alert' },
+        },
+      }),
+      'utf8'
     );
-    assert.equal(dis.ok, true);
 
     const afterDis = await buildDecisionInbox(
       { liveConversations },
