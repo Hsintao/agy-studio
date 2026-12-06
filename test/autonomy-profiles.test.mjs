@@ -345,17 +345,30 @@ test('resolveAutonomyPillViewModel enforces strict priority order, custom dot me
   assert.equal(vmVl.dismissTarget, 'verify_land');
   assert.equal(vmVl.badgeText, '+2');
 
-  // 4. Compact beats handoff
+  // 4. Compact beats handoff and stays available when isBusy=true, isHandoffBusy=false (timer wait)
   const vmAc = resolveAutonomyPillViewModel({
     cid: 'c1',
     prefs: basePrefs,
     isZh: true,
+    isBusy: true,
+    isHandoffBusy: false,
     compact: { available: true, request: { id: 'ac1', ctxPct: 64 }, ctxPct: 64 },
     handoff: { enabled: true, compactionCount: 3 },
   });
   assert.equal(vmAc.state, 'compact');
   assert.equal(vmAc.label, '建议压缩 (64%)');
   assert.equal(vmAc.tightLabel, '64%');
+
+  const vmAcBlocked = resolveAutonomyPillViewModel({
+    cid: 'c1',
+    prefs: basePrefs,
+    isZh: true,
+    isBusy: true,
+    isHandoffBusy: true,
+    compact: { available: true, request: { id: 'ac1', ctxPct: 64 }, ctxPct: 64 },
+    handoff: { enabled: false, compactionCount: 0 },
+  });
+  assert.equal(vmAcBlocked.state, 'idle');
 
   // 5. Handoff (G >= 3) beats idle
   const vmH = resolveAutonomyPillViewModel({
@@ -1441,7 +1454,7 @@ test('Standing crons & one-shot timer waits stay quiet for alerts while keeping 
     assert.equal(isHandoffBusy(cid), false);
 
     // 2. One-shot timer wait (`notFullyIdle: true, backgroundTaskCount: 1` + visible idle-status-text):
-    //    `isConversationBusy` suppresses resume/review/compact/verifyLand, while `isHandoffBusy` stays false!
+    //    `isConversationBusy` suppresses resume/review/verifyLand, while `isHandoffBusy` stays false (allowing handoff & compact)!
     summaryMap[cid].notFullyIdle = true;
     idleVisible = true;
     assert.equal(isConversationBusy(cid), true);

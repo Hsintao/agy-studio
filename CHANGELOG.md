@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **`[cross]` Eliminate Foreground Timer-Wait Auto-Compact Deadlock, Add 45s Runner Fallback, Claim Quiet Re-Check & Cron Remaining-Time Guard (`studio/modules/{auto-compact,autonomy-pill}.mjs`, `studio/daemon/{auto-compact-runner,auto-compact-service}.mjs`, `studio/plugin/maga-auto-compact/hooks/compact-check.mjs`, `user/src/modules/remote-tap.mjs`, `test/{auto-compact,autonomy-profiles}.test.mjs`)**: Decoupled foreground Auto-Compact gating and `#agy-autonomy-pill` compact availability from `isConversationBusy` (timer-wait `notFullyIdle`/`idle-status-text`) via a single `isCompactGateBusy` helper backed by `isHandoffBusy` + 8s `blocked` re-poll recovery so active timer/cron conversations compact immediately while prompt cache is hot; added a 45s `AUTO_COMPACT_FG_FALLBACK_MS` daemon runner fallback honoring `requireEmptyDraft: true` in `convo.compact`; added lock-held `classifyQuietBoundary` re-verification inside `claimAutoCompactRequest`; and blocked `long_timer` triggers and quiet claims (`cron_imminent`) when an exact or jittered cron's next firing is under 360s away.
+
 ## [2.4.1] - 2026-12-06
 
 ### Added

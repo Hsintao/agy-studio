@@ -1422,6 +1422,51 @@ export function createRemoteTapModule(rt, modelApi = null) {
     }
   }
 
+  function hasActiveComposerDraftForCid(cid) {
+    if (!isConversationActiveInDom(cid) || typeof document === 'undefined') return false;
+    if (typeof window !== 'undefined' && typeof window.__agClaudeUxBridge?.hasLiveComposerDraft === 'function') {
+      try {
+        if (window.__agClaudeUxBridge.hasLiveComposerDraft()) return true;
+      } catch {}
+    }
+    const boxes = [];
+    const views = document.querySelectorAll?.('[data-testid="conversation-view"]') || [];
+    for (const v of views) {
+      if (v.getAttribute?.('data-cascade-id') === cid) {
+        const b = v.querySelector?.('[id="antigravity.agentSidePanelInputBox"], [data-testid="agent-input-box"]');
+        if (b) boxes.push(b);
+      }
+    }
+    if (boxes.length === 0) {
+      const mainBox =
+        document.getElementById?.('antigravity.agentSidePanelInputBox') ||
+        document.querySelector?.('[data-testid="conversation-view"] [data-testid="agent-input-box"]');
+      if (mainBox) boxes.push(mainBox);
+    }
+    for (const box of boxes) {
+      const ed = box?.querySelector?.('[data-lexical-editor="true"]');
+      if (ed) {
+        const txt = String(ed.textContent || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+        if (txt.length > 0) return true;
+      }
+      if (typeof rt?.hooks?.composerHasExistingDraft === 'function') {
+        const fk = Object.keys(box).find((k) => k.startsWith('__reactFiber$'));
+        let f = fk ? box[fk] : null;
+        for (let i = 0; i < 45 && f; i++, f = f.return) {
+          const pr = f.memoizedProps;
+          if (pr?.value?.inputBoxRef && rt.hooks.composerHasExistingDraft(pr.value)) return true;
+          let dep = f.dependencies?.firstContext;
+          while (dep) {
+            const v = dep.memoizedValue;
+            if (v && typeof v === 'object' && v.inputBoxRef && rt.hooks.composerHasExistingDraft(v)) return true;
+            dep = dep.next;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
   async function compactConversation(payload) {
     const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
     if (!UUID_RE.test(cid)) return { ok: false, error: 'invalid_cascade_id' };
@@ -1443,6 +1488,9 @@ export function createRemoteTapModule(rt, modelApi = null) {
     const streamEntry = streams.get(cid);
     if (streamEntry && streamEntry.lastStatus === 'RUNNING') {
       return { ok: false, error: 'compact_rejected_or_busy' };
+    }
+    if (payload?.requireEmptyDraft === true && hasActiveComposerDraftForCid(cid)) {
+      return { ok: false, error: 'composer_has_draft' };
     }
 
     // Preferred path: native SlashCommandScopeItem RPC directly to target cascadeId

@@ -27,6 +27,7 @@ import {
 const DEFAULT_SWEEP_INTERVAL_MS = 3000;
 const DEFAULT_WATCH_DEBOUNCE_MS = 500;
 const DEFAULT_RETRY_BACKOFF_MS = 10_000;
+export const AUTO_COMPACT_FG_FALLBACK_MS = 45 * 1000;
 
 function resolveNowMs(nowOpt) {
   if (typeof nowOpt === 'function') {
@@ -48,10 +49,21 @@ export function createAutoCompactRunner(opts = {}) {
   const retryBackoffMs = Number(opts.retryBackoffMs) >= 0 ? Number(opts.retryBackoffMs) : DEFAULT_RETRY_BACKOFF_MS;
   const settleGraceMs =
     opts.settleGraceMs !== undefined ? Math.max(0, Number(opts.settleGraceMs) || 0) : AUTO_COMPACT_SETTLE_GRACE_MS;
+  const fgFallbackDelayMs =
+    opts.fgFallbackDelayMs !== undefined && Number.isFinite(Number(opts.fgFallbackDelayMs))
+      ? Number(opts.fgFallbackDelayMs)
+      : AUTO_COMPACT_FG_FALLBACK_MS;
   const requireDb = opts.requireDb !== undefined ? Boolean(opts.requireDb) : true;
   const inspectHostPresence = opts.inspectHostPresence || ((cid) => inspectCascadeHostPresence(cid));
   const dispatchCompact =
-    opts.dispatchCompact || ((host, cid) => invokeTapOnHost(host, 'convo.compact', { cascadeId: cid }, 8000));
+    opts.dispatchCompact ||
+    ((host, cid, dispatchOpts = {}) =>
+      invokeTapOnHost(
+        host,
+        'convo.compact',
+        { cascadeId: cid, ...(dispatchOpts?.requireEmptyDraft ? { requireEmptyDraft: true } : {}) },
+        8000
+      ));
 
   let disposed = false;
   let started = false;
@@ -165,6 +177,7 @@ export function createAutoCompactRunner(opts = {}) {
           conversationsDir: mergedOpts.conversationsDir,
           summariesDbPath: mergedOpts.summariesDbPath,
           requireDb,
+          now: curNow,
         });
         if (!qb.quiet) {
           if (qb.reason === 'already_compacted') {
@@ -182,12 +195,19 @@ export function createAutoCompactRunner(opts = {}) {
           deferred += 1;
           continue;
         }
-        if (presence.hasVisibleActiveHost) {
+        const reqAgeMs = curNow - Number(req.ts || 0);
+        const fgFallbackEligible = Boolean(
+          presence.hasVisibleActiveHost && fgFallbackDelayMs >= 0 && reqAgeMs >= fgFallbackDelayMs
+        );
+        if (presence.hasVisibleActiveHost && !fgFallbackEligible) {
           deferred += 1;
           continue;
         }
 
-        const claim = claimAutoCompactRequest({ cascadeId: cid, requestId: reqId }, { ...mergedOpts, now: curNow });
+        const claim = claimAutoCompactRequest(
+          { cascadeId: cid, requestId: reqId },
+          { ...mergedOpts, now: curNow, requireDb }
+        );
         if (!claim?.matched || !claim?.claimToken) {
           deferred += 1;
           continue;
@@ -195,7 +215,9 @@ export function createAutoCompactRunner(opts = {}) {
 
         let rpcRes = null;
         try {
-          rpcRes = await dispatchCompact(presence.host, cid);
+          rpcRes = fgFallbackEligible
+            ? await dispatchCompact(presence.host, cid, { requireEmptyDraft: true })
+            : await dispatchCompact(presence.host, cid);
         } catch (err) {
           rpcRes = { ok: false, error: String(err?.message || err || 'dispatch_error') };
         }

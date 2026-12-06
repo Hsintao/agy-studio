@@ -67,7 +67,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
   const resumeAvail = Boolean(!isBusy && cid && input.resume?.available);
   const reviewProp = !isBusy && cid && !activeReview ? input.review?.proposal || null : null;
   const verifyLandSig = !isBusy && cid && input.verifyLand?.active ? input.verifyLand : null;
-  const compactAvail = Boolean(!isBusy && cid && input.compact?.available && input.compact?.request);
+  const compactAvail = Boolean(!isHandoffBlocked && cid && input.compact?.available && input.compact?.request);
   const handoffGen = Math.max(0, Number(input.handoff?.compactionCount || 0));
   const handoffTargetCid = String(input.handoff?.handoffTarget?.cid || '');
   const handoffTargetTitle = String(input.handoff?.handoffTarget?.title || '');
@@ -1156,7 +1156,7 @@ export function createAutonomyPillRuntime({
       !isBusy && verifyLand?.active
         ? `vl:${verifyLand.statusKind || ''}:${verifyLand.branch || ''}:${verifyLand.ahead ?? 0}:${verifyLand.collisionCount ?? 0}:${verifyLand.headline || ''}`
         : '',
-      !isBusy && compact?.available && compact.request
+      !isHandoffBusyFlag && compact?.available && compact.request
         ? `cmp:${compact.request.id || ''}:${compact.label || ''}:${compact.tip || ''}:${compact.inFlight ? 1 : 0}`
         : '',
       cid ? computeHandoffCardSig(handoff) : '',
@@ -1315,8 +1315,8 @@ export function createAutonomyPillRuntime({
       frag.appendChild(card);
     }
 
-    // 2d. Pending Auto-Compact (only when model waits for user input)
-    if (!isBusy && compact?.available && compact.request) {
+    // 2d. Pending Auto-Compact (allowed during timer waits, blocked only when generating/subagent/waiting)
+    if (!handoffBusy && compact?.available && compact.request) {
       const card = makeEl('div', 'agy-am-card is-compact');
       card.append(
         makeEl('div', 'agy-am-card-title', `⚡ ${compact.label || tr('建议压缩上下文', 'Compact Ready')}`),

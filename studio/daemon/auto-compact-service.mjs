@@ -20,7 +20,12 @@ import {
 } from '../../core/daemon/env.mjs';
 import { extractToolCallFromStep } from './bg-task-status.mjs';
 import { parseProtoFieldsLast as parseProtoMap, readUtf8 } from './lib/proto-wire.mjs';
-import { estimateCronIntervalSec } from '../plugin/maga-auto-compact/hooks/compact-check.mjs';
+import {
+  computeMinEffectiveWaitSec,
+  estimateCronIntervalSec,
+  normalizeScheduleArgs,
+  resolveScheduleRemainingSec,
+} from '../plugin/maga-auto-compact/hooks/compact-check.mjs';
 import {
   buildPinnedHooksJsonForPlugin,
   extractPluginHookNodeBin,
@@ -284,20 +289,7 @@ function getArgIgnoreCase(argsObj, keyLower) {
 }
 
 function parseScheduleDetailsFromArgs(argsObj) {
-  if (!argsObj || typeof argsObj !== 'object' || Array.isArray(argsObj)) return null;
-  const durRaw = getArgIgnoreCase(argsObj, 'durationseconds');
-  const durNum = Number(cleanQuotedString(durRaw));
-  const durationSeconds = Number.isFinite(durNum) && durNum > 0 ? Math.round(durNum) : 0;
-  const cronExpression = cleanQuotedString(getArgIgnoreCase(argsObj, 'cronexpression'));
-  const timerCondition = cleanQuotedString(getArgIgnoreCase(argsObj, 'timercondition')).toLowerCase();
-  const cronIntervalSec = cronExpression ? estimateCronIntervalSec(cronExpression) : 0;
-  const waitSec = durationSeconds > 0 ? durationSeconds : cronIntervalSec;
-  if (waitSec <= 0) return null;
-  return {
-    kind: durationSeconds > 0 ? 'timer' : 'cron',
-    waitSec,
-    timerCondition,
-  };
+  return normalizeScheduleArgs(argsObj);
 }
 
 /**
@@ -367,11 +359,13 @@ export function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
     return { quiet: true, reason: 'sqlite_unavailable', activeCount: 0, checkpointCount: 0 };
   }
 
+  const nowMs = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  const timeBucket = Math.floor(nowMs / 15_000);
   const minWaitSec = clampInt(prefs?.autoCompactMinWaitSec, 60, 3600, 300);
   const sumDbPath = path.resolve(opts.summariesDbPath || path.join(path.dirname(conversationsDir), 'conversation_summaries.db'));
   const sumMeta = inspectSqliteFiles(sumDbPath);
   const cacheKey = `${dbPath}|${sumDbPath}|${opts.requireDb ? 1 : 0}|${minWaitSec}`;
-  const stamp = `${meta.stamp}||${sumMeta ? sumMeta.stamp : 'missing|missing|missing'}`;
+  const stamp = `${meta.stamp}||${sumMeta ? sumMeta.stamp : 'missing|missing|missing'}||${timeBucket}`;
 
   const cached = quietBoundaryCache.get(cacheKey);
   if (cached && cached.stamp === stamp) {
@@ -425,6 +419,8 @@ export function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
         .prepare(`SELECT ${selectCols} FROM steps WHERE status IN (1, 2, 8) ORDER BY idx DESC`)
         .all();
       activeCount = rows.length;
+      const sysCache = { loaded: false, rows: [] };
+      const hasMetadataCol = cols.has('metadata');
 
       for (const row of rows) {
         const status = Number(row.status ?? 0);
@@ -452,6 +448,26 @@ export function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
           }
           if (sched.waitSec < minWaitSec) {
             return { quiet: false, reason: 'short_timer', blockingStepIdx: row.idx, activeCount, checkpointCount };
+          }
+          const remainingSec = resolveScheduleRemainingSec({
+            db,
+            hasMetadataCol,
+            stepIdx: row.idx,
+            metadata: row.metadata,
+            sched,
+            cid: safeCid,
+            nowMs,
+            sysCache,
+          });
+          const minRem = computeMinEffectiveWaitSec(sched.waitSec, minWaitSec);
+          if (remainingSec < minRem) {
+            return {
+              quiet: false,
+              reason: sched.kind === 'cron' ? 'cron_imminent' : 'short_timer',
+              blockingStepIdx: row.idx,
+              activeCount,
+              checkpointCount,
+            };
           }
           continue;
         }
@@ -563,6 +579,7 @@ export function getAutoCompactStatus(payload = {}, opts = {}) {
           conversationsDir: opts.conversationsDir,
           summariesDbPath: opts.summariesDbPath,
           requireDb: false,
+          now,
         });
         if (!qb.quiet) {
           blocked = true;
@@ -602,6 +619,23 @@ export function claimAutoCompactRequest(payload = {}, opts = {}) {
     }
     if (requestId && cur.id && cur.id !== requestId) {
       return { ok: true, cascadeId: cid, matched: false };
+    }
+    if (opts.skipQuietCheck !== true) {
+      const prefs = loadStudioPrefsForQuiet(opts);
+      const qb = classifyQuietBoundary(cid, prefs, {
+        conversationsDir: opts.conversationsDir,
+        summariesDbPath: opts.summariesDbPath,
+        requireDb: Boolean(opts.requireDb),
+        now,
+      });
+      if (!qb.quiet) {
+        if (qb.reason === 'already_compacted') {
+          writeAutoCompactRequest(cid, { ...cur, dismissed: true, dismissedAt: now }, opts);
+        } else if (String(cur.blockedReason || '') !== qb.reason) {
+          writeAutoCompactRequest(cid, { ...cur, blockedReason: qb.reason }, opts);
+        }
+        return { ok: true, cascadeId: cid, matched: false, blocked: true, blockedReason: qb.reason };
+      }
     }
     const claimToken = crypto.randomBytes(12).toString('hex');
     writeAutoCompactRequest(
