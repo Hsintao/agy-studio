@@ -42,13 +42,17 @@ const {
   verifyCommittedCompaction,
   handleAutoCompactRpc,
 } = await import('../studio/daemon/auto-compact-service.mjs');
-const { createAutoCompactRunner, sweepAutoCompactRequests } = await import(
-  '../studio/daemon/auto-compact-runner.mjs'
-);
+const {
+  AUTO_COMPACT_FG_FALLBACK_MS,
+  createAutoCompactRunner,
+  sweepAutoCompactRequests,
+} = await import('../studio/daemon/auto-compact-runner.mjs');
 const { attachedTargets } = await import('../core/daemon/env.mjs');
 const { inspectCascadeHostPresence } = await import('../core/daemon/host-tap.mjs');
+const { createRemoteTapModule } = await import('../user/src/modules/remote-tap.mjs');
 const {
   estimateCronIntervalSec,
+  estimateNextCronRemainingSec,
   parseScheduleStepPayload,
   readConversationContextSnapshot,
   evaluateCompactHookEvent,
@@ -270,6 +274,20 @@ test('estimateCronIntervalSec handles standard, wrap-around, and invalid cron ex
   assert.equal(estimateCronIntervalSec('bad cron'), 0);
   assert.equal(estimateCronIntervalSec('75 * * * *'), 0);
   assert.equal(estimateCronIntervalSec(''), 0);
+});
+
+test('estimateNextCronRemainingSec computes local next-occurrence seconds accurately', () => {
+  const t1054 = new Date(2026, 11, 6, 10, 54, 0, 0).getTime();
+  assert.equal(estimateNextCronRemainingSec('0,30 * * * *', t1054), 360);
+  const t1055 = new Date(2026, 11, 6, 10, 55, 0, 0).getTime();
+  assert.equal(estimateNextCronRemainingSec('0,30 * * * *', t1055), 300);
+  const t1100 = new Date(2026, 11, 6, 11, 0, 0, 0).getTime();
+  assert.equal(estimateNextCronRemainingSec('0,30 * * * *', t1100), 1800);
+  const t2355 = new Date(2026, 11, 6, 23, 55, 0, 0).getTime();
+  assert.equal(estimateNextCronRemainingSec('0,30 * * * *', t2355), 300);
+  assert.equal(estimateNextCronRemainingSec('bad cron', t1054), 0);
+  assert.equal(estimateNextCronRemainingSec('75 * * * *', t1054), 0);
+  assert.equal(estimateNextCronRemainingSec('', t1054), 0);
 });
 
 test('SQLite decoder reads active schedule timers, child exclusion, checkpoints & malformed blobs fail-safely', () => {
@@ -1539,6 +1557,343 @@ test('createAutoCompactRuntime refreshes on visibilitychange and retries across 
     } finally {
       runtime.dispose();
       studioPrefs.dispose();
+    }
+  });
+});
+
+test('foreground auto-compact unblocks during timer waits, re-polls after 8s blocked cache & blocks on handoff busy', { skip: skipDom }, async () => {
+  const cid = 'conv-timer-gate-1';
+  const dom = new JSDOM(
+    `<!doctype html><html><body>
+      <div data-testid="conversation-list-sidebar"></div>
+      <div data-testid="conversation-view" data-cascade-id="${cid}">
+        <span data-testid="idle-status-text">Waiting for timer...</span>
+        <div id="antigravity.agentSidePanelInputBox">
+          <div data-lexical-editor="true"></div>
+          <div class="agy-composer-footer"><div></div><div></div></div>
+        </div>
+      </div>
+    </body></html>`,
+    { url: `http://127.0.0.1/c/${cid}` }
+  );
+
+  await withMockDom(dom, async () => {
+    const summaryMap = {
+      [cid]: {
+        status: 1,
+        notFullyIdle: true,
+        killed: false,
+        hasRunningSubagents: false,
+        hasActiveChildren: false,
+        backgroundTaskCount: 1,
+        waitingSteps: [],
+        stepCount: 40,
+      },
+    };
+    const sbHost = document.querySelector('[data-testid="conversation-list-sidebar"]');
+    sbHost.__reactFiber$mock = {
+      memoizedProps: { store: { getState: () => ({ trajectorySummaries: { summaries: summaryMap } }) } },
+      return: null,
+    };
+
+    let statusCalls = 0;
+    let triggerCalls = 0;
+    let statusResp = {
+      ok: true,
+      request: { schema: 2, id: 'req_timer_1', cid, kind: 'long_timer', ctxPct: 63, ts: Date.now() },
+    };
+
+    window.__agClaudeUxBridge = {
+      detectCompactStatus: () => 'idle',
+      triggerConversationCompact: async () => {
+        triggerCalls += 1;
+        return true;
+      },
+    };
+    window.__agProjectCall = async (action) => {
+      if (action === 'getAutoCompactStatus') {
+        statusCalls += 1;
+        return statusResp;
+      }
+      if (action === 'claimAutoCompactRequest') return { ok: true, matched: true, claimToken: 'tok_timer_1' };
+      if (action === 'commitAutoCompactRequest') return { ok: true, matched: true };
+      return { ok: true, matched: true };
+    };
+
+    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { autoCompactMode: 'auto' } });
+    const runtime = createAutoCompactRuntime({
+      studioPrefs,
+      settleDelayMs: 5,
+      retryDelaysMs: [10],
+    });
+    const origDateNow = Date.now;
+    try {
+      // 1. Timer wait (notFullyIdle + visible idle-status-text): auto mode fires without waiting for window switch
+      runtime.sync();
+      await waitUntil(() => triggerCalls === 1);
+      assert.equal(triggerCalls, 1);
+
+      // 2. Semi mode exposes signal during timer wait, and suppresses only when isHandoffBusy (status=2)
+      studioPrefs.patch({ autoCompactMode: 'semi' });
+      statusResp = {
+        ok: true,
+        request: { schema: 2, id: 'req_timer_semi', cid, kind: 'long_timer', ctxPct: 66, ts: Date.now() },
+      };
+      runtime.write(null, { enabled: true, mode: 'semi', cid, running: false, busy: false, editorEmpty: true });
+      // Force fresh status fetch via visibilitychange
+      Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+      document.dispatchEvent(new window.Event('visibilitychange'));
+      await waitUntil(() => runtime.getSignal(cid).available === true);
+      assert.equal(runtime.getSignal(cid).available, true);
+
+      summaryMap[cid].status = 2; // Active generation -> isHandoffBusy = true
+      assert.equal(runtime.getSignal(cid).available, false);
+      summaryMap[cid].status = 1;
+
+      // 3. Blocked response after retry exhaustion re-polls once 8s TTL elapses
+      studioPrefs.patch({ autoCompactMode: 'auto' });
+      let fakeNow = origDateNow();
+      Date.now = () => fakeNow;
+      statusResp = { ok: true, request: null, blocked: true, blockedReason: 'cascade_running' };
+      runtime.write(null, { enabled: true, mode: 'auto', cid, running: true, editorEmpty: true });
+      runtime.write(null, { enabled: true, mode: 'auto', cid, running: false, editorEmpty: true });
+      await waitUntil(() => statusCalls >= 4);
+      const callsAfterRetries = statusCalls;
+
+      // Before 8s elapsed -> no extra poll
+      fakeNow += 4000;
+      runtime.write(null, { enabled: true, mode: 'auto', cid, running: false, editorEmpty: true });
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(statusCalls, callsAfterRetries);
+
+      // After >= 8s elapsed -> write() triggers fresh poll and consumes unblocked request
+      fakeNow += 5000;
+      statusResp = {
+        ok: true,
+        request: { schema: 2, id: 'req_timer_unblocked', cid, kind: 'long_timer', ctxPct: 67, ts: fakeNow },
+      };
+      runtime.write(null, { enabled: true, mode: 'auto', cid, running: false, editorEmpty: true });
+      await waitUntil(() => triggerCalls === 2);
+      assert.equal(triggerCalls, 2);
+    } finally {
+      Date.now = origDateNow;
+      runtime.dispose();
+      studioPrefs.dispose();
+    }
+  });
+});
+
+test('runner foreground 45s fallback respects requireEmptyDraft, claimAutoCompactRequest re-checks quiet boundary & cron guard blocks imminent firings', async () => {
+  const dirs = makeTempDirs('ac-p0-p2-');
+  try {
+    const cidFg = 'eeeeeeee-1111-4111-8111-111111111111';
+    const cidClaim = 'eeeeeeee-2222-4222-8222-222222222222';
+    const cidExactCron = 'eeeeeeee-3333-4333-8333-333333333333';
+    const cidJitterCron = 'eeeeeeee-4444-4444-8444-444444444444';
+
+    fs.writeFileSync(
+      dirs.studioPrefsFile,
+      JSON.stringify({
+        ...DEFAULT_STUDIO_PREFS,
+        autoCompactMode: 'auto',
+        autoCompactThresholdPct: 60,
+        autoCompactMinWaitSec: 300,
+        autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: true },
+      })
+    );
+
+    // 1. Runner dispatches visible foreground chat only once reqAge >= AUTO_COMPACT_FG_FALLBACK_MS (45s), with requireEmptyDraft: true
+    createFixtureDb(dirs.conversationsDir, cidFg, { steps: [{ idx: 0, step_type: 15, status: 3 }] });
+    const t0 = 30_000_000;
+    writeAutoCompactRequest(
+      cidFg,
+      { schema: 2, id: 'r_fg_fb', cid: cidFg, kind: 'long_timer', ctxPct: 63, genIdx: 10, ts: t0, consumed: false, dismissed: false },
+      { ...dirs, now: t0 }
+    );
+    const dispatchCalls = [];
+    const fgPresence = { host: { id: 'h1' }, owned: true, active: true, visible: true, hasVisibleActiveHost: true, probeOk: true };
+
+    const sBeforeFallback = await sweepAutoCompactRequests({
+      ...dirs,
+      now: t0 + AUTO_COMPACT_FG_FALLBACK_MS - 1,
+      inspectHostPresence: async () => fgPresence,
+      dispatchCompact: async (host, cid, dOpts) => {
+        dispatchCalls.push({ host, cid, dOpts });
+        return { ok: true, value: { ok: true } };
+      },
+    });
+    assert.equal(sBeforeFallback.dispatched, 0);
+    assert.equal(dispatchCalls.length, 0);
+
+    const sAfterFallback = await sweepAutoCompactRequests({
+      ...dirs,
+      now: t0 + AUTO_COMPACT_FG_FALLBACK_MS,
+      inspectHostPresence: async () => fgPresence,
+      dispatchCompact: async (host, cid, dOpts) => {
+        dispatchCalls.push({ host, cid, dOpts });
+        return { ok: true, value: { ok: true } };
+      },
+    });
+    assert.equal(sAfterFallback.dispatched, 1);
+    assert.deepEqual(dispatchCalls[0].dOpts, { requireEmptyDraft: true });
+
+    // 2. claimAutoCompactRequest re-checks quiet boundary inside lock against TOCTOU transitions
+    createFixtureDb(dirs.conversationsDir, cidClaim, { steps: [{ idx: 0, step_type: 15, status: 3 }] });
+    writeAutoCompactRequest(
+      cidClaim,
+      { schema: 2, id: 'r_toctou', cid: cidClaim, kind: 'high_water', ctxPct: 82, genIdx: 11, ts: t0, consumed: false, dismissed: false },
+      { ...dirs, now: t0 }
+    );
+    const dbClaim = new DatabaseSync(path.join(dirs.conversationsDir, `${cidClaim}.db`));
+    dbClaim
+      .prepare('INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, ?, ?)')
+      .run(1, 132, 2, encodeScheduleStepPayload('run_command', { CommandLine: 'pytest' }));
+    dbClaim.close();
+    const claimBlocked = claimAutoCompactRequest(
+      { cascadeId: cidClaim, requestId: 'r_toctou' },
+      { ...dirs, requireDb: true, now: t0 + 1000 }
+    );
+    assert.equal(claimBlocked.matched, false);
+    assert.equal(claimBlocked.blocked, true);
+    assert.equal(claimBlocked.blockedReason, 'running_command');
+    assert.equal(readAutoCompactRequest(cidClaim, dirs)?.blockedReason, 'running_command');
+
+    // 3. ExactTiming cron blocks when < 360s to next occurrence, allows when >= 360s
+    createFixtureDb(dirs.conversationsDir, cidExactCron, {
+      steps: [
+        { idx: 0, step_type: 14, status: 3 },
+        {
+          idx: 1,
+          step_type: 132,
+          status: 2,
+          step_payload: encodeScheduleStepPayload('schedule', { CronExpression: '0,30 * * * *', ExactTiming: true }),
+        },
+        { idx: 2, step_type: 15, status: 3 },
+      ],
+      genRows: [{ idx: 9, data: encodeGenMetadataRow({ inTok: 10_000, cacheRead: 160_000, maxCtx: 256_000 }) }],
+    });
+    const tExactFar = new Date(2026, 11, 6, 10, 50, 0, 0).getTime(); // 10m left
+    const tExactNear = new Date(2026, 11, 6, 10, 56, 0, 0).getTime(); // 4m left (< 360s)
+    const prefs = JSON.parse(fs.readFileSync(dirs.studioPrefsFile, 'utf8'));
+    assert.equal(classifyQuietBoundary(cidExactCron, prefs, { ...dirs, requireDb: true, now: tExactFar }).quiet, true);
+    const qbExactNear = classifyQuietBoundary(cidExactCron, prefs, { ...dirs, requireDb: true, now: tExactNear });
+    assert.equal(qbExactNear.quiet, false);
+    assert.equal(qbExactNear.reason, 'cron_imminent');
+
+    evaluateCompactHookEvent(
+      { hookEventName: 'Stop', conversationId: cidExactCron, terminationReason: 'NO_TOOL_CALL' },
+      { ...dirs, now: tExactNear }
+    );
+    assert.equal(readAutoCompactRequest(cidExactCron, dirs), null);
+    evaluateCompactHookEvent(
+      { hookEventName: 'Stop', conversationId: cidExactCron, terminationReason: 'NO_TOOL_CALL' },
+      { ...dirs, now: tExactFar }
+    );
+    assert.equal(readAutoCompactRequest(cidExactCron, dirs)?.kind, 'long_timer');
+
+    // 4. Jittered cron with step_type=101 firing history enforces remainingSec >= 360s
+    const encodeMetaWithEpoch = (epochSec) => pbBytes(1, pbVarint(1, epochSec));
+    createFixtureDb(dirs.conversationsDir, cidJitterCron, {
+      steps: [
+        { idx: 0, step_type: 14, status: 3 },
+        {
+          idx: 20,
+          step_type: 132,
+          status: 2,
+          step_payload: encodeScheduleStepPayload('schedule', { CronExpression: '*/30 * * * *', IsDaemon: true }),
+        },
+        { idx: 25, step_type: 15, status: 3 },
+      ],
+      genRows: [{ idx: 12, data: encodeGenMetadataRow({ inTok: 10_000, cacheRead: 160_000, maxCtx: 256_000 }) }],
+    });
+    const dbJ = new DatabaseSync(path.join(dirs.conversationsDir, `${cidJitterCron}.db`));
+    dbJ.exec('ALTER TABLE steps ADD COLUMN metadata BLOB');
+    const fireEpochSec = 1_796_525_600;
+    dbJ
+      .prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)')
+      .run(
+        100,
+        101,
+        3,
+        encodeMetaWithEpoch(fireEpochSec),
+        Buffer.from(`[Message] sender=${cidJitterCron}/task-20`, 'utf8')
+      );
+    dbJ.close();
+
+    const tJitSafe = (fireEpochSec + 300) * 1000; // 1500s remaining
+    const tJitNear = (fireEpochSec + 1500) * 1000; // 300s remaining (< 360s)
+    assert.equal(classifyQuietBoundary(cidJitterCron, prefs, { ...dirs, requireDb: true, now: tJitSafe }).quiet, true);
+    assert.equal(classifyQuietBoundary(cidJitterCron, prefs, { ...dirs, requireDb: true, now: tJitNear }).reason, 'cron_imminent');
+    evaluateCompactHookEvent(
+      { hookEventName: 'Stop', conversationId: cidJitterCron, terminationReason: 'NO_TOOL_CALL' },
+      { ...dirs, now: tJitNear }
+    );
+    assert.equal(readAutoCompactRequest(cidJitterCron, dirs), null);
+    evaluateCompactHookEvent(
+      { hookEventName: 'Stop', conversationId: cidJitterCron, terminationReason: 'NO_TOOL_CALL' },
+      { ...dirs, now: tJitSafe }
+    );
+    assert.equal(readAutoCompactRequest(cidJitterCron, dirs)?.kind, 'long_timer');
+  } finally {
+    dirs.cleanup();
+  }
+});
+
+test('remote-tap convo.compact honors requireEmptyDraft: true on active desktop composer', { skip: skipDom }, async () => {
+  const cid = '11111111-3333-4333-8333-555555555555';
+  const dom = new JSDOM(
+    `<!doctype html><html><body>
+      <div id="root">
+        <div data-testid="conversation-view" data-cascade-id="${cid}">
+          <div id="antigravity.agentSidePanelInputBox">
+            <div data-lexical-editor="true">unsent draft</div>
+          </div>
+        </div>
+      </div>
+    </body></html>`,
+    { url: `http://127.0.0.1/c/${cid}` }
+  );
+
+  await withMockDom(dom, async () => {
+    const sent = [];
+    const mockStore = {
+      getState: () => ({ trajectorySummaries: { summaries: { [cid]: { status: 1, waitingSteps: [] } } } }),
+      subscribe: () => () => {},
+    };
+    const mockLsClient = {
+      sendUserCascadeMessage: async (arg) => {
+        sent.push(arg);
+      },
+      handleCascadeUserInteraction: async () => {},
+      createAgentStateProviderForConvo: () => ({}),
+      getCascadeTrajectory: async () => ({}),
+    };
+    const root = document.getElementById('root');
+    root.__reactFiber$mock = { memoizedProps: { store: mockStore, lsClient: mockLsClient }, return: null };
+    const box = document.getElementById('antigravity.agentSidePanelInputBox');
+
+    const tap = createRemoteTapModule({ state: { disposed: false }, hooks: {} });
+    try {
+      // 1. requireEmptyDraft: true rejects non-empty editor
+      const rej = await window.__agRemoteTap.invoke('convo.compact', { cascadeId: cid, requireEmptyDraft: true });
+      assert.equal(rej.ok, false);
+      assert.equal(rej.error, 'composer_has_draft');
+      assert.equal(sent.length, 0);
+
+      // 2. Omitting requireEmptyDraft allows explicit Remote RPC compact even with desktop draft
+      const okRemote = await window.__agRemoteTap.invoke('convo.compact', { cascadeId: cid });
+      assert.equal(okRemote.ok, true);
+      assert.equal(okRemote.mode, 'rpc');
+      assert.equal(sent.length, 1);
+
+      // 3. Zero-width invisible characters count as empty when requireEmptyDraft: true
+      box.querySelector('[data-lexical-editor="true"]').textContent = '\u200B\uFEFF ';
+      const okEmpty = await window.__agRemoteTap.invoke('convo.compact', { cascadeId: cid, requireEmptyDraft: true });
+      assert.equal(okEmpty.ok, true);
+      assert.equal(okEmpty.mode, 'rpc');
+      assert.equal(sent.length, 2);
+    } finally {
+      tap.dispose();
     }
   });
 });

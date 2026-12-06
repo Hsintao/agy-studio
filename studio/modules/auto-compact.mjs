@@ -9,7 +9,7 @@
  *   - `'semi'`: exposes pending compact signal to `#agy-autonomy-pill` for 1-click execution.
  *   - `'off'`: immediately dismisses any queued request and stays quiet.
  */
-import { getActiveRouteCid, isComposerRunning, isConversationBusy, L } from '../core/env.mjs';
+import { getActiveRouteCid, isComposerRunning, isHandoffBusy, L } from '../core/env.mjs';
 
 export function createAutoCompactRuntime({
   studioPrefs,
@@ -96,6 +96,16 @@ export function createAutoCompactRuntime({
     return m === 'auto' || m === 'semi' || m === 'off' ? m : 'semi';
   }
 
+  function isCompactGateBusy(cid, { isRunning, snapshot, plan } = {}) {
+    if (plan && plan.busy !== undefined) {
+      return Boolean(plan.busy || plan.running);
+    }
+    if (snapshot && snapshot.isHandoffBusy !== undefined) {
+      return Boolean(snapshot.isHandoffBusy || snapshot.isRunning);
+    }
+    return isHandoffBusy(cid, { isRunning });
+  }
+
   function requestKey(cid, req) {
     if (!cid || !req) return '';
     return `${cid}:${req.id || req.ts || 0}`;
@@ -167,7 +177,7 @@ export function createAutoCompactRuntime({
       );
       if (disposed || !claimRes?.matched || !claimRes?.claimToken) {
         clearCachedRequest(cid, req.id);
-        if (!disposed && !resyncedIds.has(req.id) && !isConversationBusy(cid) && getActiveRouteCid() === cid) {
+        if (!disposed && !resyncedIds.has(req.id) && !isCompactGateBusy(cid) && getActiveRouteCid() === cid) {
           if (resyncedIds.size >= 200) resyncedIds.clear();
           resyncedIds.add(req.id);
           fetchStatus(cid, { force: true, allowRetry: false });
@@ -182,7 +192,7 @@ export function createAutoCompactRuntime({
         return false;
       }
 
-      if (getActiveRouteCid() !== cid || isConversationBusy(cid)) {
+      if (getActiveRouteCid() !== cid || isCompactGateBusy(cid)) {
         await window.__agProjectCall(
           'releaseAutoCompactRequest',
           { cascadeId: cid, requestId: req.id, claimToken: token },
@@ -265,7 +275,7 @@ export function createAutoCompactRuntime({
       !handledRequestIds.has(req.id) &&
       !inFlightClaim &&
       getActiveRouteCid() === cid &&
-      !isConversationBusy(cid) &&
+      !isCompactGateBusy(cid) &&
       isEditorEmpty(getMainBox())
     ) {
       void executeClaimAndCompact(cid, req);
@@ -313,7 +323,7 @@ export function createAutoCompactRuntime({
             const delay = retrySchedule[retryIndex];
             retryTimer = setTimeout(() => {
               retryTimer = 0;
-              if (!disposed && getLiveMode() !== 'off' && !isConversationBusy(cid) && getActiveRouteCid() === cid) {
+              if (!disposed && getLiveMode() !== 'off' && !isCompactGateBusy(cid) && getActiveRouteCid() === cid) {
                 fetchStatus(cid, { force: true, allowRetry: true, retryIndex: retryIndex + 1 });
               }
             }, delay);
@@ -365,10 +375,7 @@ export function createAutoCompactRuntime({
     }
     const box = plan ? plan.box : getMainBox();
     const running = plan ? plan.running : isComposerRunning();
-    const busy =
-      plan && plan.busy !== undefined
-        ? Boolean(plan.busy || running)
-        : isConversationBusy(cid, { isRunning: running });
+    const busy = isCompactGateBusy(cid, { isRunning: running, plan });
     const editorEmpty = plan ? plan.editorEmpty : isEditorEmpty(box);
     const req = getCachedEntry(cid)?.data?.request || null;
     if (busy || !editorEmpty || !req || req.consumed || req.dismissed) {
@@ -420,7 +427,7 @@ export function createAutoCompactRuntime({
     const cid = snapshot ? snapshot.cid : getActiveRouteCid();
     const box = snapshot ? snapshot.mainBox : getMainBox();
     const running = snapshot ? snapshot.isRunning : isComposerRunning();
-    const busy = snapshot ? Boolean(snapshot.isBusy || running) : isConversationBusy(cid, { isRunning: running });
+    const busy = isCompactGateBusy(cid, { isRunning: running, snapshot });
     const editorEmpty = enabled && cid ? isEditorEmpty(box) : true;
     return { enabled, mode, cid, box, running, busy, editorEmpty };
   }
@@ -449,7 +456,7 @@ export function createAutoCompactRuntime({
     }
 
     const { cid, running } = plan;
-    const busy = plan.busy !== undefined ? Boolean(plan.busy || running) : isConversationBusy(cid, { isRunning: running });
+    const busy = isCompactGateBusy(cid, { isRunning: running, snapshot, plan });
     if (cid !== prevCid) {
       prevCid = cid;
       clearTimers();
@@ -458,18 +465,28 @@ export function createAutoCompactRuntime({
       clearTimers();
       settleTimer = setTimeout(() => {
         settleTimer = 0;
-        if (!disposed && getLiveMode() !== 'off' && !isConversationBusy(cid) && getActiveRouteCid() === cid) {
+        if (!disposed && getLiveMode() !== 'off' && !isCompactGateBusy(cid) && getActiveRouteCid() === cid) {
           fetchStatus(cid, { force: true, allowRetry: true });
         }
       }, settleDelayMs);
-    } else if (cid && !busy && !getCachedEntry(cid)) {
-      fetchStatus(cid, { force: false, allowRetry: false });
-    } else if (cid && !busy && getCachedEntry(cid)?.data?.request) {
-      const req = getCachedEntry(cid).data.request;
-      if (getBridgeCompactStatus(cid) !== 'idle') {
-        dismissRequest(cid, req, { persist: false });
-      } else {
-        processFetchedRequest(cid, req);
+    } else if (cid && !busy) {
+      const cached = getCachedEntry(cid);
+      if (!cached) {
+        fetchStatus(cid, { force: false, allowRetry: false });
+      } else if (cached.data?.request) {
+        const req = cached.data.request;
+        if (getBridgeCompactStatus(cid) !== 'idle') {
+          dismissRequest(cid, req, { persist: false });
+        } else {
+          processFetchedRequest(cid, req);
+        }
+      } else if (
+        cached.data?.blocked &&
+        cached.data.blockedReason !== 'already_compacted' &&
+        !cached.inFlight &&
+        Date.now() - Number(cached.ts || 0) >= 8000
+      ) {
+        fetchStatus(cid, { force: false, allowRetry: false });
       }
     }
 
@@ -487,7 +504,7 @@ export function createAutoCompactRuntime({
   const onVisibilityChange = () => {
     if (disposed || typeof document === 'undefined' || document.hidden) return;
     const cid = getActiveRouteCid();
-    if (cid && getLiveMode() !== 'off' && !isConversationBusy(cid)) {
+    if (cid && getLiveMode() !== 'off' && !isCompactGateBusy(cid)) {
       clearTimers();
       fetchStatus(cid, { force: true, allowRetry: true, retryIndex: 0 });
     }

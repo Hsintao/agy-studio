@@ -329,7 +329,150 @@ export function estimateCronIntervalSec(expr) {
   return minGapMin > 0 ? minGapMin * 60 : 0;
 }
 
-/* ---- Fail-Safe Read-Only SQLite & Protobuf Inspection ---- */
+/**
+ * Computes seconds until the next local-time occurrence strictly after `nowMs`
+ * for a 5-field cron expression (returns 0 on invalid expressions).
+ */
+export function estimateNextCronRemainingSec(expr, nowMs = Date.now()) {
+  const fields = String(expr || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (fields.length !== 5) return 0;
+  const [minExpr, hourExpr, domExpr, monExpr, dowExpr] = fields;
+  const mins = expandCronField(minExpr, 0, 59);
+  const hours = expandCronField(hourExpr, 0, 23);
+  const doms = expandCronField(domExpr, 1, 31);
+  const mons = expandCronField(monExpr, 1, 12);
+  const dowsRaw = expandCronField(dowExpr, 0, 7);
+  if (!mins || !hours || !doms || !mons || !dowsRaw) return 0;
+
+  const domWild = domExpr === '*';
+  const dowWild = dowExpr === '*';
+  const domSet = new Set(doms);
+  const monSet = new Set(mons);
+  const dowSet = new Set(dowsRaw.map((d) => (d === 7 ? 0 : d)));
+
+  const startDate = new Date(Number(nowMs) > 0 ? Number(nowMs) : Date.now());
+  const baseMs = startDate.getTime();
+  const baseYear = startDate.getFullYear();
+  const baseMonth = startDate.getMonth();
+  const baseDay = startDate.getDate();
+  const curMinOfDay = startDate.getHours() * 60 + startDate.getMinutes();
+
+  for (let dayOffset = 0; dayOffset <= 1462; dayOffset++) {
+    const dayDate = new Date(baseYear, baseMonth, baseDay + dayOffset, 0, 0, 0, 0);
+    if (!monSet.has(dayDate.getMonth() + 1)) continue;
+    const dom = dayDate.getDate();
+    const dow = dayDate.getDay();
+    const dayMatches =
+      domWild && dowWild
+        ? true
+        : domWild
+          ? dowSet.has(dow)
+          : dowWild
+            ? domSet.has(dom)
+            : domSet.has(dom) || dowSet.has(dow);
+    if (!dayMatches) continue;
+    for (const h of hours) {
+      for (const m of mins) {
+        if (dayOffset === 0 && h * 60 + m <= curMinOfDay) continue;
+        const candMs = new Date(dayDate.getFullYear(), dayDate.getMonth(), dayDate.getDate(), h, m, 0, 0).getTime();
+        if (candMs > baseMs) {
+          return Math.max(1, Math.ceil((candMs - baseMs) / 1000));
+        }
+      }
+    }
+  }
+  return 0;
+}
+
+export function computeMinEffectiveWaitSec(intervalSec, minWaitSec) {
+  const interval = Math.max(0, Number(intervalSec) || 0);
+  const minW = Math.max(0, Number(minWaitSec) || 0);
+  return Math.min(interval, Math.max(minW, 360));
+}
+
+function readStepCreatedEpochSec(metadataBuf) {
+  if (!(metadataBuf instanceof Uint8Array) || metadataBuf.length === 0) return 0;
+  try {
+    const meta = parseProto(metadataBuf);
+    const tsRaw = meta.get(1);
+    if (!(tsRaw instanceof Uint8Array)) return 0;
+    const tsSub = parseProto(tsRaw);
+    const sec = Number(tsSub.get(1) || 0);
+    return Number.isFinite(sec) && sec > 0 ? sec : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function escapeRegExpStr(s) {
+  return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function findLatestTaskFireEpochSec(db, hasMetadataCol, cid, stepIdx, sysCache) {
+  if (!db || !hasMetadataCol || !Number.isFinite(Number(stepIdx))) return 0;
+  if (!sysCache.loaded) {
+    sysCache.loaded = true;
+    try {
+      sysCache.rows = db
+        .prepare('SELECT metadata, step_payload FROM steps WHERE step_type = 101 ORDER BY idx DESC LIMIT 40')
+        .all();
+    } catch {
+      sysCache.rows = [];
+    }
+  }
+  if (!sysCache.rows || sysCache.rows.length === 0) return 0;
+  const idxNum = Number(stepIdx);
+  const exactCidNeedle = cid ? `${cid}/task-${idxNum}` : '';
+  const boundaryRe = new RegExp(`(?:^|[^A-Za-z0-9_/-])task-${escapeRegExpStr(idxNum)}(?=$|[^0-9])`);
+  for (const r of sysCache.rows) {
+    if (!(r?.step_payload instanceof Uint8Array)) continue;
+    const text = readUtf8(r.step_payload);
+    if (!text) continue;
+    if ((exactCidNeedle && text.includes(exactCidNeedle)) || boundaryRe.test(text)) {
+      const sec = readStepCreatedEpochSec(r.metadata);
+      if (sec > 0) return sec;
+    }
+  }
+  return 0;
+}
+
+export function resolveScheduleRemainingSec({
+  db = null,
+  hasMetadataCol = false,
+  stepIdx = 0,
+  metadata = null,
+  sched = null,
+  cid = '',
+  nowMs = Date.now(),
+  sysCache = { loaded: false, rows: [] },
+} = {}) {
+  if (!sched || !(Number(sched.waitSec) > 0)) return 0;
+  const waitSec = Number(sched.waitSec);
+  const nowSec = Math.floor((Number(nowMs) > 0 ? Number(nowMs) : Date.now()) / 1000);
+  if (sched.kind === 'cron') {
+    if (sched.exactTiming) {
+      const rem = estimateNextCronRemainingSec(sched.cronExpression, nowMs);
+      return rem > 0 ? rem : waitSec;
+    }
+    const lastFireSec = findLatestTaskFireEpochSec(db, hasMetadataCol, cid, stepIdx, sysCache);
+    if (lastFireSec > 0 && nowSec >= lastFireSec) {
+      const elapsed = nowSec - lastFireSec;
+      if (elapsed < waitSec) return waitSec - elapsed;
+      if (elapsed < waitSec + 120) return 0;
+      const mod = elapsed % waitSec;
+      return mod === 0 ? waitSec : waitSec - mod;
+    }
+    return waitSec;
+  }
+  const createdSec = readStepCreatedEpochSec(metadata);
+  if (createdSec > 0 && nowSec >= createdSec) {
+    return Math.max(0, Math.round(createdSec + waitSec - nowSec));
+  }
+  return waitSec;
+}
 
 function parseProto(buf) {
   const bytes = buf instanceof Uint8Array ? buf : Buffer.from(buf || []);
@@ -422,7 +565,7 @@ function readUtf8(val) {
   return Buffer.from(val.buffer, val.byteOffset, val.byteLength).toString('utf8');
 }
 
-function normalizeScheduleArgs(rawArgs) {
+export function normalizeScheduleArgs(rawArgs) {
   if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) return null;
   const lowered = {};
   for (const [k, v] of Object.entries(rawArgs)) {
@@ -445,6 +588,8 @@ function normalizeScheduleArgs(rawArgs) {
   const durationSeconds = Number.isFinite(durNum) && durNum > 0 ? Math.round(durNum) : 0;
   const cronExpression = cleanStr(lowered.cronexpression);
   const timerCondition = cleanStr(lowered.timercondition).toLowerCase();
+  const exactTiming = lowered.exacttiming === true || cleanStr(lowered.exacttiming).toLowerCase() === 'true';
+  const isDaemon = lowered.isdaemon === true || cleanStr(lowered.isdaemon).toLowerCase() === 'true';
   const promptPreview = sanitizeInlineText(cleanStr(lowered.prompt), 120);
   const cronIntervalSec = cronExpression ? estimateCronIntervalSec(cronExpression) : 0;
   const waitSec = durationSeconds > 0 ? durationSeconds : cronIntervalSec;
@@ -453,6 +598,9 @@ function normalizeScheduleArgs(rawArgs) {
     kind: durationSeconds > 0 ? 'timer' : 'cron',
     waitSec,
     timerCondition,
+    cronExpression,
+    exactTiming,
+    isDaemon,
     promptPreview,
   };
 }
@@ -532,6 +680,7 @@ function readContextLimitConfig(userConfigFile) {
 export function readConversationContextSnapshot(cid, opts = {}) {
   const safeCid = getSafeCid(cid);
   if (!safeCid || !DatabaseSync) return null;
+  const nowMs = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const { conversationsDir, userConfigFile } = resolvePaths(opts);
   const dbPath = path.join(conversationsDir, `${safeCid}.db`);
   if (!fs.existsSync(dbPath)) return null;
@@ -582,18 +731,36 @@ export function readConversationContextSnapshot(cid, opts = {}) {
 
       // 3. Active ticking `schedule` steps (`status > 0 && status < 3`, no boundary filter so recurring crons stay eligible)
       let activeTimer = null;
+      let minScheduleRemainingSec = Infinity;
       try {
+        const stepCols = new Set(db.prepare('PRAGMA table_info(steps)').all().map((c) => c.name));
+        const hasMetadataCol = stepCols.has('metadata');
+        const schedCols = hasMetadataCol ? 'idx, status, metadata, step_payload' : 'idx, status, NULL AS metadata, step_payload';
+        const sysCache = { loaded: false, rows: [] };
         const schedRows = db
           .prepare(
-            'SELECT idx, status, step_payload FROM steps WHERE step_type = 132 AND status > 0 AND status < 3 ORDER BY idx DESC LIMIT 24'
+            `SELECT ${schedCols} FROM steps WHERE step_type = 132 AND status > 0 AND status < 3 ORDER BY idx DESC LIMIT 24`
           )
           .all();
         for (const row of schedRows) {
           const parsed = parseScheduleStepPayload(row.step_payload);
           if (!parsed) continue;
           if (parsed.timerCondition && parsed.timerCondition !== 'never') continue;
+          const remainingSec = resolveScheduleRemainingSec({
+            db,
+            hasMetadataCol,
+            stepIdx: row.idx,
+            metadata: row.metadata,
+            sched: parsed,
+            cid: safeCid,
+            nowMs,
+            sysCache,
+          });
+          if (remainingSec < minScheduleRemainingSec) {
+            minScheduleRemainingSec = remainingSec;
+          }
           if (!activeTimer || parsed.waitSec > activeTimer.waitSec) {
-            activeTimer = { stepIdx: row.idx, ...parsed };
+            activeTimer = { stepIdx: row.idx, ...parsed, remainingSec };
           }
         }
       } catch {}
@@ -624,6 +791,7 @@ export function readConversationContextSnapshot(cid, opts = {}) {
         checkpointCount,
         lastStepIdx,
         activeTimer,
+        ...(Number.isFinite(minScheduleRemainingSec) ? { minScheduleRemainingSec } : {}),
       };
     } finally {
       try {
@@ -666,7 +834,7 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
 
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const { convFile, conv } = loadConvState(pluginDataDir, cid);
-  const ctxSnap = opts.ctxSnapshot !== undefined ? opts.ctxSnapshot : readConversationContextSnapshot(cid, opts);
+  const ctxSnap = opts.ctxSnapshot !== undefined ? opts.ctxSnapshot : readConversationContextSnapshot(cid, { ...opts, now });
 
   if (!ctxSnap || ctxSnap.isChild || ctxSnap.alreadyCompacted) {
     if (conv.pendingModelRequest) {
@@ -764,11 +932,26 @@ export function evaluateCompactHookEvent(payload = {}, opts = {}) {
         ctxSnap.activeTimer.waitSec >= prefs.autoCompactMinWaitSec &&
         ctxSnap.ctxPct >= prefs.autoCompactThresholdPct
       ) {
-        kind = 'long_timer';
-        waitSec = ctxSnap.activeTimer.waitSec;
-        const waitMin = Math.max(1, Math.round(waitSec / 60));
-        reason = `Active ${waitMin}m timer (${ctxSnap.activeTimer.kind}) at ${ctxSnap.ctxPct}% context`;
-      } else if (
+        const timerRem = Number.isFinite(ctxSnap.activeTimer.remainingSec)
+          ? ctxSnap.activeTimer.remainingSec
+          : ctxSnap.activeTimer.waitSec;
+        const minSchedRem = Number.isFinite(ctxSnap.minScheduleRemainingSec)
+          ? ctxSnap.minScheduleRemainingSec
+          : timerRem;
+        const effectiveRemainingSec = Math.min(timerRem, minSchedRem);
+        const minEffectiveWaitSec = computeMinEffectiveWaitSec(
+          ctxSnap.activeTimer.waitSec,
+          prefs.autoCompactMinWaitSec
+        );
+        if (effectiveRemainingSec >= minEffectiveWaitSec) {
+          kind = 'long_timer';
+          waitSec = ctxSnap.activeTimer.waitSec;
+          const waitMin = Math.max(1, Math.round(waitSec / 60));
+          reason = `Active ${waitMin}m timer (${ctxSnap.activeTimer.kind}) at ${ctxSnap.ctxPct}% context`;
+        }
+      }
+      if (
+        !kind &&
         prefs.autoCompactTriggers.highWater &&
         prefs.autoCompactHighWaterPct >= 65 &&
         ctxSnap.ctxPct >= prefs.autoCompactHighWaterPct
