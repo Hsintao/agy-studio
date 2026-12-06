@@ -58,6 +58,7 @@ import {
   resolveDownloadableFile,
 } from './remote/files-bridge.mjs';
 import { getRemoteGitDiff, getRemoteProjectGitStatus } from './remote/git-bridge.mjs';
+import { createTunnelWatchdog } from './remote/tunnel-watchdog.mjs';
 import { collectResumeState } from '../../studio/daemon/resume-detector.mjs';
 
 export {
@@ -1320,9 +1321,11 @@ export async function initRemoteBridge({ env = process.env, gatewayScript } = {}
     backoffIdx: 0,
     pollTimer: null,
     pollInFlight: false,
+    tunnelWatchdog: null,
     lastHostAttached: getConfirmedHostEntries().length > 0,
     shuttingDown: false
   };
+  bridgeState.tunnelWatchdog = createTunnelWatchdog({ remoteDir: bridgeState.paths.remoteDir, env });
 
   runtimeState.onRemoteTapEvent = handleTapBindingEvent;
   runtimeState.onHostTargetInjected = (entry) => {
@@ -1400,6 +1403,7 @@ export async function initRemoteBridge({ env = process.env, gatewayScript } = {}
       .then(async () => {
         reconcileGatewayProcess(bridgeState);
         await retryTapIfNeeded();
+        await bridgeState.tunnelWatchdog?.tick().catch(() => {});
       })
       .catch(() => {})
       .finally(() => {
@@ -1426,6 +1430,10 @@ export function shutdownRemoteBridgeSync() {
     clearInterval(bridgeState.pollTimer);
     bridgeState.pollTimer = null;
   }
+  try {
+    bridgeState.tunnelWatchdog?.stop();
+  } catch {}
+  bridgeState.tunnelWatchdog = null;
   stopGatewayChildSync(bridgeState);
   for (const client of Array.from(bridgeState.clients.keys())) {
     try {
@@ -1451,6 +1459,10 @@ export async function shutdownRemoteBridge() {
     clearInterval(state.pollTimer);
     state.pollTimer = null;
   }
+  try {
+    state.tunnelWatchdog?.stop();
+  } catch {}
+  state.tunnelWatchdog = null;
   if (state.tapActive) {
     await setTapActive(false).catch(() => {});
   }

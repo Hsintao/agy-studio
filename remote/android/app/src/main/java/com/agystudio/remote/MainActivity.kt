@@ -30,6 +30,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -94,6 +95,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     @Volatile
     private var cachedUserAgent: String = ""
     private var authRedirectActive: Boolean = false
+    private var mainFrameErrorShown: Boolean = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
@@ -498,6 +500,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                mainFrameErrorShown = false
                 val origin = extractOrigin(url)
                 currentMainFrameOrigin = origin
                 if (!isTrustedServerOrigin(origin)) {
@@ -528,16 +531,18 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                     webReady = false
                 }
                 pageLoadedOnce = true
-                errorOverlay.visibility = View.GONE
+                if (!mainFrameErrorShown) {
+                    errorOverlay.visibility = View.GONE
+                }
                 CookieManager.getInstance().flush()
                 pushLastInsetsToWeb()
-                if (isTrustedServerOrigin(origin)) {
+                if (!mainFrameErrorShown && isTrustedServerOrigin(origin)) {
                     pushTapFixToWeb()
                     if (ServerPrefs.hasExplicitTheme(this@MainActivity)) {
                         pushThemeToWeb()
                     }
                 }
-                if (webReady && isTrustedServerOrigin(origin)) {
+                if (!mainFrameErrorShown && webReady && isTrustedServerOrigin(origin)) {
                     flushPendingDispatches()
                 }
             }
@@ -548,8 +553,26 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                 error: WebResourceError?
             ) {
                 if (request?.isForMainFrame == true) {
+                    mainFrameErrorShown = true
                     val desc = error?.description?.toString().orEmpty()
                     errorDetailText.text = "连接失败：$desc\n(${ServerPrefs.getServerUrl(this@MainActivity)})\n网络恢复后将自动重连"
+                    errorOverlay.visibility = View.VISIBLE
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                super.onReceivedHttpError(view, request, errorResponse)
+                val code = errorResponse?.statusCode ?: return
+                if (request?.isForMainFrame == true &&
+                    code in setOf(502, 503, 504, 520, 521, 522, 523, 524, 530)
+                ) {
+                    mainFrameErrorShown = true
+                    errorDetailText.text =
+                        "网关或隧道暂时不可达 (HTTP $code)\n(${ServerPrefs.getServerUrl(this@MainActivity)})\n请稍候重试"
                     errorOverlay.visibility = View.VISIBLE
                 }
             }
@@ -686,6 +709,9 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         }.toString()
         lastNetworkJson = payload
 
+        if (!isInForeground && online && changed) {
+            NativeWsWatcher.notifyNetworkAvailable()
+        }
         if (online && errorOverlay.visibility == View.VISIBLE) {
             loadCurrentServer(clearCache = false)
             return
@@ -877,6 +903,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     }
 
     private fun loadCurrentServer(clearCache: Boolean) {
+        mainFrameErrorShown = false
         errorOverlay.visibility = View.GONE
         currentMainFrameOrigin = ""
         authRedirectActive = false

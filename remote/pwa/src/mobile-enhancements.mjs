@@ -1363,6 +1363,28 @@ export function saveConversationDraft(cascadeId, text) {
   } catch {}
 }
 
+export function navigateToReauth(ts = Date.now()) {
+  if (typeof window === 'undefined' || !window.location) return false;
+  const target = `/?reauth=${ts}`;
+  if (typeof window.location.assign === 'function') {
+    try {
+      window.location.assign(target);
+      return true;
+    } catch {
+      // Fall back to reload when assign is unavailable or throws
+    }
+  }
+  if (typeof window.location.reload === 'function') {
+    try {
+      window.location.reload();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export function triggerGuardedAuthReload({ hasUnsentDraft = false } = {}) {
   if (hasUnsentDraft || typeof window === 'undefined') return false;
   try {
@@ -1370,8 +1392,7 @@ export function triggerGuardedAuthReload({ hasUnsentDraft = false } = {}) {
     const last = Number(window.sessionStorage?.getItem(AUTH_RELOAD_TS_KEY) || 0);
     if (Number.isFinite(last) && now - last < 60_000) return false;
     window.sessionStorage?.setItem(AUTH_RELOAD_TS_KEY, String(now));
-    window.location.reload();
-    return true;
+    return navigateToReauth(now);
   } catch {
     return false;
   }
@@ -1684,9 +1705,7 @@ export function createMoreMenuController({
               state.moreMenuOpen = false;
               render();
               if (state.wsStatus === 'auth_expired') {
-                try {
-                  window.location.reload();
-                } catch {}
+                navigateToReauth();
               } else {
                 getWsClient?.()?.reconnectNow?.();
               }

@@ -45,6 +45,11 @@ self.addEventListener('fetch', (event) => {
   }
 
   const isNavigation = req.mode === 'navigate';
+  // Bypass SW on explicit re-auth navigation so the browser hits Cloudflare Access directly
+  if (isNavigation && url.searchParams.has('reauth')) {
+    return;
+  }
+
   const cachePath = url.pathname === '/' ? '/' : url.pathname;
   if (!isNavigation && !SHELL_SET.has(cachePath)) {
     return;
@@ -55,12 +60,28 @@ self.addEventListener('fetch', (event) => {
       try {
         const signal =
           typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-            ? AbortSignal.timeout(4000)
+            ? AbortSignal.timeout(8000)
             : undefined;
-        const networkRes = await fetch(req, {
-          cache: 'no-store',
-          ...(signal ? { signal } : {}),
-        });
+        const networkRes = isNavigation
+          ? await (async () => {
+              const navReq = new Request(req.url, {
+                method: 'GET',
+                credentials: 'include',
+                cache: 'no-store',
+                redirect: 'manual',
+              });
+              return signal ? fetch(navReq, { signal }) : fetch(navReq);
+            })()
+          : await fetch(req, {
+              cache: 'no-store',
+              ...(signal ? { signal } : {}),
+            });
+        if (
+          networkRes &&
+          (networkRes.type === 'opaqueredirect' || (networkRes.status >= 300 && networkRes.status < 400))
+        ) {
+          return networkRes;
+        }
         if (networkRes && networkRes.ok && SHELL_SET.has(cachePath)) {
           const cache = await caches.open(CACHE_NAME);
           await cache.put(cachePath, networkRes.clone());

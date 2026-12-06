@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **`[remote]` Cloudflare Tunnel Auto-Healing Watchdog, PWA Reauth SW Bypass & Android Auth/Network Resilience (`core/daemon/remote/{tunnel-watchdog,settings-rpc}.mjs`, `core/daemon/remote-bridge.mjs`, `studio/{remote-cli,modules/settings/remote-view}.mjs`, `remote/pwa/{sw.js,src/{app,mobile-enhancements}.mjs}`, `remote/android/app/`, `test/remote-{tunnel-watchdog,auth-resilience}.test.mjs`)**: Added a bounded `cloudflared` tunnel watchdog (`network_change`, `sleep_wake`, and 3× `/ready` failure auto-restart with 5-minute cooldown, 3/hour cap, `tunnel-watchdog.json` persistence, and `remote status` / Settings diagnostics); fixed `sw.js` `navigate` handling so Cloudflare Access `302` / `opaqueredirect` flows pass through without caching or offline `/index.html` fallback loops (plus `/?reauth=` bypass on relogin); updated Android `NativeWsWatcher.kt` (`v1.8.17`) to distinguish Cloudflare Access `302`/`401`/`403`/`text/html` expiry (`authHalted` + `"需重登"` + one-shot `agy_auth_expired` notification) from transient errors, added background `NetworkCallback` fast-reconnect, and added WebView HTTP `502`–`530` retry overlay handling in `MainActivity.kt`.
+
 ## [2.4.1] - 2026-12-06
 
 ### Added
