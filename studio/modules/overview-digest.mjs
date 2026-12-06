@@ -38,7 +38,11 @@ function formatSummaryRows(d) {
     : Number(d.guardFriction?.recentBursts || 0);
   const friction = Number(d.guardFriction?.zombieCronDenies || 0) + bursts;
   const rows = [];
-  if (stale.length > 0) rows.push([L('可归档过期对话', 'Stale / merged chats'), String(stale.length)]);
+  if (stale.length > 0) {
+    const preview = stale.slice(0, 2).map((c) => String(c?.title || c?.cid || '').trim()).filter(Boolean).join(' · ');
+    const val = preview ? `${stale.length} (${preview.slice(0, 36)}${stale.length > 2 || preview.length > 36 ? '…' : ''})` : String(stale.length);
+    rows.push([L('可归档过期对话', 'Stale / merged chats'), val]);
+  }
   if (trees.length > 0) rows.push([L('可清理工作树', 'Clean orphan worktrees'), String(trees.length)]);
   const unreleased = rel.reduce((s, r) => s + Number(r?.unreleasedCount || 0), 0);
   const prs = rel.reduce((s, r) => s + countOf(r?.openPrs), 0);
@@ -148,10 +152,46 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
       return;
     }
     if (act === 'archive') {
-      const cids = (Array.isArray(digestData?.staleChats) ? digestData.staleChats : []).map((c) => c?.cid).filter(Boolean);
-      if (!cids.length) return;
+      const activeCid =
+        String(window.__agClaudeUxBridge?.getActiveConversationId?.() || '').trim() ||
+        (String(window.location?.pathname || '').match(/\/(?:c|conversation)\/([0-9a-f-]{8,})/i)?.[1] || '');
+      const excludeCids = activeCid ? [activeCid] : [];
+      const cids = (Array.isArray(digestData?.staleChats) ? digestData.staleChats : [])
+        .map((c) => c?.cid)
+        .filter((id) => id && id !== activeCid);
+      if (!cids.length) { setStatus(L('暂无可归档对话', 'No eligible chats to archive')); return; }
       await runBusy('archive', L('归档失败，请稍后重试', 'Archive failed — try again'), async () => {
-        const res = await window.__agProjectCall('archiveStaleConversations', { cids }, 15000);
+        const archiveBridge = window.__agClaudeUxBridge?.archiveConversation;
+        if (typeof archiveBridge === 'function') {
+          const vetted = await window.__agProjectCall('archiveStaleConversations', { cids, dryRun: true, excludeCids }, 15000);
+          if (disposed) return;
+          const candidates = Array.isArray(vetted?.candidates) ? vetted.candidates : [];
+          if (!candidates.length) {
+            setStatus(L('暂无可归档对话', 'No eligible chats to archive'));
+            await fetchDigest(true);
+            return;
+          }
+          const archived = [];
+          for (const cid of candidates) {
+            try {
+              const ok = await archiveBridge(cid, true);
+              if (ok !== false) archived.push(cid);
+            } catch {}
+          }
+          if (disposed) return;
+          if (archived.length > 0) {
+            const doneSet = new Set(archived);
+            if (digestData && Array.isArray(digestData.staleChats)) {
+              digestData.staleChats = digestData.staleChats.filter((c) => !doneSet.has(c?.cid));
+            }
+            setStatus(L(`已归档 ${archived.length} 个对话`, `Archived ${archived.length} chats`));
+            const refreshed = await window.__agProjectCall('refreshMaintenanceDigest', { force: true }, 15000).catch(() => null);
+            if (!disposed && refreshed?.ok) { digestData = refreshed; lastFetchTs = Date.now(); sync(); }
+            else if (!disposed) await fetchDigest(true);
+            return;
+          }
+        }
+        const res = await window.__agProjectCall('archiveStaleConversations', { cids, excludeCids }, 15000);
         if (disposed) return;
         if (res?.ok) { setStatus(L(`已归档 ${Array.isArray(res.archived) ? res.archived.length : cids.length} 个对话`, `Archived ${Array.isArray(res.archived) ? res.archived.length : cids.length} chats`)); await fetchDigest(true); }
         else setStatus(res?.reason === 'needs_window' ? L('需在活跃桌面窗口内执行', 'Open an active window to archive') : L('归档失败，请稍后重试', 'Archive failed — try again'));
@@ -171,7 +211,10 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
         if (disposed) return;
         setStatus(launchRes?.ok ? L('已发起规范提炼会话', 'Rule distill session launched') : L('未能拉起提炼会话', 'Could not launch distill session'));
         if (launchRes?.ok && launchRes.newConversationId) {
-          Promise.resolve(window.__agProjectCall('recordLearnPackSession', { projectId, dirPath, cid: launchRes.newConversationId, packId: res.packId || '', watermarkMs: res.nextWatermarkMs || Date.now(), targetHashes: res.targetHashes || {} }, 6000)).catch(() => {});
+          Promise.resolve(window.__agProjectCall('recordLearnPackSession', { projectId, dirPath, cid: launchRes.newConversationId, packId: res.packId || '', watermarkMs: res.nextWatermarkMs || Date.now(), targetHashes: res.targetHashes || {} }, 6000))
+            .then(() => window.__agProjectCall('refreshMaintenanceDigest', { force: true, forceWeekly: true }, 15000))
+            .then((refreshed) => { if (!disposed && refreshed?.ok) { digestData = refreshed; lastFetchTs = Date.now(); sync(); } })
+            .catch(() => {});
         }
       });
     }

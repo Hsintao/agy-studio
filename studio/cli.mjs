@@ -612,6 +612,7 @@ if (isMainModule) {
     } else if (cmd === 'maintain') {
       const {
         archiveStaleConversations,
+        computeActionableCount,
         getMaintenanceDigest,
         runMaintenanceTick,
       } = await import('./daemon/maintenance-service.mjs');
@@ -621,17 +622,25 @@ if (isMainModule) {
       const apply = cliArgs.includes('--apply');
       const dryRunFlag = cliArgs.includes('--dry-run');
       const asJson = cliArgs.includes('--json');
+      const scoped = Boolean(dirFlag);
       const maintOpts = {
-        ...(dirFlag ? { authorizedDirs: [path.resolve(dirFlag)], scopeStaleToRepos: true } : {}),
+        ...(scoped ? { authorizedDirs: [path.resolve(dirFlag)], scopeStaleToRepos: true, persist: false } : {}),
       };
       let tickResult = null;
-      if (refresh) {
+      let digest = null;
+      if (scoped) {
+        // Scoped `--dir` runs never read unrelated global snapshots and never overwrite global maintenance-snapshot.json
         tickResult = await runMaintenanceTick({ ...maintOpts, force: true });
-      }
-      let digest = getMaintenanceDigest(maintOpts);
-      if (archiveMerged && !refresh && !digest.generatedAtMs) {
-        tickResult = await runMaintenanceTick(maintOpts);
+        digest = tickResult;
+      } else {
+        if (refresh) {
+          tickResult = await runMaintenanceTick({ ...maintOpts, force: true });
+        }
         digest = getMaintenanceDigest(maintOpts);
+        if (archiveMerged && !refresh && !digest.generatedAtMs) {
+          tickResult = await runMaintenanceTick(maintOpts);
+          digest = getMaintenanceDigest(maintOpts);
+        }
       }
       let archiveResult = null;
       const effectiveDryRun = archiveMerged ? (dryRunFlag || !apply) : !apply;
@@ -644,7 +653,17 @@ if (isMainModule) {
           maintOpts
         );
         if (archiveResult?.archived?.length > 0) {
-          digest = getMaintenanceDigest(maintOpts);
+          if (scoped) {
+            const archivedSet = new Set(archiveResult.archived);
+            const remainingStale = (digest.staleChats || []).filter((c) => !archivedSet.has(c?.cid));
+            digest = {
+              ...digest,
+              staleChats: remainingStale,
+              actionableCount: computeActionableCount({ ...digest, staleChats: remainingStale }),
+            };
+          } else {
+            digest = getMaintenanceDigest(maintOpts);
+          }
         }
       }
       const out = {

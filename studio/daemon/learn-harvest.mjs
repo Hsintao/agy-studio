@@ -50,7 +50,7 @@ const SYNTHETIC_USER_PREFIX_RE =
   /^(?:\[(?:Message|board|plan review|MAGA\b|AGY Studio\b)|The following is a <SYSTEM_MESSAGE>)/i;
 
 const EXPLICIT_CORRECTION_RE =
-  /(?:不对|错了|改错|不要|别用|别再|别改|别把|改为|换成|不是这个|不是.{1,20}吗|重来|忘了|忘掉|太杂乱|太多了?|有问题|浮夸|没有多少|怎么看是|为什么.{0,12}(?:不是|没|会)|请改|应该用|应该改|去掉|删掉|清理掉|不然|注意.{0,10}(?:别|不要|不是))|\b(?:wrong|instead|don['’]?t|do\s+not|shouldn['’]?t|fix|revert|stop\s+doing|forgot|missed|broken|not\s+what|remove|never\s+use|always\s+use|too\s+noisy|cluttered)\b/i;
+  /(?:不对|错了|改错|不要|别用|别再|别改|别把|改为|换成|不是这个|不是.{1,20}吗|重来|忘了|忘掉|太杂乱|太多了?|浮夸|没有多少|怎么看是|为什么.{0,12}(?:不是|没|会)|请改|应该用|应该改|去掉|删掉|清理掉|不然|注意.{0,10}(?:别|不要|不是))|\b(?:wrong|instead\s+of|use\s+\S+\s+instead|don['’]?t|do\s+not|shouldn['’]?t|revert|stop\s+doing|forgot|missed|broken|not\s+what|never\s+use|always\s+use|too\s+noisy|cluttered)\b/i;
 
 const ROT_SKIP_CHARS_RE = /[\s|'"`;&><*?{}\[\]$!\\()]/;
 const ROT_RULE_DOC_MAX = 25;
@@ -1278,7 +1278,7 @@ export async function scanRuleStructuralRot(repoRoot, opts = {}) {
 
     const logRes = await runRotGitCommand(
       absRepo,
-      ['log', '--all', '-n', '1', '--format=%H', '--', missingPath],
+      ['log', 'HEAD', '--diff-filter=D', '-n', '1', '--format=%H', '--', missingPath],
       gitTimeoutMs,
       execGitImpl
     );

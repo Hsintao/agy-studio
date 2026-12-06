@@ -613,7 +613,7 @@ test('snoozeMaintenanceDigest and archiveStaleConversations (dryRun, needs_windo
   // Snapshot updated removing archived cids
   const afterDigest = getMaintenanceDigest({ ...sb.baseOpts, now });
   assert.deepEqual(afterDigest.staleChats, []);
-  assert.equal(afterDigest.actionableCount, 2); // 1 orphanWorktree + 1 repo with unreleasedCount > 0
+  assert.equal(afterDigest.actionableCount, 1); // 1 orphanWorktree (passive releaseRadar does not wake card)
 });
 
 test('overview-skills RPC routing and studio/cli.mjs maintain --refresh --dry-run --json', async (t) => {
@@ -739,4 +739,133 @@ test('E2E-2 regressions: pinned/starred protection, scopeStaleToRepos, and dual 
   assert.equal(reasons[cidPinnedPb], 'pinned_or_starred');
   assert.equal(reasons[cidStarredObj], 'pinned_or_starred');
   assert.equal(reasons[cidDualCron], 'active_cron');
+});
+
+test('Opus P1/P2 fixes: quiet actionableCount, watermark-filtered learnRadar, scoped --dir non-persistence, 24h merged idle gate & post-retirement cron', async (t) => {
+  const sb = createSandbox(t);
+  const now = 1_760_600_000_000;
+  const dayMs = 86_400_000;
+  const { recordLearnPackSession } = await import(
+    pathToFileURL(path.join(REPO, 'studio', 'daemon', 'learn-pack-service.mjs')).href
+  );
+
+  // 1. Create a second git repo B to verify `--dir` isolation & non-persistence
+  const repoB = path.join(sb.root, 'repo-b');
+  fs.mkdirSync(repoB, { recursive: true });
+  runGitSync(repoB, ['init', '-b', 'main']);
+  fs.writeFileSync(path.join(repoB, 'README.md'), '# Repo B\n', 'utf8');
+  runGitSync(repoB, ['add', '.']);
+  runGitSync(repoB, ['commit', '-m', 'init B']);
+  runGitSync(repoB, ['checkout', '-b', 'feat/b-merged']);
+  fs.writeFileSync(path.join(repoB, 'b.txt'), 'b\n', 'utf8');
+  runGitSync(repoB, ['add', 'b.txt']);
+  runGitSync(repoB, ['commit', '-m', 'feat b']);
+  runGitSync(repoB, ['checkout', 'main']);
+  runGitSync(repoB, ['merge', '--no-ff', 'feat/b-merged', '-m', 'merge b']);
+
+  const cidRepoAMerged = '66666666-6666-4666-8666-666666666601';
+  const cidRepoBMerged = '66666666-6666-4666-8666-666666666602';
+  const cidFreshMerged = '66666666-6666-4666-8666-666666666603';
+  const cidPostRetCron = '66666666-6666-4666-8666-666666666604';
+
+  fs.writeFileSync(path.join(sb.convWtDir, `${cidRepoAMerged}.json`), JSON.stringify({ worktreePath: sb.wtCleanOrphan, repoRoot: sb.repoRoot, branch: 'feat/merged-chat' }));
+  fs.writeFileSync(path.join(sb.convWtDir, `${cidRepoBMerged}.json`), JSON.stringify({ worktreePath: path.join(sb.root, 'wt-b1'), repoRoot: repoB, branch: 'feat/b-merged' }));
+  fs.writeFileSync(path.join(sb.convWtDir, `${cidFreshMerged}.json`), JSON.stringify({ worktreePath: path.join(sb.root, 'wt-b2'), repoRoot: repoB, branch: 'feat/b-merged' }));
+
+  // Post-retirement newly created cron (createdAt > retiredAt + 500) must still protect the chat
+  const anchorsDir = path.join(sb.stateDir, 'anchors-data');
+  fs.mkdirSync(anchorsDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(anchorsDir, `${cidPostRetCron}.json`),
+    JSON.stringify({
+      retiredParentSchedules: { toCid: cidRepoBMerged, retiredAt: now - 10_000 },
+      knownCronTaskIds: { [`${cidPostRetCron}/task-9`]: { cron: true, daemon: false, createdAt: now - 2000, recordedAt: now - 2000 } },
+    })
+  );
+
+  const conversations = [
+    { id: cidRepoAMerged, title: 'Repo A merged', lastModifiedTime: new Date(now - 3 * dayMs).toISOString() },
+    { id: cidRepoBMerged, title: 'Repo B merged', lastModifiedTime: new Date(now - 2 * dayMs).toISOString() },
+    { id: cidFreshMerged, title: 'Fresh merged 2h ago', lastModifiedTime: new Date(now - 2 * 3600_000).toISOString() },
+    { id: cidPostRetCron, title: 'Post-ret cron stale', repoRoot: repoB, lastModifiedTime: new Date(now - 20 * dayMs).toISOString() },
+  ];
+
+  // Global tick across [repoRoot, repoB] writes global snapshot
+  const globalDigest = await runMaintenanceTick({
+    ...sb.baseOpts,
+    authorizedDirs: [sb.repoRoot, repoB],
+    now,
+    force: true,
+    conversations,
+    execGhImpl: async () => ({ ok: false, code: 1, stdout: '' }),
+  });
+  const globalSnapBefore = fs.readFileSync(path.join(sb.stateDir, 'evolution', 'maintenance-snapshot.json'), 'utf8');
+  assert.equal(globalDigest.staleChats.some((c) => c.cid === cidRepoAMerged), true);
+  assert.equal(globalDigest.staleChats.some((c) => c.cid === cidRepoBMerged), true);
+  assert.equal(globalDigest.staleChats.some((c) => c.cid === cidFreshMerged), false, 'merged chat idle <24h must NOT be flagged');
+  assert.equal(globalDigest.staleChats.some((c) => c.cid === cidPostRetCron), false, 'post-retirement cron must remain protected');
+
+  // Scoped tick for repoB ONLY must NOT overwrite global maintenance-snapshot.json!
+  const scopedB = await runMaintenanceTick({
+    ...sb.baseOpts,
+    authorizedDirs: [repoB],
+    scopeStaleToRepos: true,
+    now: now + 60_000,
+    force: true,
+    conversations,
+    execGhImpl: async () => ({ ok: false, code: 1, stdout: '' }),
+  });
+  assert.deepEqual(scopedB.staleChats.map((c) => c.cid), [cidRepoBMerged]);
+  const globalSnapAfter = fs.readFileSync(path.join(sb.stateDir, 'evolution', 'maintenance-snapshot.json'), 'utf8');
+  assert.equal(globalSnapAfter, globalSnapBefore, 'scoped tick must NEVER overwrite global snapshot');
+
+  // Scoped archiveStaleConversations rejects out-of-scope repoA chat and active_window excludeCids
+  const scopedArch = await archiveStaleConversations(
+    { cids: [cidRepoAMerged, cidRepoBMerged], excludeCids: [cidRepoBMerged], dryRun: true },
+    { ...sb.baseOpts, authorizedDirs: [repoB], scopeStaleToRepos: true, conversations }
+  );
+  const archSkipMap = Object.fromEntries(scopedArch.skipped.map((s) => [s.cid, s.reason]));
+  assert.equal(archSkipMap[cidRepoAMerged], 'out_of_scope');
+  assert.equal(archSkipMap[cidRepoBMerged], 'active_window');
+  assert.deepEqual(scopedArch.candidates, []);
+
+  // Passive releaseRadar & guardFriction NEVER wake actionableCount; learnRadar respects learn-pack watermark
+  const cidLearn = '66666666-6666-4666-8666-666666666605';
+  const learnHarvestMock = {
+    scanRuleStructuralRot: async () => [],
+    extractCorrectionOutcomePairs: async (cid) => ({
+      exists: true,
+      pairs: cid === cidLearn ? [{ cid: cidLearn, ts: now - 3600_000, userCorrection: 'wrong file' }] : [],
+    }),
+  };
+  const quietBeforeWm = await runMaintenanceTick({
+    ...sb.baseOpts,
+    authorizedDirs: [repoB],
+    scopeStaleToRepos: true,
+    now,
+    force: true,
+    conversations: [{ id: cidLearn, title: 'Recent chat', repoRoot: repoB, lastModifiedTime: new Date(now - 1000).toISOString() }],
+    learnHarvestImpl: learnHarvestMock,
+    execGhImpl: async () => ({ ok: true, code: 0, stdout: JSON.stringify([{ number: 7, title: 'Open PR', url: '', updatedAt: '' }]) }),
+  });
+  assert.equal(quietBeforeWm.learnRadar[0].correctionPairCount, 1);
+  assert.equal(quietBeforeWm.actionableCount, 1, 'only watermark-new learn pair counts (not passive openPrs)');
+
+  // Advance learn-pack watermark past pair.ts -> correctionPairCount & actionableCount drop to 0!
+  recordLearnPackSession(
+    { dirPath: repoB, cid: '66666666-6666-4666-8666-666666666699', packId: 'lp-1', watermarkMs: now },
+    { stateDir: sb.stateDir, now }
+  );
+  const quietAfterWm = await runMaintenanceTick({
+    ...sb.baseOpts,
+    authorizedDirs: [repoB],
+    scopeStaleToRepos: true,
+    now: now + 1000,
+    force: true,
+    conversations: [{ id: cidLearn, title: 'Recent chat', repoRoot: repoB, lastModifiedTime: new Date(now - 1000).toISOString() }],
+    learnHarvestImpl: learnHarvestMock,
+    execGhImpl: async () => ({ ok: true, code: 0, stdout: JSON.stringify([{ number: 7, title: 'Open PR', url: '', updatedAt: '' }]) }),
+  });
+  assert.equal(quietAfterWm.learnRadar[0].correctionPairCount, 0);
+  assert.equal(quietAfterWm.actionableCount, 0, 'card must go completely silent once watermark catches up');
 });

@@ -6438,16 +6438,35 @@ test('overview-digest: zero-DOM defaults (empty/snoozed/disabled), Pure-DOM card
     assert.equal(card.querySelector('.agy-digest-count')?.textContent, '4');
     assert.equal(doc.querySelector('.agy-composer-footer').innerHTML, composerHtmlBefore, 'zero composer DOM touched');
 
-    // Archive: needs_window -> friendly inline status
+    // Archive: needs_window (headless without uxBridge.archiveConversation) -> friendly inline status
     card.querySelector('[data-agy-digest-action="archive"]').click();
     await new Promise((r) => setTimeout(r, 20));
     assert.match(card.querySelector('.agy-digest-status')?.textContent || '', /Open an active window to archive/);
 
-    // Archive: success -> updates status and refreshes digest
-    archiveResult = { ok: true, archived: ['stale-1'] };
-    digestState = { ...digestState, generatedAtMs: 2000, actionableCount: 3, staleChats: [] };
+    // Archive: Desktop renderer path (dryRun vet via daemon + uxBridge.archiveConversation + refreshMaintenanceDigest)
+    const rendererArchived = [];
+    dom.window.__agClaudeUxBridge.archiveConversation = async (cid, archived) => {
+      rendererArchived.push({ cid, archived });
+      return true;
+    };
+    const origProjectCall = dom.window.__agProjectCall;
+    dom.window.__agProjectCall = async (act, payload) => {
+      if (act === 'archiveStaleConversations' && payload?.dryRun === true) {
+        rpcCalls.push({ act, payload });
+        return { ok: true, dryRun: true, candidates: ['stale-1'], archived: [], skipped: [] };
+      }
+      if (act === 'refreshMaintenanceDigest') {
+        rpcCalls.push({ act, payload });
+        digestState = { ...digestState, generatedAtMs: 2000, actionableCount: 2, staleChats: [] };
+        return digestState;
+      }
+      return origProjectCall(act, payload);
+    };
     card.querySelector('[data-agy-digest-action="archive"]').click();
-    await new Promise((r) => setTimeout(r, 25));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(rendererArchived, [{ cid: 'stale-1', archived: true }]);
+    assert.ok(rpcCalls.some((c) => c.act === 'archiveStaleConversations' && c.payload?.dryRun === true));
+    assert.ok(rpcCalls.some((c) => c.act === 'refreshMaintenanceDigest'));
     assert.match(card.querySelector('.agy-digest-status')?.textContent || '', /Archived 1 chats/);
     assert.equal(card.querySelector('[data-agy-digest-action="archive"]'), null);
 

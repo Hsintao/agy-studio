@@ -592,6 +592,13 @@ test('scanRuleStructuralRot: flags deleted git-tracked paths referenced in AGENT
   });
   execFileSync('git', ['-C', sb.repoRoot, 'commit', '-m', 'remove retired files'], { stdio: 'ignore' });
 
+  // Create an unmerged side branch with a file that was NEVER deleted on HEAD -> must NOT be flagged!
+  execFileSync('git', ['-C', sb.repoRoot, 'checkout', '-b', 'feat/side-only'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(sb.repoRoot, 'studio', 'daemon', 'branch-only.mjs'), 'export const b = 1;\n', 'utf8');
+  execFileSync('git', ['-C', sb.repoRoot, 'add', 'studio/daemon/branch-only.mjs'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', sb.repoRoot, 'commit', '-m', 'add branch-only file'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', sb.repoRoot, 'checkout', 'main'], { stdio: 'ignore' });
+
   // Remove ignored build artifact from disk so !existsSync is true for user/custom.js too
   fs.rmSync(path.join(sb.repoRoot, 'user', 'custom.js'), { force: true });
 
@@ -601,6 +608,7 @@ test('scanRuleStructuralRot: flags deleted git-tracked paths referenced in AGENT
       '# Rules',
       '- Active file `studio/daemon/active-mod.mjs` stays safe.',
       '- Stale ref with line suffix `studio/daemon/retired-helper.mjs:42` must be flagged.',
+      '- Branch-only unmerged file `studio/daemon/branch-only.mjs` must NOT be flagged on main HEAD.',
       '- Ignored build output `user/custom.js` and `remote/pwa/dist/app.js` must NOT be flagged.',
       '- Placeholders `brain/<cid>/notes.md`, `feat/<slug>`, `{{repo}}/foo.mjs`, `studio/{a,b}.mjs`, `test/*.test.mjs`, `test/[a-z].mjs` must NOT be flagged.',
       '- Shell/URLs/flags/ellipsis `node --test test/missing.test.mjs`, `https://example.com/studio/missing.mjs`, `--out=studio/x.mjs`, `studio/.../a.mjs`, `$HOME/docs/a.md`, `~/docs/b.md`, `/abs/path.mjs`, `../rel/a.mjs` must NOT be flagged.',

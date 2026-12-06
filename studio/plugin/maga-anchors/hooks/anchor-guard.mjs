@@ -176,7 +176,9 @@ export function resolveAnchorPaths(opts = {}) {
     userConfigFile: opts.userConfigFile || path.join(stateDir, 'user', 'config.json'),
     proposalsDir: opts.proposalsDir || path.join(stateDir, 'anchor-proposals'),
     pendingWritesDir: opts.pendingWritesDir || path.join(stateDir, 'anchor-pending-writes'),
-    anchorsDataDir: path.join(stateDir, 'anchors-data'),
+    anchorsDataDir:
+      opts.anchorsDataDir ||
+      (opts.pluginDataDir && !opts.stateDir ? opts.pluginDataDir : path.join(stateDir, 'anchors-data')),
     pluginDataDir: opts.pluginDataDir || process.env.PLUGIN_DATA || path.join(stateDir, 'anchors-data'),
     opusProposalsDir: opts.opusProposalsDir || path.join(stateDir, 'opus-gate-proposals'),
   };

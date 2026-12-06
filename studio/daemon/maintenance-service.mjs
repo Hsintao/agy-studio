@@ -30,6 +30,7 @@ import {
 import { listRepoWorktreesPorcelainAsync } from '../plugin/maga-git-workflow/lib/worktree-core.mjs';
 import { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } from '../shared/prefs-schema.mjs';
 import { readAuthorizedProjectCatalog } from './inbox-git-scan.mjs';
+import { deriveLearnProjectKey, loadLearnProjectState } from './learn-pack-service.mjs';
 import { isSubagentConversationFromDb } from './opus-gate-service.mjs';
 import { sanitizeInline } from './receipt-transcript.mjs';
 
@@ -47,6 +48,7 @@ export const MAINTENANCE_RPC_ACTIONS = new Set([
 
 const VALID_LOOPBACK_HOST_RE = /^127\.0\.0\.1:\d+$|^localhost:\d+$/i;
 const inFlightTicks = new Map();
+const cadenceCache = new Map();
 
 function resolveNow(opts = {}) {
   const raw = typeof opts.now === 'function' ? opts.now() : opts.now;
@@ -272,11 +274,17 @@ function hasActiveStandingCron(cid, paths, fsImpl = fs, opts = {}) {
   const mergedKnown = {};
   const mergedKilled = {};
   let foundAny = false;
+  let hasRetired = false;
+  let retiredAt = 0;
   for (const dir of dirs) {
     const data = readJsonWithFs(path.join(dir, `${cid}.json`), null, fsImpl);
     if (!data || typeof data !== 'object') continue;
     foundAny = true;
-    if (data.retiredParentSchedules?.toCid) return false;
+    if (data.retiredParentSchedules?.toCid) {
+      hasRetired = true;
+      const rAt = Number(data.retiredParentSchedules.retiredAt) || 0;
+      if (rAt > retiredAt) retiredAt = rAt;
+    }
     if (data.knownCronTaskIds && typeof data.knownCronTaskIds === 'object') {
       Object.assign(mergedKnown, data.knownCronTaskIds);
     }
@@ -290,7 +298,13 @@ function hasActiveStandingCron(cid, paths, fsImpl = fs, opts = {}) {
     if (meta.cron !== true && meta.daemon !== true) continue;
     const bareId = taskId.includes('/') ? taskId.split('/').pop() : taskId;
     const scopedId = taskId.includes('/') ? taskId : `${cid}/${taskId}`;
-    if (!mergedKilled[taskId] && !(bareId && mergedKilled[bareId]) && !mergedKilled[scopedId]) return true;
+    if (mergedKilled[taskId] || (bareId && mergedKilled[bareId]) || mergedKilled[scopedId]) continue;
+    if (hasRetired) {
+      const taskCreatedAt = Number(meta.createdAt || (meta.fromScan ? 0 : meta.recordedAt) || 0);
+      if (retiredAt > 0 && taskCreatedAt > retiredAt + 500) return true;
+      continue;
+    }
+    return true;
   }
   return false;
 }
@@ -503,14 +517,33 @@ async function collectWeeklyLearnRadar(catalog, conversations, convWtMap, paths,
     }
 
     let correctionPairCount = 0;
+    const learnKey = deriveLearnProjectKey(repo.dirPath, repo.id);
+    const learnState = loadLearnProjectState(learnKey, { stateDir: paths.stateDir });
+    const watermarkMs = Number(learnState?.watermarkMs) || 0;
+    const pairCutoffMs = Math.max(now - 14 * DAILY_CADENCE_MS, watermarkMs);
+    const learnSessionSet = new Set(Array.isArray(learnState?.learnSessionCids) ? learnState.learnSessionCids : []);
     if (typeof harvestMod?.extractCorrectionOutcomePairs === 'function') {
       for (const cid of repoCids.slice(0, 20)) {
+        if (learnSessionSet.has(cid)) continue;
         try {
           const rawPairs = await harvestMod.extractCorrectionOutcomePairs(cid, harvestOpts);
-          if (Array.isArray(rawPairs)) correctionPairCount += rawPairs.length;
-          else if (Array.isArray(rawPairs?.pairs)) correctionPairCount += rawPairs.pairs.length;
-          else if (Array.isArray(rawPairs?.items)) correctionPairCount += rawPairs.items.length;
-          else if (Number.isFinite(rawPairs?.count)) correctionPairCount += Number(rawPairs.count);
+          const list = Array.isArray(rawPairs)
+            ? rawPairs
+            : Array.isArray(rawPairs?.pairs)
+              ? rawPairs.pairs
+              : Array.isArray(rawPairs?.items)
+                ? rawPairs.items
+                : null;
+          if (list) {
+            for (const p of list) {
+              const ts = Number(p?.ts) || 0;
+              if (watermarkMs > 0 ? ts > pairCutoffMs : (!ts || ts > pairCutoffMs)) {
+                correctionPairCount += 1;
+              }
+            }
+          } else if (Number.isFinite(rawPairs?.count)) {
+            correctionPairCount += Number(rawPairs.count);
+          }
         } catch {}
       }
     }
@@ -533,17 +566,10 @@ async function collectWeeklyLearnRadar(catalog, conversations, convWtMap, paths,
 export function computeActionableCount(snapshot) {
   const stale = Array.isArray(snapshot?.staleChats) ? snapshot.staleChats.length : 0;
   const orphans = Array.isArray(snapshot?.orphanWorktrees) ? snapshot.orphanWorktrees.length : 0;
-  const release = Array.isArray(snapshot?.releaseRadar)
-    ? snapshot.releaseRadar.reduce(
-        (sum, r) => sum + (Number(r?.unreleasedCount || 0) > 0 ? 1 : 0) + (Array.isArray(r?.openPrs) ? r.openPrs.length : 0),
-        0
-      )
-    : 0;
-  const friction = Array.isArray(snapshot?.guardFriction?.recentBursts) ? snapshot.guardFriction.recentBursts.length : 0;
   const learn = Array.isArray(snapshot?.learnRadar)
     ? snapshot.learnRadar.filter((l) => Number(l?.correctionPairCount || 0) > 0 || Number(l?.structuralRotCount || 0) > 0).length
     : 0;
-  return stale + orphans + release + friction + learn;
+  return stale + orphans + learn;
 }
 
 function buildDigest(snapshot, snooze, prefs, now) {
@@ -586,25 +612,79 @@ export function snoozeMaintenanceDigest(payload = {}, opts = {}) {
   const snoozedUntilMs = clear ? 0 : now + days * DAILY_CADENCE_MS;
   fs.mkdirSync(paths.evolutionDir, { recursive: true });
   writeAtomicUtf8(paths.snoozeFile, `${JSON.stringify({ schema: 1, snoozedUntilMs, days, updatedAt: now }, null, 2)}\n`);
+  cadenceCache.delete(paths.stateDir);
   return { ok: true, snoozed: snoozedUntilMs > now, snoozedUntilMs };
 }
 
 export async function runMaintenanceTick(opts = {}) {
   const fsImpl = opts.fsImpl || fs;
   const paths = resolvePaths(opts);
+  const scopeStaleToRepos = opts.scopeStaleToRepos === true;
+  const persist = opts.persist !== undefined ? Boolean(opts.persist) : !scopeStaleToRepos;
+  const canUseFastCache =
+    persist &&
+    !opts.force &&
+    !opts.forceCadence &&
+    opts.now === undefined &&
+    !opts.prefs &&
+    !opts.fsImpl;
+
+  if (canUseFastCache) {
+    const cached = cadenceCache.get(paths.stateDir);
+    if (cached) {
+      const nowFast = Date.now();
+      const prefsSt = statFileWithOpts(paths.studioPrefsFile, opts, fsImpl);
+      const snapSt = statFileWithOpts(paths.snapshotFile, opts, fsImpl);
+      const prefsMtime = Number(prefsSt?.mtimeMs) || 0;
+      const snapMtime = Number(snapSt?.mtimeMs) || 0;
+      if (prefsMtime === cached.prefsMtime && snapMtime === cached.snapMtime) {
+        if (!cached.enabled) return { ok: true, skipped: 'disabled', enabled: false };
+        if (nowFast < cached.nextDueAt) return { ok: true, skipped: 'cadence', enabled: true };
+      }
+    }
+  }
+
   const prefs = loadMergedStudioPrefs(opts);
   if (prefs.maintenanceDigestEnabled === false && opts.force !== true) {
+    if (canUseFastCache) {
+      const prefsSt = statFileWithOpts(paths.studioPrefsFile, opts, fsImpl);
+      const snapSt = statFileWithOpts(paths.snapshotFile, opts, fsImpl);
+      cadenceCache.set(paths.stateDir, {
+        enabled: false,
+        nextDueAt: 0,
+        prefsMtime: Number(prefsSt?.mtimeMs) || 0,
+        snapMtime: Number(snapSt?.mtimeMs) || 0,
+      });
+    }
     return { ok: true, skipped: 'disabled', enabled: false };
   }
-  const lockKey = paths.stateDir;
+  const lockKey = persist
+    ? paths.stateDir
+    : `${paths.stateDir}:scoped:${Array.isArray(opts.authorizedDirs) ? opts.authorizedDirs.join('|') : ''}`;
   if (inFlightTicks.has(lockKey)) return inFlightTicks.get(lockKey);
 
   const task = (async () => {
     await Promise.resolve();
     const now = resolveNow(opts);
-    const prevSnapshot = readJsonWithFs(paths.snapshotFile, null, fsImpl);
+    const prevSnapshot = persist ? readJsonWithFs(paths.snapshotFile, null, fsImpl) : null;
     const snooze = readJsonWithFs(paths.snoozeFile, null, fsImpl);
-    if (!opts.force && !opts.forceCadence && prevSnapshot?.generatedAtMs > 0 && now - prevSnapshot.generatedAtMs < DAILY_CADENCE_MS) {
+    if (
+      persist &&
+      !opts.force &&
+      !opts.forceCadence &&
+      prevSnapshot?.generatedAtMs > 0 &&
+      now - prevSnapshot.generatedAtMs < DAILY_CADENCE_MS
+    ) {
+      if (canUseFastCache) {
+        const prefsSt = statFileWithOpts(paths.studioPrefsFile, opts, fsImpl);
+        const snapSt = statFileWithOpts(paths.snapshotFile, opts, fsImpl);
+        cadenceCache.set(paths.stateDir, {
+          enabled: true,
+          nextDueAt: prevSnapshot.generatedAtMs + DAILY_CADENCE_MS,
+          prefsMtime: Number(prefsSt?.mtimeMs) || 0,
+          snapMtime: Number(snapSt?.mtimeMs) || 0,
+        });
+      }
       return { ok: true, skipped: 'cadence', ...buildDigest(prevSnapshot, snooze, prefs, now) };
     }
 
@@ -624,7 +704,8 @@ export async function runMaintenanceTick(opts = {}) {
     };
 
     const catalogNorms = new Set(catalog.list.map((r) => r.norm).filter(Boolean));
-    const scopeStaleToRepos = opts.scopeStaleToRepos === true;
+    const minMergedIdleMs =
+      opts.minMergedIdleMs !== undefined ? Math.max(0, Number(opts.minMergedIdleMs) || 0) : DAILY_CADENCE_MS;
     const topLevelConversations = [];
     const staleChats = [];
     for (const conv of rawConvs) {
@@ -653,7 +734,7 @@ export async function runMaintenanceTick(opts = {}) {
       const ageDays = updatedAtMs > 0 ? Math.max(0, Math.floor((now - updatedAtMs) / DAILY_CADENCE_MS)) : 0;
 
       let reason = '';
-      if (branch && repoRoot) {
+      if (branch && repoRoot && (updatedAtMs === 0 || now - updatedAtMs >= minMergedIdleMs)) {
         const gitInfo = await getRepoGitInfo(repoRoot);
         if (gitInfo?.isGitRepo && branch !== gitInfo.defaultBranch && branch !== 'main' && branch !== 'master') {
           if (gitInfo.mergedBranches.has(branch) || (gitInfo.hasBranchList && !gitInfo.existingBranches.has(branch))) {
@@ -758,8 +839,22 @@ export async function runMaintenanceTick(opts = {}) {
       learnRadar,
     };
     nextSnapshot.actionableCount = computeActionableCount(nextSnapshot);
-    fs.mkdirSync(paths.evolutionDir, { recursive: true });
-    writeAtomicUtf8(paths.snapshotFile, `${JSON.stringify(nextSnapshot, null, 2)}\n`);
+    if (persist) {
+      fs.mkdirSync(paths.evolutionDir, { recursive: true });
+      writeAtomicUtf8(paths.snapshotFile, `${JSON.stringify(nextSnapshot, null, 2)}\n`);
+      if (canUseFastCache) {
+        const prefsSt = statFileWithOpts(paths.studioPrefsFile, opts, fsImpl);
+        const snapSt = statFileWithOpts(paths.snapshotFile, opts, fsImpl);
+        cadenceCache.set(paths.stateDir, {
+          enabled: prefs.maintenanceDigestEnabled !== false,
+          nextDueAt: now + DAILY_CADENCE_MS,
+          prefsMtime: Number(prefsSt?.mtimeMs) || 0,
+          snapMtime: Number(snapSt?.mtimeMs) || 0,
+        });
+      } else {
+        cadenceCache.delete(paths.stateDir);
+      }
+    }
     return buildDigest(nextSnapshot, snooze, prefs, now);
   })().finally(() => {
     inFlightTicks.delete(lockKey);
@@ -789,6 +884,14 @@ export async function archiveStaleConversations(payload = {}, opts = {}) {
     if (id) convByCid.set(id, c);
   }
 
+  const scopeStaleToRepos = opts.scopeStaleToRepos === true && Array.isArray(opts.authorizedDirs);
+  const scopeCatalog = scopeStaleToRepos ? resolveCatalog(paths, opts, fsImpl) : null;
+  const scopeNorms = scopeCatalog ? new Set(scopeCatalog.list.map((r) => r.norm).filter(Boolean)) : null;
+  const convWtMap = scopeStaleToRepos ? loadConversationWorktreeMap({ convWtDir: paths.convWtDir }) : null;
+  const excludeSet = new Set(
+    Array.isArray(payload?.excludeCids) ? payload.excludeCids.map((x) => String(x || '').trim()).filter(Boolean) : []
+  );
+
   const candidates = [];
   const skipped = [];
   const seen = new Set();
@@ -800,7 +903,21 @@ export async function archiveStaleConversations(payload = {}, opts = {}) {
       skipped.push({ cid, reason: 'invalid_cid' });
       continue;
     }
+    if (excludeSet.has(cid)) {
+      skipped.push({ cid, reason: 'active_window' });
+      continue;
+    }
     const conv = convByCid.get(cid) || null;
+    if (scopeStaleToRepos && scopeCatalog && scopeNorms) {
+      const binding = convWtMap?.entries?.[cid] || null;
+      const projEntry = (conv?.projectId && scopeCatalog.byProjectId.get(conv.projectId)) || null;
+      const repoRoot = binding?.repoRoot || projEntry?.dirPath || conv?.repoRoot || '';
+      const repoNorm = repoRoot ? normalizeRealPath(repoRoot) : '';
+      if (!projEntry && (!repoNorm || !scopeNorms.has(repoNorm))) {
+        skipped.push({ cid, reason: 'out_of_scope' });
+        continue;
+      }
+    }
     if (isChildOrSubagentConversation(cid, conv, paths, opts)) {
       skipped.push({ cid, reason: 'subagent' });
       continue;
@@ -873,6 +990,7 @@ export async function archiveStaleConversations(payload = {}, opts = {}) {
     snapshot.actionableCount = computeActionableCount(snapshot);
     fs.mkdirSync(paths.evolutionDir, { recursive: true });
     writeAtomicUtf8(paths.snapshotFile, `${JSON.stringify(snapshot, null, 2)}\n`);
+    cadenceCache.delete(paths.stateDir);
   }
 
   return {
@@ -892,6 +1010,7 @@ export async function handleMaintenanceRpc(action, payload = {}, opts = {}) {
       ...opts,
       forceCadence: true,
       ...(payload?.force === true ? { force: true } : {}),
+      ...(payload?.forceWeekly === true ? { forceWeekly: true } : {}),
     });
     const digest = getMaintenanceDigest(opts);
     return tickRes?.skipped === 'disabled' ? { ...digest, skipped: 'disabled' } : digest;
