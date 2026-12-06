@@ -368,6 +368,13 @@ async function handleConvoSnapshot(params = {}) {
       const snapStatus = String(r.value.status || 'IDLE');
       const waitingSteps = normalizeWaitingStepsWithSha(cascadeId, r.value.waitingSteps);
       const enrichedSteps = enrichSnapshotToolArgsFromDisk(cascadeId, r.value.steps);
+      const rawActiveIndices = Array.isArray(r.value.activeStepIndices)
+        ? r.value.activeStepIndices.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0).slice(-64)
+        : null;
+      const enrichedOlderActive =
+        Array.isArray(r.value.activeOlderTasks) && r.value.activeOlderTasks.length > 0
+          ? enrichSnapshotToolArgsFromDisk(cascadeId, r.value.activeOlderTasks.slice(-16))
+          : [];
       let latestStepPlan =
         r.value.latestStepPlan && Array.isArray(r.value.latestStepPlan.items) && r.value.latestStepPlan.items.length > 0
           ? r.value.latestStepPlan
@@ -382,6 +389,8 @@ async function handleConvoSnapshot(params = {}) {
         ...(typeof r.value.turnActive === 'boolean' ? { turnActive: r.value.turnActive } : {}),
         ...(typeof r.value.backgroundRunning === 'boolean' ? { backgroundRunning: r.value.backgroundRunning } : {}),
         steps: enrichedSteps,
+        ...(Array.isArray(rawActiveIndices) ? { activeStepIndices: rawActiveIndices } : {}),
+        ...(enrichedOlderActive.length > 0 ? { activeOlderTasks: enrichedOlderActive } : {}),
         ...(latestStepPlan ? { latestStepPlan } : {}),
         hasMore: Boolean(r.value.hasMore),
         nextBeforeIdx: Number.isInteger(r.value.nextBeforeIdx) ? r.value.nextBeforeIdx : null,
