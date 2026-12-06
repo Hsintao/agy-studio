@@ -407,6 +407,26 @@ export function normalizeStepStatus(status) {
   return { label: s || 'STEP', tone: 'neutral' };
 }
 
+export function reconcilePreservedOlderSteps(olderSteps, { nextMin = null, activeStepIndices = null } = {}) {
+  if (!Array.isArray(olderSteps) || olderSteps.length === 0) return [];
+  const activeSet = Array.isArray(activeStepIndices)
+    ? new Set(activeStepIndices.map((n) => Number(n)).filter((n) => Number.isInteger(n)))
+    : null;
+  const out = [];
+  for (const s of olderSteps) {
+    if (!s || !Number.isInteger(s.idx)) continue;
+    if (Number.isInteger(nextMin) && s.idx >= nextMin) continue;
+    const norm = normalizeStepStatus(s.status).label;
+    const isActiveLike = norm === 'RUNNING' || norm === 'QUEUED' || norm === 'PENDING';
+    if (isActiveLike && (!activeSet || !activeSet.has(s.idx))) {
+      out.push({ ...s, status: 'DONE' });
+    } else {
+      out.push(s);
+    }
+  }
+  return out;
+}
+
 export function isSafeNonTurboPreset(preset) {
   if (typeof preset === 'boolean' || preset === null || preset === undefined) return false;
   if (typeof preset === 'string' && !/^\d+$/.test(preset.trim())) return false;
