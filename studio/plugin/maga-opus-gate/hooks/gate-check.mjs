@@ -349,7 +349,8 @@ export function evaluateSwarmModelDecl(args = {}) {
     const briefHead = String(safeArgs.brief || '').slice(0, 250);
     const briefMatch = SWARM_BRIEF_MODEL_FAMILY_RE.exec(briefHead);
     if (briefMatch) {
-      expected = /opus/i.test(briefMatch[1]) ? 'opus' : 'carbon';
+      const fam = briefMatch[1] || briefMatch[2] || '';
+      expected = /opus/i.test(fam) ? 'opus' : 'carbon';
     }
   }
   if (!expected) return { decision: 'allow' };

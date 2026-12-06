@@ -2191,6 +2191,26 @@ test('A2: PreToolUse(swarm) enforces Opus/Carbon model family even during active
       'explicit claude-opus-* model ID in brief header without model arg is denied'
     );
     assert.deepEqual(
+      evaluateSwarmModelDecl({
+        action: 'add',
+        name: 'final-gate',
+        brief: 'Final architecture gate (claude-opus-5-5-high): audit PR.',
+        model: 'claude-opus-5-5-high',
+      }),
+      { decision: 'allow' },
+      'parenthesized claude-opus-* model ID in brief with matching model passes (group-2 capture)'
+    );
+    assert.match(
+      evaluateSwarmModelDecl({
+        action: 'add',
+        name: 'final-gate',
+        brief: 'Final architecture gate (claude-opus-5-5-high): audit PR.',
+        model: 'gemini-4-carbon-high',
+      }).reason || '',
+      /claude-opus-5-5-high/,
+      'parenthesized claude-opus-* mismatch demands claude-opus-5-5-high, not carbon'
+    );
+    assert.deepEqual(
       evaluateSwarmModelDecl({ action: 'status', name: 'review-opus' }),
       { decision: 'allow' }
     );
