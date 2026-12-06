@@ -72,6 +72,7 @@ const MAX_PROPOSAL_FILES = 32;
 const OPUS_PROPOSAL_TTL_MS = 30 * 60 * 1000;
 const VERDICT_WINDOW_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_STALL_THRESHOLD_MS = 10 * 60 * 1000;
+const MAX_EFFECTIVE_STALL_THRESHOLD_MS = 300_000;
 const UNBOUND_WORKTREE_COOLDOWN_MS = 60 * 1000;
 const DISMISSAL_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_DISMISSAL_ENTRIES = 200;
@@ -762,6 +763,33 @@ function readLatestTaskLogMtimeMs(cid, brainDir) {
   return latest;
 }
 
+function resolveEffectiveStallThresholdMs(bg, thresholdMs) {
+  if (bg?.kind !== 'command') return thresholdMs;
+  const timeoutSec = Number(bg.notificationTimeoutSec || 0);
+  const timeoutMs = Number.isFinite(timeoutSec) && timeoutSec > 0 ? timeoutSec * 1000 : 0;
+  return Math.min(Math.max(thresholdMs, timeoutMs), MAX_EFFECTIVE_STALL_THRESHOLD_MS);
+}
+
+function extractInspectableBgTasks(bg) {
+  if (!bg || bg.degraded) return [];
+  if (Array.isArray(bg.tasks) && bg.tasks.length > 0) {
+    return bg.tasks.filter(
+      (t) =>
+        t &&
+        t.isDaemon !== true &&
+        t.kind !== 'timer' &&
+        (t.kind === 'subagent' || t.kind === 'command' || t.kind === 'bg-wait')
+    );
+  }
+  if (bg.isDaemon === true || bg.kind === 'timer') return [];
+  if (bg.kind !== 'subagent' && bg.kind !== 'command' && bg.kind !== 'bg-wait') return [];
+  return [bg];
+}
+
+function isConversationWaitingOrRunningBg(c) {
+  return Boolean(c && (c.status === 'RUNNING' || c.notFullyIdle || c.backgroundTaskCount > 0));
+}
+
 function collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog, opts = {}) {
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const thresholdMs =
@@ -771,16 +799,110 @@ function collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog,
   const childrenByParent = opts.childrenByParent || new Map();
   const inspectFn = opts.inspectBgState || inspectConversationBgState;
   const items = [];
+  const reportedChildCids = new Set();
   let inspected = 0;
 
-  for (const c of conversations) {
+  // Process parent/top-level conversations first so child silence alerts attribute to parents and never duplicate.
+  const orderedConversations = [
+    ...conversations.filter((c) => c && !c.parentConversationId),
+    ...conversations.filter((c) => c && c.parentConversationId),
+  ];
+
+  for (const c of orderedConversations) {
     if (inspected >= MAX_STALL_INSPECTIONS) break;
     if (!c || !SAFE_CID_RE.test(c.id)) continue;
     if (blockingCids.has(c.id)) continue;
-    const isActiveBg = c.status === 'RUNNING' || c.notFullyIdle || c.backgroundTaskCount > 0;
-    if (!isActiveBg) continue;
+    if (c.parentConversationId && reportedChildCids.has(c.id)) continue;
 
+    const isActiveBg = isConversationWaitingOrRunningBg(c);
+    const rawChildren = !c.parentConversationId ? childrenByParent.get(c.id) || [] : [];
+    const activeChildren = rawChildren.filter(
+      (ch) => ch && SAFE_CID_RE.test(ch.id) && !blockingCids.has(ch.id) && isConversationWaitingOrRunningBg(ch)
+    );
+    if (!isActiveBg && activeChildren.length === 0) continue;
+
+    let emittedChildAlertForParent = false;
+    let latestChildActivityMs = 0;
+
+    for (const child of activeChildren) {
+      if (inspected >= MAX_STALL_INSPECTIONS) break;
+      inspected += 1;
+      reportedChildCids.add(child.id);
+
+      let childBg = null;
+      try {
+        childBg = inspectFn(child.id, { conversationsDir });
+      } catch {
+        childBg = null;
+      }
+
+      const childActivityMs = Math.max(
+        readConversationLastActivityMs(child.id, conversationsDir, child.lastModifiedTime || 0),
+        readLatestTaskLogMtimeMs(child.id, brainDir)
+      );
+      if (childActivityMs > latestChildActivityMs) latestChildActivityMs = childActivityMs;
+      if (!childActivityMs) continue;
+
+      const candidateTasks = extractInspectableBgTasks(childBg);
+      if (candidateTasks.length === 0) continue;
+
+      const childLabel = sanitizeInline(child.title || child.id.slice(0, 8), 48) || child.id.slice(0, 8);
+      const seenStepKeys = new Set();
+
+      for (const taskBg of candidateTasks) {
+        const effectiveThresholdMs = resolveEffectiveStallThresholdMs(taskBg, thresholdMs);
+        const stallDurationMs = now - childActivityMs;
+        if (stallDurationMs < effectiveThresholdMs) continue;
+
+        const toolName = sanitizeInline(taskBg.toolName || taskBg.kind, 48);
+        const stepKey = Number.isInteger(taskBg.stepIdx)
+          ? String(taskBg.stepIdx)
+          : sha1Short(toolName || taskBg.kind, 8);
+        if (seenStepKeys.has(stepKey)) continue;
+        seenStepKeys.add(stepKey);
+
+        const binding = resolveAuthorizedBindingForCid(c.id, convWtMap, catalog);
+        const detail = redactCommandPreview(taskBg.detail || '', 96);
+        const mins = Math.max(1, Math.round(stallDurationMs / 60_000));
+        const baseSummary = `Subagent ${childLabel} ${taskBg.kind === 'command' ? 'command ' : ''}silent ${mins}m`;
+
+        items.push({
+          schema: INBOX_SCHEMA_VERSION,
+          id: `swarm_alert:stall:${c.id}:${child.id}:${stepKey}`,
+          fingerprint: `${child.id}:${taskBg.stepIdx ?? 0}:${toolName}`,
+          kind: 'swarm_alert',
+          priority: 72,
+          cid: c.id,
+          parentCid: '',
+          title: c.title || c.id.slice(0, 8),
+          project: binding.project,
+          repoRoot: binding.repoRoot,
+          worktreePath: binding.worktreePath,
+          branch: binding.branch,
+          summary: detail ? `${baseSummary} · ${detail}` : baseSummary,
+          receiptSummary: null,
+          updatedAt: childActivityMs,
+          actions: [
+            { id: 'jump', label: 'Inspect', shortcut: 'Enter' },
+            { id: 'dismiss', label: 'Dismiss', shortcut: 'd' },
+          ],
+          meta: {
+            alertType: 'stall',
+            bgKind: taskBg.kind,
+            toolName,
+            stallDurationMs,
+            childCid: child.id,
+            ...(Number.isInteger(taskBg.stepIdx) ? { stepIdx: taskBg.stepIdx } : {}),
+            ...(binding.projectId ? { projectId: binding.projectId } : {}),
+          },
+        });
+        emittedChildAlertForParent = true;
+      }
+    }
+
+    if (!isActiveBg || inspected >= MAX_STALL_INSPECTIONS) continue;
     inspected += 1;
+
     let bg = null;
     try {
       bg = inspectFn(c.id, { conversationsDir });
@@ -789,23 +911,22 @@ function collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog,
     }
     if (!bg || bg.degraded || bg.kind === 'timer' || bg.isDaemon === true) continue; // Scheduled timers & daemons intentionally wait
     if (bg.kind !== 'subagent' && bg.kind !== 'command' && bg.kind !== 'bg-wait') continue;
+    if (bg.kind === 'subagent' && emittedChildAlertForParent) continue;
 
     let lastActivityMs = readConversationLastActivityMs(c.id, conversationsDir, c.lastModifiedTime || 0);
     if (bg.kind === 'subagent') {
-      for (const child of childrenByParent.get(c.id) || []) {
+      if (latestChildActivityMs > lastActivityMs) lastActivityMs = latestChildActivityMs;
+      for (const child of rawChildren) {
         const childAct = readConversationLastActivityMs(child.id, conversationsDir, child.lastModifiedTime || 0);
         if (childAct > lastActivityMs) lastActivityMs = childAct;
       }
-    } else if (bg.kind === 'command') {
+    } else if (bg.kind === 'command' || bg.kind === 'bg-wait') {
       const logAct = readLatestTaskLogMtimeMs(c.id, brainDir);
       if (logAct > lastActivityMs) lastActivityMs = logAct;
     }
     if (!lastActivityMs) continue;
 
-    const effectiveThresholdMs =
-      bg.kind === 'command' && Number(bg.notificationTimeoutSec) > 0
-        ? Math.max(thresholdMs, Number(bg.notificationTimeoutSec) * 1000)
-        : thresholdMs;
+    const effectiveThresholdMs = resolveEffectiveStallThresholdMs(bg, thresholdMs);
     const stallDurationMs = now - lastActivityMs;
     if (stallDurationMs < effectiveThresholdMs) continue;
 
@@ -828,7 +949,7 @@ function collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog,
       repoRoot: binding.repoRoot,
       worktreePath: binding.worktreePath,
       branch: binding.branch,
-      summary: detail ? `${kindLabel} stalled ${mins}m · ${detail}` : `${kindLabel} stalled ${mins}m`,
+      summary: detail ? `${kindLabel} silent ${mins}m · ${detail}` : `${kindLabel} silent ${mins}m`,
       receiptSummary: null,
       updatedAt: lastActivityMs,
       actions: [
@@ -1170,6 +1291,12 @@ export function sanitizeInboxForRemote(inbox, { homeDir = HOME } = {}) {
     }
     if (Number.isFinite(Number(rawMeta.stallDurationMs)) && Number(rawMeta.stallDurationMs) > 0) {
       meta.stallDurationMs = Math.floor(Number(rawMeta.stallDurationMs));
+    }
+    if (typeof rawMeta.childCid === 'string' && SAFE_CID_RE.test(rawMeta.childCid)) {
+      meta.childCid = rawMeta.childCid;
+    }
+    if (Number.isInteger(rawMeta.stepIdx) && rawMeta.stepIdx >= 0) {
+      meta.stepIdx = rawMeta.stepIdx;
     }
     if (safeCollisionBranches && safeCollisionBranches.length > 0) {
       meta.collisionBranches = safeCollisionBranches;

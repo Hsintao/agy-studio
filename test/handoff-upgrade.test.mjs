@@ -35,6 +35,23 @@ const { buildCharterViewModel, redistillLineageCharter, syncAndBuildLineageChart
 const { isNoiseUserTurn } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'charter-distill.mjs')).href
 );
+const {
+  CHARTER_DISTILL_VERSION,
+  collectChainDistillEvidence,
+  distillCharterWithFlash,
+  sanitizeDistilledCharterPayload,
+} = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'charter-distill.mjs')).href
+);
+const {
+  computeTextTokenSet,
+  inheritStableDistilledIds,
+  mergeDistilledSummaryIntoDoc,
+  resolveLineageChainTip,
+  textJaccard,
+} = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'charter-evidence.mjs')).href
+);
 
 function createTempHandoffEnv(prefix = 'agy-handoff-up-') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -1944,5 +1961,425 @@ test('Switching back to dismissed expanded multi-hop charter never flashes chart
     if (prevLsDesc) Object.defineProperty(globalThis, 'localStorage', prevLsDesc);
     else delete globalThis.localStorage;
     dom.window.close();
+  }
+});
+
+test('Pillar 1 charter-evidence: fork tip resolution (.db/.db-wal/transcript/edge.ts), circular/single-hop safety, Jaccard & race-free merge', () => {
+  clearPendingHandoffNonces();
+  const { root, stateDir, brainDir, conversationsDir } = createTempHandoffEnv('agy-charter-ev-');
+  const opts = { stateDir, brainDir, conversationsDir };
+  try {
+    // 1. Single-hop (lineage === null)
+    const single = resolveLineageChainTip('solo-cid-1', null, { brainDir, conversationsDir, opts });
+    assert.equal(single.rootCid, 'solo-cid-1');
+    assert.equal(single.tipCid, 'solo-cid-1');
+    assert.equal(single.isAncestorView, false);
+    assert.deepEqual(single.tipHopChainCids, ['solo-cid-1']);
+
+    // 2. Forked directChildren: fallback to edge.ts when no files exist, then newest mtime across .db/.db-wal/transcript wins
+    registerPendingHandoffNonce({ nonce: 'aa000001', fromCid: 'fork-root', compactionCount: 2 });
+    recordHandoffLineage({ fromCid: 'fork-root', toCid: 'fork-b1', nonce: 'aa000001', fromTitle: 'Root', title: 'Branch 1', ts: 1000 }, opts);
+    registerPendingHandoffNonce({ nonce: 'aa000002', fromCid: 'fork-root', compactionCount: 2 });
+    recordHandoffLineage({ fromCid: 'fork-root', toCid: 'fork-b2', nonce: 'aa000002', fromTitle: 'Root', title: 'Branch 2', ts: 2000 }, opts);
+    registerPendingHandoffNonce({ nonce: 'aa000003', fromCid: 'fork-b1', compactionCount: 2 });
+    recordHandoffLineage({ fromCid: 'fork-b1', toCid: 'fork-b1-leaf', nonce: 'aa000003', title: 'Branch 1 Leaf', ts: 1500 }, opts);
+
+    // Without disk files, edge.ts picks fork-b2 (2000 > 1000)
+    const byTs = resolveLineageChainTip('fork-root', undefined, { brainDir, conversationsDir, opts });
+    assert.equal(byTs.tipCid, 'fork-b2');
+    assert.equal(byTs.isAncestorView, true);
+
+    // Now give fork-b2 an older transcript mtime and fork-b1 a newer .db-wal mtime -> fork-b1 -> fork-b1-leaf wins!
+    const b2Tx = path.join(brainDir, 'fork-b2', '.system_generated', 'logs', 'transcript_full.jsonl');
+    fs.mkdirSync(path.dirname(b2Tx), { recursive: true });
+    fs.writeFileSync(b2Tx, '{"step_index":1}\n', 'utf8');
+    fs.utimesSync(b2Tx, new Date(1_700_000_010_000), new Date(1_700_000_010_000));
+
+    const b1Wal = path.join(conversationsDir, 'fork-b1.db-wal');
+    fs.writeFileSync(b1Wal, 'wal-bytes', 'utf8');
+    fs.utimesSync(b1Wal, new Date(1_700_000_050_000), new Date(1_700_000_050_000));
+
+    const byMtime = resolveLineageChainTip('fork-root', undefined, { brainDir, conversationsDir, opts });
+    assert.equal(byMtime.tipCid, 'fork-b1-leaf');
+    assert.deepEqual(byMtime.tipHopChainCids, ['fork-root', 'fork-b1', 'fork-b1-leaf']);
+    assert.equal(byMtime.isAncestorView, true);
+
+    // 3. Circular lineage terminates safely
+    registerPendingHandoffNonce({ nonce: 'cc000001', fromCid: 'cyc-a', compactionCount: 1 });
+    recordHandoffLineage({ fromCid: 'cyc-a', toCid: 'cyc-b', nonce: 'cc000001', title: 'B' }, opts);
+    registerPendingHandoffNonce({ nonce: 'cc000002', fromCid: 'cyc-b', compactionCount: 1 });
+    recordHandoffLineage({ fromCid: 'cyc-b', toCid: 'cyc-a', nonce: 'cc000002', title: 'Back A' }, opts);
+    const cycRes = resolveLineageChainTip('cyc-a', undefined, { brainDir, conversationsDir, opts });
+    assert.equal(cycRes.tipHopChainCids.length, 2);
+
+    // 4. Token set & Jaccard similarity (UUID strip, CJK 2-grams, 1-char CJK, ASCII >=2)
+    const tokSingleCjk = computeTextTokenSet('跑 S2');
+    assert.equal(tokSingleCjk.has('跑'), true);
+    assert.equal(tokSingleCjk.has('s2'), true);
+    assert.ok(
+      textJaccard(
+        '完成 MME-RealWorld full 全量下载与校验 (11111111-2222-3333-4444-555555555555)',
+        '完成 MME-RealWorld full 全量下载和校验 [chat]'
+      ) >= 0.6
+    );
+
+    // 5. inheritStableDistilledIds & mergeDistilledSummaryIntoDoc
+    const prevDoc = {
+      schema: 1,
+      rootCid: 'fork-root',
+      rootUserGoal: 'Existing root goal',
+      userGoalOverride: 'User goal override must survive',
+      revision: 4,
+      hopWatermarks: { 'fork-root': { offset: 120, size: 120 } },
+      hopEvidenceCache: { 'fork-root': { size: 120, evidence: { hop: 'H0' } } },
+      userGuardrails: [{ id: 'grd:u:1', rule: 'User rule', createdAtMs: 1 }],
+      userTombstones: [{ id: 'tomb:u:1', text: 'User tomb', createdAtMs: 1 }],
+      milestones: [
+        { id: 'dms:H0:orig1', stage: 'H0', text: '完成 MME-RealWorld full 全量下载与校验', status: 'done', hopIndex: 0, source: 'distilled', updatedAtMs: 777 },
+      ],
+      dismissedIds: ['dms:H1:gone'],
+      dismissedTexts: ['严禁使用 mmerealworld_lite 评测数据集', { id: 'dtomb:old', text: 'Old falsified lr=1e-2 run' }],
+      phaseOverride: 'DISCUSS_PENDING',
+      derivedSummary: {
+        distillVersion: CHARTER_DISTILL_VERSION,
+        milestones: [
+          { id: 'dms:H0:orig1', stage: 'H0', text: '完成 MME-RealWorld full 全量下载与校验', status: 'pending', hopIndex: 0, source: 'distilled', updatedAtMs: 0 },
+        ],
+        guardrails: ['保持 S1-S2 配置冻结不变推进 S0'],
+        guardrailIds: { '保持 S1-S2 配置冻结不变推进 S0': 'dgrd:stable-grd-1' },
+        tombstones: ['放弃 S1.5 前继续迭代 baseline 参数'],
+        tombstoneIds: { '放弃 S1.5 前继续迭代 baseline 参数': 'dtomb:stable-tomb-1' },
+      },
+    };
+    const nextDistilled = {
+      distillVersion: CHARTER_DISTILL_VERSION,
+      evidenceHash: 'abc123',
+      goal: 'New distilled goal',
+      milestones: [
+        { id: 'dms:H0:reworded', stage: 'H0', text: '完成 MME-RealWorld full 全量下载和校验', status: 'active', hopIndex: 0, source: 'distilled' },
+        { id: 'dms:H1:new', stage: 'H1', text: '启动 64 卡 S2 训练', status: 'active', hopIndex: 1, source: 'distilled' },
+      ],
+      guardrails: ['保持 S1-S2 配置冻结不变并推进 S0', '严禁使用 mmerealworld_lite 数据集进行评测'],
+      tombstones: ['放弃 S1.5 前继续迭代 baseline 超参数', 'Old falsified lr=1e-2 training run'],
+    };
+
+    const merged = mergeDistilledSummaryIntoDoc(prevDoc, {
+      distilled: nextDistilled,
+      rootUserGoal: 'Should not overwrite existing goal',
+      now: 999999,
+    });
+    assert.equal(merged.rootUserGoal, 'Existing root goal');
+    assert.equal(merged.userGoalOverride, 'User goal override must survive');
+    assert.equal(merged.revision, 4);
+    assert.deepEqual(merged.hopWatermarks, prevDoc.hopWatermarks);
+    assert.deepEqual(merged.hopEvidenceCache, prevDoc.hopEvidenceCache);
+    assert.equal(merged.phaseOverride, 'DISCUSS_PENDING');
+    assert.equal(merged.updatedAtMs, 999999);
+    assert.equal(merged.derivedSummary.milestones[0].id, 'dms:H0:orig1', 'inherits stable milestone ID across wording tweak');
+    assert.equal(merged.derivedSummary.milestones[0].updatedAtMs, 777);
+    assert.deepEqual(merged.derivedSummary.guardrails, ['保持 S1-S2 配置冻结不变并推进 S0']);
+    assert.equal(merged.derivedSummary.guardrailIds['保持 S1-S2 配置冻结不变并推进 S0'], 'dgrd:stable-grd-1');
+    assert.deepEqual(merged.derivedSummary.tombstones, ['放弃 S1.5 前继续迭代 baseline 超参数']);
+    assert.equal(merged.derivedSummary.tombstoneIds['放弃 S1.5 前继续迭代 baseline 超参数'], 'dtomb:stable-tomb-1');
+    assert.equal(
+      inheritStableDistilledIds(nextDistilled, prevDoc).guardrails.some((g) => g.includes('mmerealworld_lite')),
+      false,
+      'dismissedTexts filters reworded guardrail'
+    );
+  } finally {
+    clearPendingHandoffNonces();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Pillar 1 charter-distill & lineage-charter: O(1) sealed cache, structural hash, tip-only/9-hop, mid-hop refresh, ancestor isolation & regex/paren fixes', async () => {
+  clearPendingHandoffNonces();
+  const { root, stateDir, brainDir, conversationsDir } = createTempHandoffEnv('agy-charter-p1-');
+  const configFile = path.join(root, 'suggestions-cfg.json');
+  fs.writeFileSync(configFile, JSON.stringify({ apiKey: 'test-key-p1-1234', model: 'gemini-3.8-flash' }), 'utf8');
+
+  const recordedFlashRequests = [];
+  let flashResponseFactory = null;
+  const charterFetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    const compactInput = JSON.parse(body.contents[0].parts[0].text);
+    recordedFlashRequests.push(compactInput);
+    const payload = flashResponseFactory(compactInput);
+    return {
+      ok: true,
+      json: async () => ({
+        candidates: [{ content: { parts: [{ text: JSON.stringify(payload) }] } }],
+      }),
+    };
+  };
+
+  const opts = { stateDir, brainDir, conversationsDir, configFile, charterFetchImpl };
+  const paths = { stateDir, brainDir, conversationsDir };
+  const writeTx = (cid, steps) => {
+    const dir = path.join(brainDir, cid, '.system_generated', 'logs');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'transcript_full.jsonl'), `${steps.map((s) => JSON.stringify(s)).join('\n')}\n`, 'utf8');
+  };
+
+  try {
+    // 1. 9-hop chain + GUARDRAIL_CUE_RE ("考虑要不要") + balanced parens
+    for (let i = 0; i < 9; i += 1) {
+      const cid = `h9-${i}`;
+      const steps = [
+        {
+          step_index: 1,
+          source: 'USER_EXPLICIT',
+          type: 'USER_INPUT',
+          content:
+            i === 0
+              ? '<USER_REQUEST>Build 9-hop trainer; 我现在还在考虑要不要使用FA2，不要直接开启未经验证的脚本</USER_REQUEST>'
+              : `<USER_REQUEST>Execute phase ${i} training run</USER_REQUEST>`,
+        },
+        { step_index: 2, source: 'SYSTEM', type: 'CHECKPOINT', content: `## Progress\n- Completed hop ${i} tasks` },
+      ];
+      if (i === 8) {
+        steps.push({
+          step_index: 3,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          content: 'Initial tip reply',
+          tool_calls: [{ name: 'update_steps', args: { steps: [{ title: 'Live step 1', status: 'in_progress' }] } }],
+        });
+      }
+      writeTx(cid, steps);
+      if (i > 0) {
+        registerPendingHandoffNonce({ nonce: `9000000${i}`, fromCid: `h9-${i - 1}`, compactionCount: 2 });
+        recordHandoffLineage({ fromCid: `h9-${i - 1}`, toCid: cid, nonce: `9000000${i}`, fromTitle: `Hop ${i - 1}`, title: `Hop ${i}` }, opts);
+      }
+    }
+
+    // Write a pure-consideration "考虑要不要" turn on a separate step to confirm GUARDRAIL_CUE_RE does NOT match it
+    writeTx('h9-8', [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>我现在还在考虑要不要调整批大小</USER_REQUEST>' },
+      { step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>先跑 9-hop 最终校验</USER_REQUEST>' },
+      { step_index: 3, source: 'SYSTEM', type: 'CHECKPOINT', content: '## Progress\n- Completed hop 8 checkpoint' },
+      {
+        step_index: 4,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        content: 'Streaming assistant tail',
+        tool_calls: [{ name: 'update_steps', args: { steps: [{ title: 'Live step alpha', status: 'in_progress' }] } }],
+      },
+    ]);
+
+    flashResponseFactory = (input) => {
+      if (input.mode === 'tip_only') {
+        return {
+          goal: input.priorSummary.goal,
+          currentState: 'Refreshed tip state from Flash',
+          milestones: [
+            { stage: `H${input.tipHopIndex}`, title: 'Tip-only updated milestone', status: 'active' },
+            { stage: 'Next', title: 'Ship final tip verification', status: 'pending' },
+          ],
+          guardrails: ['Do not run unverified scripts'],
+          tombstones: ['Dropped old baseline'],
+        };
+      }
+      return {
+        goal: 'Complete 9-hop training & verification cleanly',
+        currentState: 'Running hop 8 checks',
+        milestones: [
+          ...Array.from({ length: 9 }, (_, idx) => ({
+            stage: `H${idx}`,
+            title: `Complete hop ${idx} training stage`,
+            status: idx < 8 ? 'done' : 'active',
+          })),
+          { stage: 'Next', title: 'Finalize release validation', status: 'pending' },
+        ],
+        guardrails: ['Do not run unverified scripts'],
+        tombstones: ['Dropped old baseline'],
+      };
+    };
+
+    const t0 = 1_796_000_000_000;
+    const firstBuilt = syncAndBuildLineageCharter('h9-8', paths, { persist: true, opts: { ...opts, now: t0 } });
+    assert.equal(firstBuilt.guardrails.some((g) => g.rule.includes('考虑要不要调整批大小')), false, 'GUARDRAIL_CUE_RE must not false-positive on 考虑要不要');
+    assert.match(firstBuilt.charterMarkdown, /\*\*Original Root Goal \(Hop 0 `h9-0`\)\*\*/);
+    assert.equal(firstBuilt.distillStatus, 'distilling');
+    assert.equal(recordedFlashRequests.length, 1);
+    assert.equal(recordedFlashRequests[0].mode, 'full');
+
+    await new Promise((r) => setTimeout(r, 35));
+    const afterFull = syncAndBuildLineageCharter('h9-8', paths, { persist: true, opts: { ...opts, now: t0 + 1000 } });
+    assert.equal(afterFull.distillStatus, 'ready');
+    assert.equal(afterFull.milestones.length, 10, '9-hop full mode preserves H0..H8 + Next (10 milestones > old 8 cap)');
+    assert.equal(afterFull.currentState, 'Live step alpha', 'prefers live in_progress update_steps text when hasV3');
+
+    const storedDoc = JSON.parse(fs.readFileSync(path.join(stateDir, 'lineage-charter', 'h9-0.json'), 'utf8'));
+    assert.equal(storedDoc.derivedSummary.sealedUpToHop, 7);
+    assert.equal(storedDoc.derivedSummary.sealedMilestones.length, 8);
+    assert.ok(storedDoc.hopEvidenceCache['h9-0']?.evidence?.fullCid === 'h9-0', 'persists sealed hopEvidenceCache');
+
+    // Verify O(1) sealed cache reuse via collectChainDistillEvidence
+    const h0Size = fs.statSync(path.join(brainDir, 'h9-0', '.system_generated', 'logs', 'transcript_full.jsonl')).size;
+    const sentinelEv = collectChainDistillEvidence(afterFull.tipHopNodes, paths, {
+      cachedDigests: {
+        'h9-0': {
+          size: h0Size,
+          evidence: {
+            hop: 'H0',
+            hopIndex: 0,
+            cid: 'h9-0',
+            fullCid: 'h9-0',
+            title: 'Sentinel Cached Title',
+            isCurrent: false,
+            checkpoint: { overview: 'CACHED_SENTINEL', doneBullets: [], nextBullets: [], constraintBullets: [] },
+            latestSteps: [],
+            userTurns: ['cached turn'],
+            totalUserTurns: 1,
+            assistantTail: '',
+            artifacts: [],
+          },
+        },
+      },
+    });
+    assert.equal(sentinelEv.hops[0].checkpoint.overview, 'CACHED_SENTINEL', 'reuses sealed hop evidence when file size matches');
+    assert.equal(sentinelEv.updatedDigests['h9-0'], undefined, 'cache hit omits unchanged sealed hop from updatedDigests');
+
+    // 2. Volatile tip updates (assistantTail + update_steps + 1 non-decision user turn) keep evidenceHash identical -> zero Flash calls, live currentState updates!
+    writeTx('h9-8', [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>我现在还在考虑要不要调整批大小</USER_REQUEST>' },
+      { step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>先跑 9-hop 最终校验</USER_REQUEST>' },
+      { step_index: 3, source: 'SYSTEM', type: 'CHECKPOINT', content: '## Progress\n- Completed hop 8 checkpoint' },
+      { step_index: 4, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>把日志再看一下</USER_REQUEST>' },
+      {
+        step_index: 5,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        content: 'Brand new streaming reply',
+        tool_calls: [{ name: 'update_steps', args: { steps: [{ title: 'Live step beta', status: 'in_progress' }] } }],
+      },
+    ]);
+    const volatileRes = syncAndBuildLineageCharter('h9-8', paths, { persist: true, opts: { ...opts, now: t0 + 60_000 } });
+    assert.equal(recordedFlashRequests.length, 1, 'volatile tip updates do NOT re-trigger Flash');
+    assert.equal(volatileRes.currentState, 'Live step beta', 'live update_steps still updates currentState deterministically');
+
+    // 3. Ancestor view (viewing h9-2) must skip distillation & never clobber 9-hop derivedSummary!
+    const ancView = buildCharterViewModel('h9-2', paths, { opts: { ...opts, now: t0 + 90_000 } });
+    assert.equal(ancView.view.isAncestorView, true);
+    assert.equal(ancView.view.tipCid, 'h9-8');
+    assert.equal(ancView.view.hopIndex, 2);
+    assert.equal(ancView.view.hopNodes.length, 9);
+    assert.equal(ancView.view.hopNodes[2].isCurrent, true);
+    assert.equal(ancView.view.milestones.length, 10, 'ancestor view preserves full 9-hop milestones');
+    assert.equal(recordedFlashRequests.length, 1, 'ancestor view skips background distillation');
+
+    // 4. Mid-hop refresh: >=3 new substantive user turns, only fires once >= 20 min elapsed, using tip_only mode!
+    writeTx('h9-8', [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>我现在还在考虑要不要调整批大小</USER_REQUEST>' },
+      { step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>先跑 9-hop 最终校验</USER_REQUEST>' },
+      { step_index: 3, source: 'SYSTEM', type: 'CHECKPOINT', content: '## Progress\n- Completed hop 8 checkpoint' },
+      { step_index: 4, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>把日志再看一下</USER_REQUEST>' },
+      { step_index: 5, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>补测第二组数据切片</USER_REQUEST>' },
+      { step_index: 6, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>核对指标表第3列</USER_REQUEST>' },
+    ]);
+    syncAndBuildLineageCharter('h9-8', paths, { persist: true, opts: { ...opts, now: t0 + 10 * 60 * 1000 } });
+    assert.equal(recordedFlashRequests.length, 1, 'mid-hop refresh waits until 20 min elapsed');
+
+    syncAndBuildLineageCharter('h9-8', paths, { persist: true, opts: { ...opts, now: t0 + 25 * 60 * 1000 } });
+    assert.equal(recordedFlashRequests.length, 2, 'mid-hop refresh fires after >=3 turns & >=20m');
+    assert.equal(recordedFlashRequests[1].mode, 'tip_only', 'mid-hop refresh runs in tip_only mode');
+    assert.equal(recordedFlashRequests[1].priorSummary.sealedMilestones.length, 8);
+    await new Promise((r) => setTimeout(r, 35));
+
+    const afterTipOnly = syncAndBuildLineageCharter('h9-8', paths, { persist: true, opts: { ...opts, now: t0 + 25 * 60 * 1000 + 50 } });
+    assert.ok(afterTipOnly.milestones.some((m) => m.text === 'Tip-only updated milestone'));
+    assert.equal(afterTipOnly.milestones.filter((m) => m.hopIndex < 8).length, 8, 'sealed milestones frozen verbatim');
+
+    // 5. Adding 10th hop crosses seal boundary (sealedUpToHop 7 < 8) -> full mode runs again & seals H8
+    registerPendingHandoffNonce({ nonce: '90000009', fromCid: 'h9-8', compactionCount: 2 });
+    recordHandoffLineage({ fromCid: 'h9-8', toCid: 'h9-9', nonce: '90000009', fromTitle: 'Hop 8', title: 'Hop 9' }, opts);
+    writeTx('h9-9', [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Finalize hop 9 release</USER_REQUEST>' },
+    ]);
+    syncAndBuildLineageCharter('h9-9', paths, { persist: true, opts: { ...opts, now: t0 + 30 * 60 * 1000 } });
+    assert.equal(recordedFlashRequests.length, 3);
+    assert.equal(recordedFlashRequests[2].mode, 'full', 'new hop triggers seal-boundary full distillation');
+    await new Promise((r) => setTimeout(r, 35));
+
+    // 6. Dismissing milestone/guardrail/tombstone stores dismissedTexts & redistill from ancestor uses full chain
+    const h9DocBefore = syncAndBuildLineageCharter('h9-9', paths, { opts: { ...opts, skipDistill: true } });
+    const grd0 = h9DocBefore.mergedGuardrails.find((g) => g.source === 'distilled');
+    const tomb0 = h9DocBefore.tombstones.find((t) => t.source === 'distilled');
+    updateLineageCharter({ cascadeId: 'h9-9', op: 'removeGuardrail', id: grd0.id }, paths, opts);
+    updateLineageCharter({ cascadeId: 'h9-9', op: 'removeTombstone', id: tomb0.id }, paths, opts);
+    const savedAfterRm = JSON.parse(fs.readFileSync(path.join(stateDir, 'lineage-charter', 'h9-0.json'), 'utf8'));
+    assert.ok(savedAfterRm.dismissedTexts.includes(grd0.rule));
+    assert.ok(savedAfterRm.dismissedTexts.includes(tomb0.text));
+
+    // Redistill triggered from ancestor h9-2 distills against all 10 hops (tipHopNodes), not truncated to 3!
+    const ancRedistill = await redistillLineageCharter({ cascadeId: 'h9-2' }, paths, { ...opts, now: t0 + 35 * 60 * 1000 });
+    assert.equal(ancRedistill.ok, true);
+    assert.equal(recordedFlashRequests.at(-1).hopCount, 10);
+    assert.equal(
+      ancRedistill.view.guardrails.some((g) => g.rule.includes('Do not run unverified scripts')),
+      false,
+      'dismissedTexts prevents guardrail resurrection after redistill'
+    );
+    assert.equal(
+      ancRedistill.view.tombstones.some((t) => t.text.includes('Dropped old baseline')),
+      false,
+      'dismissedTexts prevents tombstone resurrection after redistill'
+    );
+
+    // Verify sanitizeDistilledCharterPayload cap directly for 9-hop full rebuild
+    const capCheck = sanitizeDistilledCharterPayload(
+      {
+        goal: '9-hop goal',
+        currentState: '9-hop state',
+        milestones: Array.from({ length: 12 }, (_, i) => ({
+          stage: i < 9 ? `H${i}` : 'Next',
+          title: `Milestone step number ${i}`,
+          status: i < 8 ? 'done' : 'active',
+        })),
+        guardrails: ['Rule A'],
+        tombstones: ['Dead B'],
+      },
+      { evidenceHash: 'cap123', hopCount: 9, tipHopIndex: 8 }
+    );
+    assert.equal(capCheck.milestones.length, 12);
+    assert.equal(capCheck.sealedUpToHop, 7);
+    assert.equal(capCheck.sealedMilestones.length, 8);
+
+    // 7. Overflow MAX_STORED_DECISIONS (24) across ancestors -> opening H2 must NOT rescan/resurrect old ancestor decisions or supersede newer tip decisions
+    const overflowDecisions = [];
+    for (let k = 0; k < 28; k += 1) {
+      overflowDecisions.push({
+        hopCid: k < 4 ? 'h9-2' : 'h9-9',
+        stepIdx: 100 + k,
+        topicKey: 'batch_size_choice',
+        userVerdict: `Decision ${k}`,
+        proposalAnchor: `Option ${k}`,
+        isPivot: true,
+        supersededBy: k < 27 ? `h9-9#${100 + k + 1}` : '',
+      });
+    }
+    writeTx('h9-2', [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Use option old</USER_REQUEST>' },
+      { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'Option A: batch=16\nWait for confirmation?' },
+      { step_index: 3, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>改为选批大小 16</USER_REQUEST>' },
+      { step_index: 4, source: 'SYSTEM', type: 'CHECKPOINT', content: '## Progress\n- Hop 2 locked' },
+    ]);
+    const h2OverflowSize = fs.statSync(path.join(brainDir, 'h9-2', '.system_generated', 'logs', 'transcript_full.jsonl')).size;
+    const h9DocPath = path.join(stateDir, 'lineage-charter', 'h9-0.json');
+    const preOverflowDoc = JSON.parse(fs.readFileSync(h9DocPath, 'utf8'));
+    preOverflowDoc.hopWatermarks['h9-2'] = { offset: h2OverflowSize, size: h2OverflowSize };
+    preOverflowDoc.decisions = overflowDecisions.slice(-24);
+    fs.writeFileSync(h9DocPath, `${JSON.stringify(preOverflowDoc, null, 2)}\n`, 'utf8');
+
+    const ancOverflowView = buildCharterViewModel('h9-2', paths, { opts: { ...opts, skipDistill: true, now: t0 + 36 * 60 * 1000 } });
+    const postOverflowDoc = JSON.parse(fs.readFileSync(h9DocPath, 'utf8'));
+    assert.equal(postOverflowDoc.decisions.some((d) => d.hopCid === 'h9-2' && d.stepIdx === 3), false, 'ancestor view must not resurrect pruned ancestor decisions');
+    const latestTipDec = postOverflowDoc.decisions.find((d) => d.hopCid === 'h9-9' && d.stepIdx === 127);
+    assert.equal(latestTipDec?.supersededBy, '', 'tip decision must never be marked superseded by an older ancestor decision');
+    assert.ok(ancOverflowView.view);
+  } finally {
+    clearPendingHandoffNonces();
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

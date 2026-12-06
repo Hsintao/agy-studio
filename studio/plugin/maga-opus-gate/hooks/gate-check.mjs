@@ -39,6 +39,7 @@ import {
 import {
   buildPlanDelegationOverwrite,
   checkSubagentClusterGuard,
+  checkSubagentRunCommandWaitGuard,
   ensureFleetNudgeState,
   evaluateFleetPreInvocationNudge,
 } from './lib/fleet-nudges.mjs';
@@ -331,12 +332,17 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
   const fleetActive = isFleetPluginActive(opts);
 
   // Subagent / child conversations never publish standalone review proposals or trigger delegation nudges,
-  // while PreToolUse guards shared-cluster destructive/job-control SSH commands via `ask` whenever maga-fleet is installed.
+  // while PreToolUse guards shared-cluster destructive/job-control SSH commands via `ask` whenever maga-fleet is installed,
+  // and enforces bounded run_command waits (<=120s timeout/sleep/loop) via `deny`.
   if (isChildConversation(cid, payload, { conversationsDir })) {
     if (event === 'PreToolUse' && fleetActive) {
       const toolName = String(payload.toolCall?.name || '').trim();
       const args = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
-      return checkSubagentClusterGuard(toolName, args) || emptyResult;
+      return (
+        checkSubagentClusterGuard(toolName, args) ||
+        checkSubagentRunCommandWaitGuard(toolName, args) ||
+        emptyResult
+      );
     }
     return emptyResult;
   }

@@ -400,7 +400,9 @@ button[data-testid="subagent-tab-open-full-view"] + button[data-testid="sidebar-
 
 #antigravity\.agentSidePanelInputBox .agy-composer-footer[data-agy-has-row2="true"] #ag-live-metrics-pill#ag-live-metrics-pill,
 .agy-composer-footer[data-agy-has-row2="true"] #ag-live-metrics-pill#ag-live-metrics-pill,
-.agy-composer-footer[data-agy-has-row2="true"] > div:first-child > [data-agy-sub-pill="speed"] {
+.agy-composer-footer[data-agy-has-row2="true"] > div:first-child > [data-agy-sub-pill="speed"],
+.agy-composer-footer[data-agy-has-row2="true"] > div:first-child > [data-agy-sub-pill="task"],
+.agy-composer-footer[data-agy-has-row2="true"] > div:first-child > .agy-sub-pill.agy-sub-task {
   order: 6 !important;
   margin-left: 0 !important;
   height: 26px !important;
@@ -1131,6 +1133,30 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-claude-quota-popov
   color: var(--muted-foreground) !important;
 }
 
+.agy-sub-pill.agy-sub-task {
+  order: 6 !important;
+  --agy-task-color: #d97706;
+  gap: 4px !important;
+  padding: 0 7px !important;
+  color: color-mix(in srgb, var(--agy-task-color) 76%, var(--foreground)) !important;
+  background-color: color-mix(in srgb, var(--agy-task-color) 10%, var(--agy-pill-bg)) !important;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agy-task-color) 32%, var(--agy-pill-border)) !important;
+}
+.agy-sub-pill.agy-sub-task[data-agy-task-state="stale"] {
+  --agy-task-color: #dc2626;
+  background-color: color-mix(in srgb, var(--agy-task-color) 13%, var(--agy-pill-bg)) !important;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agy-task-color) 42%, var(--agy-pill-border)) !important;
+}
+.agy-sub-pill.agy-sub-task .agy-sub-task-ico,
+.agy-sub-pill.agy-sub-task .agy-sub-task-cnt,
+.agy-sub-pill.agy-sub-task .agy-sub-task-time {
+  font-weight: 500 !important;
+  line-height: 16px !important;
+}
+.agy-sub-pill.agy-sub-task .agy-sub-task-sep {
+  color: var(--muted-foreground) !important;
+}
+
 /* Pure CSS 4-Tier Progressive Compression for Side-Panel Subagent 3 Capsules */
 .agy-composer-footer[data-agy-dock-tier="full"] > div:first-child > .agy-sub-pill.agy-sub-model {
   max-width: 20em !important;
@@ -1199,6 +1225,10 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-claude-quota-popov
 .agy-composer-footer[data-agy-dock-tier="tight"] > div:first-child > .agy-sub-pill.agy-sub-speed[data-has-spd-num="0"] .agy-sub-stxt {
   display: none !important;
 }
+.agy-composer-footer[data-agy-dock-tier="tight"] > div:first-child > .agy-sub-pill.agy-sub-task {
+  padding: 0 6.5px !important;
+  gap: 3.5px !important;
+}
 
 .agy-composer-footer[data-agy-dock-tier="icon"] > div:first-child > .agy-sub-pill.agy-sub-model {
   max-width: 8em !important;
@@ -1230,6 +1260,24 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-claude-quota-popov
 .agy-composer-footer[data-agy-dock-tier="icon"] > div:first-child > .agy-sub-pill.agy-sub-speed .agy-sub-stxt {
   display: none !important;
 }
+.agy-composer-footer[data-agy-dock-tier="icon"] > div:first-child > .agy-sub-pill.agy-sub-task {
+  width: auto !important;
+  min-width: 26px !important;
+  padding: 0 5.5px !important;
+  justify-content: center !important;
+  gap: 3px !important;
+}
+.agy-composer-footer[data-agy-dock-tier="icon"] > div:first-child > .agy-sub-pill.agy-sub-task[data-has-task-cnt="0"] {
+  width: 26px !important;
+  min-width: 26px !important;
+  max-width: 26px !important;
+  padding: 0 !important;
+  gap: 0 !important;
+}
+.agy-composer-footer[data-agy-dock-tier="icon"] > div:first-child > .agy-sub-pill.agy-sub-task .agy-sub-task-sep,
+.agy-composer-footer[data-agy-dock-tier="icon"] > div:first-child > .agy-sub-pill.agy-sub-task .agy-sub-task-time {
+  display: none !important;
+}
 
 /* ==========================================================================
  * Native Side-Panel Subagent Chip
@@ -1243,6 +1291,14 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-claude-quota-popov
 }
 .agy-composer-footer [data-agy-native-sub-chip="1"][data-agy-sub-state="running"] {
   --agy-sub-color: var(--agy-sub-run);
+}
+.agy-composer-footer [data-agy-native-sub-chip="1"][data-agy-sub-state="bg-running"] {
+  --agy-sub-bg: #d97706;
+  --agy-sub-color: var(--agy-sub-bg);
+}
+.agy-composer-footer [data-agy-native-sub-chip="1"][data-agy-sub-state="stale"] {
+  --agy-sub-stale: #dc2626;
+  --agy-sub-color: var(--agy-sub-stale);
 }
 .agy-composer-footer [data-agy-native-sub-chip="1"][data-agy-sub-state="done"] {
   --agy-sub-color: var(--agy-sub-done);
@@ -1338,6 +1394,18 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-claude-quota-popov
 .agy-composer-footer[data-agy-dock-tier="tight"] > div:first-child > [data-agy-native-sub-chip="1"] span,
 .agy-composer-footer[data-agy-dock-tier="icon"] > div:first-child > [data-agy-native-sub-chip="1"] span {
   display: none !important;
+}
+
+/* Parent-Side Subagent Node Background / Silence Highlights */
+button[data-testid="subagent-node"][data-agy-sub-node-state="bg-running"] {
+  border-color: rgba(217, 119, 6, 0.55) !important;
+  background-color: rgba(217, 119, 6, 0.08) !important;
+  box-shadow: inset 0 0 0 1px rgba(217, 119, 6, 0.28) !important;
+}
+button[data-testid="subagent-node"][data-agy-sub-node-state="stale"] {
+  border-color: rgba(220, 38, 38, 0.62) !important;
+  background-color: rgba(220, 38, 38, 0.09) !important;
+  box-shadow: inset 0 0 0 1px rgba(220, 38, 38, 0.34) !important;
 }
 
 /* Style B: Subtle Centered Timeline Divider replacing synthetic Resume user bubbles */

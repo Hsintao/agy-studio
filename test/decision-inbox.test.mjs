@@ -1188,3 +1188,184 @@ test('Opus audit corner cases: active-run landable suppression, server-side land
     fs.rmSync(env.root, { recursive: true, force: true });
   }
 });
+
+test('Pillar 2 Inbox: 300s command timeout cap, unmasked sibling silence, per-child stepIdx dedupe & remote projection', async () => {
+  const env = makeHermeticGitWorkspace();
+  resetInboxGitCache();
+  try {
+    const cidParent = '99999999-1111-4111-8111-111111111111';
+    const cidBusyChild = '99999999-2222-4222-8222-222222222222';
+    const cidSilentChild = '99999999-3333-4333-8333-333333333333';
+    const cidLongTimeoutCmd = '99999999-4444-4444-8444-444444444444';
+    const now = 1_760_000_000_000;
+
+    fs.writeFileSync(
+      path.join(env.convWtDir, `${cidParent}.json`),
+      JSON.stringify({ cid: cidParent, repoRoot: env.repoDir, worktreePath: env.repoDir, branch: 'main', updatedAt: now }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(env.convWtDir, `${cidLongTimeoutCmd}.json`),
+      JSON.stringify({ cid: cidLongTimeoutCmd, repoRoot: env.repoDir, worktreePath: env.repoDir, branch: 'main', updatedAt: now }),
+      'utf8'
+    );
+
+    // Busy sibling has fresh task-1.log 20s ago; silent sibling has stale task-1.log 12m ago;
+    // standalone command has NotificationTimeoutSeconds=900 (15m) but has been silent 6m (> 300s cap).
+    const busyTasksDir = path.join(env.brainDir, cidBusyChild, '.system_generated', 'tasks');
+    const silentTasksDir = path.join(env.brainDir, cidSilentChild, '.system_generated', 'tasks');
+    const cmdTasksDir = path.join(env.brainDir, cidLongTimeoutCmd, '.system_generated', 'tasks');
+    fs.mkdirSync(busyTasksDir, { recursive: true });
+    fs.mkdirSync(silentTasksDir, { recursive: true });
+    fs.mkdirSync(cmdTasksDir, { recursive: true });
+
+    const busyLog = path.join(busyTasksDir, 'task-1.log');
+    const silentLog = path.join(silentTasksDir, 'task-1.log');
+    const cmdLog = path.join(cmdTasksDir, 'task-1.log');
+    fs.writeFileSync(busyLog, 'active\n', 'utf8');
+    fs.writeFileSync(silentLog, 'silent\n', 'utf8');
+    fs.writeFileSync(cmdLog, 'waiting\n', 'utf8');
+    fs.utimesSync(busyLog, new Date(now - 20_000), new Date(now - 20_000));
+    fs.utimesSync(silentLog, new Date(now - 12 * 60_000), new Date(now - 12 * 60_000));
+    fs.utimesSync(cmdLog, new Date(now - 6 * 60_000), new Date(now - 6 * 60_000));
+
+    // Order silent child BEFORE parent in liveConversations to verify parent-first pass prevents duplicate alerts
+    const liveConversations = [
+      {
+        id: cidSilentChild,
+        title: 'Worker Beta',
+        parentConversationId: cidParent,
+        status: 'RUNNING',
+        notFullyIdle: true,
+        lastModifiedTime: now - 12 * 60_000,
+      },
+      {
+        id: cidBusyChild,
+        title: 'Worker Alpha',
+        parentConversationId: cidParent,
+        status: 'RUNNING',
+        lastModifiedTime: now - 20_000,
+      },
+      {
+        id: cidParent,
+        title: 'Parent Orchestrator',
+        status: 'RUNNING',
+        lastModifiedTime: now - 25 * 60_000,
+      },
+      {
+        id: cidLongTimeoutCmd,
+        title: 'Long Timeout Build',
+        status: 'RUNNING',
+        notFullyIdle: true,
+        lastModifiedTime: now - 6 * 60_000,
+      },
+    ];
+
+    const inspectBgState = (cid) => {
+      if (cid === cidParent) {
+        return { kind: 'subagent', detail: 'Swarm', toolName: 'invoke_subagent', count: 2 };
+      }
+      if (cid === cidBusyChild) {
+        return { kind: 'command', detail: 'npm run watch', toolName: 'run_command', stepIdx: 3, count: 1 };
+      }
+      if (cid === cidSilentChild) {
+        return {
+          kind: 'command',
+          detail: 'pytest -k slow',
+          toolName: 'run_command',
+          stepIdx: 9,
+          count: 2,
+          tasks: [
+            { stepIdx: 5, kind: 'command', toolName: 'run_command', detail: 'cargo build', notificationTimeoutSec: 60, isDaemon: false },
+            { stepIdx: 9, kind: 'command', toolName: 'run_command', detail: 'pytest -k slow', notificationTimeoutSec: 900, isDaemon: false },
+          ],
+        };
+      }
+      if (cid === cidLongTimeoutCmd) {
+        return {
+          kind: 'command',
+          detail: 'npm run e2e',
+          toolName: 'run_command',
+          stepIdx: 4,
+          notificationTimeoutSec: 900,
+          count: 1,
+        };
+      }
+      return { kind: 'bg-wait', detail: '', toolName: '', count: 0 };
+    };
+
+    const inbox = await buildDecisionInbox(
+      { liveConversations },
+      {
+        authorizedDirs: [env.repoDir],
+        nativeProjectsDir: env.nativeProjectsDir,
+        convWtDir: env.convWtDir,
+        brainDir: env.brainDir,
+        conversationsDir: env.conversationsDir,
+        stateDir: env.stateDir,
+        inspectBgState,
+        skipGitScan: true,
+        now,
+      }
+    );
+
+    assert.equal(inbox.ok, true);
+    const childAlerts = inbox.items.filter((it) => it.kind === 'swarm_alert' && it.meta?.childCid === cidSilentChild);
+    assert.equal(childAlerts.length, 2, 'emits distinct per-step alerts for silent child even when sibling is busy');
+    assert.ok(childAlerts.every((it) => it.cid === cidParent && it.parentCid === ''), 'child alerts attribute to top-level parent');
+    assert.deepEqual(
+      childAlerts.map((it) => it.meta.stepIdx).sort((a, b) => a - b),
+      [5, 9]
+    );
+    assert.match(childAlerts[0].summary, /^Subagent Worker Beta command silent 12m · /);
+
+    // No alert for busy child, no duplicate standalone alert with cid === cidSilentChild, and no generic parent subagent alert
+    assert.equal(inbox.items.some((it) => it.meta?.childCid === cidBusyChild), false);
+    assert.equal(inbox.items.some((it) => it.cid === cidSilentChild), false);
+    assert.equal(
+      inbox.items.some((it) => it.cid === cidParent && !it.meta?.childCid),
+      false,
+      'generic parent subagent alert suppressed once specific child alerts are emitted'
+    );
+
+    // 300s cap triggers on 6m-silent command despite notificationTimeoutSec=900
+    const cmdAlert = inbox.items.find((it) => it.cid === cidLongTimeoutCmd && it.meta?.alertType === 'stall');
+    assert.ok(cmdAlert, '300s cap surfaces 6m-silent command even with 900s notificationTimeoutSec');
+    assert.match(cmdAlert.summary, /^Command silent 6m · npm run e2e$/);
+
+    // Dismissing step 5 leaves step 9 active
+    const step5 = childAlerts.find((it) => it.meta.stepIdx === 5);
+    const dis = dismissInboxItem(
+      { id: step5.id, kind: 'swarm_alert', fingerprint: step5.fingerprint },
+      { stateDir: env.stateDir, now }
+    );
+    assert.equal(dis.ok, true);
+
+    const afterDis = await buildDecisionInbox(
+      { liveConversations },
+      {
+        authorizedDirs: [env.repoDir],
+        nativeProjectsDir: env.nativeProjectsDir,
+        convWtDir: env.convWtDir,
+        brainDir: env.brainDir,
+        conversationsDir: env.conversationsDir,
+        stateDir: env.stateDir,
+        inspectBgState,
+        skipGitScan: true,
+        now: now + 1000,
+      }
+    );
+    const remainingChildAlerts = afterDis.items.filter((it) => it.meta?.childCid === cidSilentChild);
+    assert.equal(remainingChildAlerts.length, 1);
+    assert.equal(remainingChildAlerts[0].meta.stepIdx, 9);
+
+    // Remote sanitizer preserves validated childCid & stepIdx
+    const remote = sanitizeInboxForRemote(afterDis, { homeDir: env.root });
+    const remoteChild = remote.items.find((it) => it.meta?.childCid === cidSilentChild);
+    assert.ok(remoteChild);
+    assert.equal(remoteChild.meta.stepIdx, 9);
+  } finally {
+    resetInboxGitCache();
+    fs.rmSync(env.root, { recursive: true, force: true });
+  }
+});

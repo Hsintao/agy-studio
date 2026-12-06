@@ -22,6 +22,20 @@ try {
 } catch {}
 
 const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
+
+export const CHARTER_ID_PREFIXES = Object.freeze({
+  distilledMilestone: 'dms:',
+  userMilestone: 'ms:u:',
+  fallbackMilestone: 'fb:',
+  distilledGuardrail: 'dgrd:',
+  userGuardrail: 'grd:u:',
+  autoGuardrail: 'grd:',
+  legacyInvariant: 'inv:',
+  distilledTombstone: 'dtomb:',
+  userTombstone: 'tomb:u:',
+  supersededDecision: 'sup:',
+  decision: 'dec:',
+});
 const FILE_EDIT_TOOLS = new Set([
   'edit_file',
   'write_file',
@@ -1023,28 +1037,51 @@ function buildIncrementalCharterSyncMessage(charter) {
   if (charter.lastUserEditSummary) {
     lines.push(`Recent Edit: ${cleanLine(charter.lastUserEditSummary, 180)}`);
   }
-  const goal = cleanLine(charter.userGoalOverride || charter.rootUserGoal || '', 260);
+  const ds = charter.derivedSummary && typeof charter.derivedSummary === 'object' ? charter.derivedSummary : null;
+  const goal = cleanLine(charter.userGoalOverride || ds?.goal || charter.rootUserGoal || '', 260);
   if (goal) lines.push(`Goal: ${goal}`);
   if (charter.phaseOverride) {
     lines.push(`Phase: ${cleanLine(charter.phaseOverride, 40)}`);
   }
 
   const msGlyph = { done: '✓', active: '▶', pending: '○' };
-  const msItems = (Array.isArray(charter.milestones) ? charter.milestones : [])
-    .filter((m) => m && m.id && !dismissed.has(m.id) && m.text)
-    .slice(-8);
-  if (msItems.length > 0) {
+  const storedList = Array.isArray(charter.milestones) ? charter.milestones : [];
+  const storedById = new Map();
+  const userCustomMs = [];
+  for (const m of storedList) {
+    if (!m || !m.id || dismissed.has(m.id)) continue;
+    storedById.set(m.id, m);
+    if (m.source === 'user') userCustomMs.push(m);
+  }
+  const baseMs =
+    Array.isArray(ds?.milestones) && ds.milestones.length > 0 ? ds.milestones : storedList;
+  const msItems = [];
+  const seenMsIds = new Set();
+  for (const m of baseMs) {
+    if (!m || !m.id || dismissed.has(m.id) || seenMsIds.has(m.id) || !m.text) continue;
+    seenMsIds.add(m.id);
+    const override = storedById.get(m.id);
+    msItems.push(override ? { ...m, status: override.status || m.status } : m);
+  }
+  for (const u of userCustomMs) {
+    if (seenMsIds.has(u.id) || !u.text) continue;
+    seenMsIds.add(u.id);
+    msItems.push(u);
+  }
+  const recentMs = msItems.slice(-12);
+  if (recentMs.length > 0) {
     lines.push('Execution Path:');
-    for (const m of msItems) {
-      lines.push(`- [${msGlyph[m.status] || '○'}] ${cleanLine(m.text, 120)}`);
+    for (const m of recentMs) {
+      const stagePrefix = m.stage ? `[${cleanLine(m.stage, 16)}] ` : '';
+      lines.push(`- [${msGlyph[m.status] || '○'}] ${stagePrefix}${cleanLine(m.text, 120)}`);
     }
   }
 
   const guardItems = [];
   const seenGuard = new Set();
-  const pushGuard = (id, text) => {
+  const pushGuard = (id, text, altId = '') => {
     const clean = cleanLine(text, 160);
-    if (!id || !clean || dismissed.has(id)) return;
+    if (!id || !clean || dismissed.has(id) || (altId && dismissed.has(altId))) return;
     const key = clean.toLowerCase();
     if (seenGuard.has(key)) return;
     seenGuard.add(key);
@@ -1053,11 +1090,27 @@ function buildIncrementalCharterSyncMessage(charter) {
   for (const g of Array.isArray(charter.userGuardrails) ? charter.userGuardrails : []) {
     pushGuard(g?.id, g?.rule);
   }
-  for (const inv of Array.isArray(charter.derivedSummary?.activeInvariants) ? charter.derivedSummary.activeInvariants : []) {
-    pushGuard(`inv:${sha1Short(inv)}`, inv);
-  }
-  for (const g of Array.isArray(charter.guardrails) ? charter.guardrails : []) {
-    pushGuard(`grd:${g?.hopCid}#${g?.stepIdx}`, g?.rule);
+  const guardrailIds = ds?.guardrailIds && typeof ds.guardrailIds === 'object' ? ds.guardrailIds : null;
+  if (Array.isArray(ds?.guardrails)) {
+    for (const raw of ds.guardrails) {
+      const clean = cleanLine(raw, 140);
+      if (!clean) continue;
+      const stableId =
+        guardrailIds?.[clean] ||
+        guardrailIds?.[raw] ||
+        `${CHARTER_ID_PREFIXES.distilledGuardrail}${sha1Short(clean)}`;
+      const legacyInvId = `${CHARTER_ID_PREFIXES.legacyInvariant}${sha1Short(raw)}`;
+      pushGuard(stableId, clean, legacyInvId);
+    }
+  } else {
+    for (const inv of Array.isArray(ds?.activeInvariants) ? ds.activeInvariants : []) {
+      const clean = cleanLine(inv, 160);
+      if (!clean) continue;
+      pushGuard(`${CHARTER_ID_PREFIXES.legacyInvariant}${sha1Short(inv)}`, clean);
+    }
+    for (const g of Array.isArray(charter.guardrails) ? charter.guardrails : []) {
+      pushGuard(`${CHARTER_ID_PREFIXES.autoGuardrail}${g?.hopCid}#${g?.stepIdx}`, g?.rule);
+    }
   }
   if (guardItems.length > 0) {
     lines.push('Active Guardrails:');
@@ -1077,11 +1130,26 @@ function buildIncrementalCharterSyncMessage(charter) {
   for (const t of Array.isArray(charter.userTombstones) ? charter.userTombstones : []) {
     pushTomb(t?.id, t?.text);
   }
-  for (const t of Array.isArray(charter.derivedSummary?.tombstones) ? charter.derivedSummary.tombstones : []) {
-    pushTomb(`dtomb:${sha1Short(t)}`, t);
+  const tombstoneIds = ds?.tombstoneIds && typeof ds.tombstoneIds === 'object' ? ds.tombstoneIds : null;
+  const dsTombstones = Array.isArray(ds?.tombstones) ? ds.tombstones : [];
+  for (const raw of dsTombstones) {
+    const clean = cleanLine(raw, 140);
+    if (!clean) continue;
+    const stableId =
+      tombstoneIds?.[clean] ||
+      tombstoneIds?.[raw] ||
+      `${CHARTER_ID_PREFIXES.distilledTombstone}${sha1Short(clean)}`;
+    pushTomb(stableId, clean);
   }
-  for (const d of Array.isArray(charter.decisions) ? charter.decisions : []) {
-    if (d?.supersededBy) pushTomb(`sup:${d.hopCid}#${d.stepIdx}`, `${d.userVerdict} (superseded by ${d.supersededBy})`);
+  if (dsTombstones.length === 0) {
+    for (const d of Array.isArray(charter.decisions) ? charter.decisions : []) {
+      if (d?.supersededBy) {
+        pushTomb(
+          `${CHARTER_ID_PREFIXES.supersededDecision}${d.hopCid}#${d.stepIdx}`,
+          `${d.userVerdict} (superseded by ${d.supersededBy})`
+        );
+      }
+    }
   }
   if (tombItems.length > 0) {
     lines.push('Falsified Dead-Ends (Do NOT Repeat):');

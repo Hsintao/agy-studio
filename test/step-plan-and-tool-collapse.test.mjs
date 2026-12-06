@@ -252,7 +252,7 @@ test('step-stream auto-collapses running tool-group-collapsible without ghost fl
     mod.sync();
     assert.equal(waitBtn.getAttribute('aria-expanded'), 'true');
 
-    // 5b. Auto-collapsed tool group re-expands if a WAITING step arrives later
+    // 5b. Active status=2 step stays open until finished, auto-collapses on DONE (status=3), and re-expands if a WAITING step arrives later
     const laterWrap = doc.createElement('div');
     laterWrap.className = 'relative';
     const laterBtn = doc.createElement('button');
@@ -275,8 +275,11 @@ test('step-stream auto-collapses running tool-group-collapsible without ghost fl
     doc.querySelector('[data-testid="agent-response"]').appendChild(laterWrap);
 
     mod.sync();
+    assert.equal(laterBtn.getAttribute('aria-expanded'), 'true');
+    laterSteps[0].status = 3;
+    mod.sync();
     assert.equal(laterBtn.getAttribute('aria-expanded'), 'false');
-    laterSteps[0].status = 9;
+    laterSteps.push({ status: 9 });
     mod.sync();
     assert.equal(laterBtn.getAttribute('aria-expanded'), 'true');
 

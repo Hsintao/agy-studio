@@ -161,6 +161,79 @@ export function checkSubagentClusterGuard(toolName, args) {
   return null;
 }
 
+const MAX_SUBAGENT_WAIT_SEC = 120;
+
+function parseLoopMultiplier(cmd) {
+  let maxMult = 1;
+  for (const m of cmd.matchAll(/\\?\$\(\s*seq\s+(\d+)(?:\s+(\d+))?(?:\s+(\d+))?\s*\)/g)) {
+    const nums = [m[1], m[2], m[3]].filter(Boolean).map(Number);
+    const [start, step, end] =
+      nums.length === 1 ? [1, 1, nums[0]] : nums.length === 2 ? [nums[0], 1, nums[1]] : [nums[0], nums[1], nums[2]];
+    if (step > 0 && end >= start) maxMult = Math.max(maxMult, Math.floor((end - start) / step) + 1);
+  }
+  for (const m of cmd.matchAll(/\{(\d+)\.\.(\d+)(?:\.\.(\d+))?\}/g)) {
+    const start = Number(m[1]);
+    const end = Number(m[2]);
+    const step = Math.max(1, Number(m[3] || 1));
+    if (end >= start) maxMult = Math.max(maxMult, Math.floor((end - start) / step) + 1);
+  }
+  for (const m of cmd.matchAll(/\bfor\s*\(\([^;]*;[^;<]*(<=|<)\s*(\d+)[^)]*\)\)/g)) {
+    const limit = Number(m[2]);
+    maxMult = Math.max(maxMult, m[1] === '<' ? limit : limit + 1);
+  }
+  for (const m of cmd.matchAll(/\bfor\s+[A-Za-z_]\w*\s+in\s+([^;\n]+?)(?=\s*(?:;|\bdo\b))/g)) {
+    const rawList = m[1].trim();
+    if (!rawList || /[$`{]/.test(rawList)) continue;
+    const items = rawList.split(/\s+/).filter(Boolean);
+    if (items.length > 1) maxMult = Math.max(maxMult, items.length);
+  }
+  return maxMult;
+}
+
+function estimateWaitCommandSeconds(cmdLine) {
+  const scrubbed = String(cmdLine || '')
+    .replace(/\bcat\s+<<['"]?([A-Za-z0-9_-]+)['"]?[\s\S]*?\r?\n\1\b/g, ' ')
+    .replace(/\b(?:grep|egrep|fgrep|rg|sed|awk|echo|printf)\s+(?:-[A-Za-z]+\s+)*(?:'[^']*'|"(?:\\.|[^"$`])*")/g, ' ')
+    .replace(/--\S*sleep(?:=|\s+)\S+/gi, ' ');
+
+  const sleeps = [];
+  for (const m of scrubbed.matchAll(/(?:^|[;&|(\n"'`\s])sleep\s+(\d+(?:\.\d+)?)([smhd]?)(?=$|[\s;&|)"'`])/gi)) {
+    const n = Number(m[1]);
+    const unit = (m[2] || 's').toLowerCase();
+    const mult = unit === 'h' ? 3600 : unit === 'm' ? 60 : unit === 'd' ? 86400 : 1;
+    if (Number.isFinite(n) && n > 0) sleeps.push(n * mult);
+  }
+  if (!sleeps.length) return 0;
+
+  const totalSleep = sleeps.reduce((sum, s) => sum + s, 0);
+  if (/\b(?:while\s+(?:true|:|\[\s*1\s*\]|1\b)|until\b)/i.test(scrubbed)) {
+    return Infinity;
+  }
+  return totalSleep * parseLoopMultiplier(scrubbed);
+}
+
+/**
+ * Guard subagent `run_command` calls against long sleep/polling loops (>120s).
+ * Leaves bare NotificationTimeoutSeconds unblocked so build/test commands are never rejected.
+ */
+export function checkSubagentRunCommandWaitGuard(toolName, args) {
+  if (toolName !== 'run_command') return null;
+  if (args?.IsDaemon === true || String(args?.IsDaemon || '').toLowerCase() === 'true') {
+    return null;
+  }
+  const cmdLine = String(args?.CommandLine || args?.command || '').trim();
+  if (!cmdLine) return null;
+  if (estimateWaitCommandSeconds(cmdLine) > MAX_SUBAGENT_WAIT_SEC) {
+    return {
+      decision: 'deny',
+      reason:
+        '[MAGA Fleet · Bounded Wait Guard] Subagent run_command contains a long sleep/polling loop (>120s). ' +
+        'Use <=90s bounded checks, inspect tail logs first to confirm format, print 1 progress line per poll, and return >5m waits to the parent.',
+    };
+  }
+  return null;
+}
+
 function parseRowsTail(transcriptPath, fsModule = fs) {
   if (!transcriptPath || typeof transcriptPath !== 'string' || !fsModule.existsSync(transcriptPath)) {
     return [];
