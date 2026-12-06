@@ -701,6 +701,28 @@ export function createRemoteTapModule(rt, modelApi = null) {
       steps.push(extractStepRecord(rawSteps[i], i));
     }
 
+    let activeStepIndices = null;
+    const activeOlderTasks = [];
+    if (beforeIdx === null) {
+      activeStepIndices = [];
+      for (let i = 0; i < total; i++) {
+        const st = normalizeStepStatus(rawSteps[i]?.status);
+        if (st === 'RUNNING' || st === 'PENDING' || st === 'QUEUED' || st === 'WAITING' || /RUNNING|PENDING|QUEUED|WAITING/.test(st)) {
+          activeStepIndices.push(i);
+          if (i < startIdx) {
+            const rec = extractStepRecord(rawSteps[i], i);
+            if (rec) activeOlderTasks.push(rec);
+          }
+        }
+      }
+      if (activeStepIndices.length > 64) {
+        activeStepIndices = activeStepIndices.slice(-64);
+      }
+      if (activeOlderTasks.length > 16) {
+        activeOlderTasks.splice(0, activeOlderTasks.length - 16);
+      }
+    }
+
     let latestStepPlan = null;
     if (beforeIdx === null && total > 0) {
       const MAX_PLAN_LOOKBACK_STEPS = 400; // ~4 pages backward from newest step; stop immediately on first match
@@ -770,6 +792,8 @@ export function createRemoteTapModule(rt, modelApi = null) {
       turnActive,
       backgroundRunning,
       steps,
+      ...(Array.isArray(activeStepIndices) ? { activeStepIndices } : {}),
+      ...(activeOlderTasks.length > 0 ? { activeOlderTasks } : {}),
       ...(latestStepPlan ? { latestStepPlan } : {}),
       hasMore: startIdx > 0,
       nextBeforeIdx: startIdx > 0 ? startIdx : null,

@@ -500,26 +500,15 @@ export function readConversationSnapshotFromDisk(
   let steps = [];
   let status = 'IDLE';
   let hasMore = false;
+  let activeStepIndices = null;
+  let activeOlderTasks = [];
 
   if (safeDb && DatabaseSync) {
     let db = null;
     try {
       db = openReadOnlySqlite(dbPath);
       if (db) {
-        const rows = hasBefore
-          ? db
-              .prepare(
-                'SELECT idx, step_type, status, metadata, error_details, step_payload FROM steps WHERE idx < ? ORDER BY idx DESC LIMIT ?'
-              )
-              .all(beforeIdx, MAX_SNAPSHOT_STEPS + 1)
-          : db
-              .prepare(
-                'SELECT idx, step_type, status, metadata, error_details, step_payload FROM steps ORDER BY idx DESC LIMIT ?'
-              )
-              .all(MAX_SNAPSHOT_STEPS + 1);
-        hasMore = rows.length > MAX_SNAPSHOT_STEPS;
-        const slice = (hasMore ? rows.slice(0, MAX_SNAPSHOT_STEPS) : rows).reverse();
-        steps = slice.map((row) => {
+        const mapRowToStep = (row) => {
           const tx = txMap.get(row.idx);
           const pb = decodeProtoStepFields(row);
           const normStatus = mapDiskStepStatus(row.status, tx?.status);
@@ -541,7 +530,35 @@ export function readConversationSnapshotFromDisk(
             toolCalls,
             error: pb.error
           };
-        });
+        };
+        const rows = hasBefore
+          ? db
+              .prepare(
+                'SELECT idx, step_type, status, metadata, error_details, step_payload FROM steps WHERE idx < ? ORDER BY idx DESC LIMIT ?'
+              )
+              .all(beforeIdx, MAX_SNAPSHOT_STEPS + 1)
+          : db
+              .prepare(
+                'SELECT idx, step_type, status, metadata, error_details, step_payload FROM steps ORDER BY idx DESC LIMIT ?'
+              )
+              .all(MAX_SNAPSHOT_STEPS + 1);
+        hasMore = rows.length > MAX_SNAPSHOT_STEPS;
+        const slice = (hasMore ? rows.slice(0, MAX_SNAPSHOT_STEPS) : rows).reverse();
+        steps = slice.map(mapRowToStep);
+        if (!hasBefore) {
+          const minWindowIdx = steps.length > 0 ? steps[0].idx : Infinity;
+          const activeRows = db
+            .prepare(
+              'SELECT idx, step_type, status, metadata, error_details, step_payload FROM steps WHERE status IN (1, 2, 8) ORDER BY idx DESC LIMIT 64'
+            )
+            .all()
+            .reverse();
+          activeStepIndices = activeRows.map((r) => Number(r.idx)).filter((n) => Number.isInteger(n));
+          activeOlderTasks = activeRows
+            .filter((r) => Number(r.idx) < minWindowIdx)
+            .slice(-16)
+            .map(mapRowToStep);
+        }
       }
     } catch {
     } finally {
@@ -583,8 +600,10 @@ export function readConversationSnapshotFromDisk(
     source: 'disk',
     status,
     turnActive: status === 'RUNNING' || status === 'WAITING',
-    backgroundRunning: false,
+    backgroundRunning: status === 'IDLE' && Array.isArray(activeStepIndices) && activeStepIndices.length > 0,
     steps,
+    ...(Array.isArray(activeStepIndices) ? { activeStepIndices } : {}),
+    ...(activeOlderTasks.length > 0 ? { activeOlderTasks } : {}),
     ...(latestStepPlan ? { latestStepPlan } : {}),
     hasMore,
     nextBeforeIdx: hasMore && steps.length > 0 ? steps[0].idx : null,

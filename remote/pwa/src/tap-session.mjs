@@ -13,7 +13,7 @@ import {
   syncNativeWatcherBinding,
   triggerGuardedAuthReload,
 } from './mobile-enhancements.mjs';
-import { UUID_RE, isRunningStatus, mergeSummariesDelta } from './ui-helpers.mjs';
+import { UUID_RE, isRunningStatus, mergeSummariesDelta, reconcilePreservedOlderSteps } from './ui-helpers.mjs';
 import { createIdempotencyKey, createRemoteWsClient } from './ws-client.mjs';
 
 export function createTapSessionController({
@@ -144,10 +144,11 @@ export function createTapSessionController({
       const prevMin = prev.steps[0]?.idx;
       const nextMin = snap.steps[0]?.idx;
       if (Number.isInteger(prevMin) && Number.isInteger(nextMin) && prevMin < nextMin) {
-        const mergedSteps = mergeStepsByIdx(
-          prev.steps.filter((s) => Number.isInteger(s?.idx) && s.idx < nextMin),
-          snap.steps
-        );
+        const preservedOlder = reconcilePreservedOlderSteps(prev.steps, {
+          nextMin,
+          activeStepIndices: snap.activeStepIndices,
+        });
+        const mergedSteps = mergeStepsByIdx(preservedOlder, snap.steps);
         nextSnap = {
           ...snap,
           steps: mergedSteps,
@@ -188,7 +189,10 @@ export function createTapSessionController({
       const refs = getWorkspaceRefs?.();
       const prevScrollHeight = refs?.timeline?.scrollHeight || 0;
       const prevScrollTop = refs?.timeline?.scrollTop || 0;
-      const mergedSteps = mergeStepsByIdx(older?.steps, cur?.steps);
+      const olderReconciled = Array.isArray(cur?.activeStepIndices)
+        ? reconcilePreservedOlderSteps(older?.steps, { activeStepIndices: cur.activeStepIndices })
+        : older?.steps;
+      const mergedSteps = mergeStepsByIdx(olderReconciled, cur?.steps);
       state.snapshots.set(cascadeId, {
         ...(cur || older),
         steps: mergedSteps,

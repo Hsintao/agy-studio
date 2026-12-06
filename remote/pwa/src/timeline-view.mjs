@@ -856,17 +856,30 @@ function renderActivityGroup(stepsBatch, { hideThinkingProse = true, execById = 
   );
 }
 
-function collectLiveExecutionState({ steps, execById, planArgsById, state, convo, cid }) {
+function collectLiveExecutionState({ steps, snap = null, execById, planArgsById, state, convo, cid }) {
   const runningTasks = [];
   const seenTaskKeys = new Set();
   let latestFocus = '';
   let latestChecklist = null;
+  const authoritativeActiveSet = Array.isArray(snap?.activeStepIndices)
+    ? new Set(snap.activeStepIndices.map((n) => Number(n)).filter((n) => Number.isInteger(n)))
+    : null;
+  const scanSteps = Array.isArray(steps) ? steps.slice() : [];
+  if (Array.isArray(snap?.activeOlderTasks) && snap.activeOlderTasks.length > 0) {
+    const existingIdxs = new Set(scanSteps.map((s) => s?.idx).filter((n) => Number.isInteger(n)));
+    for (const older of snap.activeOlderTasks) {
+      if (older && Number.isInteger(older.idx) && !existingIdxs.has(older.idx)) {
+        scanSteps.unshift(older);
+      }
+    }
+  }
 
-  if (Array.isArray(steps)) {
-    for (const step of steps) {
+  for (const step of scanSteps) {
       if (!step) continue;
       const t = String(step.type || '');
       const stepSt = normalizeStepStatus(step.status).label;
+      const isAuthoritativelyActive =
+        !authoritativeActiveSet || !Number.isInteger(step.idx) || authoritativeActiveSet.has(step.idx);
       const tcs = Array.isArray(step.toolCalls) ? step.toolCalls : [];
 
       for (let ti = 0; ti < tcs.length; ti++) {
@@ -885,7 +898,7 @@ function collectLiveExecutionState({ steps, execById, planArgsById, state, convo
           if (cl) latestChecklist = cl;
         }
 
-        if ((t === 'TOOL_CALL' || t === 'GENERIC' || t === '132') && (stepSt === 'RUNNING' || stepSt === 'QUEUED')) {
+        if (isAuthoritativelyActive && (t === 'TOOL_CALL' || t === 'GENERIC' || t === '132') && (stepSt === 'RUNNING' || stepSt === 'QUEUED')) {
           const dedupKey = tcId || `step:${step.idx}:${ti}`;
           if (!seenTaskKeys.has(dedupKey)) {
             seenTaskKeys.add(dedupKey);
@@ -901,7 +914,7 @@ function collectLiveExecutionState({ steps, execById, planArgsById, state, convo
         }
       }
 
-      if (tcs.length === 0 && (t === 'TOOL_CALL' || t === 'GENERIC' || t === '132') && (stepSt === 'RUNNING' || stepSt === 'QUEUED')) {
+      if (isAuthoritativelyActive && tcs.length === 0 && (t === 'TOOL_CALL' || t === 'GENERIC' || t === '132') && (stepSt === 'RUNNING' || stepSt === 'QUEUED')) {
         const dedupKey = `raw:${step.idx}`;
         if (!seenTaskKeys.has(dedupKey)) {
           seenTaskKeys.add(dedupKey);
@@ -915,7 +928,6 @@ function collectLiveExecutionState({ steps, execById, planArgsById, state, convo
           });
         }
       }
-    }
   }
 
   const runningSubagents = [];
@@ -1893,7 +1905,7 @@ export function renderDetailTimeline({
     );
   }
 
-  const liveExec = collectLiveExecutionState({ steps, execById, planArgsById, state, convo, cid });
+  const liveExec = collectLiveExecutionState({ steps, snap, execById, planArgsById, state, convo, cid });
   const livePanel = renderLiveExecutionPanel({
     cid,
     isLiveRunning: isLiveRunning && !hasLiveStreamCard && waiting.length === 0,
