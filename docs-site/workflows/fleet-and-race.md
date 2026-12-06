@@ -33,7 +33,7 @@ When one model stalls or you want competing implementations for a hard feature:
 
 1. **Read-only working-tree snapshot**: `race-git.mjs` exports your uncommitted edits via an isolated temporary `GIT_INDEX_FILE` without altering your current working directory, then spawns 2–3 isolated worktrees.
 2. **Quota-aware defaults (`getQuotaAwareRaceDefaults`)**: picks healthy Gemini contenders first so scarce Claude weekly headroom is protected unless explicitly overridden.
-3. **`K×K` Cross-Test Matrix**: runs each contender's tests against every contender's branch inside isolated paths (`NODE_TEST_CONTEXT` isolated) to expose overfitting or missing edge cases.
+3. **`K×K` Cross-Test Matrix (Node test suites)**: runs each contender's Node `.test`/`.spec.{js,mjs,cjs}` tests against every contender's branch inside isolated paths (`NODE_TEST_CONTEXT` isolated) to expose overfitting or missing edge cases.
 4. **Test-Union Landing**: optionally merges passing tests written by losing contenders onto the winner's branch and re-verifies before landing to `main` (desktop-only).
 
 ![Fork and Race parallel model evaluation](/images/demo-fork-race-v2.webp)

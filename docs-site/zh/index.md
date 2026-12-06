@@ -3,8 +3,8 @@ layout: home
 
 hero:
   name: AGY Studio
-  text: 给 Antigravity Desktop 装上多仓协作与核验合入层。
-  tagline: 按对话隔离 Git Worktree、在顶栏按真实退出码核验合入、协调并行子代理与长会话接力，并在手机上完成远程审批。
+  text: 并行开 Agent 很容易，放心合入很难。
+  tagline: 给 Google Antigravity Desktop 补齐工作树隔离、真实退出码核验合入、带本地改动的多模型同题对比与手机远程审批。
   image:
     src: /images/icons/hero-emblem.png
     alt: AGY Studio 徽标
@@ -20,20 +20,20 @@ hero:
       link: https://github.com/LiWithDream/agy-studio
 
 features:
-  - title: 顶栏核验合入与 Worktree 隔离
-    details: 按真实退出码校验测试与防作弊检查、提前扫描多 Worktree 文件碰撞、支持 5 类项目自适应护栏与离线历史试跑。
+  - title: 真实退出码核验与冲突雷达
+    details: 直接解析实跑退出码拆穿 || true 假绿灯，拦截删测或跳过断言，合入前扫描跨工作树冲突并一键导出 PR 摘要。
     link: /zh/workflows/verify-and-land
     linkText: 核验与合入
-  - title: maga-fleet 子代理与 Fork/Race
-    details: 分派只读 Scout 与不相交写集 Worker 并行推进，连续同错引导至 /boost，或拉起 2–3 路模型跑 K×K 交叉测试。
+  - title: 独立工作树与离线试跑护栏
+    details: 按对话隔离 Git Worktree，按项目类型切换护栏，收紧规则前先用本机历史日志离线回放并支持 10 份快照撤销。
+    link: /zh/projects/worktrees-and-governance
+    linkText: 工作树与规则
+  - title: 带现场改动的多模型对比与子代理
+    details: 把本地未提交改动直接分叉给 2–3 个模型跑交叉测试，或并行分派只读调研、不相交文件修改与独立复核子代理。
     link: /zh/workflows/fleet-and-race
     linkText: 并行协同
-  - title: 自治兜底、长会话接力与经验提炼
-    details: 支持断线无痕续跑、等待前趁热压缩与 Plan/Opus/Carbon 审查门禁；G >= 2 启用交互式 Lineage v2 接力卡并提炼历史经验。
-    link: /zh/workflows/lineage-and-learn
-    linkText: 接力与提炼
-  - title: 手机远程审批与桌面驾驶舱
-    details: 回环 PWA 与原生 Android 后台通知审批，配合置顶步骤计划条、运行中工具自动折叠、两行底栏与上下文用量概览。
+  - title: 长会话接力与手机远程审批
+    details: 断线无痕续跑、趁缓存仍热压缩、多轮压缩后钉住目标与锁边界，并在手机 PWA 或原生 Android 上一键审批。
     link: /zh/remote/remote-control
     linkText: 远程控制
 ---
@@ -44,9 +44,9 @@ import { withBase } from 'vitepress';
 
 <div class="agy-home-band">
   <div class="agy-showcase-card">
-    <img :src="withBase('/images/zh/projects-hub-v2.png')" alt="AGY Studio 多仓库工作区中心：展示活跃 Git Worktree 分支、运行中子代理、后台命令、审批锁与侧栏状态" />
+    <img :src="withBase('/images/zh/demo-verify-land-v2.webp')" alt="AGY Studio 顶栏核验合入拦截被 npm test || true 掩盖的失败退出码与跨工作树冲突，变基复测通过后解锁合入 main" />
     <p class="agy-showcase-caption">
-      <strong>多仓库工作区中心</strong>：在一页内总览活跃 Git Worktree 分支、运行中子代理、后台命令、待确认锁状态与项目用量占比（画面为演示数据）。
+      <strong>工作树解决文件不打架，AGY Studio 解决“你敢不敢合入”。</strong>在会话顶栏直接拦截被 <code>|| true</code> 掩盖的失败测试与跨分支冲突，复测真实通过后才解锁合入 <code>main</code>（画面为演示数据）。
     </p>
   </div>
 </div>
@@ -55,7 +55,7 @@ import { withBase } from 'vitepress';
 <div class="agy-quickstart-panel">
 <div class="agy-quickstart-head">
 <h2>一行提示词交给 Agent 自动安装</h2>
-<span class="agy-quickstart-meta">macOS &amp; Windows 10/11 · Node.js ≥ 22 · Antigravity Desktop 2.0 (2.36.x)</span>
+<span class="agy-quickstart-meta">macOS &amp; Windows 10/11 · Node.js ≥ 22 · Antigravity Desktop 2.0（2.36.x 基线 · macOS 2.38.0 实测通过）</span>
 </div>
 
 ```text
@@ -69,15 +69,15 @@ import { withBase } from 'vitepress';
 </div>
 <div class="agy-trust-item">
 <span class="agy-trust-label">宿主漂移安全模式</span>
-<span class="agy-trust-desc">已在 2.36.x 验证；若宿主升级破坏关键契约，连续两次探测失败即退回只读安全模式。</span>
+<span class="agy-trust-desc">契约基线 2.36.x（macOS 2.38.0 实测通过）；若宿主升级破坏关键契约，连续两次探测失败即退回只读安全模式。</span>
 </div>
 <div class="agy-trust-item">
 <span class="agy-trust-label">随时暂停与还原</span>
 <span class="agy-trust-desc">运行 <code>npm run studio:off</code> / <code>studio:on</code> 停启，或用卸载脚本完整清理受管块。</span>
 </div>
 <div class="agy-trust-item">
-<span class="agy-trust-label">本地只读计算</span>
-<span class="agy-trust-desc">无遥测上报、不读取原始思考链，双端 CI 覆盖 macOS 与 Windows 非 ASCII 路径。</span>
+<span class="agy-trust-label">本地计算与思考链脱敏</span>
+<span class="agy-trust-desc">无遥测上报、绝不向远程传输原始思考链，分支合入严格限定在桌面端执行。</span>
 </div>
 </div>
 </div>
@@ -85,18 +85,18 @@ import { withBase } from 'vitepress';
 
 <div class="agy-home-band">
 <div class="agy-tour-header">
-<h2>覆盖桌面单会话与多仓并行的完整手册</h2>
+<h2>Fork → Race → Verify → Land</h2>
 <p>按工作流场景进入对应的操作说明与边界参考。</p>
 </div>
 <div class="agy-tour-grid">
-<a class="agy-tour-card" :href="withBase('/zh/workflows/verify-and-land')">
+<a class="agy-tour-card" :href="withBase('/zh/projects/worktrees-and-governance')">
 <div class="agy-tour-media">
-<img :src="withBase('/images/zh/demo-git-worktree-v2.webp')" alt="对话级 Git Worktree 切换与顶栏 Verify &amp; Land 核验合入" />
+<img :src="withBase('/images/zh/projects-hub-v2.png')" alt="AGY Studio 多仓库工作区中心：总览活跃工作树、子代理、后台命令与审批锁" />
 </div>
 <div class="agy-tour-body">
-<span class="agy-tour-tag is-rose">隔离与合入</span>
-<h3 class="agy-tour-title">对话级 Worktree、Verify &amp; Land 与碰撞雷达</h3>
-<p class="agy-tour-desc">按对话隔离分支，读取真实命令退出码与防作弊状态，预警跨分支冲突后再安全合入 <code>main</code>。</p>
+<span class="agy-tour-tag is-rose">工作树与总览</span>
+<h3 class="agy-tour-title">多仓库工作树隔离与离线试跑护栏</h3>
+<p class="agy-tour-desc">按对话隔离 Git Worktree、收紧规则前先跑本机历史会话回放，并在多仓库中心一眼总览全部进度。</p>
 </div>
 </a>
 <a class="agy-tour-card" :href="withBase('/zh/workflows/fleet-and-race')">
@@ -105,18 +105,18 @@ import { withBase } from 'vitepress';
 </div>
 <div class="agy-tour-body">
 <span class="agy-tour-tag is-terra">并行协同</span>
-<h3 class="agy-tour-title">maga-fleet 子代理与 Fork/Race 对比</h3>
-<p class="agy-tour-desc">只读 Scout 与不相交文件 Worker 并行推进，连续报错引导 /boost，或拉起 2–3 路模型跑 K×K 交叉测试。</p>
+<h3 class="agy-tour-title">带现场改动分叉 2–3 模型打擂</h3>
+<p class="agy-tour-desc">在独立工作树中跑多模型交叉测试择优合入，或并行分派只读调研与不相交文件修改子代理。</p>
 </div>
 </a>
-<a class="agy-tour-card" :href="withBase('/zh/cockpit/overview-and-dock')">
+<a class="agy-tour-card" :href="withBase('/zh/remote/remote-control')">
 <div class="agy-tour-media">
-<img :src="withBase('/images/zh/demo-model-menu-v2.webp')" alt="精简两行底栏、置顶步骤条与上下文配额概览" />
+<img :src="withBase('/images/zh/demo-remote-phone-v2.png')" alt="AGY Studio 手机远程 PWA 审批收件箱与实时会话确认界面" />
 </div>
 <div class="agy-tour-body">
-<span class="agy-tour-tag">桌面驾驶舱</span>
-<h3 class="agy-tour-title">两行底栏、置顶步骤条与上下文概览</h3>
-<p class="agy-tour-desc">顶置 Orchestrator 开关、输入框置顶步骤条、折叠运行中工具卡，以及右侧上下文与双池消耗刻度。</p>
+<span class="agy-tour-tag">移动审批与接力</span>
+<h3 class="agy-tour-title">离开工位也能在手机一键审批</h3>
+<p class="agy-tour-desc">跨压缩钉住核心目标与文件锁，通过本地回环 PWA 或原生 Android 推送及时放行阻塞步骤。</p>
 </div>
 </a>
 </div>

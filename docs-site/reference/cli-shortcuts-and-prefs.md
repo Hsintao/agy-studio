@@ -105,6 +105,7 @@ All tables below are automatically synced from `package.json`, CLI entrypoints, 
 | `resumeBannerEnabled` | `true` | `boolean` |
 | `overviewUsageEnabled` | `true` | `boolean` |
 | `overviewUsageDefaultPeriod` | `day` | `day` · `week` · `month` |
+| `quotaDisplayMode` | `used` | `used` · `remaining` |
 | `subagentFooterEnabled` | `true` | `boolean` |
 | `sidebarProjectCapEnabled` | `true` | `boolean` |
 | `sidebarProjectMaxPerProject` | `4` | `number` |
