@@ -1021,6 +1021,24 @@ export function createMetricsQuotaModule(rt) {
     pop.style.bottom = `${bottom}px`;
   }
 
+  function getQuotaDisplayMode() {
+    try {
+      const attr =
+        typeof document === 'object' && document?.documentElement
+          ? document.documentElement.getAttribute('data-agy-quota-display')
+          : null;
+      if (attr === 'remaining' || attr === 'used') return attr;
+      if (typeof localStorage === 'object' && localStorage) {
+        const raw = localStorage.getItem('agy_studio_prefs_cache_v1');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.quotaDisplayMode === 'remaining') return 'remaining';
+        }
+      }
+    } catch {}
+    return 'used';
+  }
+
   function formatQuotaUsedPctStr(val) {
     const clamped = Math.max(0, Math.min(100, val));
     if (clamped <= 0) return '0';
@@ -1030,6 +1048,7 @@ export function createMetricsQuotaModule(rt) {
 
   function renderQuotaPopoverBody() {
     const pop = ensureQuotaPopover();
+    const isRemainingMode = getQuotaDisplayMode() === 'remaining';
     const curCid = getActiveCascadeId();
     const hasCtx = Boolean(curCid && rtState.latestCtxState.cascadeId === curCid && rtState.latestCtxState.hasData);
     const compactStatus = detectCompactStatus(curCid);
@@ -1122,7 +1141,14 @@ export function createMetricsQuotaModule(rt) {
         .map((b) => {
           const rem = readBucketRemaining(b);
           const usedRaw = Math.max(0, Math.min(100, (1 - rem) * 100));
+          const remRaw = Math.max(0, Math.min(100, 100 - usedRaw));
           const usedPctStr = formatQuotaUsedPctStr(usedRaw);
+          const remPctStr = formatQuotaUsedPctStr(remRaw);
+          const barRaw = isRemainingMode ? remRaw : usedRaw;
+          const pctLabel = isRemainingMode ? `${remPctStr}% ${L('可用', 'left')}` : `${usedPctStr}%`;
+          const itemTip = isRemainingMode
+            ? L(`可用 ${remPctStr}% · 已用 ${usedPctStr}%`, `${remPctStr}% left · ${usedPctStr}% used`)
+            : L(`已用 ${usedPctStr}% · 剩余 ${remPctStr}%`, `${usedPctStr}% used · ${remPctStr}% left`);
           const win = String(b.window || '').trim().toLowerCase();
           const title =
             win === '5h'
@@ -1134,12 +1160,12 @@ export function createMetricsQuotaModule(rt) {
                   : b.displayName || L('使用限额', 'Usage limit');
           const resetTxt = formatResetLabel(b, usedRaw);
           const fillCol = barColorForPoolPct(usedRaw, grp.displayName, 75, 90);
-          return `<div class="ag-qp-item">
+          return `<div class="ag-qp-item" title="${escapeHtml(itemTip)}">
             <div class="ag-qp-row">
               <span class="ag-qp-title">${escapeHtml(title)}</span>
-              <span class="ag-qp-meta"><span class="ag-qp-reset">${escapeHtml(resetTxt)}</span><span class="ag-qp-pct">${usedPctStr}%</span></span>
+              <span class="ag-qp-meta"><span class="ag-qp-reset">${escapeHtml(resetTxt)}</span><span class="ag-qp-pct">${escapeHtml(pctLabel)}</span></span>
             </div>
-            <div class="ag-qp-track"><div class="ag-qp-fill" style="width:${usedRaw.toFixed(1)}%;background:${fillCol}"></div></div>
+            <div class="ag-qp-track"><div class="ag-qp-fill" style="width:${barRaw.toFixed(1)}%;background:${fillCol}"></div></div>
           </div>`;
         })
         .join('');
@@ -1147,7 +1173,7 @@ export function createMetricsQuotaModule(rt) {
 
     pop.innerHTML = `
       <div class="ag-qp-hdr">
-        <span class="ag-qp-tier">${L('套餐使用限额', 'Plan usage')}${tierSuffix}</span>
+        <span class="ag-qp-tier">${isRemainingMode ? L('套餐可用额度', 'Plan quota left') : L('套餐使用限额', 'Plan usage')}${tierSuffix}</span>
         <button type="button" class="ag-qp-all" data-ag-quota-view-all="true">
           <span>${L('查看全部', 'View all')}</span>
           <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8h9m0 0L8.8 4.3M12.5 8l-3.7 3.7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -1212,6 +1238,7 @@ export function createMetricsQuotaModule(rt) {
 
   function formatRingQuotaSummary(groups) {
     if (!Array.isArray(groups) || groups.length === 0) return '';
+    const isRemainingMode = getQuotaDisplayMode() === 'remaining';
     const sortRank = (w) => (w === '5h' ? 0 : w === 'daily' ? 1 : 2);
     const parts = [];
     for (const g of groups) {
@@ -1223,10 +1250,12 @@ export function createMetricsQuotaModule(rt) {
         .sort((a, b) => sortRank(String(a.window || '').toLowerCase()) - sortRank(String(b.window || '').toLowerCase()))
         .map((b) => {
           const usedRaw = Math.max(0, Math.min(100, (1 - readBucketRemaining(b)) * 100));
-          const pctStr = formatQuotaUsedPctStr(usedRaw);
+          const displayRaw = isRemainingMode ? Math.max(0, Math.min(100, 100 - usedRaw)) : usedRaw;
+          const pctStr = formatQuotaUsedPctStr(displayRaw);
           const win = String(b.window || '').trim().toLowerCase();
           const winLbl = win === '5h' ? '5h' : win === 'weekly' ? L('周', 'Wk') : win === 'daily' ? L('日', 'Day') : '';
-          return `${winLbl ? `${winLbl} ` : ''}${pctStr}%`;
+          const suffix = isRemainingMode ? L('可用', ' left') : '';
+          return `${winLbl ? `${winLbl} ` : ''}${pctStr}%${suffix}`;
         });
       if (winParts.length) parts.push(`${gShort} ${winParts.join(', ')}`);
     }
@@ -1403,9 +1432,15 @@ export function createMetricsQuotaModule(rt) {
   const onWindowResizePopover = () => {
     if (rtState.quotaPopoverOpen) positionQuotaPopover();
   };
+  const onQuotaDisplayModeChanged = () => {
+    if (rtState.disposed) return;
+    updateComposerRingVisuals();
+    if (rtState.quotaPopoverOpen) renderQuotaPopoverBody();
+  };
   document.addEventListener('pointerdown', onOutsidePopoverPointerDown, true);
   document.addEventListener('keydown', onPopoverKeyDown, true);
   window.addEventListener('resize', onWindowResizePopover);
+  window.addEventListener('agy:quota-display-mode-changed', onQuotaDisplayModeChanged);
 
 
   function sync() {
@@ -1452,6 +1487,7 @@ export function createMetricsQuotaModule(rt) {
     document.removeEventListener('mouseleave', onMetricsPillMouseLeave, true);
     document.removeEventListener('click', onMetricsPillClick, true);
     window.removeEventListener('resize', onWindowResizePopover);
+    window.removeEventListener('agy:quota-display-mode-changed', onQuotaDisplayModeChanged);
     if (autoQuotaRefreshTimer) {
       cancelLater(autoQuotaRefreshTimer);
       autoQuotaRefreshTimer = 0;
@@ -1493,6 +1529,7 @@ export function createMetricsQuotaModule(rt) {
     ensureComposerContextRing,
     closeQuotaPopover,
     renderQuotaPopoverBody,
+    formatRingQuotaSummary,
     updateComposerRingVisuals,
     discoverAgentInputProps,
     getActiveCascadeId,
@@ -1506,6 +1543,7 @@ export function createMetricsQuotaModule(rt) {
     formatResetLabel,
     localizeGroupShortName,
     detectDefaultGroupIndex,
+    getQuotaDisplayMode,
     formatQuotaUsedPctStr,
     dispose,
   };

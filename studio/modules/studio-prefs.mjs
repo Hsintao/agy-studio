@@ -135,6 +135,18 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
         } catch {}
       }
     }
+    const quotaDisplayMode = cur.quotaDisplayMode === 'remaining' ? 'remaining' : 'used';
+    if (docRoot.getAttribute('data-agy-quota-display') !== quotaDisplayMode) {
+      docRoot.setAttribute('data-agy-quota-display', quotaDisplayMode);
+      if (typeof window === 'object' && window && typeof window.dispatchEvent === 'function') {
+        try {
+          const Ctor = window.CustomEvent || (typeof CustomEvent === 'function' ? CustomEvent : null);
+          if (Ctor) {
+            window.dispatchEvent(new Ctor('agy:quota-display-mode-changed', { detail: { mode: quotaDisplayMode } }));
+          }
+        } catch {}
+      }
+    }
   }
 
   function pushSidecarPrefs(cur) {

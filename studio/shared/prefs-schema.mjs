@@ -60,6 +60,7 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   // Workspace & Panels
   overviewUsageEnabled: true,
   overviewUsageDefaultPeriod: 'day',
+  quotaDisplayMode: 'used',
   subagentFooterEnabled: true,
   sidebarProjectCapEnabled: true,
   sidebarProjectMaxPerProject: 4,
@@ -100,6 +101,7 @@ export const STUDIO_PREFS_ENUMS = {
   orchestrator3dStyle: new Set(['chamber', 'helix', 'orbital', 'c-matrix', 'c-louver', 'c-spark', 'nebula', 'beam', 'orb']),
   orchestratorIcon: new Set(['prism', 'gravity', 'semicircle', 'none']),
   overviewUsageDefaultPeriod: new Set(['day', 'week', 'month']),
+  quotaDisplayMode: new Set(['used', 'remaining']),
   sidebarProjectSortMode: new Set(['recent', 'fixed', 'name', 'usage']),
   opusGateMode: new Set(['off', 'semi', 'auto']),
   opusGateModel: new Set(['carbon', 'opus']),
@@ -344,6 +346,7 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     resumeBannerEnabled,
     overviewUsageEnabled: boolOr('overviewUsageEnabled', def.overviewUsageEnabled),
     overviewUsageDefaultPeriod: enumOr('overviewUsageDefaultPeriod', def.overviewUsageDefaultPeriod),
+    quotaDisplayMode: enumOr('quotaDisplayMode', def.quotaDisplayMode ?? 'used'),
     subagentFooterEnabled: boolOr('subagentFooterEnabled', def.subagentFooterEnabled),
     sidebarProjectCapEnabled: boolOr('sidebarProjectCapEnabled', def.sidebarProjectCapEnabled),
     sidebarProjectMaxPerProject: sanitizeSidebarCapInt(src.sidebarProjectMaxPerProject, 1, 20, def.sidebarProjectMaxPerProject),
