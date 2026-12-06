@@ -176,6 +176,7 @@ export function resolveAnchorPaths(opts = {}) {
     userConfigFile: opts.userConfigFile || path.join(stateDir, 'user', 'config.json'),
     proposalsDir: opts.proposalsDir || path.join(stateDir, 'anchor-proposals'),
     pendingWritesDir: opts.pendingWritesDir || path.join(stateDir, 'anchor-pending-writes'),
+    anchorsDataDir: path.join(stateDir, 'anchors-data'),
     pluginDataDir: opts.pluginDataDir || process.env.PLUGIN_DATA || path.join(stateDir, 'anchors-data'),
     opusProposalsDir: opts.opusProposalsDir || path.join(stateDir, 'opus-gate-proposals'),
   };
@@ -1093,7 +1094,7 @@ export function evaluateLocksPreToolUse(payload, opts = {}) {
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
 
   if (cid) {
-    const { stateFile, state: handoffConvState } = loadConvAnchorState(paths.pluginDataDir, cid);
+    const { stateFile, state: handoffConvState } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
 
     // 0a. Zombie Standing Cron & Parent Schedule Handover Guard (single-turn human reply exempt without deleting state)
     if (toolName !== 'manage_task') {
@@ -1187,7 +1188,7 @@ export function evaluateLocksPreToolUse(payload, opts = {}) {
 
     const locks = normalizeLocksSchema(rawLocks);
     const lockedFiles = locks.lockedFiles;
-    const convState = cid ? loadConvAnchorState(paths.pluginDataDir, cid).state : null;
+    const convState = cid ? loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir).state : null;
     for (const entry of lockedFiles) {
       const lockRelRaw = typeof entry?.path === 'string' ? entry.path.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') : '';
       if (!lockRelRaw) continue;
@@ -1280,7 +1281,7 @@ export function evaluateLocksPreToolUse(payload, opts = {}) {
   return { decision: 'allow' };
 }
 
-function loadConvAnchorState(pluginDataDir, cid) {
+function loadConvAnchorState(pluginDataDir, cid, fallbackAnchorsDataDir = '') {
   const defaultState = {
     byteOffset: 0,
     transcriptCheckpoints: 0,
@@ -1292,10 +1293,19 @@ function loadConvAnchorState(pluginDataDir, cid) {
   if (!cid) return { stateFile: '', state: defaultState };
   const stateFile = path.join(pluginDataDir, `${cid}.json`);
   const existing = readJsonSafe(stateFile, null);
-  return {
-    stateFile,
-    state: existing && typeof existing === 'object' ? { ...defaultState, ...existing } : defaultState,
-  };
+  const merged = existing && typeof existing === 'object' ? { ...defaultState, ...existing } : { ...defaultState };
+  if (fallbackAnchorsDataDir && path.resolve(fallbackAnchorsDataDir) !== path.resolve(pluginDataDir)) {
+    const daemonData = readJsonSafe(path.join(fallbackAnchorsDataDir, `${cid}.json`), null);
+    if (daemonData && typeof daemonData === 'object') {
+      if (!merged.retiredParentSchedules?.toCid && daemonData.retiredParentSchedules?.toCid) {
+        merged.retiredParentSchedules = daemonData.retiredParentSchedules;
+      }
+      if (merged.pendingDiscussionGate === undefined && daemonData.pendingDiscussionGate) {
+        merged.pendingDiscussionGate = daemonData.pendingDiscussionGate;
+      }
+    }
+  }
+  return { stateFile, state: merged };
 }
 
 export function evaluateActionLoopPostToolUse(payload, opts = {}) {
@@ -1312,7 +1322,7 @@ export function evaluateActionLoopPostToolUse(payload, opts = {}) {
   const exitCode = exitMatch ? parseInt(exitMatch[1], 10) : payload?.toolResult?.isError ? 1 : 0;
   const failed = exitCode !== 0 || Boolean(payload?.toolResult?.isError);
 
-  const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid);
+  const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   if (!failed) {
     let dirty = false;
@@ -1767,7 +1777,7 @@ export function evaluatePreInvocationCharterSync(payload, opts = {}) {
   const cid = getSafeCid(payload?.conversationId);
   if (!cid || isChildConversation(cid, payload, opts)) return {};
 
-  const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid);
+  const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
   const injectSteps = [];
   let dirty = false;
 
@@ -1804,7 +1814,7 @@ export function evaluateStopBoundary(payload, opts = {}) {
   if (!cid) return {};
   if (isChildConversation(cid, payload, opts)) return {};
 
-  const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid);
+  const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
 
   // 1. Incrementally count CHECKPOINT entries from `transcript_full.jsonl` (fallback when sqlite unavailable)
   let transcriptFullPath = '';

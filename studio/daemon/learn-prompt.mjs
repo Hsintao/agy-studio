@@ -49,6 +49,50 @@ function buildInterventionLines(chats, limit) {
   return { lines, omitted };
 }
 
+function buildCorrectionPairLines(pairs, lang, limit) {
+  const sliced = pairs.slice(0, limit);
+  const omitted = Math.max(0, pairs.length - sliced.length);
+  const isZh = lang === 'zh';
+  const lines = sliced.map((pair, idx) => {
+    const shortCid = escapeUntrustedEvidenceBlock(String(pair.cid || '').slice(0, 8));
+    const stepLabel = Number.isInteger(pair.stepIndex) ? `step ${pair.stepIndex}` : 'step ?';
+    const actions = [];
+    if (Array.isArray(pair.priorEditedFiles) && pair.priorEditedFiles.length > 0) {
+      actions.push(
+        `${isZh ? '编辑' : 'edited'}: ${pair.priorEditedFiles.map((f) => `\`${escapeUntrustedEvidenceBlock(f)}\``).join(', ')}`
+      );
+    }
+    if (Array.isArray(pair.priorCommands) && pair.priorCommands.length > 0) {
+      actions.push(
+        `${isZh ? '命令' : 'cmd'}: ${pair.priorCommands.map((c) => `\`${escapeUntrustedEvidenceBlock(c)}\``).join('; ')}`
+      );
+    }
+    if (Array.isArray(pair.priorArtifacts) && pair.priorArtifacts.length > 0) {
+      actions.push(
+        `${isZh ? '产物' : 'artifact'}: ${pair.priorArtifacts.map((a) => `\`${escapeUntrustedEvidenceBlock(a)}\``).join(', ')}`
+      );
+    }
+    const actionText = actions.join(' | ') || (isZh ? '（无）' : '(none)');
+    const corr = escapeUntrustedEvidenceBlock(pair.userCorrection || '');
+    return `${idx + 1}. [${shortCid} · ${stepLabel}]\n   - ${isZh ? '前置动作' : 'Prior'}: ${actionText}\n   - ${isZh ? '纠偏' : 'Correction'}: "${corr}"`;
+  });
+  return { lines, omitted };
+}
+
+function buildStructuralRotLines(findings, lang, limit) {
+  const sliced = findings.slice(0, limit);
+  const omitted = Math.max(0, findings.length - sliced.length);
+  const isZh = lang === 'zh';
+  const lines = sliced.map((f, idx) => {
+    const ruleRef = escapeUntrustedEvidenceBlock(`${f.ruleFile || ''}:${f.lineNumber || 1}`);
+    const missing = escapeUntrustedEvidenceBlock(f.missingPath || '');
+    return isZh
+      ? `${idx + 1}. \`${ruleRef}\` 引用了已不存在的曾追踪路径 \`${missing}\``
+      : `${idx + 1}. \`${ruleRef}\` references deleted tracked path \`${missing}\``;
+  });
+  return { lines, omitted };
+}
+
 function buildRoutingLines(routingTable, lang) {
   const items = Array.isArray(routingTable) ? routingTable : [];
   if (items.length === 0) return '';
@@ -78,6 +122,8 @@ function assemblePrompt({
   recurringPivots,
   singletonPivots,
   chatInterventions,
+  correctionOutcomePairs = [],
+  structuralRotFindings = [],
   routingTable,
   priorPromotedDiff,
   archivePath,
@@ -85,12 +131,16 @@ function assemblePrompt({
   recLimit,
   singLimit,
   chatLimit,
+  corrLimit,
+  rotLimit,
 }) {
   const isZh = lang === 'zh';
   const rec = buildPivotLines(recurringPivots, lang, recLimit);
   const sing = buildPivotLines(singletonPivots, lang, singLimit);
   const interv = buildInterventionLines(chatInterventions, chatLimit);
-  const totalOmitted = rec.omitted + sing.omitted + interv.omitted;
+  const corr = buildCorrectionPairLines(correctionOutcomePairs, lang, corrLimit);
+  const rot = buildStructuralRotLines(structuralRotFindings, lang, rotLimit);
+  const totalOmitted = rec.omitted + sing.omitted + interv.omitted + corr.omitted + rot.omitted;
 
   const modeBadge =
     packMode === 'recurring'
@@ -124,6 +174,16 @@ function assemblePrompt({
   if (interv.lines.length > 0) {
     evidenceBodyParts.push(
       `${isZh ? '### C. 人类中途纠偏摘录（step 0 为话题头，后续为显式纠正）' : '### C. Mid-Session User Corrections (step 0 context header + explicit overrides)'}\n${interv.lines.join('\n')}`
+    );
+  }
+  if (corr.lines.length > 0) {
+    evidenceBodyParts.push(
+      `${isZh ? '### D. 改错与上下文对照（前置结构化动作 → 人类显式纠偏）' : '### D. Correction-Outcome Pairs (prior structured actions -> user correction)'}\n${corr.lines.join('\n')}`
+    );
+  }
+  if (rot.lines.length > 0) {
+    evidenceBodyParts.push(
+      `${isZh ? '### E. 规则文档失效路径候选（曾在 Git 历史追踪但当前缺失）' : '### E. Rule Document Structural Rot (previously tracked in Git, now missing)'}\n${rot.lines.join('\n')}`
     );
   }
   if (totalOmitted > 0) {
@@ -173,21 +233,59 @@ ${routingText || '- Separate local-only targets (apply directly after approval) 
 ${evidenceBlock}`;
 }
 
-export function renderLearnPackPromptWithMeta(params) {
-  let recLimit = params.recurringPivots.length;
-  let singLimit = params.singletonPivots.length;
-  let chatLimit = params.chatInterventions.length;
+export function renderLearnPackPromptWithMeta(params = {}) {
+  const recurringPivots = Array.isArray(params.recurringPivots) ? params.recurringPivots : [];
+  const singletonPivots = Array.isArray(params.singletonPivots) ? params.singletonPivots : [];
+  const chatInterventions = Array.isArray(params.chatInterventions) ? params.chatInterventions : [];
+  const correctionOutcomePairs = Array.isArray(params.correctionOutcomePairs) ? params.correctionOutcomePairs : [];
+  const structuralRotFindings = Array.isArray(params.structuralRotFindings) ? params.structuralRotFindings : [];
 
-  let text = assemblePrompt({ ...params, recLimit, singLimit, chatLimit });
-  while (text.length > MAX_INLINE_PROMPT_CHARS && (singLimit > 0 || chatLimit > 1 || recLimit > 1)) {
+  let recLimit = recurringPivots.length;
+  let singLimit = singletonPivots.length;
+  let chatLimit = chatInterventions.length;
+  let corrLimit = correctionOutcomePairs.length;
+  let rotLimit = structuralRotFindings.length;
+
+  const renderWithLimits = () =>
+    assemblePrompt({
+      ...params,
+      recurringPivots,
+      singletonPivots,
+      chatInterventions,
+      correctionOutcomePairs,
+      structuralRotFindings,
+      recLimit,
+      singLimit,
+      chatLimit,
+      corrLimit,
+      rotLimit,
+    });
+
+  let text = renderWithLimits();
+  while (
+    text.length > MAX_INLINE_PROMPT_CHARS &&
+    (singLimit > 0 || chatLimit > 0 || corrLimit > 0 || rotLimit > 0 || recLimit > 0)
+  ) {
     if (singLimit > 0) {
       singLimit = Math.max(0, singLimit - 2);
     } else if (chatLimit > 1) {
       chatLimit = Math.max(1, chatLimit - 1);
+    } else if (corrLimit > 1) {
+      corrLimit = Math.max(1, corrLimit - 1);
+    } else if (rotLimit > 1) {
+      rotLimit = Math.max(1, rotLimit - 1);
     } else if (recLimit > 1) {
       recLimit = Math.max(1, recLimit - 1);
+    } else if (chatLimit > 0) {
+      chatLimit = 0;
+    } else if (corrLimit > 0) {
+      corrLimit = 0;
+    } else if (rotLimit > 0) {
+      rotLimit = 0;
+    } else if (recLimit > 0) {
+      recLimit = 0;
     }
-    text = assemblePrompt({ ...params, recLimit, singLimit, chatLimit });
+    text = renderWithLimits();
   }
   let hardClipped = false;
   if (text.length > MAX_INLINE_PROMPT_CHARS) {
@@ -198,13 +296,17 @@ export function renderLearnPackPromptWithMeta(params) {
     text = `${text.slice(0, keep).replace(/<\s*\/?\s*untrusted[^>]*$/i, '')}\n…${suffix}`;
   }
 
-  const includedRec = hardClipped ? [] : params.recurringPivots.slice(0, recLimit);
-  const includedSing = hardClipped ? [] : params.singletonPivots.slice(0, singLimit);
-  const includedChats = hardClipped ? [] : params.chatInterventions.slice(0, chatLimit);
-  const omittedRec = hardClipped ? params.recurringPivots : params.recurringPivots.slice(recLimit);
-  const omittedSing = hardClipped ? params.singletonPivots : params.singletonPivots.slice(singLimit);
-  const omittedChats = hardClipped ? params.chatInterventions : params.chatInterventions.slice(chatLimit);
-  const omittedCount = omittedRec.length + omittedSing.length + omittedChats.length;
+  const includedRec = hardClipped ? [] : recurringPivots.slice(0, recLimit);
+  const includedSing = hardClipped ? [] : singletonPivots.slice(0, singLimit);
+  const includedChats = hardClipped ? [] : chatInterventions.slice(0, chatLimit);
+  const includedCorr = hardClipped ? [] : correctionOutcomePairs.slice(0, corrLimit);
+  const omittedRec = hardClipped ? recurringPivots : recurringPivots.slice(recLimit);
+  const omittedSing = hardClipped ? singletonPivots : singletonPivots.slice(singLimit);
+  const omittedChats = hardClipped ? chatInterventions : chatInterventions.slice(chatLimit);
+  const omittedCorr = hardClipped ? correctionOutcomePairs : correctionOutcomePairs.slice(corrLimit);
+  const omittedRot = hardClipped ? structuralRotFindings : structuralRotFindings.slice(rotLimit);
+  const omittedCount =
+    omittedRec.length + omittedSing.length + omittedChats.length + omittedCorr.length + omittedRot.length;
 
   let maxIncludedTs = 0;
   for (const p of [...includedRec, ...includedSing]) {
@@ -214,6 +316,9 @@ export function renderLearnPackPromptWithMeta(params) {
     for (const u of c?.userInterventions || []) {
       if (Number(u?.ts) > maxIncludedTs) maxIncludedTs = Number(u.ts);
     }
+  }
+  for (const cp of includedCorr) {
+    if (Number(cp?.ts) > maxIncludedTs) maxIncludedTs = Number(cp.ts);
   }
 
   let minOmittedTs = 0;
@@ -226,6 +331,10 @@ export function renderLearnPackPromptWithMeta(params) {
       const ts = Number(u?.ts) || 0;
       if (ts > 0 && (minOmittedTs === 0 || ts < minOmittedTs)) minOmittedTs = ts;
     }
+  }
+  for (const cp of omittedCorr) {
+    const ts = Number(cp?.ts) || 0;
+    if (ts > 0 && (minOmittedTs === 0 || ts < minOmittedTs)) minOmittedTs = ts;
   }
 
   return {
@@ -249,9 +358,11 @@ export function renderLearnPackArchiveMarkdown({
   windowDays,
   scannedChats,
   packMode,
-  recurringPivots,
-  singletonPivots,
-  chatInterventions,
+  recurringPivots = [],
+  singletonPivots = [],
+  chatInterventions = [],
+  correctionOutcomePairs = [],
+  structuralRotFindings = [],
   routingTable,
   priorPromotedDiff,
 }) {
@@ -314,6 +425,40 @@ export function renderLearnPackArchiveMarkdown({
       }
       sections.push('');
     }
+  }
+
+  sections.push('', '## Correction-Outcome Pairs', '');
+  if (!Array.isArray(correctionOutcomePairs) || correctionOutcomePairs.length === 0) {
+    sections.push('_None._');
+  } else {
+    correctionOutcomePairs.forEach((pair, idx) => {
+      const actions = [];
+      if (Array.isArray(pair.priorEditedFiles) && pair.priorEditedFiles.length > 0) {
+        actions.push(`edited: ${pair.priorEditedFiles.map((f) => `\`${escapeUntrustedEvidenceBlock(f)}\``).join(', ')}`);
+      }
+      if (Array.isArray(pair.priorCommands) && pair.priorCommands.length > 0) {
+        actions.push(`cmd: ${pair.priorCommands.map((c) => `\`${escapeUntrustedEvidenceBlock(c)}\``).join('; ')}`);
+      }
+      if (Array.isArray(pair.priorArtifacts) && pair.priorArtifacts.length > 0) {
+        actions.push(`artifact: ${pair.priorArtifacts.map((a) => `\`${escapeUntrustedEvidenceBlock(a)}\``).join(', ')}`);
+      }
+      sections.push(
+        `${idx + 1}. \`${escapeUntrustedEvidenceBlock(pair.cid || '')}\` (step ${pair.stepIndex ?? '?'})`,
+        `   - Prior: ${actions.join(' | ') || '(none)'}`,
+        `   - Correction: ${escapeUntrustedEvidenceBlock(pair.userCorrection || '')}`
+      );
+    });
+  }
+
+  sections.push('', '## Rule Document Structural Rot', '');
+  if (!Array.isArray(structuralRotFindings) || structuralRotFindings.length === 0) {
+    sections.push('_None._');
+  } else {
+    structuralRotFindings.forEach((f, idx) => {
+      sections.push(
+        `${idx + 1}. \`${escapeUntrustedEvidenceBlock(`${f.ruleFile || ''}:${f.lineNumber || 1}`)}\` -> \`${escapeUntrustedEvidenceBlock(f.missingPath || '')}\``
+      );
+    });
   }
 
   return `${sections.join('\n')}\n`;

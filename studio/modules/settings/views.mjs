@@ -929,6 +929,7 @@ export function renderL2Workspace(p, base, { state, L }) {
               ], p.overviewUsageDefaultPeriod)
             : ''
         }
+        ${renderSwitchRow('maintenanceDigestEnabled', 'studio', L('Overview 智能维护简报', 'Overview Maintenance Digest'), L('仅在存在可归档过期对话、已合并工作树或待提炼规范时于概览展示折叠简报', 'Shows a quiet collapsible card in Overview only when stale chats, merged worktrees, or rule-distill candidates exist'), p.maintenanceDigestEnabled !== false)}
         ${renderSwitchRow('subagentFooterEnabled', 'studio', L('子代理侧栏胶囊与分屏联动', 'Subagent Side-Panel Metrics'), L('在右侧子代理分屏底栏显示模型、上下文与速度胶囊，并协调概览与侧栏切换', 'Shows model, context & speed capsules in the subagent side panel and coordinates split-pane handoff'), p.subagentFooterEnabled)}
         ${renderSwitchRow('claudeUxContextRing', 'base', L('上下文圆环与限额浮层', 'Context Ring & Quota Popover'), L('在模型胶囊旁显示实时上下文占用与账号 5h/周限额、一键压缩', 'Shows context ring beside model picker with quotas & Compact'), base.modules?.claudeUxContextRing !== false)}
         ${renderSegRow(

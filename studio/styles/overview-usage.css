@@ -856,3 +856,47 @@ html[data-agy-motion="off"] [data-testid="overview-panel-host"] > div.flex-1 [da
     transition: none !important;
   }
 }
+
+/* ==========================================================================
+ * Quiet Workspace Maintenance Digest Card (#agy-ov-digest-card)
+ * ========================================================================== */
+
+#ag-claude-ov-sections #agy-ov-digest-card { contain: layout style; }
+#ag-claude-ov-sections #agy-ov-digest-card .agy-digest-count {
+  padding: 1px 6px; border-radius: 999px; font-size: 10.5px; font-weight: 600; line-height: 1.35;
+  background-color: var(--ag-ov-blue-soft, rgba(47, 117, 195, 0.1)); color: var(--ag-ov-blue, #2F75C3);
+}
+#ag-claude-ov-sections #agy-ov-digest-card .agy-digest-rows { display: flex; flex-direction: column; gap: 4px; }
+#ag-claude-ov-sections #agy-ov-digest-card .agy-digest-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; line-height: 1.35;
+}
+#ag-claude-ov-sections #agy-ov-digest-card .agy-digest-lbl {
+  color: var(--ag-ov-muted, #6E6D68); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#ag-claude-ov-sections #agy-ov-digest-card .agy-digest-val { color: var(--ag-ov-fg, #1F1E1D); font-weight: 500; flex-shrink: 0; }
+#ag-claude-ov-sections #agy-ov-digest-card .agy-digest-status { font-size: 11px; line-height: 1.35; }
+#ag-claude-ov-sections #agy-ov-digest-card .agy-digest-actions { display: flex; flex-wrap: wrap; gap: 5px; padding-top: 2px; }
+#ag-claude-ov-sections #agy-ov-digest-card .agy-digest-btn {
+  border: 1px solid var(--ag-ov-border, rgba(31, 30, 29, 0.1)); background-color: var(--ag-ov-subtle, rgba(31, 30, 29, 0.04));
+  color: var(--ag-ov-fg, #1F1E1D); border-radius: 6px; padding: 3px 8px; font-size: 11px; font-weight: 500;
+  line-height: 1.35; cursor: pointer; transition: background-color 120ms ease, border-color 120ms ease;
+}
+#ag-claude-ov-sections #agy-ov-digest-card .agy-digest-btn:hover:not(:disabled) {
+  background-color: var(--ag-ov-hover, rgba(31, 30, 29, 0.08));
+}
+#ag-claude-ov-sections #agy-ov-digest-card .agy-digest-btn.is-primary {
+  background-color: var(--ag-ov-blue-soft, rgba(47, 117, 195, 0.1)); border-color: rgba(47, 117, 195, 0.25); color: var(--ag-ov-blue, #2F75C3);
+}
+#ag-claude-ov-sections #agy-ov-digest-card .agy-digest-btn:disabled { opacity: 0.55; cursor: default; }
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #ag-claude-ov-sections #agy-ov-digest-card .agy-digest-count {
+  background-color: var(--ag-ov-blue-soft, rgba(47, 113, 227, 0.16)); color: #7BB7F8;
+}
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #ag-claude-ov-sections #agy-ov-digest-card .agy-digest-btn {
+  border-color: var(--ag-ov-border, rgba(255, 255, 255, 0.1)); background-color: var(--ag-ov-subtle, rgba(255, 255, 255, 0.055)); color: var(--ag-ov-fg, #ECECE8);
+}
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #ag-claude-ov-sections #agy-ov-digest-card .agy-digest-btn:hover:not(:disabled) {
+  background-color: var(--ag-ov-hover, rgba(255, 255, 255, 0.1));
+}
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #ag-claude-ov-sections #agy-ov-digest-card .agy-digest-btn.is-primary {
+  background-color: var(--ag-ov-blue-soft, rgba(47, 113, 227, 0.16)); border-color: rgba(96, 165, 250, 0.3); color: #7BB7F8;
+}

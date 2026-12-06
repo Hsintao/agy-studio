@@ -2035,6 +2035,18 @@ test('A1: Zombie standing cron self-revocation, archived soft notice, human sing
     assert.equal(compactPrefDeny.decision, 'deny');
     assert.match(compactPrefDeny.reason, /task-7/);
     assert.ok(fs.existsSync(compactPath));
+
+    // 8. PLUGIN_DATA split-brain bridge: daemon writes retiredParentSchedules to stateDir/anchors-data while hook runs with separate pluginDataDir
+    const splitPluginDir = path.join(root, 'native-plugin-data', 'maga-anchors');
+    fs.mkdirSync(splitPluginDir, { recursive: true });
+    const cidSplit = 'cid-plugin-data-split';
+    writeState(cidSplit, { retiredParentSchedules: { toCid: 'cid-successor-split', retiredAt: 100 } });
+    const splitDeny = evaluateLocksPreToolUse(
+      { hookEventName: 'PreToolUse', conversationId: cidSplit, cwd: root, toolCall: { name: 'run_command', args: { CommandLine: 'echo mutating' } } },
+      { ...baseOpts, pluginDataDir: splitPluginDir }
+    );
+    assert.equal(splitDeny.decision, 'deny');
+    assert.match(splitDeny.reason, /cid-successor-split/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

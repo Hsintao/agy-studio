@@ -5,6 +5,7 @@
  * Strictly NEVER inspects model `thinking` / `rawThinking` / `PLANNER_RESPONSE.content` prose
  * or raw tool stdout/stderr bodies (Invariant I12 + prompt-injection firewall I11).
  */
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ANTIGRAVITY_BRAIN_DIR } from '../../core/daemon/env.mjs';
@@ -47,6 +48,17 @@ const CROSS_SESSION_OPENER_RE =
 
 const SYNTHETIC_USER_PREFIX_RE =
   /^(?:\[(?:Message|board|plan review|MAGA\b|AGY Studio\b)|The following is a <SYSTEM_MESSAGE>)/i;
+
+const EXPLICIT_CORRECTION_RE =
+  /(?:不对|错了|改错|不要|别用|别再|别改|别把|改为|换成|不是这个|不是.{1,20}吗|重来|忘了|忘掉|太杂乱|太多了?|有问题|浮夸|没有多少|怎么看是|为什么.{0,12}(?:不是|没|会)|请改|应该用|应该改|去掉|删掉|清理掉|不然|注意.{0,10}(?:别|不要|不是))|\b(?:wrong|instead|don['’]?t|do\s+not|shouldn['’]?t|fix|revert|stop\s+doing|forgot|missed|broken|not\s+what|remove|never\s+use|always\s+use|too\s+noisy|cluttered)\b/i;
+
+const ROT_SKIP_CHARS_RE = /[\s|'"`;&><*?{}\[\]$!\\()]/;
+const ROT_RULE_DOC_MAX = 25;
+const ROT_CANDIDATE_MAX = 40;
+const ROT_FINDING_MAX = 20;
+const ROT_DOC_MAX_BYTES = 512 * 1024;
+const ROT_KNOWN_PREFIX_RE =
+  /(?:^|[\s(])((?:studio|core|remote|user|scripts|test|docs|src|apps|packages|lib|\.agents)\/[A-Za-z0-9._/-]+\.[A-Za-z0-9]+(?::\d+(?:[:,-]\d+)*|#L\d+(?:-L?\d+)?)?)(?=$|[\s),.;\]])/g;
 
 const BARE_ACK_OR_CMD_RE =
   /^(?:好|好的|可以|行|嗯|对|是|继续|推送|提交|合并|开始|开始落地|直接落地|没问题|通过|同意|辛苦|收到|ok|okay|yes|yep|yeah|no|go|continue|push|merge|deploy|ship it|lgtm|proceed|\/[a-z0-9_:-]+)$/i;
@@ -759,4 +771,527 @@ export function harvestTranscriptSignals(
     userInterventions,
     lastEventMs,
   };
+}
+
+function resolveTranscriptInput(
+  cidOrPath,
+  { brainDir = ANTIGRAVITY_BRAIN_DIR, fsImpl = fs, maxBytes = DEFAULT_MAX_HARVEST_BYTES, cid: explicitCid = '' } = {}
+) {
+  const raw = typeof cidOrPath === 'string' ? cidOrPath.trim() : '';
+  if (!raw) return { loaded: { exists: false, truncated: false, headLines: [], lines: [] }, cid: '' };
+
+  const looksLikePath = raw.endsWith('.jsonl') || raw.includes('/') || raw.includes('\\');
+  if (!looksLikePath) {
+    const cleanCid = path.basename(raw);
+    if (!SAFE_CID_RE.test(cleanCid)) {
+      return { loaded: { exists: false, truncated: false, headLines: [], lines: [] }, cid: '' };
+    }
+    const logsDir = path.join(brainDir, cleanCid, '.system_generated', 'logs');
+    const fullPath = path.join(logsDir, 'transcript_full.jsonl');
+    const compactPath = path.join(logsDir, 'transcript.jsonl');
+    let loaded = readTranscriptLinesInjected(fullPath, fsImpl, maxBytes);
+    if (!loaded.exists) {
+      loaded = readTranscriptLinesInjected(compactPath, fsImpl, maxBytes);
+    }
+    return { loaded, cid: String(explicitCid || cleanCid) };
+  }
+
+  const normalized = raw.replace(/\\/g, '/');
+  const brainMatch = normalized.match(/(?:^|\/)brain\/([^/]+)\//);
+  const derivedCid = String(explicitCid || (brainMatch ? brainMatch[1] : path.posix.basename(normalized, '.jsonl')));
+  const loaded = readTranscriptLinesInjected(raw, fsImpl, maxBytes);
+  return { loaded, cid: derivedCid };
+}
+
+function normalizeStructuredEditTarget(rawPath, repoRoot = '') {
+  const raw = String(rawPath || '').trim();
+  if (!raw) return { editPath: '', artifactPath: '' };
+  const fwd = raw.replace(/\\/g, '/');
+
+  const brainMdMatch = fwd.match(/(?:^|\/)brain\/[^/]+\/([^/]+\.md)/i);
+  if (brainMdMatch) {
+    const artifact = redactCommandText(sanitizeInline(brainMdMatch[1], 120), 120);
+    return { editPath: '', artifactPath: artifact };
+  }
+
+  let relOrBase = '';
+  if (repoRoot) {
+    const normRoot = String(repoRoot).trim().replace(/\\/g, '/').replace(/\/+$/, '');
+    const isCaseInsensitive =
+      process.platform === 'darwin' || process.platform === 'win32' || /^[A-Za-z]:\//.test(normRoot);
+    const cmpFwd = isCaseInsensitive ? fwd.toLowerCase() : fwd;
+    const cmpRoot = isCaseInsensitive ? normRoot.toLowerCase() : normRoot;
+    if (normRoot && cmpFwd.startsWith(`${cmpRoot}/`)) {
+      relOrBase = fwd.slice(normRoot.length + 1);
+    }
+  }
+  if (!relOrBase) {
+    if (!fwd.startsWith('/') && !fwd.startsWith('~') && !/^[A-Za-z]:\//.test(fwd)) {
+      relOrBase = fwd.replace(/^\.\//, '');
+    } else {
+      const repoTail = fwd.match(
+        /(?:^|\/)((?:studio|core|remote|user|scripts|test|docs|src|apps|packages|lib|\.agents)\/[^/].*)$/
+      );
+      relOrBase = repoTail ? repoTail[1] : path.posix.basename(fwd);
+    }
+  }
+
+  const safePath = redactCommandText(sanitizeInline(relOrBase, 140), 140);
+  if (!safePath) return { editPath: '', artifactPath: '' };
+  const artifactPath = /\.md$/i.test(safePath) ? safePath : '';
+  return { editPath: safePath, artifactPath };
+}
+
+/**
+ * Extract structured prior-action -> user-correction pairs without ever reading CoT prose or tool stdout.
+ */
+export function extractCorrectionOutcomePairs(
+  cidOrPath,
+  {
+    brainDir = ANTIGRAVITY_BRAIN_DIR,
+    fsImpl = fs,
+    maxBytes = DEFAULT_MAX_HARVEST_BYTES,
+    maxPairs = 8,
+    repoRoot = '',
+    cid = '',
+  } = {}
+) {
+  const empty = { exists: false, skippedSelfEcho: false, pairs: [] };
+  const { loaded, cid: effectiveCid } = resolveTranscriptInput(cidOrPath, { brainDir, fsImpl, maxBytes, cid });
+  if (loaded.headEchoSentinel) return { exists: true, skippedSelfEcho: true, pairs: [] };
+  if (!loaded.exists || (loaded.lines.length === 0 && loaded.headLines.length === 0)) return empty;
+
+  let checkedFirstUserEcho = false;
+  if (loaded.truncated && loaded.headLines.length > 0) {
+    for (let h = 0; h < loaded.headLines.length; h += 1) {
+      let headRaw;
+      try {
+        headRaw = JSON.parse(loaded.headLines[h]);
+      } catch {
+        continue;
+      }
+      if (!headRaw || typeof headRaw !== 'object') continue;
+      if (headRaw.type === 'USER_INPUT') {
+        checkedFirstUserEcho = true;
+        if (isLearnEchoTranscript(headRaw.content)) {
+          return { exists: true, skippedSelfEcho: true, pairs: [] };
+        }
+        break;
+      }
+    }
+  }
+
+  const steps = [];
+  let lastEventMs = 0;
+
+  for (let i = 0; i < loaded.lines.length; i += 1) {
+    let raw;
+    try {
+      raw = JSON.parse(loaded.lines[i]);
+    } catch {
+      continue;
+    }
+    if (!raw || typeof raw !== 'object') continue;
+    const type = String(raw.type || '');
+    const source = String(raw.source || '');
+    const status = String(raw.status || '');
+    const stepIndex = Number.isInteger(raw.step_index) ? raw.step_index : loaded.truncated ? i + 1 : i;
+    const createdAtMs = parseIsoTimestampMs(raw.created_at);
+    if (createdAtMs > lastEventMs) lastEventMs = createdAtMs;
+
+    if (type === 'USER_INPUT') {
+      if (!checkedFirstUserEcho) {
+        checkedFirstUserEcho = true;
+        if (isLearnEchoTranscript(raw.content)) {
+          return { exists: true, skippedSelfEcho: true, pairs: [] };
+        }
+      }
+      const rawStr = typeof raw.content === 'string' ? raw.content.trim() : '';
+      const rawSynthetic =
+        /^(?:The following is a <SYSTEM_MESSAGE>|\[(?:Message|board|plan review|MAGA\b|AGY Studio\b))/i.test(rawStr);
+      const cleaned = source === 'USER_EXPLICIT' && !rawSynthetic ? cleanHumanUserText(raw.content) : '';
+      const isSynthetic =
+        rawSynthetic ||
+        !cleaned ||
+        SYNTHETIC_USER_PREFIX_RE.test(cleaned) ||
+        /<untrusted_(?:reference|historical_evidence)/i.test(cleaned);
+      steps.push({ type, source, status, stepIndex, createdAtMs, cleaned, isSynthetic });
+      continue;
+    }
+
+    if (type === 'PLANNER_RESPONSE') {
+      // Strictly project ONLY tool_calls; never inspect thinking, rawThinking, thought, or content prose (I12).
+      const toolCalls = Array.isArray(raw.tool_calls)
+        ? raw.tool_calls
+            .filter((tc) => tc && typeof tc === 'object' && typeof tc.name === 'string')
+            .map((tc) => ({
+              id: typeof tc.id === 'string' ? tc.id : typeof tc.call_id === 'string' ? tc.call_id : '',
+              name: tc.name,
+              args: unwrapToolArgs(tc.args),
+            }))
+        : [];
+      steps.push({ type, source, status, stepIndex, createdAtMs, toolCalls });
+      continue;
+    }
+
+    if (type === 'GENERIC' && source === 'MODEL') {
+      // Never inspect raw stdout/stderr bodies (I12 + firewall); keep only call status & ID.
+      const callId =
+        typeof raw.tool_call_id === 'string' ? raw.tool_call_id : typeof raw.call_id === 'string' ? raw.call_id : '';
+      steps.push({ type, source, status, stepIndex, createdAtMs, callId });
+    }
+  }
+
+  const pairs = [];
+  let episodeEdits = [];
+  let episodeCommands = [];
+  let episodeArtifacts = [];
+  const capPairs = Math.max(1, Number(maxPairs) || 8);
+
+  for (let i = 0; i < steps.length; i += 1) {
+    const step = steps[i];
+    if (step.type === 'PLANNER_RESPONSE') {
+      if (!step.toolCalls?.length) continue;
+
+      const turnGenerics = [];
+      for (let j = i + 1; j < steps.length; j += 1) {
+        const next = steps[j];
+        if (next.type === 'PLANNER_RESPONSE' || next.type === 'USER_INPUT') break;
+        if (next.type === 'GENERIC' && next.source === 'MODEL') turnGenerics.push(next);
+      }
+      const byCallId = new Map();
+      for (const g of turnGenerics) {
+        if (g.callId) byCallId.set(g.callId, g);
+      }
+      const positionalExact = turnGenerics.length === step.toolCalls.length;
+
+      let turnEditsAdded = 0;
+      let turnCmdsAdded = 0;
+      let turnArtifactsAdded = 0;
+
+      for (let k = 0; k < step.toolCalls.length; k += 1) {
+        const tc = step.toolCalls[k];
+        let matched = tc.id ? byCallId.get(tc.id) || null : null;
+        let pairReliable = Boolean(matched);
+        if (!matched && positionalExact) {
+          matched = turnGenerics[k] || null;
+          pairReliable = Boolean(matched);
+        }
+
+        if (EDIT_TOOL_NAMES.has(tc.name)) {
+          if (pairReliable && matched?.status === 'ERROR') continue;
+          const rawTarget =
+            [tc.args?.Path, tc.args?.TargetFile, tc.args?.path, tc.args?.file_path, tc.args?.AbsolutePath].find(
+              (v) => typeof v === 'string' && v.trim()
+            ) || '';
+          const { editPath, artifactPath } = normalizeStructuredEditTarget(rawTarget, repoRoot);
+          if (editPath && turnEditsAdded < 4) {
+            if (!episodeEdits.includes(editPath)) {
+              episodeEdits.push(editPath);
+              turnEditsAdded += 1;
+            }
+          }
+          if (artifactPath && turnArtifactsAdded < 3) {
+            if (!episodeArtifacts.includes(artifactPath)) {
+              episodeArtifacts.push(artifactPath);
+              turnArtifactsAdded += 1;
+            }
+          }
+          continue;
+        }
+
+        if (tc.name === 'run_command') {
+          const rawCmd = String(tc.args?.CommandLine || tc.args?.command || '').trim();
+          if (!rawCmd || turnCmdsAdded >= 3) continue;
+          const redacted = redactCommandText(rawCmd, 120);
+          if (redacted && !episodeCommands.includes(redacted)) {
+            episodeCommands.push(redacted);
+            turnCmdsAdded += 1;
+          }
+        }
+      }
+      continue;
+    }
+
+    if (step.type === 'USER_INPUT' && step.source === 'USER_EXPLICIT') {
+      if (!step.isSynthetic) {
+        const hasAction =
+          episodeEdits.length > 0 || episodeCommands.length > 0 || episodeArtifacts.length > 0;
+        const core = step.cleaned.replace(/^[\s"'`.,!?。，！？：:;-]+|[\s"'`.,!?。，！？：:;-]+$/g, '').trim();
+        const isAckOrSlash = !core || BARE_ACK_OR_CMD_RE.test(core);
+        const isCorrection =
+          !isAckOrSlash && (EXPLICIT_CORRECTION_RE.test(core) || CROSS_SESSION_OPENER_RE.test(core));
+
+        if (hasAction && isCorrection && pairs.length < capPairs) {
+          pairs.push({
+            cid: effectiveCid,
+            stepIndex: step.stepIndex,
+            ts: step.createdAtMs || lastEventMs,
+            priorEditedFiles: episodeEdits.slice(-4),
+            priorCommands: episodeCommands.slice(-3),
+            priorArtifacts: episodeArtifacts.slice(-3),
+            userCorrection: redactCommandText(step.cleaned, 240),
+          });
+        }
+      }
+      // Every real USER_EXPLICIT turn concludes the preceding assistant episode.
+      episodeEdits = [];
+      episodeCommands = [];
+      episodeArtifacts = [];
+    }
+  }
+
+  return { exists: true, skippedSelfEcho: false, pairs };
+}
+
+function normalizeAndFilterRotCandidate(rawToken) {
+  let token = String(rawToken || '').trim();
+  if (!token || token.length > 200) return '';
+  if (ROT_SKIP_CHARS_RE.test(token)) return '';
+  if (token.includes('://') || /^(?:https?|wss?|ftp|file|mailto):/i.test(token)) return '';
+  if (token.includes('...') || token.includes('..')) return '';
+  if (token.startsWith('/') || token.startsWith('~') || token.startsWith('-')) return '';
+  if (/^[A-Za-z]:/.test(token)) return '';
+
+  if (token.startsWith('./')) token = token.slice(2);
+  token = token.replace(/#L\d+(?:-L?\d+)?$/i, '').replace(/:\d+(?:[:,-]\d+)*$/, '');
+  if (!token || token.includes(':') || token.includes('#')) return '';
+  if (!token.includes('/') || token.startsWith('/') || token.endsWith('/') || token.includes('//')) return '';
+  if (token === '.git' || token.startsWith('.git/') || token.startsWith('node_modules/')) return '';
+
+  const segs = token.split('/');
+  if (segs.length < 2) return '';
+  for (const s of segs) {
+    if (!s || s === '.' || s === '..') return '';
+  }
+
+  const firstSeg = segs[0];
+  if (/\.(?:com|org|net|io|dev|edu|gov|cn|rs|ai)$/i.test(firstSeg)) return '';
+  if (/^v?\d+(?:\.\d+)+$/i.test(firstSeg)) return '';
+
+  const lastSeg = segs[segs.length - 1];
+  const extMatch = lastSeg.match(/^[A-Za-z0-9._-]+\.([A-Za-z0-9]{1,12})$/);
+  if (!extMatch || !/[A-Za-z]/.test(extMatch[1])) return '';
+
+  return token;
+}
+
+function extractCandidatesFromMarkdown(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const out = [];
+  let fenceChar = '';
+  let fenceLen = 0;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const trimmed = line.trimStart();
+    const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      if (!fenceChar) {
+        fenceChar = marker[0];
+        fenceLen = marker.length;
+        continue;
+      }
+      if (marker[0] === fenceChar && marker.length >= fenceLen && /^[`~\s]*$/.test(trimmed)) {
+        fenceChar = '';
+        fenceLen = 0;
+        continue;
+      }
+    }
+    if (fenceChar) continue;
+
+    const lineNumber = i + 1;
+    // 1. Inspect backticked spans first
+    const backtickRe = /`([^`\n]+)`/g;
+    let bm;
+    while ((bm = backtickRe.exec(line)) !== null) {
+      const cand = normalizeAndFilterRotCandidate(bm[1]);
+      if (cand) out.push({ relPath: cand, lineNumber });
+    }
+
+    // 2. Inspect remaining line text (excluding backticks & URLs) for markdown links / known repo paths
+    const strippedLine = line.replace(/`[^`\n]+`/g, ' ').replace(/https?:\/\/\S+/gi, ' ');
+    const linkRe = /\]\(([^)\s]+)\)/g;
+    let lm;
+    while ((lm = linkRe.exec(strippedLine)) !== null) {
+      const cand = normalizeAndFilterRotCandidate(lm[1]);
+      if (cand) out.push({ relPath: cand, lineNumber });
+    }
+    ROT_KNOWN_PREFIX_RE.lastIndex = 0;
+    let km;
+    while ((km = ROT_KNOWN_PREFIX_RE.exec(strippedLine)) !== null) {
+      const cand = normalizeAndFilterRotCandidate(km[1]);
+      if (cand) out.push({ relPath: cand, lineNumber });
+    }
+  }
+  return out;
+}
+
+function discoverRuleAndSkillDocs(absRepo, fsImpl, maxDocs = ROT_RULE_DOC_MAX) {
+  const docs = [];
+  const tryPush = (rel) => {
+    if (docs.length >= maxDocs) return;
+    const abs = path.join(absRepo, ...rel.split('/'));
+    if (!fsImpl.existsSync(abs)) return;
+    try {
+      if (typeof fsImpl.statSync === 'function' && !fsImpl.statSync(abs).isFile()) return;
+      docs.push({ rel, abs });
+    } catch {}
+  };
+
+  tryPush('AGENTS.md');
+  tryPush('GEMINI.md');
+
+  const skillsRoot = path.join(absRepo, '.agents', 'skills');
+  if (docs.length < maxDocs && fsImpl.existsSync(skillsRoot)) {
+    try {
+      const entries = fsImpl
+        .readdirSync(skillsRoot, { withFileTypes: true })
+        .filter((ent) => ent && (typeof ent.isDirectory === 'function' ? ent.isDirectory() : true))
+        .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+      for (const ent of entries) {
+        if (docs.length >= maxDocs) break;
+        const name = String(ent.name || '').trim();
+        if (!name || name.startsWith('.')) continue;
+        tryPush(`.agents/skills/${name}/SKILL.md`);
+      }
+    } catch {}
+  }
+  return docs;
+}
+
+async function runRotGitCommand(absRepo, args, timeoutMs, execGitImpl) {
+  if (typeof execGitImpl === 'function') {
+    try {
+      const res = await execGitImpl(absRepo, args, timeoutMs);
+      if (res === null || res === undefined) return { exitCode: 1, stdout: '', error: false };
+      if (typeof res === 'string') return { exitCode: 0, stdout: res, error: false };
+      if (typeof res === 'object') {
+        const exitCode = Number.isInteger(res.exitCode)
+          ? res.exitCode
+          : Number.isInteger(res.status)
+            ? res.status
+            : 0;
+        return { exitCode, stdout: String(res.stdout || ''), error: exitCode >= 2 };
+      }
+      return { exitCode: 1, stdout: '', error: false };
+    } catch (err) {
+      const code = typeof err?.code === 'number' ? err.code : 128;
+      return { exitCode: code, stdout: String(err?.stdout || ''), error: typeof err?.code !== 'number' || code >= 2 };
+    }
+  }
+
+  return new Promise((resolve) => {
+    execFile(
+      'git',
+      ['-C', absRepo, '--no-optional-locks', ...args],
+      {
+        timeout: timeoutMs,
+        maxBuffer: 256 * 1024,
+        encoding: 'utf8',
+        windowsHide: true,
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+      },
+      (err, stdout) => {
+        if (!err) {
+          resolve({ exitCode: 0, stdout: String(stdout || ''), error: false });
+          return;
+        }
+        const code = typeof err.code === 'number' ? err.code : 128;
+        resolve({
+          exitCode: code,
+          stdout: String(stdout || ''),
+          error: Boolean(err.killed) || typeof err.code !== 'number' || code >= 2,
+        });
+      }
+    );
+  });
+}
+
+/**
+ * Scan repo AGENTS.md / GEMINI.md / .agents/skills/<name>/SKILL.md for deleted git-tracked paths.
+ */
+export async function scanRuleStructuralRot(repoRoot, opts = {}) {
+  const fsImpl = opts.fsImpl || fs;
+  const execGitImpl = typeof opts.execGitImpl === 'function' ? opts.execGitImpl : null;
+  const maxDocs = Math.max(1, Number(opts.maxDocs) || ROT_RULE_DOC_MAX);
+  const maxCandidates = Math.max(1, Number(opts.maxCandidates) || ROT_CANDIDATE_MAX);
+  const maxFindings = Math.max(1, Number(opts.maxFindings) || ROT_FINDING_MAX);
+  const gitTimeoutMs = Math.max(200, Number(opts.gitTimeoutMs) || 1500);
+
+  const rawRoot = String(repoRoot || '').trim();
+  if (!rawRoot) return { ok: false, repoRoot: '', scannedFiles: [], findings: [] };
+  const absRepo = path.resolve(rawRoot);
+  if (!fsImpl.existsSync(absRepo)) return { ok: false, repoRoot: '', scannedFiles: [], findings: [] };
+
+  const docs = discoverRuleAndSkillDocs(absRepo, fsImpl, maxDocs);
+  const scannedFiles = docs.map((d) => d.rel);
+  if (docs.length === 0) {
+    return { ok: true, repoRoot: absRepo, scannedFiles: [], findings: [] };
+  }
+
+  const candidateMap = new Map();
+  const existsCache = new Map();
+
+  for (const doc of docs) {
+    let rawText = '';
+    try {
+      rawText = fsImpl.readFileSync(doc.abs, 'utf8');
+    } catch {
+      continue;
+    }
+    if (rawText.length > ROT_DOC_MAX_BYTES) rawText = rawText.slice(0, ROT_DOC_MAX_BYTES);
+    const extracted = extractCandidatesFromMarkdown(rawText);
+    for (const item of extracted) {
+      if (candidateMap.has(item.relPath)) continue;
+      if (candidateMap.size >= maxCandidates) break;
+      let existsOnDisk = existsCache.get(item.relPath);
+      if (existsOnDisk === undefined) {
+        existsOnDisk = fsImpl.existsSync(path.join(absRepo, ...item.relPath.split('/')));
+        existsCache.set(item.relPath, existsOnDisk);
+      }
+      if (!existsOnDisk) {
+        candidateMap.set(item.relPath, { ruleFile: doc.rel, lineNumber: item.lineNumber });
+      }
+    }
+    if (candidateMap.size >= maxCandidates) break;
+  }
+
+  if (candidateMap.size === 0) {
+    return { ok: true, repoRoot: absRepo, scannedFiles, findings: [] };
+  }
+
+  if (!execGitImpl) {
+    const revRes = await runRotGitCommand(absRepo, ['rev-parse', '--is-inside-work-tree'], gitTimeoutMs, null);
+    if (revRes.error || revRes.exitCode !== 0 || revRes.stdout.trim() !== 'true') {
+      return { ok: true, repoRoot: absRepo, scannedFiles, findings: [] };
+    }
+  }
+
+  const findings = [];
+  for (const [missingPath, meta] of candidateMap.entries()) {
+    if (findings.length >= maxFindings) break;
+    const ignRes = await runRotGitCommand(absRepo, ['check-ignore', '-q', '--', missingPath], gitTimeoutMs, execGitImpl);
+    // check-ignore exits 0 when ignored, 1 when not ignored, >=2/error on fatal git failure
+    if (ignRes.error || ignRes.exitCode === 0 || ignRes.exitCode > 1) continue;
+
+    const logRes = await runRotGitCommand(
+      absRepo,
+      ['log', '--all', '-n', '1', '--format=%H', '--', missingPath],
+      gitTimeoutMs,
+      execGitImpl
+    );
+    if (logRes.error || logRes.exitCode !== 0) continue;
+    const sha = logRes.stdout.trim();
+    if (!/^[0-9a-f]{7,64}$/i.test(sha)) continue;
+
+    findings.push({
+      ruleFile: meta.ruleFile,
+      missingPath,
+      lineNumber: meta.lineNumber,
+    });
+  }
+
+  return { ok: true, repoRoot: absRepo, scannedFiles, findings };
 }
