@@ -11,14 +11,19 @@ const REPO_ROOT = path.resolve(TEST_DIR, '..');
 const realpathNative = fs.realpathSync.native || fs.realpathSync;
 
 const {
+  CHARTER_ID_PREFIXES: GUARD_CHARTER_ID_PREFIXES,
   evaluateActionLoopPostToolUse,
   evaluateLocksPreToolUse,
   evaluatePreInvocationCharterSync,
   evaluateStopBoundary,
   redactSensitiveText,
   scanTranscriptTailForCheckpoints,
+  sha1Short,
 } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'studio', 'plugin', 'maga-anchors', 'hooks', 'anchor-guard.mjs')).href
+);
+const { CHARTER_ID_PREFIXES: DISTILL_CHARTER_ID_PREFIXES } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'charter-distill.mjs')).href
 );
 const { updateLineageCharter } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'lineage-charter.mjs')).href
@@ -1445,5 +1450,124 @@ test('PreInvocation charter sync: injects once per charter revision on lineage h
   } finally {
     clearPendingHandoffNonces();
     fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('PreInvocation parity & anchors-service conv-worktrees: distilled milestones/guardrails/tombstones, legacy inv dismissal, repoRoot lookup & persist', () => {
+  assert.deepEqual(GUARD_CHARTER_ID_PREFIXES, DISTILL_CHARTER_ID_PREFIXES);
+
+  const repo = createTempGitRepo();
+  const stateDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-anc-parity-')));
+  const wtParent = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-anc-wt-parity-')));
+  const wtDir = path.join(wtParent, 'feat-parity');
+  const brainDir = path.join(stateDir, 'brain');
+  const conversationsDir = path.join(stateDir, 'conversations');
+  const opts = { stateDir, brainDir, conversationsDir };
+
+  try {
+    execFileSync('git', ['-C', repo, 'worktree', 'add', '-b', 'feat/parity', wtDir], { stdio: 'ignore' });
+    const cid = 'conv-parity-1';
+    fs.mkdirSync(path.join(stateDir, 'conv-worktrees'), { recursive: true });
+    fs.writeFileSync(
+      path.join(stateDir, 'conv-worktrees', `${cid}.json`),
+      JSON.stringify({ schema: 1, cid, worktreePath: wtDir, repoRoot: repo }),
+      'utf8'
+    );
+    fs.mkdirSync(path.join(brainDir, cid, '.system_generated', 'logs'), { recursive: true });
+    fs.writeFileSync(
+      path.join(brainDir, cid, '.system_generated', 'logs', 'transcript_full.jsonl'),
+      [
+        { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Goal with conv-worktree persistence</USER_REQUEST>' },
+        { step_index: 2, source: 'SYSTEM', type: 'CHECKPOINT', content: '## Task Overview\nKeep parity' },
+      ]
+        .map((s) => JSON.stringify(s))
+        .join('\n') + '\n',
+      'utf8'
+    );
+    fs.mkdirSync(path.join(stateDir, 'anchors-data'), { recursive: true });
+    fs.writeFileSync(path.join(stateDir, 'anchors-data', `${cid}.json`), JSON.stringify({ transcriptCheckpoints: 1 }), 'utf8');
+
+    // getAnchorsStatus resolves repoRoot from conv-worktrees without mainRoot and persists charter watermarks by default
+    const st = getAnchorsStatus({ cascadeId: cid }, opts);
+    assert.equal(st.repoRoot, repo);
+    const charterPath = path.join(stateDir, 'lineage-charter', `${cid}.json`);
+    assert.equal(fs.existsSync(charterPath), true, 'getAnchorsStatus persists charter file by default');
+
+    // Write distilled v3 derivedSummary + 10 milestones + stable IDs + dismissed legacy inv & dtomb
+    const grdKeep = 'Keep pure DOM rendering';
+    const grdDismissLegacy = 'Legacy invariant dismissed via inv prefix';
+    const grdDismissStable = 'Tweaked guardrail dismissed via inherited id';
+    const tombKeep = 'Avoid sync git on main loop';
+    const tombDismiss = 'Dismissed dead end with extra   spaces';
+    const msDistilled = Array.from({ length: 10 }, (_, idx) => ({
+      id: `dms:H${idx}:m${idx}`,
+      stage: `H${idx}`,
+      text: `Distilled step ${idx}`,
+      status: idx < 9 ? 'done' : 'active',
+      hopIndex: idx,
+      source: 'distilled',
+    }));
+
+    fs.writeFileSync(
+      charterPath,
+      JSON.stringify(
+        {
+          schema: 1,
+          rootCid: cid,
+          revision: 3,
+          rootUserGoal: 'Raw root goal',
+          milestones: [
+            { id: 'dms:H9:m9', stage: 'H9', text: 'Distilled step 9', status: 'done', hopIndex: 9, source: 'distilled', updatedAtMs: 100 },
+            { id: 'ms:u:custom', text: 'User custom final step', status: 'pending', hopIndex: 9, source: 'user', updatedAtMs: 200 },
+          ],
+          dismissedIds: [
+            'dms:H0:m0',
+            `inv:${sha1Short(grdDismissLegacy)}`,
+            'dgrd:stable-inherited-id',
+            `dtomb:${sha1Short('Dismissed dead end with extra spaces')}`,
+          ],
+          derivedSummary: {
+            distillVersion: 3,
+            goal: 'Distilled overarching project goal',
+            milestones: msDistilled,
+            guardrails: [grdKeep, grdDismissLegacy, grdDismissStable],
+            guardrailIds: {
+              [grdKeep]: `dgrd:${sha1Short(grdKeep)}`,
+              [grdDismissLegacy]: `dgrd:${sha1Short(grdDismissLegacy)}`,
+              [grdDismissStable]: 'dgrd:stable-inherited-id',
+            },
+            tombstones: [tombKeep, tombDismiss],
+            tombstoneIds: {
+              [tombKeep]: `dtomb:${sha1Short(tombKeep)}`,
+              [tombDismiss]: `dtomb:${sha1Short('Dismissed dead end with extra spaces')}`,
+            },
+            activeInvariants: ['Should NOT show when guardrails array exists'],
+          },
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+
+    const inj = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cid }, opts);
+    const msg = inj?.injectSteps?.[0]?.systemMessage?.systemMessage || '';
+    assert.match(msg, /Goal: Distilled overarching project goal/);
+    assert.match(msg, /\[✓\] \[H9\] Distilled step 9/, 'reflects user-toggled status from charter.milestones on distilled milestone');
+    assert.match(msg, /User custom final step/, 'keeps >8 recent milestones so active tip & user items are not cut off');
+    assert.doesNotMatch(msg, /Distilled step 0/, 'respects dismissed distilled milestone');
+    assert.match(msg, /Keep pure DOM rendering/);
+    assert.doesNotMatch(msg, /Legacy invariant dismissed/, 'legacy inv: dismissal suppresses matching guardrail');
+    assert.doesNotMatch(msg, /Tweaked guardrail dismissed/, 'guardrailIds stable ID dismissal suppresses tweaked guardrail');
+    assert.doesNotMatch(msg, /Should NOT show/, 'does not mix activeInvariants when guardrails array exists');
+    assert.match(msg, /Avoid sync git on main loop/);
+    assert.doesNotMatch(msg, /Dismissed dead end/, 'cleaned tombstone hash dismissal suppresses tombstone');
+  } finally {
+    try {
+      execFileSync('git', ['-C', repo, 'worktree', 'remove', '--force', wtDir], { stdio: 'ignore' });
+    } catch {}
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(stateDir, { recursive: true, force: true });
+    fs.rmSync(wtParent, { recursive: true, force: true });
   }
 });

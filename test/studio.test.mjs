@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -5823,4 +5823,487 @@ test('Conversation-switch SWR isolation: core runtime metrics cache, subagent fo
     revRt.dispose();
     acRt.dispose();
   });
+});
+
+test('Pillar 2 Daemon: bg-task-status tasks[] & subagent-metrics liveness-verified 4-state model + orphan/log/300s-cap/cache-expiry', async () => {
+  const { inspectConversationBgState, resetBackgroundTaskStatusCache } = await import(
+    pathToFileURL(path.join(REPO, 'studio', 'daemon', 'bg-task-status.mjs')).href
+  );
+  const {
+    collectSubagentMetrics,
+    inspectTaskLogActivity,
+    readConversationSummaryLiveness,
+    resetSubagentMetricsCache,
+  } = await import(pathToFileURL(path.join(REPO, 'studio', 'daemon', 'subagent-metrics.mjs')).href);
+
+  const encVarint = (n) => {
+    let v = Math.max(0, Math.floor(n));
+    const out = [];
+    while (v >= 0x80) {
+      out.push((v & 0x7f) | 0x80);
+      v = Math.floor(v / 128);
+    }
+    out.push(v & 0x7f);
+    return Buffer.from(out);
+  };
+  const encBytes = (fieldNo, buf) => {
+    const payload = Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf || ''), 'utf8');
+    return Buffer.concat([encVarint(fieldNo * 8 + 2), encVarint(payload.length), payload]);
+  };
+  const encToolMeta = (toolName, argsObj) =>
+    encBytes(4, Buffer.concat([encBytes(2, toolName), ...(argsObj ? [encBytes(3, JSON.stringify(argsObj))] : [])]));
+
+  const root = mkdtempSync(path.join(tmpdir(), 'agy-sub-metrics-p2-'));
+  const conversationsDir = path.join(root, 'conversations');
+  const brainDir = path.join(root, 'brain');
+  const summariesDbPath = path.join(root, 'conversation_summaries.db');
+  mkdirSync(conversationsDir, { recursive: true });
+  mkdirSync(brainDir, { recursive: true });
+
+  const cid = 'aaaaaaaa-1111-4111-8111-111111111111';
+  const dbPath = path.join(conversationsDir, `${cid}.db`);
+  const tasksDir = path.join(brainDir, cid, '.system_generated', 'tasks');
+  mkdirSync(tasksDir, { recursive: true });
+
+  const writeConvoDb = (steps) => {
+    const db = new DatabaseSync(dbPath);
+    db.exec('CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB)');
+    db.exec('DELETE FROM steps');
+    const stmt = db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)');
+    for (const s of steps) stmt.run(s.idx, s.stepType, s.status, s.metadata || null, null);
+    db.close();
+  };
+
+  const writeSummaryRow = ({ status, notFullyIdle, killed }) => {
+    const db = new DatabaseSync(summariesDbPath);
+    db.exec(
+      'CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle INTEGER, killed INTEGER)'
+    );
+    db.exec('DELETE FROM conversation_summaries');
+    db.prepare(
+      'INSERT INTO conversation_summaries (conversation_id, status, not_fully_idle, killed) VALUES (?, ?, ?, ?)'
+    ).run(cid, status, notFullyIdle ? 1 : 0, killed ? 1 : 0);
+    db.close();
+  };
+
+  try {
+    resetBackgroundTaskStatusCache();
+    resetSubagentMetricsCache();
+    const baseNow = 1_760_000_000_000;
+
+    // 1. State 'running' even before gen_metadata exists (early step status=2)
+    writeConvoDb([
+      {
+        idx: 1,
+        stepType: 132,
+        status: 2,
+        metadata: encToolMeta('run_command', { CommandLine: 'npm test', NotificationTimeoutSeconds: 600 }),
+      },
+      {
+        idx: 0,
+        stepType: 132,
+        status: 2,
+        metadata: encToolMeta('run_command', { CommandLine: 'npm run dev', IsDaemon: true }),
+      },
+    ]);
+    writeSummaryRow({ status: 'CASCADE_RUN_STATUS_RUNNING', notFullyIdle: true, killed: false });
+    utimesSync(dbPath, new Date(baseNow - 20_000), new Date(baseNow - 20_000));
+
+    const bgCheck = inspectConversationBgState(cid, { conversationsDir });
+    assert.equal(bgCheck.stepIdx, 1);
+    assert.equal(bgCheck.tasks.length, 2);
+
+    const logFile = path.join(tasksDir, 'task-1.log');
+    writeFileSync(logFile, 'running...\n', 'utf8');
+    utimesSync(logFile, new Date(baseNow - 5_000), new Date(baseNow - 5_000));
+    const logAct = inspectTaskLogActivity(cid, brainDir);
+    assert.equal(logAct.logCount, 1);
+    assert.equal(logAct.latestMtimeMs, baseNow - 5_000);
+
+    const mRunning = collectSubagentMetrics(
+      { cascadeId: cid },
+      { conversationsDir, brainDir, summariesDbPath, now: baseNow }
+    );
+    assert.equal(mRunning.ok, true);
+    assert.equal(mRunning.hasData, true, 'hasData true on early active steps even without gen_metadata');
+    assert.equal(mRunning.llmRunning, true);
+    assert.equal(mRunning.running, true);
+    assert.equal(mRunning.state, 'running');
+    assert.equal(mRunning.activeBgCount, 1, 'daemon command filtered out from activeBgCount');
+    assert.equal(mRunning.bgTasks[0].effectiveStaleMs, 300_000, '600s timeout capped at 300s');
+
+    // 2. State 'bg-running': latest step DONE (3), earlier run_command RUNNING (2), summary not_fully_idle=1
+    writeConvoDb([
+      { idx: 2, stepType: 15, status: 3, metadata: null },
+      {
+        idx: 1,
+        stepType: 132,
+        status: 2,
+        metadata: encToolMeta('run_command', { CommandLine: 'pytest -q', NotificationTimeoutSeconds: 600 }),
+      },
+      {
+        idx: 0,
+        stepType: 132,
+        status: 2,
+        metadata: encToolMeta('schedule', { DurationSeconds: 60 }),
+      },
+    ]);
+    utimesSync(dbPath, new Date(baseNow - 25_000), new Date(baseNow - 25_000));
+    utimesSync(logFile, new Date(baseNow - 10_000), new Date(baseNow - 10_000));
+
+    const mBg = collectSubagentMetrics(
+      { cascadeId: cid },
+      { conversationsDir, brainDir, summariesDbPath, now: baseNow }
+    );
+    assert.equal(mBg.llmRunning, false);
+    assert.equal(mBg.running, true);
+    assert.equal(mBg.state, 'bg-running');
+    assert.equal(mBg.activeBgCount, 1, 'timer filtered out from activeBgCount');
+    assert.equal(mBg.silentMs, 10_000);
+    assert.equal(mBg.bgTasks[0].isStale, false);
+
+    // 3. Cache expires after 1000ms when activeBgCount > 0 -> transitions cleanly to 'stale' at +305s
+    const mStale = collectSubagentMetrics(
+      { cascadeId: cid },
+      { conversationsDir, brainDir, summariesDbPath, now: baseNow + 305_000 }
+    );
+    assert.equal(mStale.state, 'stale');
+    assert.equal(mStale.running, false);
+    assert.equal(mStale.llmRunning, false);
+    assert.equal(mStale.activeBgCount, 1);
+    assert.equal(mStale.bgTasks[0].isStale, true);
+    assert.equal(mStale.silentMs, 315_000);
+
+    // 4. Orphan detection: summary idle & notFullyIdle=0 & db mtime quiet > 15s -> done + empty liveBgTasks
+    writeSummaryRow({ status: 'CASCADE_RUN_STATUS_IDLE', notFullyIdle: false, killed: false });
+    const liveness = readConversationSummaryLiveness(cid, summariesDbPath);
+    assert.equal(liveness.notFullyIdle, false);
+    assert.equal(liveness.isRunningStatus, false);
+    const mOrphaned = collectSubagentMetrics(
+      { cascadeId: cid },
+      { conversationsDir, brainDir, summariesDbPath, now: baseNow + 305_000 }
+    );
+    assert.equal(mOrphaned.state, 'done');
+    assert.equal(mOrphaned.running, false);
+    assert.equal(mOrphaned.activeBgCount, 0);
+    assert.deepEqual(mOrphaned.bgTasks, []);
+
+    // 5. Killed summary clears llmRunning even if latest step status=2
+    writeConvoDb([{ idx: 1, stepType: 132, status: 2, metadata: encToolMeta('run_command', { CommandLine: 'sleep 99' }) }]);
+    writeSummaryRow({ status: 'CASCADE_RUN_STATUS_RUNNING', notFullyIdle: true, killed: true });
+    const mKilled = collectSubagentMetrics(
+      { cascadeId: cid },
+      { conversationsDir, brainDir, summariesDbPath, now: baseNow + 307_000 }
+    );
+    assert.equal(mKilled.llmRunning, false);
+    assert.equal(mKilled.state, 'done');
+    assert.equal(mKilled.activeBgCount, 0);
+  } finally {
+    resetBackgroundTaskStatusCache();
+    resetSubagentMetricsCache();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Pillar 2 UI: renderSubTaskPill, speed pill llmRunning isolation, parent subagent-node highlight/restore & CSS rules', async () => {
+  const { fmtElapsed, renderSubSpeedPill, renderSubTaskPill } = await import(
+    pathToFileURL(path.join(REPO, 'studio', 'modules', 'subagent', 'pills.mjs')).href
+  );
+  const { JSDOM } = await import('jsdom');
+
+  assert.equal(fmtElapsed(45_000), '0:45');
+  assert.equal(fmtElapsed(3665_000), '1:01:05');
+
+  const dom = new JSDOM(
+    `<!doctype html><html><body>
+      <div data-testid="subagent-tab-composer">
+        <div class="agy-composer-footer">
+          <div id="sub-left"><button type="button">+</button><button id="native-chip" type="button">Sub</button></div>
+        </div>
+      </div>
+      <button id="node-bg" data-testid="subagent-node" title="Original BG Title" type="button"></button>
+      <button id="node-stale" data-testid="subagent-node" type="button"></button>
+    </body></html>`,
+    { url: 'http://127.0.0.1/c/parent-1?tab=subagent_convo__sub-bg', pretendToBeVisual: true }
+  );
+
+  const keys = ['window', 'document', 'location', 'CustomEvent', 'Event', 'Node', 'Element', 'HTMLElement', 'requestAnimationFrame', 'cancelAnimationFrame'];
+  const prev = new Map(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  for (const k of keys) {
+    const v = dom.window[k];
+    if (v !== undefined) Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });
+  }
+
+  const origNow = Date.now;
+  let fakeNow = 1_760_000_000_000;
+  Date.now = () => fakeNow;
+
+  try {
+    const doc = dom.window.document;
+    // 1. Pill unit assertions
+    const taskEl = doc.createElement('span');
+    renderSubTaskPill(taskEl, { activeBgCount: 0, state: 'done', bgTasks: [] });
+    assert.equal(taskEl.hidden, true);
+
+    renderSubTaskPill(taskEl, {
+      activeBgCount: 1,
+      state: 'bg-running',
+      silentMs: 12_000,
+      bgTasks: [{ detail: 'npm test', elapsedMs: 45_000, silentMs: 12_000, isStale: false }],
+    });
+    assert.equal(taskEl.hidden, false);
+    assert.equal(taskEl.getAttribute('data-agy-task-state'), 'running');
+    assert.equal(taskEl.querySelector('.agy-sub-task-cnt'), null);
+    assert.equal(taskEl.querySelector('.agy-sub-task-time')?.textContent, '0:45');
+    assert.match(taskEl.title, /npm test.*Elapsed 0:45.*Silent 0:12/);
+
+    renderSubTaskPill(taskEl, {
+      activeBgCount: 2,
+      state: 'stale',
+      silentMs: 240_000,
+      bgTasks: [{ detail: 'pytest -q', elapsedMs: 310_000, silentMs: 240_000, isStale: true }],
+    });
+    assert.equal(taskEl.getAttribute('data-agy-task-state'), 'stale');
+    assert.equal(taskEl.querySelector('.agy-sub-task-cnt')?.textContent, '2');
+    assert.equal(taskEl.querySelector('.agy-sub-task-time')?.textContent, '5:10');
+    assert.equal(taskEl.querySelector('.agy-sub-task-ico')?.textContent, '⚠');
+
+    // Speed pill does not pulse as Generating when only background command runs (llmRunning=false)
+    const spdEl = doc.createElement('span');
+    renderSubSpeedPill(spdEl, { tps: 45, ttft: 1.1, running: true, llmRunning: false });
+    assert.equal(spdEl.getAttribute('data-agy-motion'), 'idle');
+
+    // 2. Runtime side-panel footer + parent-side subagent-node highlight, transition to done & dispose cleanup
+    const subLeft = doc.getElementById('sub-left');
+    const nativeChip = doc.getElementById('native-chip');
+    const parentNodeBg = doc.getElementById('node-bg');
+    const parentNodeStale = doc.getElementById('node-stale');
+    parentNodeBg.__reactFiber$test = { memoizedProps: { conversationId: 'sub-bg' } };
+    parentNodeStale.__reactFiber$test = { memoizedProps: { cascadeId: 'sub-stale' } };
+
+    let subBgState = 'bg-running';
+    dom.window.__agProjectCall = async (_act, payload) => {
+      if (payload.cascadeId === 'sub-bg') {
+        return {
+          ok: true,
+          hasData: true,
+          modelName: 'Gemini 4 Flash',
+          running: subBgState === 'bg-running',
+          llmRunning: false,
+          state: subBgState,
+          activeBgCount: subBgState === 'bg-running' ? 1 : 0,
+          silentMs: subBgState === 'bg-running' ? 8000 : 0,
+          bgTasks:
+            subBgState === 'bg-running'
+              ? [{ detail: 'cargo test', elapsedMs: 65_000, silentMs: 8000, isStale: false }]
+              : [],
+        };
+      }
+      if (payload.cascadeId === 'sub-stale') {
+        return {
+          ok: true,
+          hasData: true,
+          modelName: 'Gemini 4 Flash',
+          running: false,
+          llmRunning: false,
+          state: 'stale',
+          activeBgCount: 1,
+          silentMs: 240_000,
+          bgTasks: [{ detail: 'pytest -q', elapsedMs: 300_000, silentMs: 240_000, isStale: true }],
+        };
+      }
+      return { ok: false };
+    };
+
+    const rt = createSubagentFooterRuntime({ motionThemes, shortenModelName, shortenEffortBadge });
+    rt.sync();
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.equal(nativeChip.getAttribute('data-agy-sub-state'), 'bg-running');
+    const mountedTaskPill = subLeft.querySelector('[data-agy-sub-pill="task"]');
+    assert.ok(mountedTaskPill && mountedTaskPill.hidden === false);
+    assert.equal(mountedTaskPill.getAttribute('data-maga-own'), '1');
+
+    assert.equal(parentNodeBg.getAttribute('data-agy-sub-node-state'), 'bg-running');
+    assert.equal(parentNodeBg.getAttribute('data-agy-orig-title'), 'Original BG Title');
+    assert.match(parentNodeBg.getAttribute('title'), /running \(1:05\) · cargo test/);
+
+    assert.equal(parentNodeStale.getAttribute('data-agy-sub-node-state'), 'stale');
+    assert.equal(parentNodeStale.getAttribute('data-agy-orig-title'), '');
+    assert.match(parentNodeStale.getAttribute('title'), /silent 4m · pytest -q/);
+
+    // Transition sub-bg to 'done' after 2000ms TTL -> removes state & restores Original BG Title
+    subBgState = 'done';
+    fakeNow += 2500;
+    rt.sync();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(parentNodeBg.hasAttribute('data-agy-sub-node-state'), false);
+    assert.equal(parentNodeBg.getAttribute('title'), 'Original BG Title');
+    assert.equal(parentNodeBg.hasAttribute('data-agy-orig-title'), false);
+    assert.equal(mountedTaskPill.hidden, true);
+
+    // Dispose restores remaining stale node cleanly
+    rt.dispose();
+    assert.equal(parentNodeStale.hasAttribute('data-agy-sub-node-state'), false);
+    assert.equal(parentNodeStale.hasAttribute('title'), false);
+    assert.equal(parentNodeStale.hasAttribute('data-agy-orig-title'), false);
+  } finally {
+    Date.now = origNow;
+    for (const k of keys) {
+      const desc = prev.get(k);
+      if (desc) Object.defineProperty(globalThis, k, desc);
+      else delete globalThis[k];
+    }
+    dom.window.close();
+  }
+
+  const css = readFileSync(FOOTER_CSS_PATH, 'utf8');
+  assert.equal(css.includes(':has('), false);
+  assert.ok(css.includes('--agy-sub-bg: #d97706;'));
+  assert.ok(css.includes('--agy-sub-stale: #dc2626;'));
+  assert.ok(css.includes('.agy-sub-pill.agy-sub-task'));
+  assert.ok(css.includes('button[data-testid="subagent-node"][data-agy-sub-node-state="bg-running"]'));
+  assert.ok(css.includes('button[data-testid="subagent-node"][data-agy-sub-node-state="stale"]'));
+});
+
+test('Pillar 2 step-stream: running tool group exemption, data-maga-user-collapsed lock & subagent-tab-composer running orbit', async () => {
+  const { createStepStreamModule } = await import(
+    pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'step-stream.mjs')).href
+  );
+  const { JSDOM } = await import('jsdom');
+  const dom = new JSDOM(
+    `<!doctype html><html><body>
+      <div id="main-pane">
+        <div id="antigravity.agentSidePanelInputBox"></div>
+        <div data-testid="agent-response">
+          <div>
+            <button id="tg-run" type="button" data-testid="tool-group-collapsible" aria-expanded="true">Running tool</button>
+            <div id="tg-run-panel"><div>stdout</div></div>
+          </div>
+          <div>
+            <button id="tg-run-user" type="button" data-testid="tool-group-collapsible" aria-expanded="true">Running user tool</button>
+            <div id="tg-run-user-panel"><div>stdout</div></div>
+          </div>
+          <div>
+            <button id="tg-wait" type="button" data-testid="tool-group-collapsible" aria-expanded="true">Waiting approval</button>
+            <div id="tg-wait-panel"><button data-testid="accept-btn" type="button">Allow</button></div>
+          </div>
+        </div>
+      </div>
+      <div id="sub-pane" data-testid="subagent-tab-conversation">
+        <div data-testid="agent-response">
+          <div data-step-rows="true">
+            <div data-step-index="1">
+              <button id="sub-running-step" type="button" data-testid="tool-group-collapsible" aria-expanded="false">
+                <span>Running pytest</span><svg></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div id="sub-composer-shell">
+          <div data-testid="subagent-tab-composer"></div>
+          <button id="sub-cancel-btn" data-testid="input-cancel-button" type="button">Stop</button>
+        </div>
+      </div>
+    </body></html>`,
+    { url: 'http://127.0.0.1/c/main-1', pretendToBeVisual: true }
+  );
+
+  const keys = ['window', 'document', 'location', 'CustomEvent', 'Event', 'Node', 'Element'];
+  const prev = new Map(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  for (const k of keys) {
+    Object.defineProperty(globalThis, k, { value: dom.window[k], configurable: true, writable: true });
+  }
+
+  let mod = null;
+  try {
+    const doc = dom.window.document;
+    const tgRun = doc.getElementById('tg-run');
+    const tgRunUser = doc.getElementById('tg-run-user');
+    const tgWait = doc.getElementById('tg-wait');
+    const subStep = doc.getElementById('sub-running-step');
+
+    const toggleExpand = (btn) => {
+      const next = btn.getAttribute('aria-expanded') === 'true' ? 'false' : 'true';
+      btn.setAttribute('aria-expanded', next);
+    };
+    tgRun.addEventListener('click', () => toggleExpand(tgRun));
+    tgRunUser.addEventListener('click', () => toggleExpand(tgRunUser));
+    tgWait.addEventListener('click', () => toggleExpand(tgWait));
+
+    const stepsHolder = { steps: [{ status: 2 }] };
+    tgRun.__reactFiber$test = { memoizedProps: stepsHolder };
+    tgRunUser.__reactFiber$test = { memoizedProps: { steps: [{ status: 2 }] } };
+
+    mod = createStepStreamModule({
+      FEAT: { stepUnfold: true, collapseAnim: false, runningTimer: true, codeFold: false },
+      L: (_zh, en) => en,
+      frame: (fn) => setTimeout(fn, 0),
+      isTrustedClick: (e) => Boolean(e && e.__testTrusted),
+      state: { disposed: false },
+      setLeafText: (el, txt) => {
+        if (el.textContent !== txt) el.textContent = txt;
+      },
+      syncAttrTargetSet: (attr, nextSet) => {
+        doc.querySelectorAll(`[${attr}]`).forEach((el) => {
+          if (!nextSet.has(el)) el.removeAttribute(attr);
+        });
+        for (const el of nextSet) el.setAttribute(attr, '1');
+      },
+    });
+
+    // 1. Active running tool group (status=2) stays expanded
+    mod.sync();
+    assert.equal(tgRun.getAttribute('aria-expanded'), 'true', 'active status=2 tool group must not auto-collapse');
+    assert.equal(tgRunUser.getAttribute('aria-expanded'), 'true');
+
+    // 1b. User-collapsed status=2 tool group must stay collapsed across sync() and reconcileToolGroupButtons()
+    const userCollapseRunning = new dom.window.Event('click', { bubbles: true });
+    userCollapseRunning.__testTrusted = true;
+    tgRunUser.dispatchEvent(userCollapseRunning);
+    assert.equal(tgRunUser.getAttribute('aria-expanded'), 'false');
+    assert.equal(tgRunUser.getAttribute('data-maga-user-collapsed'), '1');
+    mod.sync();
+    mod.reconcileToolGroupButtons(doc);
+    assert.equal(tgRunUser.getAttribute('aria-expanded'), 'false', 'user-collapsed status=2 card must stay collapsed');
+
+    // 2. Subagent side-panel composer pane renders orbit dots & timer on running step
+    assert.equal(subStep.getAttribute('data-maga-running'), '1');
+    assert.ok(subStep.querySelector('.ag-orbit-dots'), 'subagent pane running step mounts orbit dots');
+    assert.ok(subStep.querySelector('.ag-elapsed-timer'), 'subagent pane running step mounts elapsed timer');
+
+    // 3. Once status=2 transitions to status=3 (DONE), normal one-time auto-collapse triggers
+    stepsHolder.steps = [{ status: 3 }];
+    mod.sync();
+    assert.equal(tgRun.getAttribute('aria-expanded'), 'false', 'completed tool group auto-collapses after leaving status=2');
+
+    // 4. Manual collapse records data-maga-user-collapsed="1" and prevents reconcileToolGroupButtons from reopening even for waiting step
+    const trustedClick = new dom.window.Event('click', { bubbles: true });
+    trustedClick.__testTrusted = true;
+    tgWait.dispatchEvent(trustedClick);
+    assert.equal(tgWait.getAttribute('data-maga-user-collapsed'), '1');
+    assert.equal(tgWait.getAttribute('aria-expanded'), 'false');
+    mod.reconcileToolGroupButtons(doc);
+    assert.equal(tgWait.getAttribute('aria-expanded'), 'false', 'manual collapse must never be reopened');
+
+    // Clicking again to expand removes data-maga-user-collapsed
+    const expandClick = new dom.window.Event('click', { bubbles: true });
+    expandClick.__testTrusted = true;
+    tgWait.dispatchEvent(expandClick);
+    assert.equal(tgWait.hasAttribute('data-maga-user-collapsed'), false);
+
+    mod.dispose();
+    mod = null;
+    assert.equal(doc.querySelector('[data-maga-user-collapsed]'), null);
+  } finally {
+    try {
+      mod?.dispose();
+    } catch {}
+    for (const k of keys) {
+      const desc = prev.get(k);
+      if (desc) Object.defineProperty(globalThis, k, desc);
+      else delete globalThis[k];
+    }
+    dom.window.close();
+  }
 });

@@ -262,8 +262,8 @@ function resolveCharterGitRoots(cid, rawRepoRoot, paths) {
   let inferredRepoRoot = typeof rawRepoRoot === 'string' ? rawRepoRoot.trim() : '';
   if (cid && !inferredRepoRoot) {
     const convWt = readJsonSafeOrNull(path.join(paths.stateDir, 'conv-worktrees', `${cid}.json`));
-    if (convWt?.mainRoot || convWt?.worktreePath) {
-      inferredRepoRoot = convWt.mainRoot || convWt.worktreePath;
+    if (convWt?.repoRoot || convWt?.mainRoot || convWt?.worktreePath) {
+      inferredRepoRoot = convWt.repoRoot || convWt.mainRoot || convWt.worktreePath;
     }
   }
   const gitRoots = inferredRepoRoot ? resolveRepoGitRoots(inferredRepoRoot) : null;
@@ -292,7 +292,7 @@ export function getAnchorsStatus(payload = {}, opts = {}) {
   );
   const handoffSummaryMeta = shouldInspectHandoffContext ? getCachedHandoffSummaryMeta(cid, paths) : null;
   const charterPreview = shouldInspectHandoffContext
-    ? syncAndBuildLineageCharter(cid, paths, { gitRoots, persist: false, opts })
+    ? syncAndBuildLineageCharter(cid, paths, { gitRoots, persist: opts.persist !== false, opts })
     : null;
   const activeParentSchedules = shouldInspectHandoffContext ? readActiveParentSchedules(cid, paths) : [];
   const handoffReArmed = Boolean(
@@ -563,7 +563,10 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
   const cid = getSafeCid(payload.cascadeId || payload.cid);
   if (!cid) return { ok: false, error: 'missing_cid' };
 
-  const status = getAnchorsStatus({ cascadeId: cid, repoRoot: payload.repoRoot }, opts);
+  const status = getAnchorsStatus(
+    { cascadeId: cid, repoRoot: payload.repoRoot },
+    payload.promptOnly === true ? { ...opts, persist: false } : opts
+  );
   const cleanNextStep = sanitizeControlChars(payload.nextStep || '', 2000);
   const validatedRoots =
     resolveRepoGitRoots(typeof payload.repoRoot === 'string' ? payload.repoRoot.trim() : '') ||
@@ -933,8 +936,8 @@ export async function handleAnchorsRpc(action, payload = {}, opts = {}) {
       let repoRoot = typeof payload.repoRoot === 'string' ? payload.repoRoot.trim() : '';
       if (cid && !repoRoot) {
         const convWt = readJsonSafeOrNull(path.join(paths.stateDir, 'conv-worktrees', `${cid}.json`));
-        if (convWt?.mainRoot || convWt?.worktreePath) {
-          repoRoot = convWt.mainRoot || convWt.worktreePath;
+        if (convWt?.repoRoot || convWt?.mainRoot || convWt?.worktreePath) {
+          repoRoot = convWt.repoRoot || convWt.mainRoot || convWt.worktreePath;
         }
       }
       const gitRoots = repoRoot ? resolveRepoGitRoots(repoRoot) : null;

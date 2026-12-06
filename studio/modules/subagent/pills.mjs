@@ -22,6 +22,17 @@ export function fmtTok(n) {
   return String(Math.round(v));
 }
 
+export function fmtElapsed(ms) {
+  const totalSec = Math.max(0, Math.floor(Number(ms || 0) / 1000)) || 0;
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
 export function renderSubModelPill(el, data, { motionThemes, shortenModelName, shortenEffortBadge }) {
   const isZh = isZhUi();
   const langTag = isZh ? 'zh' : 'en';
@@ -80,13 +91,14 @@ export function renderSubSpeedPill(el, data) {
   const langTag = isZhUi() ? 'zh' : 'en';
   const tps = Number(data.tps);
   const hasTps = Number.isFinite(tps) && tps > 0;
+  const isLlmActive = Boolean(data.llmRunning ?? data.running);
   const tier = !hasTps ? 'unknown' : tps >= 25 ? 'fast' : tps >= 10 ? 'mid' : 'slow';
-  const motion = data.running ? 'active' : 'idle';
+  const motion = isLlmActive ? 'active' : 'idle';
   const ttftText = Number.isFinite(data.ttft)
     ? `${data.isHold ? 'Hold' : 'TTFT'} ${data.ttft.toFixed(1)}s`
     : '';
   const fullTip = [hasTps ? `${Math.round(tps)} tok/s` : '', ttftText].filter(Boolean).join(' · ')
-    || (data.running ? L('生成中…', 'Working…') : '');
+    || (isLlmActive ? L('生成中…', 'Working…') : '');
 
   if (!fullTip) {
     el.hidden = true;
@@ -96,12 +108,12 @@ export function renderSubSpeedPill(el, data) {
 
   const fullLabel = hasTps
     ? `${Math.round(tps)} tok/s`
-    : data.running
+    : isLlmActive
       ? L('生成中…', 'Working…')
       : '';
   const tightLabel = hasTps
     ? `${Math.round(tps)}`
-    : data.running
+    : isLlmActive
       ? '…'
       : '';
   const hasSpeedNum = Boolean(fullLabel);
@@ -126,5 +138,44 @@ export function renderSubSpeedPill(el, data) {
     el.title = fullTip;
     const txtHtml = parts.length ? `<span class="agy-sub-stxt">${parts.join('')}</span>` : '';
     el.innerHTML = `<span class="agy-sub-sdot" aria-hidden="true"></span>${txtHtml}`;
+  }
+}
+
+export function renderSubTaskPill(el, data) {
+  const count = Number(data?.activeBgCount || 0);
+  if (!data || !(count > 0)) {
+    el.hidden = true;
+    return;
+  }
+  el.hidden = false;
+
+  const langTag = isZhUi() ? 'zh' : 'en';
+  const tasks = Array.isArray(data.bgTasks) ? data.bgTasks : [];
+  const primary = tasks.find((t) => t?.isStale) || tasks[0] || null;
+  const isStale = data.state === 'stale' || Boolean(primary?.isStale);
+  const taskState = isStale ? 'stale' : 'running';
+  const elapsedMs = Number(primary?.elapsedMs ?? data.elapsedMs ?? 0);
+  const silentMs = Number(primary?.silentMs ?? data.silentMs ?? 0);
+  const timeStr = fmtElapsed(elapsedMs);
+  const silentStr = fmtElapsed(silentMs);
+  const icon = isStale ? '⚠' : '⏱';
+  const preview = String(primary?.detail || primary?.toolName || '').trim();
+  const titleParts = [
+    ...(count > 1 ? [L(`${count} 个后台任务`, `${count} background tasks`)] : []),
+    preview || (isStale ? L('后台任务静默中', 'Background task silent') : L('后台任务运行中', 'Background task running')),
+    `${L('已运行', 'Elapsed')} ${timeStr}`,
+    `${L('静默', 'Silent')} ${silentStr}`,
+  ];
+  const title = titleParts.join(' · ');
+  const cntHtml = count > 1
+    ? `<span class="agy-sub-task-cnt">${count}</span><span class="agy-sub-task-sep" aria-hidden="true">·</span>`
+    : '';
+  const sig = `${langTag}|${taskState}|${count}|${timeStr}|${title}`;
+  if (el.getAttribute('data-sig') !== sig) {
+    setAttr(el, 'data-sig', sig);
+    setAttr(el, 'data-agy-task-state', taskState);
+    setAttr(el, 'data-has-task-cnt', count > 1 ? '1' : '0');
+    el.title = title;
+    el.innerHTML = `<span class="agy-sub-task-ico" aria-hidden="true">${icon}</span>${cntHtml}<span class="agy-sub-task-time">${esc(timeStr)}</span>`;
   }
 }

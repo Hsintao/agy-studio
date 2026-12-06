@@ -22,6 +22,7 @@ import {
 import {
   buildPlanDelegationOverwrite,
   checkSubagentClusterGuard,
+  checkSubagentRunCommandWaitGuard,
   evaluateFleetPreInvocationNudge,
 } from '../studio/plugin/maga-opus-gate/hooks/lib/fleet-nudges.mjs';
 import { execFileSync } from 'node:child_process';
@@ -149,6 +150,7 @@ test('L0 Static: maga-fleet agent frontmatter, tool allowlist, max_depth=1, rule
       assert.equal(fm.model, 'pro');
       assert.equal(fm.commandExecutionPolicy, 'auto');
       assert.match(raw, /Harness-Only Editable Scope/i);
+      assert.match(raw, /Bounded Wait & Heartbeat Discipline/i);
     }
     for (const tool of fm.tools) {
       assert.equal(HOST_ALLOWED_AGENT_TOOLS.has(tool), true, `${file}: unknown/unmapped host tool '${tool}'`);
@@ -1077,6 +1079,164 @@ test('PreInvocation single-channel nudges handle cache_read_tokens+input_tokens 
     assert.equal(convTimeout.escalation.familyEpisodes['ssh:docker:python:smoke.py']?.count, 5);
     assert.equal(convTimeout.consecutiveErrors, 0);
     assert.deepEqual(convTimeout.escalation.errorCounts, {});
+  } finally {
+    dirs.cleanup();
+  }
+});
+
+test('PreToolUse(run_command) Subagent Bounded Wait Guard blocks >120s sleep/polling loops while allowing builds & daemon waits', () => {
+  const dirs = makeTempDirs('fleet-wait-guard-');
+  const opts = makeHookOpts(dirs);
+
+  try {
+    assert.equal(checkSubagentRunCommandWaitGuard('read_file', { Path: '/tmp/a', NotificationTimeoutSeconds: 600 }), null);
+    assert.equal(
+      checkSubagentRunCommandWaitGuard('run_command', {
+        CommandLine: 'while true; do sleep 30; done',
+        NotificationTimeoutSeconds: 600,
+        IsDaemon: true,
+      }),
+      null
+    );
+    assert.equal(
+      checkSubagentRunCommandWaitGuard('run_command', {
+        CommandLine: 'sleep 200',
+        IsDaemon: 'true',
+      }),
+      null
+    );
+
+    // Long NotificationTimeoutSeconds WITHOUT sleep/polling loop (e.g., verifier builds/tests) MUST NOT be blocked
+    for (const allowedTimeout of [180, 300, 600]) {
+      assert.equal(
+        checkSubagentRunCommandWaitGuard('run_command', {
+          CommandLine: 'npm run build && node --test',
+          NotificationTimeoutSeconds: allowedTimeout,
+        }),
+        null,
+        `bare NotificationTimeoutSeconds=${allowedTimeout} without sleep loop must allow`
+      );
+    }
+
+    const deniedCommands = [
+      'ssh gpu "for i in $(seq 1 36); do grep \'step=10/\' train.log && break; sleep 20; done"',
+      'ssh gpu "for i in \\$(seq 1 36); do echo done; sleep 20; done"',
+      'for i in {1..20}; do sleep 10; done',
+      'for i in {1..20..2}; do sleep 15; done',
+      'for i in $(seq 0 2 24); do sleep 10; done',
+      'for i in 1 2 3 4 5 6 7; do sleep 20; done',
+      'for ((i=0; i<20; i++)); do sleep 10; done',
+      'while true; do sleep 15; done',
+      'while :; do grep -q ok app.log && break; sleep 5; done',
+      'while [ 1 ]; do sleep 5; done',
+      'until false; do sleep 5; done',
+      'sleep 180',
+      'sleep 3m',
+      'sleep 1h',
+      "ssh h <<'EOF'\nfor i in $(seq 1 30); do sleep 10; done\nEOF",
+    ];
+    for (const cmd of deniedCommands) {
+      const res = checkSubagentRunCommandWaitGuard('run_command', {
+        CommandLine: cmd,
+        NotificationTimeoutSeconds: 90,
+      });
+      assert.equal(res?.decision, 'deny', `expected deny for subagent wait cmd: ${cmd}`);
+      assert.match(res.reason, /Bounded Wait Guard.*long sleep\/polling loop \(>120s\)/);
+    }
+
+    const allowedArgsList = [
+      { CommandLine: 'for i in 1 2 3; do echo tick; sleep 10; done', NotificationTimeoutSeconds: 90 },
+      { CommandLine: 'for i in {1..6}; do sleep 20; done', NotificationTimeoutSeconds: 120 },
+      { CommandLine: 'for i in $(seq 1 4); do tail -n 5 train.log; sleep 15; done', NotificationTimeoutSeconds: 90 },
+      { CommandLine: 'for x in $ITEMS; do sleep 10; done', NotificationTimeoutSeconds: 90 },
+      { CommandLine: 'sleep 120', NotificationTimeoutSeconds: 120 },
+      { CommandLine: 'python train.py --sleep 300', NotificationTimeoutSeconds: 90 },
+      { CommandLine: 'grep "sleep 200" log.txt', NotificationTimeoutSeconds: 60 },
+      { CommandLine: 'echo "sleep 200"', NotificationTimeoutSeconds: 60 },
+      { CommandLine: "echo 'for i in {1..20}; do sleep 10; done'", NotificationTimeoutSeconds: 60 },
+      { CommandLine: "cat <<'EOF'\nsleep 300\nEOF", NotificationTimeoutSeconds: 60 },
+      { CommandLine: 'ssh gpu \'grep "sleep 200" train.log\'', NotificationTimeoutSeconds: 60 },
+    ];
+    for (const allowedArgs of allowedArgsList) {
+      assert.equal(
+        checkSubagentRunCommandWaitGuard('run_command', allowedArgs),
+        null,
+        `unexpected wait guard deny for: ${allowedArgs.CommandLine}`
+      );
+    }
+
+    for (const gateMode of ['off', 'semi']) {
+      fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: gateMode, opusGateModel: 'opus' }), 'utf8');
+
+      assert.deepEqual(
+        evaluateHookEvent(
+          {
+            hookEventName: 'PreToolUse',
+            conversationId: `conv_verifier_${gateMode}`,
+            isSubagent: true,
+            toolCall: { name: 'run_command', args: { CommandLine: 'npm run build && node --test', NotificationTimeoutSeconds: 300 } },
+          },
+          opts
+        ),
+        { decision: 'allow' },
+        `verifier build with NTS=300 must remain allowed in mode=${gateMode}`
+      );
+
+      const denySshLoop = evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: `conv_child_wait_${gateMode}`,
+          parentConversationId: 'conv_parent_wait_0',
+          toolCall: {
+            name: 'run_command',
+            args: {
+              CommandLine: 'ssh gpu "for i in $(seq 1 36); do grep \'step=10/\' train.log && break; sleep 20; done"',
+              NotificationTimeoutSeconds: 90,
+            },
+          },
+        },
+        opts
+      );
+      assert.equal(denySshLoop.decision, 'deny');
+      assert.match(denySshLoop.reason, /long sleep\/polling loop/);
+
+      for (const safeArgs of [
+        { CommandLine: 'for i in 1 2 3; do echo tick; sleep 10; done', NotificationTimeoutSeconds: 90 },
+        { CommandLine: 'while true; do sleep 30; done', NotificationTimeoutSeconds: 600, IsDaemon: true },
+        { CommandLine: 'python train.py --sleep 300', NotificationTimeoutSeconds: 90 },
+        { CommandLine: 'grep "sleep 200" log.txt', NotificationTimeoutSeconds: 60 },
+      ]) {
+        assert.deepEqual(
+          evaluateHookEvent(
+            {
+              hookEventName: 'PreToolUse',
+              conversationId: `conv_child_wait_${gateMode}`,
+              isSubagent: true,
+              toolCall: { name: 'run_command', args: safeArgs },
+            },
+            opts
+          ),
+          { decision: 'allow' },
+          `expected allow in mode=${gateMode} for ${safeArgs.CommandLine}`
+        );
+      }
+    }
+
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: 'conv_parent_wait_0',
+          toolCall: {
+            name: 'run_command',
+            args: { CommandLine: 'for i in {1..20}; do sleep 10; done', NotificationTimeoutSeconds: 600 },
+          },
+        },
+        opts
+      ),
+      { decision: 'allow' },
+      'parent conversation must not be blocked by subagent Bounded Wait Guard'
+    );
   } finally {
     dirs.cleanup();
   }

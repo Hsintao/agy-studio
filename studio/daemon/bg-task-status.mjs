@@ -227,16 +227,16 @@ export function inspectConversationBgState(
   { conversationsDir = CONV_DIR, DatabaseSyncImpl = DefaultDatabaseSync } = {}
 ) {
   if (!cid || !SAFE_ID_RE.test(cid)) {
-    return { kind: 'bg-wait', detail: '', toolName: '', count: 0, degraded: true };
+    return { kind: 'bg-wait', detail: '', toolName: '', count: 0, tasks: [], degraded: true };
   }
   if (!DatabaseSyncImpl) {
-    return { kind: 'bg-wait', detail: '', toolName: '', count: 0, degraded: true };
+    return { kind: 'bg-wait', detail: '', toolName: '', count: 0, tasks: [], degraded: true };
   }
 
   const dbPath = path.join(conversationsDir, `${cid}.db`);
   const meta = inspectDbFiles(dbPath);
   if (!meta) {
-    return { kind: 'bg-wait', detail: '', toolName: '', count: 0, degraded: true };
+    return { kind: 'bg-wait', detail: '', toolName: '', count: 0, tasks: [], degraded: true };
   }
 
   const cacheKey = `${conversationsDir}:${cid}`;
@@ -272,6 +272,7 @@ export function inspectConversationBgState(
 
     let best = null;
     let matchedCount = 0;
+    const tasks = [];
 
     for (const row of rows) {
       const stepType = Number(row.step_type ?? 0);
@@ -285,6 +286,8 @@ export function inspectConversationBgState(
           detail: formatSubagentDetail(argsObj, toolName),
           toolName: toolName || 'invoke_subagent',
           stepIdx,
+          notificationTimeoutSec: 0,
+          isDaemon: false,
         };
       } else if (toolName === 'run_command') {
         const cmd = getCaseInsensitiveArg(argsObj, 'commandline') || getCaseInsensitiveArg(argsObj, 'command') || '';
@@ -306,11 +309,21 @@ export function inspectConversationBgState(
           detail: formatScheduleDetail(argsObj),
           toolName: 'schedule',
           stepIdx,
+          notificationTimeoutSec: 0,
+          isDaemon: false,
         };
       }
 
       if (!candidate) continue;
       matchedCount += 1;
+      tasks.push({
+        stepIdx: candidate.stepIdx,
+        kind: candidate.kind,
+        toolName: candidate.toolName,
+        detail: candidate.detail,
+        notificationTimeoutSec: candidate.notificationTimeoutSec,
+        isDaemon: candidate.isDaemon,
+      });
       if (
         !best ||
         KIND_RANK[candidate.kind] > KIND_RANK[best.kind] ||
@@ -320,12 +333,16 @@ export function inspectConversationBgState(
       }
     }
 
+    tasks.sort((a, b) => (KIND_RANK[b.kind] - KIND_RANK[a.kind]) || (b.stepIdx - a.stepIdx));
+
     const result = best
       ? {
           kind: best.kind,
           detail: best.detail,
           toolName: best.toolName,
+          stepIdx: best.stepIdx,
           count: matchedCount,
+          tasks,
           ...(best.notificationTimeoutSec > 0 ? { notificationTimeoutSec: best.notificationTimeoutSec } : {}),
           ...(best.isDaemon ? { isDaemon: true } : {}),
         }
@@ -334,12 +351,13 @@ export function inspectConversationBgState(
           detail: '',
           toolName: '',
           count: rows.length,
+          tasks: [],
         };
 
     setBoundedCache(cacheKey, { stamp: meta.stamp, result });
     return result;
   } catch {
-    return { kind: 'bg-wait', detail: '', toolName: '', count: 0, degraded: true };
+    return { kind: 'bg-wait', detail: '', toolName: '', count: 0, tasks: [], degraded: true };
   }
 }
 
