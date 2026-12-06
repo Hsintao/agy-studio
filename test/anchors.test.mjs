@@ -1650,11 +1650,15 @@ test('A1: Zombie standing cron self-revocation, archived soft notice, human sing
       cron: true,
       daemon: true,
       recordedAt: 1036,
+      createdAt: 1036,
+      fromScan: false,
     });
     assert.deepEqual(trackState.knownCronTaskIds[`${cidTrack}/task-35`], {
       cron: true,
       daemon: false,
       recordedAt: 1035,
+      createdAt: 1035,
+      fromScan: false,
     });
     evaluateActionLoopPostToolUse(
       {
@@ -1901,18 +1905,74 @@ test('A1: Zombie standing cron self-revocation, archived soft notice, human sing
       { decision: 'allow' }
     );
 
-    // Unknown taskId fails open
+    // Unknown taskId: fail-open on archived_soft, fall back to legacyScheduleHandover on retired_deny,
+    // cache negative scan per tick in `lastUnknownCronTick`, and detect `Task Description: Cron:` GENERIC rows.
     const cidUnknown = 'cid-ret-unknown';
     writeState(cidUnknown, { retiredParentSchedules: { toCid: 'cid-next', retiredAt: 100 } });
     const txUnknown = writeTx(cidUnknown, [
-      { step_index: 99, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\nsender=${cidUnknown}/task-99\n</SYSTEM_MESSAGE>` },
+      { step_index: 99, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\nsender=system other=1 sender=${cidUnknown}/task-99\n</SYSTEM_MESSAGE>` },
     ]);
     assert.deepEqual(
       evaluateLocksPreToolUse(
-        { hookEventName: 'PreToolUse', conversationId: cidUnknown, cwd: root, transcriptPath: txUnknown, toolCall: { name: 'run_command', args: { CommandLine: 'echo ok' } } },
+        { hookEventName: 'PreToolUse', conversationId: cidUnknown, cwd: root, transcriptPath: txUnknown, toolCall: { name: 'run_command', args: { CommandLine: 'git status' } } },
         baseOpts
       ),
       { decision: 'allow' }
+    );
+    assert.equal(readState(cidUnknown).lastUnknownCronTick, `${cidUnknown}/task-99:s99:0`);
+    const unknownEditDeny = evaluateLocksPreToolUse(
+      { hookEventName: 'PreToolUse', conversationId: cidUnknown, cwd: root, transcriptPath: txUnknown, toolCall: { name: 'edit_file', args: { Path: path.join(root, 'a.txt') } } },
+      baseOpts
+    );
+    assert.equal(unknownEditDeny.decision, 'deny');
+    assert.match(unknownEditDeny.reason, /cid-next/);
+
+    // Post-retirement cron created AFTER retiredAt (via PostToolUse OR transcript created_at) is exempt across ticks,
+    // while a pre-retirement scanned cron without created_at (fromScan:true, createdAt:0) stays denied on Tick 2+.
+    const cidPostRet = 'cid-post-ret-new-cron';
+    writeState(cidPostRet, { retiredParentSchedules: { toCid: 'cid-next', retiredAt: 5_000 } });
+    evaluateActionLoopPostToolUse(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidPostRet,
+        toolCall: { name: 'schedule', args: { CronExpression: '*/5 * * * *' } },
+        toolResult: { output: `task id: ${cidPostRet}/task-10` },
+      },
+      { ...baseOpts, now: 6_000 }
+    );
+    const txPostRet = writeTx(cidPostRet, [
+      { step_index: 10, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', created_at: '1970-01-01T00:00:07.000Z', content: `<SYSTEM_MESSAGE>\nsender=${cidPostRet}/task-10\n</SYSTEM_MESSAGE>` },
+    ]);
+    assert.deepEqual(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidPostRet, cwd: root, transcriptPath: txPostRet, toolCall: { name: 'edit_file', args: { Path: path.join(root, 'a.txt') } } },
+        { ...baseOpts, now: 8_000 }
+      ),
+      { decision: 'allow' },
+      'post-retirement cron created after retiredAt is exempt'
+    );
+
+    const cidPreRetNoTs = 'cid-pre-ret-nots';
+    writeState(cidPreRetNoTs, { retiredParentSchedules: { toCid: 'cid-next', retiredAt: 5_000 } });
+    const txPreRetNoTs = writeTx(cidPreRetNoTs, [
+      { step_index: 1, source: 'MODEL', type: 'GENERIC', content: `Task id: ${cidPreRetNoTs}/task-4\nTask Description: Cron: */5 * * * *` },
+      { step_index: 2, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\nsender=system sender=${cidPreRetNoTs}/task-4\n</SYSTEM_MESSAGE>` },
+    ]);
+    assert.equal(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidPreRetNoTs, cwd: root, transcriptPath: txPreRetNoTs, toolCall: { name: 'edit_file', args: { Path: path.join(root, 'a.txt') } } },
+        { ...baseOpts, now: 9_000 }
+      ).decision,
+      'deny',
+      'Tick 1 scanned cron via Task Description: Cron: + matchAll sender is denied'
+    );
+    assert.equal(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidPreRetNoTs, cwd: root, transcriptPath: txPreRetNoTs, toolCall: { name: 'edit_file', args: { Path: path.join(root, 'a.txt') } } },
+        { ...baseOpts, now: 10_000 }
+      ).decision,
+      'deny',
+      'Tick 2 cached fromScan cron without created_at stays denied (recordedAt not conflated with createdAt)'
     );
 
     // Child/subagent conversation is always exempt (I10)

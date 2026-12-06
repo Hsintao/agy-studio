@@ -126,9 +126,10 @@ function stripHandoffPromptToUserFocus(rawReq) {
   const text = String(rawReq || '').trim();
   if (!text) return '';
   if (!SYNTHETIC_HANDOFF_HEADER_RE.test(text)) return text;
-  const nextIdx = text.search(/^##\s+Next Instruction\b/im);
-  if (nextIdx === -1) return '';
-  const afterHdr = text.slice(nextIdx).replace(/^##\s+Next Instruction[^\n]*\n?/i, '').trim();
+  const hdrMatches = [...text.matchAll(/^##\s+Next Instruction\b[^\n]*(?:\n|$)/gim)];
+  if (hdrMatches.length === 0) return '';
+  const lastHdr = hdrMatches[hdrMatches.length - 1];
+  const afterHdr = text.slice((lastHdr.index || 0) + lastHdr[0].length).trim();
   if (
     !afterHdr ||
     /continue directly with the unfinished next step/i.test(afterHdr) ||
@@ -1275,6 +1276,13 @@ export function syncAndBuildLineageCharter(
           ? prevWm.offset || 0
           : 0;
 
+    if (needsTargetBackfill && isViewedHop && curSize > 256 * 1024) {
+      const backfillTipScan = scanHopTranscriptSignals(hCid, tfPath, { startOffset: 0, isRootHop: false });
+      if (backfillTipScan.pinnedTargets.length > 0) {
+        scannedPinnedTargets.push(...backfillTipScan.pinnedTargets);
+      }
+    }
+
     const scanned = scanHopTranscriptSignals(hCid, tfPath, {
       startOffset,
       isRootHop: i === 0 && !doc.rootUserGoal,
@@ -1298,9 +1306,6 @@ export function syncAndBuildLineageCharter(
     if (scanned.guardrails.length > 0) {
       doc.guardrails = mergeGuardrails(doc.guardrails, scanned.guardrails);
       dirty = true;
-    }
-    if (scanned.pinnedTargets.length > 0) {
-      scannedPinnedTargets.push(...scanned.pinnedTargets);
     }
     if (scanned.kvAssertions.length > 0) {
       const seenKv = new Set(doc.kvAssertions.map((x) => `${x.hopCid}:${x.stepIdx}:${x.key}:${x.value}`));

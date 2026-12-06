@@ -2640,6 +2640,25 @@ test('A3 Charter Quantitative Target Retention: strict USER_EXPLICIT extraction,
     const nextEvidence = collectChainDistillEvidence(nextChar.hopNodes, paths);
     const hop1Evidence = nextEvidence.hops.find((h) => (h.fullCid || h.cid) === 'qt-next-1');
     assert.ok(hop1Evidence?.userTurns?.some((u) => String(u).includes('+2.2')), 'distill evidence preserves step 0 Next Instruction');
+
+    // E2E/Audit regression 3: leading comparator `>=2.0` preserved by cleanCharterSnippet & legacy >256KB current-tip backfill
+    const snipTargets = extractPinnedQuantitativeTargets([
+      { source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>>=2.0 video gain</USER_REQUEST>' },
+    ]);
+    assert.equal(snipTargets[0]?.text, '>=2.0 video gain');
+
+    const padText = '日志填充行'.repeat(70_000);
+    writeTx('qt-big-tip', [
+      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>要求延迟 <= 18ms</USER_REQUEST>' },
+      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', content: padText },
+    ]);
+    fs.writeFileSync(
+      path.join(stateDir, 'lineage-charter', 'qt-big-tip.json'),
+      JSON.stringify({ schema: 1, rootCid: 'qt-big-tip', rootUserGoal: 'Big tip', hopWatermarks: {} }),
+      'utf8'
+    );
+    const bigTipRes = syncAndBuildLineageCharter('qt-big-tip', paths, { persist: true, opts: { ...opts, skipDistill: true } });
+    assert.ok(bigTipRes.pinnedTargets.some((t) => t.key === '延迟:ms' && t.text.includes('<= 18ms')));
   } finally {
     clearPendingHandoffNonces();
     fs.rmSync(root, { recursive: true, force: true });

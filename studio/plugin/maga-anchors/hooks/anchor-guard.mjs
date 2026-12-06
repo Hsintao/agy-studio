@@ -630,10 +630,14 @@ function recordKnownCronTask(state, taskId, info) {
   const tid = String(taskId || '').trim();
   if (!tid || !state || typeof state !== 'object') return false;
   if (!state.knownCronTaskIds || typeof state.knownCronTaskIds !== 'object') state.knownCronTaskIds = {};
+  const recordedAt = Number(info?.recordedAt) || Date.now();
+  const createdAt = Number(info?.createdAt) > 0 ? Number(info.createdAt) : 0;
   state.knownCronTaskIds[tid] = {
     cron: Boolean(info?.cron),
     daemon: Boolean(info?.daemon),
-    recordedAt: Number(info?.recordedAt) || Date.now(),
+    recordedAt,
+    createdAt,
+    fromScan: Boolean(info?.fromScan),
   };
   state.knownCronTaskIds = pruneBoundedTimestampMap(state.knownCronTaskIds, MAX_KNOWN_CRON_TASKS);
   return true;
@@ -730,13 +734,17 @@ function readTranscriptTailLines(filePath, maxBytes = MAX_ZOMBIE_TAIL_BYTES) {
 
 function extractSenderTaskId(parsed, cid) {
   const content = String(parsed?.content || '');
-  const m = content.match(/\bsender=([^\s\]<>"]+)/i);
-  const candidate = m?.[1] || (typeof parsed?.sender === 'string' ? parsed.sender.trim() : '');
-  if (!candidate) return '';
-  const tm = candidate.match(/^(?:([A-Za-z0-9_-]{4,128})\/)?(task-\d+)$/i);
-  if (!tm) return '';
-  if (tm[1] && tm[1] !== cid) return '';
-  return tm[1] ? `${tm[1]}/${tm[2]}` : tm[2];
+  for (const m of content.matchAll(/\bsender=([^\s\]<>"]+)/gi)) {
+    const candidate = m?.[1] || '';
+    const tm = candidate.match(/^(?:([A-Za-z0-9_-]{4,128})\/)?(task-\d+)$/i);
+    if (!tm) continue;
+    if (tm[1] && tm[1] !== cid) continue;
+    return tm[1] ? `${tm[1]}/${tm[2]}` : tm[2];
+  }
+  const fallback = typeof parsed?.sender === 'string' ? parsed.sender.trim() : '';
+  const fm = fallback.match(/^(?:([A-Za-z0-9_-]{4,128})\/)?(task-\d+)$/i);
+  if (!fm || (fm[1] && fm[1] !== cid)) return '';
+  return fm[1] ? `${fm[1]}/${fm[2]}` : fm[2];
 }
 
 function isHumanNewerThanEvent(userEv, sysEv) {
@@ -805,6 +813,7 @@ function scanTranscriptForTaskCronMeta(filePaths, cid, taskId, maxBytesTotal = M
         if (!row || typeof row !== 'object') return null;
 
         if (row.type === 'PLANNER_RESPONSE') {
+          const rowTs = row.created_at ? Date.parse(row.created_at) || 0 : 0;
           const tcs = Array.isArray(row.tool_calls) ? row.tool_calls : Array.isArray(row.toolCalls) ? row.toolCalls : [];
           pendingTools = tcs.map((tc) => {
             const name = String(tc?.name || '').trim().toLowerCase();
@@ -816,6 +825,7 @@ function scanTranscriptForTaskCronMeta(filePaths, cid, taskId, maxBytesTotal = M
                 name: 'schedule',
                 cron: Boolean(cronExpr),
                 daemon: isDaemon,
+                ts: rowTs,
                 stepIdx: Number.isInteger(row.step_index) ? row.step_index : -1,
               };
               scheduleCalls.push(entry);
@@ -824,7 +834,7 @@ function scanTranscriptForTaskCronMeta(filePaths, cid, taskId, maxBytesTotal = M
             if (name === 'run_command' && (a.WaitMsBeforeAsync !== undefined || a.IsDaemon !== undefined)) {
               sawBgRunCmd = true;
             }
-            return { name, cron: false, daemon: false, stepIdx: Number.isInteger(row.step_index) ? row.step_index : -1 };
+            return { name, cron: false, daemon: false, ts: rowTs, stepIdx: Number.isInteger(row.step_index) ? row.step_index : -1 };
           });
           toolCursor = 0;
           return null;
@@ -832,12 +842,18 @@ function scanTranscriptForTaskCronMeta(filePaths, cid, taskId, maxBytesTotal = M
 
         if (row.type === 'GENERIC') {
           const meta = toolCursor < pendingTools.length ? pendingTools[toolCursor++] : null;
+          const rowTs = row.created_at ? Date.parse(row.created_at) || 0 : 0;
           const contentStr = String(row.content || '');
           const foundTid = extractTaskIdFromOutput(contentStr, null, cid, { allowBareTaskId: false });
           if (foundTid) {
             sawGenericTask = true;
-            if (targetKeys.has(foundTid.toLowerCase()) && meta) {
-              return { cron: meta.name === 'schedule' && meta.cron, daemon: meta.daemon };
+            if (targetKeys.has(foundTid.toLowerCase())) {
+              if (meta) {
+                return { cron: meta.name === 'schedule' && meta.cron, daemon: meta.daemon, createdAt: meta.ts || rowTs };
+              }
+              if (/Task Description:\s*Cron:/i.test(contentStr)) {
+                return { cron: true, daemon: /\bIsDaemon:\s*true\b/i.test(contentStr), createdAt: rowTs };
+              }
             }
           } else if (
             meta &&
@@ -846,7 +862,7 @@ function scanTranscriptForTaskCronMeta(filePaths, cid, taskId, maxBytesTotal = M
             Number.isInteger(row.step_index) &&
             row.step_index === targetTaskNum
           ) {
-            return { cron: meta.name === 'schedule' && meta.cron, daemon: meta.daemon };
+            return { cron: meta.name === 'schedule' && meta.cron, daemon: meta.daemon, createdAt: meta.ts || rowTs };
           }
         }
         return null;
@@ -881,10 +897,10 @@ function scanTranscriptForTaskCronMeta(filePaths, cid, taskId, maxBytesTotal = M
       if (!sawGenericTask) {
         if (targetTaskNum !== null) {
           const byStep = scheduleCalls.find((sc) => sc.stepIdx === targetTaskNum - 1 || sc.stepIdx === targetTaskNum);
-          if (byStep) return { cron: byStep.cron, daemon: byStep.daemon };
+          if (byStep) return { cron: byStep.cron, daemon: byStep.daemon, createdAt: byStep.ts || 0 };
         }
         if (scheduleCalls.length === 1 && !sawBgRunCmd) {
-          return { cron: scheduleCalls[0].cron, daemon: scheduleCalls[0].daemon };
+          return { cron: scheduleCalls[0].cron, daemon: scheduleCalls[0].daemon, createdAt: scheduleCalls[0].ts || 0 };
         }
       }
     } catch {
@@ -966,6 +982,8 @@ export function inspectZombieStandingCron(cid, payload, paths, state, opts = {})
     return { active: false, humanActiveThisTurn: true, reason: 'human_active' };
   }
 
+  const tickStepKey = `${latestSystemTick.stepIdx >= 0 ? `s${latestSystemTick.stepIdx}` : `l${latestSystemTick.lineIdx}`}:${latestSystemTick.ts}`;
+  const unknownTickKey = `${latestSystemTick.taskId}:${tickStepKey}`;
   const keys = canonicalTaskIdKeys(safeCid, latestSystemTick.taskId);
   let taskMeta = null;
   for (const k of keys) {
@@ -978,18 +996,38 @@ export function inspectZombieStandingCron(cid, payload, paths, state, opts = {})
 
   let stateDirty = false;
   if (!taskMeta) {
+    if (state?.lastUnknownCronTick === unknownTickKey) {
+      return { active: false, reason: 'unknown_task', legacyScheduleHandover: hasRetired, stateDirty: false };
+    }
     const scanned = scanTranscriptForTaskCronMeta(candidates, safeCid, latestSystemTick.taskId, MAX_CRON_SCAN_BYTES);
     if (!scanned) {
-      return { active: false, reason: 'unknown_task', stateDirty };
+      if (state && typeof state === 'object') {
+        state.lastUnknownCronTick = unknownTickKey;
+        stateDirty = true;
+      }
+      return { active: false, reason: 'unknown_task', legacyScheduleHandover: hasRetired, stateDirty };
     }
     const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
     recordKnownCronTask(state, latestSystemTick.taskId, {
       cron: scanned.cron,
       daemon: scanned.daemon,
       recordedAt: now,
+      createdAt: scanned.createdAt || 0,
+      fromScan: true,
     });
-    taskMeta = scanned;
+    taskMeta = {
+      cron: scanned.cron,
+      daemon: scanned.daemon,
+      createdAt: scanned.createdAt || 0,
+      fromScan: true,
+    };
     stateDirty = true;
+  }
+
+  const retiredAt = Number(state?.retiredParentSchedules?.retiredAt || 0);
+  const taskCreatedAt = Number(taskMeta.createdAt || (taskMeta.fromScan ? 0 : taskMeta.recordedAt) || 0);
+  if (hasRetired && retiredAt > 0 && taskCreatedAt > retiredAt + 500) {
+    return { active: false, reason: 'created_after_retirement', stateDirty };
   }
 
   // Exempt IsDaemon=true ONLY on archived_soft (intentional standalone archived automations);
@@ -1012,7 +1050,6 @@ export function inspectZombieStandingCron(cid, payload, paths, state, opts = {})
     }
   }
 
-  const tickStepKey = `${latestSystemTick.stepIdx >= 0 ? `s${latestSystemTick.stepIdx}` : `l${latestSystemTick.lineIdx}`}:${latestSystemTick.ts}`;
   return {
     active: true,
     mode: hasRetired ? 'retired_deny' : 'archived_soft',
@@ -1288,7 +1325,7 @@ export function evaluateActionLoopPostToolUse(payload, opts = {}) {
       const cronExpr = parseTranscriptArgString(args.CronExpression ?? args.cronExpression ?? '').trim();
       const isDaemon = parseTranscriptArgBool(args.IsDaemon ?? args.isDaemon ?? false);
       const taskId = extractTaskIdFromOutput(outText, payload?.toolResult, cid, { allowBareTaskId: true });
-      if (taskId && recordKnownCronTask(state, taskId, { cron: Boolean(cronExpr), daemon: isDaemon, recordedAt: now })) {
+      if (taskId && recordKnownCronTask(state, taskId, { cron: Boolean(cronExpr), daemon: isDaemon, recordedAt: now, createdAt: now })) {
         dirty = true;
       }
     } else if (toolName === 'run_command') {
@@ -1298,7 +1335,7 @@ export function evaluateActionLoopPostToolUse(payload, opts = {}) {
       if (isBgTaskOut) {
         const taskId = extractTaskIdFromOutput(outText, payload?.toolResult, cid, { allowBareTaskId: true });
         const isDaemon = parseTranscriptArgBool(args.IsDaemon ?? args.isDaemon ?? false);
-        if (taskId && recordKnownCronTask(state, taskId, { cron: false, daemon: isDaemon, recordedAt: now })) {
+        if (taskId && recordKnownCronTask(state, taskId, { cron: false, daemon: isDaemon, recordedAt: now, createdAt: now })) {
           dirty = true;
         }
       }

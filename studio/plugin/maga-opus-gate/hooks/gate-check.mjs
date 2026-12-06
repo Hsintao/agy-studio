@@ -316,9 +316,9 @@ export function isFleetPluginActive(opts = {}) {
   return fs.existsSync(DEFAULT_FLEET_PLUGIN_JSON);
 }
 
-const SWARM_NAME_MODEL_FAMILY_RE = /^(?:review-)?(opus|carbon)(?:$|[-_\d])/i;
+const SWARM_NAME_MODEL_FAMILY_RE = /^(?:review-)?(opus|carbon)(?!-gate\b)(?:$|[-_\d])/i;
 const SWARM_BRIEF_MODEL_FAMILY_RE =
-  /(?:(?:你是\s*|you\s+are\s+)\*{0,2}(claude\s*opus|gemini\s*4\s*carbon)|(?:claude-opus-\d|gemini-4-carbon))/i;
+  /(?:^|\n)\s*(?:role|persona|reviewer|身份|角色)?\s*[:：]?\s*(?:(?:你是\s*|you\s+are\s+)\*{0,2}(claude\s*opus|gemini\s*4\s*carbon)|[^\n.]{0,40}\(\s*`?(claude-opus-\d|gemini-4-carbon)[^)\n]*`?\s*\))/im;
 
 function normalizeSwarmModelToken(raw) {
   return String(raw || '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -339,6 +339,8 @@ export function evaluateSwarmModelDecl(args = {}) {
   const safeArgs = args && typeof args === 'object' ? args : {};
   const action = String(safeArgs.action || '').trim().toLowerCase();
   if (action !== 'add' && action !== 'model') return { decision: 'allow' };
+  // Allow explicit non-empty model switches via `action: 'model'` (e.g. quota-exhaustion fallback).
+  if (action === 'model' && String(safeArgs.model || '').trim()) return { decision: 'allow' };
 
   const name = String(safeArgs.name || '').trim();
   const nameMatch = SWARM_NAME_MODEL_FAMILY_RE.exec(name);
@@ -426,7 +428,10 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
   if (event === 'PreToolUse') {
     const toolName = String(payload.toolCall?.name || '').trim().toLowerCase();
     const args = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
-    if (toolName === 'swarm') return evaluateSwarmModelDecl(args);
+    if (toolName === 'swarm') {
+      if (payload.isSubagent === true || payload.parentConversationId || payload.parent_conversation_id) return emptyResult;
+      return evaluateSwarmModelDecl(args);
+    }
   }
 
   const { stateDir, conversationsDir, prefsFile, quotaFile, proposalsDir, pluginDataDir } = resolvePaths(opts);
@@ -458,7 +463,15 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
     basePrefs.opusGateMode !== 'off' &&
     effectiveGate.mode !== 'off' &&
     !isSelfOrHigherModel(basePrefs.opusGateModel, payload.modelName);
-  if (!opusReviewEnabled && !fleetActive) return emptyResult;
+  if (!opusReviewEnabled && !fleetActive) {
+    if (event === 'PostToolUse' && String(payload.toolCall?.name || '').trim().toLowerCase() === 'swarm') {
+      const args = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
+      if (String(args.action || '').trim().toLowerCase() === 'add') {
+        return inspectSwarmAddModelMismatch(payload, args) || {};
+      }
+    }
+    return emptyResult;
+  }
   const prefs = effectiveGate.mode !== basePrefs.opusGateMode ? { ...basePrefs, opusGateMode: effectiveGate.mode } : basePrefs;
 
   const { convFile, touchLogFile, conv, hadLog } = loadConvState(pluginDataDir, cid);

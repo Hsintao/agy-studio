@@ -520,7 +520,7 @@ const SYNTHETIC_TARGET_HANDOFF_RE =
 const TARGET_PROGRESS_SKIP_RE =
   /(?:进度|已完成|完成度|占比|(?<![A-Za-z])(?:progress|done)(?![A-Za-z]))/i;
 const TARGET_METRIC_KEYWORD_RE =
-  /(?:目标|提升|增益|增长|下降|低于|高于|不少于|超过|达到|指标|精度|成绩|视频|图像|图片|视觉|基准|(?<![A-Za-z])(?:baseline|target|score|accuracy|acc|map|ap|pp|bench(?:mark)?|latency|tok\/s|loc|ms|fps|loss|bleu|rouge)(?![A-Za-z]))/i;
+  /(?:目标|提升|增益|增长|下降|低于|高于|不少于|超过|达到|指标|精度|成绩|视频|图像|图片|视觉|基准|(?<![A-Za-z])(?:baseline|target|score|accuracy|acc|map|ap|pp|bench(?:mark)?|latency|tok\/s|loc|ms|fps|loss|bleu|rouge|gain|video|image|vision|metric|throughput)(?![A-Za-z]))/i;
 const TARGET_COMPARATOR_RE =
   /(?:>=|<=|≥|≤|(?<![-=<>])>|(?<![-=<>])<)\s*-?\d+(?:\.\d+)?(?!\.\s)(?:\s*(?:pp|x|ms|s|fps|tok\/s|%|分|倍)(?![A-Za-z0-9_]))?/i;
 const TARGET_PLUS_UNIT_RE =
@@ -557,9 +557,10 @@ function unwrapUserTurnTextForTargets(rawContent) {
   s = s.trim();
   if (!s || SYNTHETIC_TARGET_SYSTEM_RE.test(s)) return '';
   if (SYNTHETIC_TARGET_HANDOFF_RE.test(s)) {
-    const nextIdx = s.search(/^##\s+Next Instruction\b/im);
-    if (nextIdx === -1) return '';
-    const afterHdr = s.slice(nextIdx).replace(/^##\s+Next Instruction[^\n]*\n?/i, '').trim();
+    const hdrMatches = [...s.matchAll(/^##\s+Next Instruction\b[^\n]*(?:\n|$)/gim)];
+    if (hdrMatches.length === 0) return '';
+    const lastHdr = hdrMatches[hdrMatches.length - 1];
+    const afterHdr = s.slice((lastHdr.index || 0) + lastHdr[0].length).trim();
     if (
       !afterHdr ||
       /continue directly with the unfinished next step/i.test(afterHdr) ||
@@ -688,7 +689,7 @@ function extractCanonicalMetricNoun(clause) {
   if (/(?<![A-Za-z])ap(?![A-Za-z])/i.test(clause)) return 'ap';
   if (/(?<![A-Za-z])score(?![A-Za-z])/i.test(clause)) return 'score';
   if (/(?<![A-Za-z])loc(?![A-Za-z])/i.test(clause)) return 'loc';
-  if (/提升|增益|增长/.test(clause)) return '提升';
+  if (/提升|增益|增长|(?<![A-Za-z])gain(?![A-Za-z])/i.test(clause)) return '提升';
   if (/下降/.test(clause)) return '下降';
   if (/精度/.test(clause)) return '精度';
   if (/成绩/.test(clause)) return '成绩';

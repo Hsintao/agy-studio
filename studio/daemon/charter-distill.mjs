@@ -87,7 +87,7 @@ export function cleanCharterSnippet(rawText, maxLen = 180, { stripUuid = false }
   }
   s = sanitizeUntrustedSummaryBlock(redactSensitiveText(s), Math.max(maxLen * 2, 320))
     .replace(/\r?\n+/g, ' ')
-    .replace(/^\s*(?:[-*•>](?!\s*\d)|\+(?=\s))\s*/, '')
+    .replace(/^\s*(?:[-*•](?!\s*\d)|>(?![=\d]|\s*\d)|\+(?=\s))\s*/, '')
     .replace(/\s+/g, ' ')
     .trim();
   return truncateAtNaturalBoundary(s, maxLen);
@@ -97,9 +97,10 @@ function stripHandoffPromptFocus(rawReq) {
   const text = String(rawReq || '').trim();
   if (!text) return '';
   if (!SYNTHETIC_HEADER_RE.test(text)) return text;
-  const nextIdx = text.search(/^##\s+Next Instruction\b/im);
-  if (nextIdx === -1) return '';
-  const afterHdr = text.slice(nextIdx).replace(/^##\s+Next Instruction[^\n]*\n?/i, '').trim();
+  const hdrMatches = [...text.matchAll(/^##\s+Next Instruction\b[^\n]*(?:\n|$)/gim)];
+  if (hdrMatches.length === 0) return '';
+  const lastHdr = hdrMatches[hdrMatches.length - 1];
+  const afterHdr = text.slice((lastHdr.index || 0) + lastHdr[0].length).trim();
   if (
     !afterHdr ||
     /continue directly with the unfinished next step/i.test(afterHdr) ||
