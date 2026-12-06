@@ -1,6 +1,6 @@
 # AGY Studio (agy-studio)
 
-> Local companion layer for Google Antigravity Desktop 2.0 (verified on `2.36.x`). Zero-byte modification of official binaries (`Antigravity.app`, `Antigravity.exe`, `app.asar`); attaches via local daemon + CDP + 6 managed user-space plugins.
+> Git worktree isolation, exit-code merge verification, multi-model races, and local-loopback phone approvals for Google Antigravity Desktop 2.0 (contract baseline `2.36.x`; live-verified on macOS `2.38.0`). Leaves official binaries (`Antigravity.app`, `Antigravity.exe`, `app.asar`) untouched; attaches via local daemon + CDP + 6 managed user-space plugins.
 
 - Repository: https://github.com/LiWithDream/agy-studio
 - Docs Site (EN): https://liwithdream.github.io/agy-studio/

@@ -3,8 +3,8 @@ layout: home
 
 hero:
   name: AGY Studio
-  text: Multi-repo worktrees, verified merges, and mobile approvals for Antigravity Desktop.
-  tagline: Isolate parallel chats in Git worktrees, verify real command exit codes in the topbar, coordinate subagents and long-thread handoffs, and approve from your phone.
+  text: Spawning parallel agents is easy. Trusting what they merge is not.
+  tagline: Git worktree isolation, real exit-code merge verification, multi-model races on dirty edits, and local-loopback phone approvals for Google Antigravity Desktop.
   image:
     src: /images/icons/hero-emblem.png
     alt: AGY Studio Emblem
@@ -20,20 +20,20 @@ hero:
       link: https://github.com/LiWithDream/agy-studio
 
 features:
-  - title: Topbar Verify & Land + Worktree Rules
-    details: Check real command exit codes and test edits in the topbar, flag cross-worktree collisions, isolate chats by Git worktree, and replay guardrails against local history.
+  - title: Real Exit-Code Merge Verification
+    details: Unmask npm test || true failures from local transcripts, catch deleted or skipped tests, scan cross-worktree merge conflicts before landing, and copy PR summaries.
     link: /workflows/verify-and-land
     linkText: Verify & Land
-  - title: maga-fleet Subagents & Fork/Race
-    details: Dispatch read-only scouts and disjoint-file workers across active worktrees, escalate stuck loops to /boost, and compare 2–3 models with K×K cross-tests.
+  - title: Isolated Worktrees & Dry-Run Rules
+    details: Bind each chat to its own Git worktree, match guardrails to repo type, replay stricter rules against local history first, and roll back across 10 snapshots.
+    link: /projects/worktrees-and-governance
+    linkText: Worktrees & Rules
+  - title: Multi-Model Races & Parallel Subagents
+    details: Fork dirty local edits to race 2–3 models with cross-model test suites, or dispatch read-only scouts, disjoint-file workers, and independent verifiers.
     link: /workflows/fleet-and-race
     linkText: Fleet & Race
-  - title: Autonomy, Lineage v2 & Rule Distillation
-    details: Silent drop resume, warm-cache compaction, Plan-Mode / Opus / Carbon review gates, G >= 2 interactive Lineage Charters, and cross-session Learn distillation.
-    link: /workflows/lineage-and-learn
-    linkText: Lineage & Learn
-  - title: Mobile Remote & Desktop Cockpit
-    details: Loopback PWA + Android watcher notifications, composer-top Step Plan bar, auto-collapsed running tools, streamlined 2-row dock, and context/usage overview.
+  - title: Continuity & Mobile Approvals
+    details: Resume dropped runs, compact on a warm prompt cache, pin goals across compactions, and approve blocked prompts from a loopback PWA or Android app.
     link: /remote/remote-control
     linkText: Remote Control
 ---
@@ -44,9 +44,9 @@ import { withBase } from 'vitepress';
 
 <div class="agy-home-band">
   <div class="agy-showcase-card">
-    <img :src="withBase('/images/projects-hub-v2.png')" alt="AGY Studio multi-repo Projects Hub showing active Git worktrees, running subagents, background commands, approval locks, and sidebar status" />
+    <img :src="withBase('/images/demo-verify-land-v2.webp')" alt="AGY Studio topbar Verify and Land catching a masked npm test || true failure and cross-worktree conflict before enabling merge" />
     <p class="agy-showcase-caption">
-      <strong>Multi-Repo Workspace Hub</strong>: track active Git worktrees, running subagents, background commands, approval locks, and per-project activity from one calm overview (demo dataset).
+      <strong>Worktrees solve file conflicts. AGY Studio solves trust.</strong> Catch masked <code>|| true</code> test failures and cross-worktree merge conflicts right in the topbar before unlocking <code>Land → main</code> (demo dataset).
     </p>
   </div>
 </div>
@@ -55,7 +55,7 @@ import { withBase } from 'vitepress';
 <div class="agy-quickstart-panel">
 <div class="agy-quickstart-head">
 <h2>Install in One Agent Prompt</h2>
-<span class="agy-quickstart-meta">macOS &amp; Windows 10/11 · Node.js ≥ 22 · Antigravity Desktop 2.0 (2.36.x)</span>
+<span class="agy-quickstart-meta">macOS &amp; Windows 10/11 · Node.js ≥ 22 · Antigravity Desktop 2.0 (2.36.x baseline · live-verified macOS 2.38.0)</span>
 </div>
 
 ```text
@@ -69,15 +69,15 @@ Read https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md an
 </div>
 <div class="agy-trust-item">
 <span class="agy-trust-label">Host-Drift Safe-Mode</span>
-<span class="agy-trust-desc">Verified on Antigravity 2.36.x; engages read-only safe mode after two failed host contract probes.</span>
+<span class="agy-trust-desc">Contract baseline 2.36.x (live-verified on macOS 2.38.0); engages read-only safe mode after two failed host contract probes.</span>
 </div>
 <div class="agy-trust-item">
 <span class="agy-trust-label">Reversible Toggle &amp; Uninstall</span>
 <span class="agy-trust-desc">Pause anytime via <code>npm run studio:off</code> / <code>studio:on</code> or remove cleanly with one script.</span>
 </div>
 <div class="agy-trust-item">
-<span class="agy-trust-label">Local-Only Analysis</span>
-<span class="agy-trust-desc">No telemetry upload, no raw chain-of-thought extraction, tested on macOS and Windows paths.</span>
+<span class="agy-trust-label">Local-Only &amp; CoT-Private</span>
+<span class="agy-trust-desc">Zero telemetry upload, raw chain-of-thought stripped from Remote, branch merges desktop-only.</span>
 </div>
 </div>
 </div>
@@ -85,18 +85,18 @@ Read https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md an
 
 <div class="agy-home-band">
 <div class="agy-tour-header">
-<h2>Core Workflows Across Desktop and Mobile</h2>
+<h2>Fork → Race → Verify → Land</h2>
 <p>Jump straight to the workflow reference you need.</p>
 </div>
 <div class="agy-tour-grid">
-<a class="agy-tour-card" :href="withBase('/workflows/verify-and-land')">
+<a class="agy-tour-card" :href="withBase('/projects/worktrees-and-governance')">
 <div class="agy-tour-media">
-<img :src="withBase('/images/demo-git-worktree-v2.webp')" alt="Per-chat Git worktree switching and Topbar Verify &amp; Land controls" />
+<img :src="withBase('/images/projects-hub-v2.png')" alt="Multi-repo Projects Hub tracking active Git worktrees, subagents, background commands, and approval locks" />
 </div>
 <div class="agy-tour-body">
-<span class="agy-tour-tag is-rose">Worktrees &amp; Landing</span>
-<h3 class="agy-tour-title">Per-Chat Worktrees, Verify &amp; Land &amp; Collision Radar</h3>
-<p class="agy-tour-desc">Isolate branches per thread, verify real shell exit codes from transcripts, catch file collisions, and merge cleanly to <code>main</code>.</p>
+<span class="agy-tour-tag is-rose">Worktrees &amp; Hub</span>
+<h3 class="agy-tour-title">Multi-Repo Worktrees &amp; Dry-Run Guardrails</h3>
+<p class="agy-tour-desc">Isolate chats per Git worktree, replay stricter rules against local history first, and track every active repo from one calm hub.</p>
 </div>
 </a>
 <a class="agy-tour-card" :href="withBase('/workflows/fleet-and-race')">
@@ -105,18 +105,18 @@ Read https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md an
 </div>
 <div class="agy-tour-body">
 <span class="agy-tour-tag is-terra">Parallel Agents</span>
-<h3 class="agy-tour-title">maga-fleet Subagents &amp; Fork/Race K×K Cross-Tests</h3>
-<p class="agy-tour-desc">Dispatch read-only scouts and disjoint-file workers, escalate stuck loops to /boost, or race 2–3 models side-by-side.</p>
+<h3 class="agy-tour-title">Fork Dirty Edits &amp; Race 2–3 Models</h3>
+<p class="agy-tour-desc">Compare models in isolated worktrees using cross-model test suites, or coordinate read-only scouts and disjoint-file workers.</p>
 </div>
 </a>
-<a class="agy-tour-card" :href="withBase('/cockpit/overview-and-dock')">
+<a class="agy-tour-card" :href="withBase('/remote/remote-control')">
 <div class="agy-tour-media">
-<img :src="withBase('/images/demo-model-menu-v2.webp')" alt="Streamlined model router with Orchestrator toggle, step dock, and context overview" />
+<img :src="withBase('/images/demo-remote-phone-v2.png')" alt="AGY Studio Remote PWA side-by-side mobile approval inbox and live thread confirmation" />
 </div>
 <div class="agy-tour-body">
-<span class="agy-tour-tag">Desktop Cockpit</span>
-<h3 class="agy-tour-title">Two-Row Dock, Step Plan Bar &amp; Context Overview</h3>
-<p class="agy-tour-desc">Unified Orchestrator switch, pinned step checklist, collapsed running tools, live tok/s, and dual-pool usage pace.</p>
+<span class="agy-tour-tag">Mobile &amp; Continuity</span>
+<h3 class="agy-tour-title">Step Away &amp; Approve from Phone</h3>
+<p class="agy-tour-desc">Pin constraints across compactions and unblock shell or file-lock approvals over a loopback PWA or Android client.</p>
 </div>
 </a>
 </div>

@@ -4,6 +4,8 @@ Before merging parallel worktree branches back to `main`, Studio moves verificat
 
 *(Note: Previous desktop full-screen `Decision Inbox` and `Receipt Drawer` overlays were retired in favor of the topbar workflow; mobile/browser users still have read-only Inbox & Receipt views in Remote PWA.)*
 
+![Topbar Verify and Land catching a masked rc=1 test failure and cross-worktree conflict before enabling merge](/images/demo-verify-land-v2.webp)
+
 ---
 
 ## How Evidence Receipts Verify Real Test Runs

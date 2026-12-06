@@ -4,6 +4,8 @@ AGY Studio Remote lets you check active threads, view diffs, approve tool prompt
 
 > **Security default**: The gateway is **off by default**, binds strictly to loopback **`127.0.0.1:18791`**, strips all raw chain-of-thought (`stripThinking: true`), and restricts branch merges and `Fork & Race` to the desktop client.
 
+![AGY Studio Remote PWA side-by-side mobile approval inbox and live thread confirmation with local loopback security boundaries](/images/demo-remote-phone-v2.png)
+
 ---
 
 ## 1. Local Gateway, QR Pairing & Pure-DOM PWA

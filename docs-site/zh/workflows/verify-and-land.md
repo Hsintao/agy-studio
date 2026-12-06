@@ -4,6 +4,8 @@
 
 > 原桌面端全屏 `⌘J` 决策收件箱与独立 `Receipt Drawer` 浮层已精简下线；移动端 / 浏览器 Remote PWA 仍保留只读待办与回执视图。
 
+![顶栏核验合入拦截被 || true 掩盖的测试失败与跨工作树冲突，复测真实通过后解锁合入 main](/images/zh/demo-verify-land-v2.webp)
+
 ---
 
 ## 测试回执（Evidence Receipts）如何核对真实运行结果
