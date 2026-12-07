@@ -316,6 +316,107 @@ export function isFleetPluginActive(opts = {}) {
   return fs.existsSync(DEFAULT_FLEET_PLUGIN_JSON);
 }
 
+const SWARM_NAME_MODEL_FAMILY_RE = /^(?:review-)?(opus|carbon)(?!-gate\b)(?:$|[-_\d])/i;
+const SWARM_BRIEF_MODEL_FAMILY_RE =
+  /(?:^|\n)\s*(?:role|persona|reviewer|身份|角色)?\s*[:：]?\s*(?:(?:你是\s*|you\s+are\s+)\*{0,2}(claude\s*opus|gemini\s*4\s*carbon)|[^\n.]{0,40}\(\s*`?(claude-opus-\d|gemini-4-carbon)[^)\n]*`?\s*\))/im;
+
+function normalizeSwarmModelToken(raw) {
+  return String(raw || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function detectSwarmModelFamily(norm) {
+  if (!norm) return '';
+  if (/claudeopus/.test(norm)) return 'opus';
+  if (/gemini4carbon/.test(norm)) return 'carbon';
+  return '';
+}
+
+/**
+ * Guard `swarm` `add` / `model` declarations so workers named or briefed as Opus/Carbon
+ * cannot silently fall back to the coordinator's default model when `model` is omitted or mismatched.
+ */
+export function evaluateSwarmModelDecl(args = {}) {
+  const safeArgs = args && typeof args === 'object' ? args : {};
+  const action = String(safeArgs.action || '').trim().toLowerCase();
+  if (action !== 'add' && action !== 'model') return { decision: 'allow' };
+  // Allow explicit non-empty model switches via `action: 'model'` (e.g. quota-exhaustion fallback).
+  if (action === 'model' && String(safeArgs.model || '').trim()) return { decision: 'allow' };
+
+  const name = String(safeArgs.name || '').trim();
+  const nameMatch = SWARM_NAME_MODEL_FAMILY_RE.exec(name);
+  let expected = nameMatch ? nameMatch[1].toLowerCase() : '';
+  if (!expected) {
+    const briefHead = String(safeArgs.brief || '').slice(0, 250);
+    const briefMatch = SWARM_BRIEF_MODEL_FAMILY_RE.exec(briefHead);
+    if (briefMatch) {
+      const fam = briefMatch[1] || briefMatch[2] || '';
+      expected = /opus/i.test(fam) ? 'opus' : 'carbon';
+    }
+  }
+  if (!expected) return { decision: 'allow' };
+
+  const norm = normalizeSwarmModelToken(safeArgs.model);
+  const ok = expected === 'opus' ? /claudeopus/.test(norm) : /gemini4carbon/.test(norm);
+  if (ok) return { decision: 'allow' };
+
+  const recommended = expected === 'opus' ? 'claude-opus-5-5-high' : 'gemini-4-carbon-high';
+  const expectedLabel = expected === 'opus' ? 'Claude Opus' : 'Gemini 4 Carbon';
+  const actualDesc = safeArgs.model ? `got \`${String(safeArgs.model)}\`` : 'omitted `model`';
+  return {
+    decision: 'deny',
+    reason:
+      `[MAGA Swarm Model Guard] Worker \`${name || expected}\` declares ${expectedLabel} but ${actualDesc}. ` +
+      `Explicitly pass \`model: "${recommended}"\` (omitting \`model\` silently inherits the coordinator default).`,
+  };
+}
+
+function extractSwarmOutputModel(payload) {
+  const candidates = [payload?.toolResult?.output, payload?.output, payload?.toolResult];
+  for (const cand of candidates) {
+    if (!cand) continue;
+    if (typeof cand === 'object') {
+      const m = cand.model || cand.model_display_name || cand.modelDisplayName;
+      if (typeof m === 'string' && m.trim()) return m.trim();
+      continue;
+    }
+    if (typeof cand === 'string') {
+      const trimmed = cand.trim();
+      if (!trimmed) continue;
+      for (const line of [trimmed, ...trimmed.split(/\r?\n/).reverse()]) {
+        const s = line.trim();
+        if (!s.startsWith('{') || !s.endsWith('}')) continue;
+        try {
+          const obj = JSON.parse(s);
+          const m = obj?.model || obj?.model_display_name || obj?.modelDisplayName;
+          if (typeof m === 'string' && m.trim()) return m.trim();
+        } catch {}
+      }
+    }
+  }
+  return '';
+}
+
+function inspectSwarmAddModelMismatch(payload, args) {
+  const reqNorm = normalizeSwarmModelToken(args?.model);
+  const reqFamily = detectSwarmModelFamily(reqNorm);
+  if (!reqFamily) return null;
+  const actualModel = extractSwarmOutputModel(payload);
+  if (!actualModel) return null;
+  const actNorm = normalizeSwarmModelToken(actualModel);
+  if (!actNorm) return null;
+  const matched = reqFamily === 'opus' ? /claudeopus/.test(actNorm) : /gemini4carbon/.test(actNorm);
+  if (matched) return null;
+  const workerName = String(args?.name || 'swarm').trim() || 'swarm';
+  return {
+    systemMessage: '',
+    metadata: {
+      user_markdown:
+        `⚠️ **AGY Studio Swarm Model Mismatch**: Worker \`${workerName}\` requested \`${String(args.model)}\` ` +
+        `but host spawned \`${actualModel}\`.`,
+    },
+  };
+}
+
 /**
  * Evaluate a single Antigravity lifecycle hook payload synchronously.
  * Accepts optional path/clock overrides via `opts` for isolated unit tests.
@@ -324,6 +425,15 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
   const event = String(payload?.hookEventName || '');
   const emptyResult = event === 'PreToolUse' ? { decision: 'allow' } : {};
   if (!payload || typeof payload !== 'object') return emptyResult;
+
+  if (event === 'PreToolUse') {
+    const toolName = String(payload.toolCall?.name || '').trim().toLowerCase();
+    const args = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
+    if (toolName === 'swarm') {
+      if (payload.isSubagent === true || payload.parentConversationId || payload.parent_conversation_id) return emptyResult;
+      return evaluateSwarmModelDecl(args);
+    }
+  }
 
   const { stateDir, conversationsDir, prefsFile, quotaFile, proposalsDir, pluginDataDir } = resolvePaths(opts);
   const cid = getSafeCid(payload.conversationId);
@@ -354,7 +464,15 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
     basePrefs.opusGateMode !== 'off' &&
     effectiveGate.mode !== 'off' &&
     !isSelfOrHigherModel(basePrefs.opusGateModel, payload.modelName);
-  if (!opusReviewEnabled && !fleetActive) return emptyResult;
+  if (!opusReviewEnabled && !fleetActive) {
+    if (event === 'PostToolUse' && String(payload.toolCall?.name || '').trim().toLowerCase() === 'swarm') {
+      const args = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
+      if (String(args.action || '').trim().toLowerCase() === 'add') {
+        return inspectSwarmAddModelMismatch(payload, args) || {};
+      }
+    }
+    return emptyResult;
+  }
   const prefs = effectiveGate.mode !== basePrefs.opusGateMode ? { ...basePrefs, opusGateMode: effectiveGate.mode } : basePrefs;
 
   const { convFile, touchLogFile, conv, hadLog } = loadConvState(pluginDataDir, cid);
@@ -637,10 +755,6 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
     }
 
     if (toolName === 'swarm') {
-      if (!opusReviewEnabled) {
-        if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-        return {};
-      }
       const errText = typeof payload.error === 'string' ? payload.error.trim() : '';
       if (errText) {
         if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
@@ -648,6 +762,11 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
       }
       const args = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
       const action = String(args.action || '').trim().toLowerCase();
+      const mismatchWarn = action === 'add' ? inspectSwarmAddModelMismatch(payload, args) : null;
+      if (!opusReviewEnabled) {
+        if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
+        return mismatchWarn || {};
+      }
       const name = String(args.name || '').trim();
       const isReviewName = /(?:^|[-_])(?:opus|carbon|review)(?:[-_]|$)/i.test(name);
       const isReviewAdd = action === 'add' && isReviewName;
@@ -656,7 +775,7 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
 
       if (!isReviewAdd && !isReviewKill) {
         if (hadLog) persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-        return {};
+        return mismatchWarn || {};
       }
 
       if (isReviewAdd) {
@@ -664,7 +783,7 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
         conv.planGateDeniedEpoch = conv.execEpoch;
         removeProposalFile(proposalsDir, cid);
         persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-        return {};
+        return mismatchWarn || {};
       }
 
       conv.activeReviewWorker = '';

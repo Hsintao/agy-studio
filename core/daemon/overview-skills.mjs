@@ -882,7 +882,6 @@ export async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
       return { reqId, result };
     }
     if (
-      action === 'getEvidenceReceipt' ||
       action === 'exportReceiptMarkdown' ||
       action === 'landWorktreeFromReceipt'
     ) {
@@ -910,12 +909,6 @@ export async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
       const { handleVerifyLandRpc } = await import('../../studio/daemon/verify-land-service.mjs');
       const convDir = callerEntry?.endpoint?.conversationsDir;
       const result = await handleVerifyLandRpc(action, payload, convDir ? { conversationsDir: convDir } : {});
-      return { reqId, result };
-    }
-    if (action === 'getDecisionInbox' || action === 'dismissInboxItem') {
-      const { handleInboxRpc } = await import('../../studio/daemon/inbox-service.mjs');
-      const convDir = callerEntry?.endpoint?.conversationsDir;
-      const result = await handleInboxRpc(action, payload, convDir ? { conversationsDir: convDir } : {});
       return { reqId, result };
     }
     if (

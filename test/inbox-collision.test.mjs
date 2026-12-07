@@ -19,7 +19,6 @@ const realpathNative = fs.realpathSync.native || fs.realpathSync;
 
 const {
   buildDecisionInbox,
-  dismissInboxItem,
   resetInboxGitCache,
   sanitizeInboxForRemote,
 } = await import(pathToFileURL(path.join(REPO, 'studio', 'daemon', 'inbox-service.mjs')).href);
@@ -208,17 +207,23 @@ test('Worktree collisions: stacked/sibling/identical/auto-mergeable emit 0 alarm
     assert.equal(remoteCol.meta.collisionFiles.includes('.env'), false);
     assert.ok(remoteCol.meta.collisionFiles.some((f) => f.includes('[sensitive:.env]')));
 
-    // D) Subset-stable dismissal: dismiss on [Shared.cs, .env], resolve .env -> stays dismissed; new conflict resurfaces!
-    const disRes = dismissInboxItem(
-      {
-        id: colItems[0].id,
-        kind: 'swarm_alert',
-        fingerprint: colItems[0].fingerprint,
-        collisionFiles: colItems[0].meta.collisionFiles,
-      },
-      { stateDir, now: scanOpts.now + 21_000 }
+    // D) Subset-stable dismissal: persisted suppression on [Shared.cs, .env], resolve .env -> stays dismissed; new conflict resurfaces!
+    fs.writeFileSync(
+      path.join(stateDir, 'inbox-dismissals.json'),
+      JSON.stringify({
+        schema: 1,
+        updatedAt: scanOpts.now + 21_000,
+        entries: {
+          [colItems[0].id]: {
+            dismissedAt: scanOpts.now + 21_000,
+            fingerprint: colItems[0].fingerprint,
+            kind: 'swarm_alert',
+            suppressedFiles: colItems[0].meta.collisionFiles,
+          },
+        },
+      }),
+      'utf8'
     );
-    assert.equal(disRes.ok, true);
 
     fs.writeFileSync(path.join(wtD, '.env'), 'C_VAL=1\n', 'utf8');
     gitSync(wtD, ['add', '.env']);

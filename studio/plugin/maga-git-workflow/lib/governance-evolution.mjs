@@ -26,7 +26,6 @@ export const RELAXABLE_WORKFLOW_RULES = new Set([
 ]);
 
 const MODE_TIER_RANK = Object.freeze({ observe: 0, 'protect-main': 1, 'worktree-only': 2 });
-const REVIEW_GATE_RANK = Object.freeze({ off: 0, inherit: 1, semi: 1, auto: 2 });
 const DISMISS_MAX_PER_REPO = 30;
 const LOCK_STALE_MS = 5000;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
@@ -284,7 +283,7 @@ function collectEntryKeys(currentEntry, probe, platform) {
 }
 
 /**
- * Pure evaluation of upward structural drift and downward friction relaxation.
+ * Pure evaluation of downward friction relaxation.
  * Returns `null` if nothing high-signal needs surfacing or the proposal was already dismissed.
  */
 export function evaluateGovernanceEvolution({
@@ -295,7 +294,6 @@ export function evaluateGovernanceEvolution({
   now = Date.now(),
   dismissedFingerprints = new Set(),
   platform = process.platform,
-  enableUpwardEvolution = false,
 } = {}) {
   if (!currentEntry || typeof currentEntry !== 'object') return null;
 
@@ -308,59 +306,7 @@ export function evaluateGovernanceEvolution({
   const curReview = currentEntry.gates?.review || 'off';
   const curShellLocks = currentEntry.gates?.shellLocks || 'hook';
 
-  // 1) Upward Structural Drift (opt-in only; requires explicit baseline traits & structural FS signals)
-  if (enableUpwardEvolution && probe && recommendation) {
-    const structuralSignals = extractStructuralSignals(probe.signals);
-    const highEnoughConfidence = probe.confidence === 'high' || probe.confidence === 'medium';
-    const hasBaselineTraits = Boolean(currentEntry.traits && typeof currentEntry.traits === 'object');
-    const newTraits = hasBaselineTraits
-      ? ['liveCheckout', 'shared', 'remoteBlast'].filter(
-          (t) => Boolean(probe.traits?.[t]) && !Boolean(currentEntry.traits?.[t])
-        )
-      : [];
-
-    const recMode = MODE_TIER_RANK[recommendation.mode] !== undefined ? recommendation.mode : curMode;
-    const recReview = recommendation.gates?.review || curReview;
-    const recShellLocks = recommendation.gates?.shellLocks || curShellLocks;
-
-    const raisesMode = (MODE_TIER_RANK[recMode] ?? 0) > (MODE_TIER_RANK[curMode] ?? 0);
-    const raisesReview = (REVIEW_GATE_RANK[recReview] ?? 0) > (REVIEW_GATE_RANK[curReview] ?? 0);
-    const raisesShellLocks = recShellLocks === 'launcher' && curShellLocks !== 'launcher';
-
-    if (
-      structuralSignals.length > 0 &&
-      highEnoughConfidence &&
-      newTraits.length > 0 &&
-      (raisesMode || raisesReview || raisesShellLocks)
-    ) {
-      const sortedTraits = newTraits.slice().sort().join(',');
-      const fp = `up:${recMode}:${sortedTraits}:${structuralSignals.slice(0, 6).join(',')}`;
-      if (!dismissedSet.has(fp)) {
-        const mergedTraits = {
-          liveCheckout: Boolean(currentEntry.traits?.liveCheckout || probe.traits?.liveCheckout),
-          shared: Boolean(currentEntry.traits?.shared || probe.traits?.shared),
-          remoteBlast: Boolean(currentEntry.traits?.remoteBlast || probe.traits?.remoteBlast),
-        };
-        return {
-          direction: 'up',
-          fingerprint: fp,
-          currentMode: curMode,
-          suggestedMode: recMode,
-          suggestedArchetype: recommendation.archetype || currentEntry.archetype || 'unclassified',
-          suggestedTraits: mergedTraits,
-          suggestedGates: buildEvolutionSuggestedGates(currentEntry, recommendation, recReview, recShellLocks),
-          suggestedLocalOnlyPaths: Array.isArray(recommendation.suggestedLocalOnlyPaths)
-            ? recommendation.suggestedLocalOnlyPaths
-            : [],
-          newTraits,
-          reasons: (Array.isArray(recommendation.evidence) ? recommendation.evidence : structuralSignals).slice(0, 2),
-          plainLanguageMode: Boolean(recommendation.plainLanguageMode),
-        };
-      }
-    }
-  }
-
-  // 2) Downward Friction Relaxation (never relaxes `observe`, `liveCheckout`, or T0 rules)
+  // Downward Friction Relaxation (never relaxes `observe`, `liveCheckout`, or T0 rules)
   if (
     curMode === 'observe' ||
     currentEntry.traits?.liveCheckout === true ||

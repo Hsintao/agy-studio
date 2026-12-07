@@ -16,7 +16,9 @@ const {
   evaluateLocksPreToolUse,
   evaluatePreInvocationCharterSync,
   evaluateStopBoundary,
+  inspectZombieStandingCron,
   redactSensitiveText,
+  resolveAnchorPaths,
   scanTranscriptTailForCheckpoints,
   sha1Short,
 } = await import(
@@ -1569,5 +1571,471 @@ test('PreInvocation parity & anchors-service conv-worktrees: distilled milestone
     fs.rmSync(repo, { recursive: true, force: true });
     fs.rmSync(stateDir, { recursive: true, force: true });
     fs.rmSync(wtParent, { recursive: true, force: true });
+  }
+});
+
+test('A1: Zombie standing cron self-revocation, archived soft notice, human single-turn exempt, daemon/timer exemptions & hermetic paths', () => {
+  const hooksCfg = JSON.parse(
+    fs.readFileSync(path.join(REPO_ROOT, 'studio', 'plugin', 'maga-anchors', 'hooks.json'), 'utf8')
+  );
+  const preMatcher = hooksCfg['maga-anchors'].PreToolUse[0].matcher;
+  const postMatcher = hooksCfg['maga-anchors'].PostToolUse[0].matcher;
+  for (const t of ['schedule', 'invoke_subagent', 'send_message', 'swarm', 'call_mcp_tool']) {
+    assert.match(preMatcher, new RegExp(`\\b${t}\\b`), `PreToolUse matcher includes ${t}`);
+  }
+  assert.doesNotMatch(preMatcher, /\bmanage_task\b/, 'PreToolUse matcher must NOT include manage_task');
+  assert.match(postMatcher, /\bschedule\b/, 'PostToolUse matcher includes schedule');
+  assert.match(postMatcher, /\bmanage_task\b/, 'PostToolUse matcher includes manage_task');
+
+  const root = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-zombie-cron-')));
+  const stateDir = path.join(root, 'anti-claude');
+  const brainDir = path.join(root, 'brain');
+  const conversationsDir = path.join(root, 'conversations');
+  const annotationsDir = path.join(root, 'annotations');
+  const pluginDataDir = path.join(stateDir, 'anchors-data');
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(annotationsDir, { recursive: true });
+  fs.mkdirSync(pluginDataDir, { recursive: true });
+
+  const resolvedFromAg = resolveAnchorPaths({ antigravityDir: root });
+  assert.equal(resolvedFromAg.annotationsDir, annotationsDir);
+  assert.equal(resolvedFromAg.stateDir, stateDir);
+  assert.equal(resolvedFromAg.brainDir, brainDir);
+  const winStylePaths = resolveAnchorPaths({ antigravityDir: path.join(root, '用户目录', 'antigravity') });
+  assert.equal(winStylePaths.annotationsDir, path.join(root, '用户目录', 'antigravity', 'annotations'));
+
+  const baseOpts = { stateDir, brainDir, conversationsDir, annotationsDir, pluginDataDir, now: 1_700_000_000_000 };
+  const writeTx = (cid, rows, fileName = 'transcript_full.jsonl') => {
+    const dir = path.join(brainDir, cid, '.system_generated', 'logs');
+    fs.mkdirSync(dir, { recursive: true });
+    const p = path.join(dir, fileName);
+    fs.writeFileSync(p, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`, 'utf8');
+    return p;
+  };
+  const writeState = (cid, data) => {
+    fs.writeFileSync(path.join(pluginDataDir, `${cid}.json`), JSON.stringify(data, null, 2), 'utf8');
+  };
+  const readState = (cid) => JSON.parse(fs.readFileSync(path.join(pluginDataDir, `${cid}.json`), 'utf8'));
+  const writePbtxt = (cid, body) => {
+    fs.writeFileSync(path.join(annotationsDir, `${cid}.pbtxt`), body, 'utf8');
+  };
+
+  try {
+    // 1. O(1) fast path: neither retiredParentSchedules nor archived:true -> inactive even without transcript
+    assert.deepEqual(
+      inspectZombieStandingCron('cid-fresh-01', {}, resolveAnchorPaths(baseOpts), {}, baseOpts),
+      { active: false }
+    );
+
+    // 2. PostToolUse(schedule) tracking + bounding to 32 + manage_task(kill)
+    const cidTrack = 'cid-track-32';
+    for (let i = 1; i <= 36; i += 1) {
+      evaluateActionLoopPostToolUse(
+        {
+          hookEventName: 'PostToolUse',
+          conversationId: cidTrack,
+          toolCall: { name: 'schedule', args: { CronExpression: '*/5 * * * *', IsDaemon: i % 2 === 0 } },
+          toolResult: {
+            output: `Created At: 2026-12-06\nTool is running as a background task with task id: ${cidTrack}/task-${i}`,
+          },
+        },
+        { ...baseOpts, now: 1000 + i }
+      );
+    }
+    const trackState = readState(cidTrack);
+    const trackedKeys = Object.keys(trackState.knownCronTaskIds || {});
+    assert.equal(trackedKeys.length, 32, 'knownCronTaskIds bounded to latest 32 entries');
+    assert.equal(trackState.knownCronTaskIds[`${cidTrack}/task-1`], undefined);
+    assert.deepEqual(trackState.knownCronTaskIds[`${cidTrack}/task-36`], {
+      cron: true,
+      daemon: true,
+      recordedAt: 1036,
+      createdAt: 1036,
+      fromScan: false,
+    });
+    assert.deepEqual(trackState.knownCronTaskIds[`${cidTrack}/task-35`], {
+      cron: true,
+      daemon: false,
+      recordedAt: 1035,
+      createdAt: 1035,
+      fromScan: false,
+    });
+    evaluateActionLoopPostToolUse(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidTrack,
+        toolCall: { name: 'manage_task', args: { Action: 'kill', TaskId: `${cidTrack}/task-35` } },
+        toolResult: { output: 'Task cancelled.' },
+      },
+      { ...baseOpts, now: 2000 }
+    );
+    assert.equal(readState(cidTrack).killedCronTaskIds[`${cidTrack}/task-35`], 2000);
+
+    // 3. retired_deny: PreInvocation merges with charter (and works at rev=0), PreToolUse blocks all matched tools,
+    //    USER_EXPLICIT allows single turn WITHOUT deleting retiredParentSchedules, next cron tick catches again,
+    //    and Stop warns until manage_task(kill) runs!
+    const cidRet = 'cid-retired-cron';
+    const txRet = writeTx(cidRet, [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-06T01:00:00Z', content: 'Monitor build' },
+      {
+        step_index: 2,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-06T01:00:05Z',
+        tool_calls: [{ name: 'schedule', args: { CronExpression: '"*/5 * * * *"', Prompt: '"check"' } }],
+      },
+      {
+        step_index: 3,
+        source: 'MODEL',
+        type: 'GENERIC',
+        created_at: '2026-12-06T01:00:06Z',
+        content: `Tool is running as a background task with task id: ${cidRet}/task-3`,
+      },
+      {
+        step_index: 4,
+        source: 'SYSTEM',
+        type: 'SYSTEM_MESSAGE',
+        created_at: '2026-12-06T01:05:00Z',
+        content: `The following is a <SYSTEM_MESSAGE>\n<SYSTEM_MESSAGE>\n[Message] sender=${cidRet}/task-3 content=tick 1\n</SYSTEM_MESSAGE>`,
+      },
+    ]);
+    writeState(cidRet, { retiredParentSchedules: { toCid: 'cid-successor-99', retiredAt: Date.parse('2026-12-06T01:02:00Z') } });
+
+    // PreInvocation works even with no charter (rev=0)
+    const preNoCharter = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidRet, transcriptPath: txRet }, baseOpts);
+    assert.equal(preNoCharter.injectSteps?.length, 1);
+    assert.match(preNoCharter.injectSteps[0].systemMessage.systemMessage, /cid-successor-99/);
+    assert.match(preNoCharter.injectSteps[0].systemMessage.systemMessage, /task-3/);
+
+    // PreInvocation merges (appends) alongside charter sync without overwriting charter injectSteps
+    fs.mkdirSync(path.join(stateDir, 'lineage-charter'), { recursive: true });
+    fs.writeFileSync(
+      path.join(stateDir, 'lineage-charter', `${cidRet}.json`),
+      JSON.stringify({ schema: 1, rootCid: cidRet, revision: 2, userGoalOverride: 'Charter Goal Keep' }),
+      'utf8'
+    );
+    const preMerged = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidRet, transcriptPath: txRet }, baseOpts);
+    assert.equal(preMerged.injectSteps?.length, 2, 'charter step and zombie cron step both preserved');
+    assert.match(preMerged.injectSteps[0].systemMessage.systemMessage, /Charter Goal Keep/);
+    assert.match(preMerged.injectSteps[1].systemMessage.systemMessage, /manage_task/);
+
+    // PreToolUse blocks mutating, shell, and delegating tools while allowing manage_task
+    for (const [tName, tArgs] of [
+      ['run_command', { CommandLine: 'ls -la' }],
+      ['edit_file', { Path: path.join(root, 'foo.txt') }],
+      ['schedule', { DurationSeconds: 60, Prompt: 'wait' }],
+      ['invoke_subagent', { TypeName: 'self', Role: 'scout', Prompt: 'hi' }],
+      ['send_message', { Recipient: 'peer', Message: 'hi' }],
+      ['swarm', { action: 'status' }],
+      ['call_mcp_tool', { ServerName: 's', ToolName: 't', Arguments: {} }],
+    ]) {
+      const denied = evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidRet, cwd: root, transcriptPath: txRet, toolCall: { name: tName, args: tArgs } },
+        baseOpts
+      );
+      assert.equal(denied.decision, 'deny', `retired_deny must block ${tName}`);
+      assert.match(denied.reason, /task-3/);
+    }
+    assert.equal(readState(cidRet).zombieCronDenyCount, 7);
+    assert.deepEqual(
+      evaluateLocksPreToolUse(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: cidRet,
+          cwd: root,
+          transcriptPath: txRet,
+          toolCall: { name: 'manage_task', args: { Action: 'kill', TaskId: `${cidRet}/task-3` } },
+        },
+        baseOpts
+      ),
+      { decision: 'allow' }
+    );
+
+    // Stop emits warning if model stopped without manage_task(kill)
+    const stopWarn = evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cidRet, transcriptPath: txRet }, baseOpts);
+    assert.equal(stopWarn.systemMessage, '');
+    assert.match(stopWarn.metadata?.user_markdown || '', /task-3/);
+
+    // Human replies once -> single turn allowed WITHOUT deleting retiredParentSchedules!
+    const rowsAfterHuman = [
+      ...fs.readFileSync(txRet, 'utf8').trim().split('\n').map((l) => JSON.parse(l)),
+      { step_index: 5, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-06T01:06:00Z', content: 'Check one log quickly' },
+    ];
+    writeTx(cidRet, rowsAfterHuman);
+    assert.deepEqual(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidRet, cwd: root, transcriptPath: txRet, toolCall: { name: 'run_command', args: { CommandLine: 'git status' } } },
+        baseOpts
+      ),
+      { decision: 'allow' }
+    );
+    assert.equal(readState(cidRet).retiredParentSchedules?.toCid, 'cid-successor-99', 'must NOT delete retiredParentSchedules on human reply');
+    assert.deepEqual(evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidRet, transcriptPath: txRet }, baseOpts), {});
+
+    // Next cron tick arrives after human turn -> caught again!
+    const rowsNextTick = [
+      ...rowsAfterHuman,
+      {
+        step_index: 6,
+        source: 'SYSTEM',
+        type: 'SYSTEM_MESSAGE',
+        created_at: '2026-12-06T01:10:00Z',
+        content: `<SYSTEM_MESSAGE>\n[Message] sender=${cidRet}/task-3 content=tick 2\n</SYSTEM_MESSAGE>`,
+      },
+    ];
+    writeTx(cidRet, rowsNextTick);
+    assert.equal(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidRet, cwd: root, transcriptPath: txRet, toolCall: { name: 'run_command', args: { CommandLine: 'echo hi' } } },
+        baseOpts
+      ).decision,
+      'deny'
+    );
+
+    // Model runs manage_task(kill) in this turn -> Stop does NOT emit unkilled warning
+    writeTx(cidRet, [
+      ...rowsNextTick,
+      {
+        step_index: 7,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-06T01:10:05Z',
+        tool_calls: [{ name: 'manage_task', args: { Action: 'kill', TaskId: `${cidRet}/task-3` } }],
+      },
+    ]);
+    assert.deepEqual(evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cidRet, transcriptPath: txRet }, baseOpts), {});
+
+    // 4. archived_soft (archived:true only, no retiredParentSchedules): NEVER denies, emits once per tick in Stop
+    const cidArch = 'cid-archived-soft';
+    writePbtxt(cidArch, 'title:"Old"  archived:true  pinned:false\n');
+    const archRows = [
+      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'schedule', args: { CronExpression: '*/10 * * * *' } }] },
+      { step_index: 2, source: 'MODEL', type: 'GENERIC', content: `Task id: ${cidArch}/task-2` },
+      { step_index: 3, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\n[Message] sender=${cidArch}/task-2 content=ping\n</SYSTEM_MESSAGE>` },
+    ];
+    const txArch = writeTx(cidArch, archRows);
+    assert.deepEqual(evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidArch, transcriptPath: txArch }, baseOpts), {});
+    assert.deepEqual(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidArch, cwd: root, transcriptPath: txArch, toolCall: { name: 'run_command', args: { CommandLine: 'npm test' } } },
+        baseOpts
+      ),
+      { decision: 'allow' }
+    );
+    const soft1 = evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cidArch, transcriptPath: txArch }, baseOpts);
+    assert.equal(soft1.systemMessage, '');
+    assert.match(soft1.metadata?.user_markdown || '', /task-2/);
+    assert.deepEqual(
+      evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cidArch, transcriptPath: txArch }, baseOpts),
+      {},
+      'archived_soft emits only once per cron tick'
+    );
+    // New tick step triggers soft notice once again
+    writeTx(cidArch, [
+      ...archRows,
+      { step_index: 4, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\n[Message] sender=${cidArch}/task-2 content=ping 2\n</SYSTEM_MESSAGE>` },
+    ]);
+    const soft2 = evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cidArch, transcriptPath: txArch }, baseOpts);
+    assert.match(soft2.metadata?.user_markdown || '', /task-2/);
+
+    // 5. Daemon cron exempt ONLY on archived_soft; on retiredParentSchedules (explicit schedule handover), CronExpression+IsDaemon is intercepted!
+    // (Matches real b2ea9195/b45f07a6/647cabbd multi-turn monitoring crons which pass IsDaemon:true). DurationSeconds/bg run_command/unknown/child remain exempt.
+    const cidArchDaemon = 'cid-arch-daemon';
+    writePbtxt(cidArchDaemon, 'archived: true\n');
+    const txArchDaemon = writeTx(cidArchDaemon, [
+      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'schedule', args: { CronExpression: '*/3 * * * *', IsDaemon: true } }] },
+      { step_index: 2, source: 'MODEL', type: 'GENERIC', content: `task id: ${cidArchDaemon}/task-2` },
+      { step_index: 3, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\nsender=${cidArchDaemon}/task-2\n</SYSTEM_MESSAGE>` },
+    ]);
+    assert.deepEqual(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidArchDaemon, cwd: root, transcriptPath: txArchDaemon, toolCall: { name: 'run_command', args: { CommandLine: 'npm test' } } },
+        baseOpts
+      ),
+      { decision: 'allow' }
+    );
+    assert.deepEqual(evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cidArchDaemon, transcriptPath: txArchDaemon }, baseOpts), {});
+
+    const cidRetDaemon = 'cid-ret-daemon';
+    writeState(cidRetDaemon, { retiredParentSchedules: { toCid: 'cid-next', retiredAt: 100 } });
+    const txRetDaemon = writeTx(cidRetDaemon, [
+      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'schedule', args: { CronExpression: '*/3 * * * *', IsDaemon: 'true' } }] },
+      { step_index: 2, source: 'MODEL', type: 'GENERIC', content: `task id: ${cidRetDaemon}/task-2` },
+      { step_index: 3, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\nsender=${cidRetDaemon}/task-2\n</SYSTEM_MESSAGE>` },
+    ]);
+    const retDaemonPre = evaluateLocksPreToolUse(
+      { hookEventName: 'PreToolUse', conversationId: cidRetDaemon, cwd: root, transcriptPath: txRetDaemon, toolCall: { name: 'run_command', args: { CommandLine: 'npm test' } } },
+      baseOpts
+    );
+    assert.equal(retDaemonPre.decision, 'deny');
+    assert.match(retDaemonPre.reason, /task-2/);
+    assert.equal(readState(cidRetDaemon).zombieCronDenyCount, 1);
+    const retDaemonInv = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidRetDaemon, transcriptPath: txRetDaemon }, baseOpts);
+    assert.match(retDaemonInv?.injectSteps?.[0]?.systemMessage?.systemMessage || '', /manage_task/);
+    const retDaemonStop = evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cidRetDaemon, transcriptPath: txRetDaemon }, baseOpts);
+    assert.match(retDaemonStop?.metadata?.user_markdown || '', /task-2/);
+
+    const cidDuration = 'cid-ret-duration';
+    writeState(cidDuration, { retiredParentSchedules: { toCid: 'cid-next', retiredAt: 100 } });
+    const txDuration = writeTx(cidDuration, [
+      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'schedule', args: { DurationSeconds: 120, Prompt: 'once' } }] },
+      { step_index: 2, source: 'MODEL', type: 'GENERIC', content: `task id: ${cidDuration}/task-2` },
+      { step_index: 3, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\nsender=${cidDuration}/task-2\n</SYSTEM_MESSAGE>` },
+    ]);
+    assert.deepEqual(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidDuration, cwd: root, transcriptPath: txDuration, toolCall: { name: 'run_command', args: { CommandLine: 'npm test' } } },
+        baseOpts
+      ),
+      { decision: 'allow' }
+    );
+
+    const cidBgCmd = 'cid-ret-bgcmd';
+    writeState(cidBgCmd, { retiredParentSchedules: { toCid: 'cid-next', retiredAt: 100 } });
+    const txBgCmd = writeTx(cidBgCmd, [
+      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'python train.py', WaitMsBeforeAsync: 5000 } }] },
+      { step_index: 2, source: 'MODEL', type: 'GENERIC', content: `Tool is running as a background task with task id: ${cidBgCmd}/task-2` },
+      { step_index: 3, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\nsender=${cidBgCmd}/task-2\n</SYSTEM_MESSAGE>` },
+    ]);
+    assert.deepEqual(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidBgCmd, cwd: root, transcriptPath: txBgCmd, toolCall: { name: 'run_command', args: { CommandLine: 'cat train.log' } } },
+        baseOpts
+      ),
+      { decision: 'allow' }
+    );
+
+    // Unknown taskId: fail-open on archived_soft, fall back to legacyScheduleHandover on retired_deny,
+    // cache negative scan per tick in `lastUnknownCronTick`, and detect `Task Description: Cron:` GENERIC rows.
+    const cidUnknown = 'cid-ret-unknown';
+    writeState(cidUnknown, { retiredParentSchedules: { toCid: 'cid-next', retiredAt: 100 } });
+    const txUnknown = writeTx(cidUnknown, [
+      { step_index: 99, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\nsender=system other=1 sender=${cidUnknown}/task-99\n</SYSTEM_MESSAGE>` },
+    ]);
+    assert.deepEqual(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidUnknown, cwd: root, transcriptPath: txUnknown, toolCall: { name: 'run_command', args: { CommandLine: 'git status' } } },
+        baseOpts
+      ),
+      { decision: 'allow' }
+    );
+    assert.equal(readState(cidUnknown).lastUnknownCronTick, `${cidUnknown}/task-99:s99:0`);
+    const unknownEditDeny = evaluateLocksPreToolUse(
+      { hookEventName: 'PreToolUse', conversationId: cidUnknown, cwd: root, transcriptPath: txUnknown, toolCall: { name: 'edit_file', args: { Path: path.join(root, 'a.txt') } } },
+      baseOpts
+    );
+    assert.equal(unknownEditDeny.decision, 'deny');
+    assert.match(unknownEditDeny.reason, /cid-next/);
+
+    // Post-retirement cron created AFTER retiredAt (via PostToolUse OR transcript created_at) is exempt across ticks,
+    // while a pre-retirement scanned cron without created_at (fromScan:true, createdAt:0) stays denied on Tick 2+.
+    const cidPostRet = 'cid-post-ret-new-cron';
+    writeState(cidPostRet, { retiredParentSchedules: { toCid: 'cid-next', retiredAt: 5_000 } });
+    evaluateActionLoopPostToolUse(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidPostRet,
+        toolCall: { name: 'schedule', args: { CronExpression: '*/5 * * * *' } },
+        toolResult: { output: `task id: ${cidPostRet}/task-10` },
+      },
+      { ...baseOpts, now: 6_000 }
+    );
+    const txPostRet = writeTx(cidPostRet, [
+      { step_index: 10, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', created_at: '1970-01-01T00:00:07.000Z', content: `<SYSTEM_MESSAGE>\nsender=${cidPostRet}/task-10\n</SYSTEM_MESSAGE>` },
+    ]);
+    assert.deepEqual(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidPostRet, cwd: root, transcriptPath: txPostRet, toolCall: { name: 'edit_file', args: { Path: path.join(root, 'a.txt') } } },
+        { ...baseOpts, now: 8_000 }
+      ),
+      { decision: 'allow' },
+      'post-retirement cron created after retiredAt is exempt'
+    );
+
+    const cidPreRetNoTs = 'cid-pre-ret-nots';
+    writeState(cidPreRetNoTs, { retiredParentSchedules: { toCid: 'cid-next', retiredAt: 5_000 } });
+    const txPreRetNoTs = writeTx(cidPreRetNoTs, [
+      { step_index: 1, source: 'MODEL', type: 'GENERIC', content: `Task id: ${cidPreRetNoTs}/task-4\nTask Description: Cron: */5 * * * *` },
+      { step_index: 2, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\nsender=system sender=${cidPreRetNoTs}/task-4\n</SYSTEM_MESSAGE>` },
+    ]);
+    assert.equal(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidPreRetNoTs, cwd: root, transcriptPath: txPreRetNoTs, toolCall: { name: 'edit_file', args: { Path: path.join(root, 'a.txt') } } },
+        { ...baseOpts, now: 9_000 }
+      ).decision,
+      'deny',
+      'Tick 1 scanned cron via Task Description: Cron: + matchAll sender is denied'
+    );
+    assert.equal(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidPreRetNoTs, cwd: root, transcriptPath: txPreRetNoTs, toolCall: { name: 'edit_file', args: { Path: path.join(root, 'a.txt') } } },
+        { ...baseOpts, now: 10_000 }
+      ).decision,
+      'deny',
+      'Tick 2 cached fromScan cron without created_at stays denied (recordedAt not conflated with createdAt)'
+    );
+
+    // Child/subagent conversation is always exempt (I10)
+    assert.deepEqual(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidRet, isSubagent: true, parentConversationId: 'parent-1', cwd: root, transcriptPath: txRet, toolCall: { name: 'run_command', args: { CommandLine: 'echo ok' } } },
+        baseOpts
+      ),
+      { decision: 'allow' }
+    );
+
+    // 6. Chunked >256KB transcript scan decodes multi-byte UTF-8 safely beyond 64KB tail
+    const cidBig = 'cid-chunk-utf8';
+    writeState(cidBig, { retiredParentSchedules: { toCid: 'cid-next', retiredAt: 100 } });
+    const padStr = '中文边界测试'.repeat(6000);
+    const bigLines = [
+      JSON.stringify({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'schedule', args: { CronExpression: '*/5 * * * *' } }] }),
+      JSON.stringify({ step_index: 2, source: 'MODEL', type: 'GENERIC', content: `task id: ${cidBig}/task-2` }),
+      JSON.stringify({ step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', content: padStr }),
+      JSON.stringify({ step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', content: padStr }),
+      JSON.stringify({ step_index: 5, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\nsender=${cidBig}/task-2\n</SYSTEM_MESSAGE>` }),
+    ];
+    const txBig = path.join(brainDir, cidBig, '.system_generated', 'logs', 'transcript_full.jsonl');
+    fs.mkdirSync(path.dirname(txBig), { recursive: true });
+    fs.writeFileSync(txBig, `${bigLines.join('\n')}\n`, 'utf8');
+    const bigDenied = evaluateLocksPreToolUse(
+      { hookEventName: 'PreToolUse', conversationId: cidBig, cwd: root, transcriptPath: txBig, toolCall: { name: 'run_command', args: { CommandLine: 'echo x' } } },
+      baseOpts
+    );
+    assert.equal(bigDenied.decision, 'deny');
+    assert.match(bigDenied.reason, /task-2/);
+
+    // 7. Compact `transcript.jsonl` is preferred over bulky `transcript_full.jsonl` when thinking pushes SYSTEM_MESSAGE beyond tail window
+    const cidPreferCompact = 'cid-prefer-compact';
+    writeState(cidPreferCompact, {
+      retiredParentSchedules: { toCid: 'cid-next', retiredAt: 100 },
+      knownCronTaskIds: { [`${cidPreferCompact}/task-7`]: { cron: true, daemon: false, recordedAt: 100 } },
+    });
+    const compactPath = writeTx(
+      cidPreferCompact,
+      [
+        { step_index: 1, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\nsender=${cidPreferCompact}/task-7\n</SYSTEM_MESSAGE>` },
+        { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'tick reply' },
+      ],
+      'transcript.jsonl'
+    );
+    const fullOverflowPad = '思维链超长填充'.repeat(55000);
+    writeTx(
+      cidPreferCompact,
+      [
+        { step_index: 1, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\nsender=${cidPreferCompact}/task-7\n</SYSTEM_MESSAGE>` },
+        { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', thinking: fullOverflowPad, content: 'tick reply' },
+      ],
+      'transcript_full.jsonl'
+    );
+    const compactPrefDeny = evaluateLocksPreToolUse(
+      { hookEventName: 'PreToolUse', conversationId: cidPreferCompact, cwd: root, toolCall: { name: 'run_command', args: { CommandLine: 'echo x' } } },
+      baseOpts
+    );
+    assert.equal(compactPrefDeny.decision, 'deny');
+    assert.match(compactPrefDeny.reason, /task-7/);
+    assert.ok(fs.existsSync(compactPath));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

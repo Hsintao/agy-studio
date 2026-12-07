@@ -18,8 +18,8 @@ import {
   sha1Short,
 } from '../plugin/maga-anchors/hooks/anchor-guard.mjs';
 import {
-  extractCleanHandoffUserRequest,
   sanitizeUntrustedSummaryBlock,
+  unwrapHandoffUserRequestLines,
 } from './handoff-transcript.mjs';
 import {
   DEFAULT_GEMINI_BASE_URL,
@@ -87,7 +87,7 @@ export function cleanCharterSnippet(rawText, maxLen = 180, { stripUuid = false }
   }
   s = sanitizeUntrustedSummaryBlock(redactSensitiveText(s), Math.max(maxLen * 2, 320))
     .replace(/\r?\n+/g, ' ')
-    .replace(/^\s*[-*•>+]\s*/, '')
+    .replace(/^\s*(?:[-*•](?!\s*\d)|>(?![=\d]|\s*\d)|\+(?=\s))\s*/, '')
     .replace(/\s+/g, ' ')
     .trim();
   return truncateAtNaturalBoundary(s, maxLen);
@@ -97,9 +97,10 @@ function stripHandoffPromptFocus(rawReq) {
   const text = String(rawReq || '').trim();
   if (!text) return '';
   if (!SYNTHETIC_HEADER_RE.test(text)) return text;
-  const nextIdx = text.search(/^##\s+Next Instruction\b/im);
-  if (nextIdx === -1) return '';
-  const afterHdr = text.slice(nextIdx).replace(/^##\s+Next Instruction[^\n]*\n?/i, '').trim();
+  const hdrMatches = [...text.matchAll(/^##\s+Next Instruction\b[^\n]*(?:\n|$)/gim)];
+  if (hdrMatches.length === 0) return '';
+  const lastHdr = hdrMatches[hdrMatches.length - 1];
+  const afterHdr = text.slice((lastHdr.index || 0) + lastHdr[0].length).trim();
   if (
     !afterHdr ||
     /continue directly with the unfinished next step/i.test(afterHdr) ||
@@ -266,9 +267,9 @@ function scanHopDistillEvidence(hopNode, brainDir) {
     }
 
     if ((step.source === 'USER_EXPLICIT' || step.source === 'USER') && step.type === 'USER_INPUT') {
-      const rawReq = extractCleanHandoffUserRequest(step.content);
-      if (!rawReq || isNoiseUserTurn(rawReq)) continue;
-      const unwrapped = stripHandoffPromptFocus(rawReq);
+      const rawLines = unwrapHandoffUserRequestLines(step.content);
+      if (!rawLines) continue;
+      const unwrapped = stripHandoffPromptFocus(rawLines).replace(/\s+/g, ' ').trim();
       if (!unwrapped || isNoiseUserTurn(unwrapped)) continue;
       const cleaned = cleanCharterSnippet(unwrapped, hopNode.hopIndex === 0 && userTurns.length === 0 ? 360 : 220, {
         stripUuid: true,
@@ -390,12 +391,16 @@ export function collectChainDistillEvidence(
 
   const primaryLang = cjkChars >= 8 || (totalChars > 0 && cjkChars / totalChars >= 0.12) ? 'zh' : 'en';
   // Structural digest only: excludes volatile streaming assistantTail, latestSteps, title, and userTurns
+  const pinnedTargetKeys = Array.isArray(deterministicSignals?.pinnedTargetKeys)
+    ? deterministicSignals.pinnedTargetKeys
+    : [];
   const digest = {
     v: CHARTER_DISTILL_VERSION,
     hopCids: hops.map((h) => h.fullCid || h.cid),
     checkpoints: hops.map((h) => ({ hop: h.hop, cp: h.checkpoint, art: h.artifacts })),
     decisions: Array.isArray(deterministicSignals?.decisionKeys) ? deterministicSignals.decisionKeys : [],
     guardrails: Array.isArray(deterministicSignals?.guardrailKeys) ? deterministicSignals.guardrailKeys : [],
+    ...(pinnedTargetKeys.length > 0 ? { pinnedTargets: pinnedTargetKeys } : {}),
   };
   const evidenceHash = crypto.createHash('sha1').update(JSON.stringify(digest)).digest('hex').slice(0, 16);
   const tipHopIndex = Math.max(0, hops.length - 1);
@@ -745,6 +750,7 @@ export async function distillCharterWithFlash(evidence, opts = {}) {
     '',
     'Fields to return as strict JSON:',
     `- "goal": 1 crisp sentence (${isZh ? '<= 55 Chinese chars' : '<= 110 chars'}) capturing the true overarching project objective across all hops.`,
+    '  - When `pinnedTargets` is provided, retain those exact quantitative numbers/comparators (e.g. `>=`, `%`, `pp`, `ms`) verbatim.',
     `- "currentState": 1 crisp sentence (${isZh ? '<= 65 Chinese chars' : '<= 120 chars'}) stating the latest factual state + immediate next focus.`,
     milestoneGuidance,
     '  - Each milestone `{ "stage": "H0"|"H1"|...|"Next", "title": "...", "status": "done"|"active"|"pending" }`.',
@@ -761,11 +767,15 @@ export async function distillCharterWithFlash(evidence, opts = {}) {
   ].join('\n');
 
   const tipHop = evidence.hops[evidence.hops.length - 1];
+  const pinnedTargetTexts = Array.isArray(opts.pinnedTargets)
+    ? opts.pinnedTargets.map((t) => (typeof t === 'string' ? t : t?.text || '')).filter(Boolean).slice(0, 4)
+    : [];
   const compactInput = isTipOnly
     ? {
         mode: 'tip_only',
         hopCount: evidence.hopCount,
         tipHopIndex,
+        ...(pinnedTargetTexts.length > 0 ? { pinnedTargets: pinnedTargetTexts } : {}),
         priorSummary: {
           goal: prevDerived.goal || '',
           sealedMilestones: prevDerived.sealedMilestones.map((m) => ({
@@ -781,6 +791,7 @@ export async function distillCharterWithFlash(evidence, opts = {}) {
     : {
         mode: 'full',
         hopCount: evidence.hopCount,
+        ...(pinnedTargetTexts.length > 0 ? { pinnedTargets: pinnedTargetTexts } : {}),
         hops: evidence.hops,
       };
 

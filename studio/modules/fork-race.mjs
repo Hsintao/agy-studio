@@ -114,7 +114,6 @@ export function createForkRaceRuntime({
   launchSerialFn,
   listModelsFn,
   openConversationFn,
-  openReceiptFn,
 } = {}) {
   let disposed = false;
   let hostEl = null;
@@ -207,26 +206,6 @@ export function createForkRaceRuntime({
       close();
       fn(cid);
     }
-  };
-
-  const openReceiptForContender = (contender, race) => {
-    const detail = {
-      cid: contender?.cid || '',
-      repoRoot: race?.repoRoot || state.params?.repoRoot || '',
-      worktreePath: contender?.worktreePath || '',
-      title: contender?.branch || contender?.label || '',
-    };
-    if (typeof openReceiptFn === 'function') {
-      openReceiptFn(detail);
-      return;
-    }
-    if (window.__agyReceiptDrawer?.open) {
-      window.__agyReceiptDrawer.open(detail);
-      return;
-    }
-    try {
-      window.dispatchEvent(new CustomEvent('agy:open-receipt', { detail }));
-    } catch {}
   };
 
   function ensureHost() {
@@ -1343,14 +1322,6 @@ export function createForkRaceRuntime({
                 }
               },
             }),
-        dom('button', {
-          type: 'button',
-          className: 'agy-race-btn is-sm',
-          'data-agy-race-open-receipt': c.id,
-          disabled: !c.worktreeExists,
-          text: L('完整回执', 'Receipt'),
-          onClick: () => openReceiptForContender(c, race),
-        }),
         race.status === 'active'
           ? dom('button', {
               type: 'button',

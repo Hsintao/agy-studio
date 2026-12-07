@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 let DatabaseSync = null;
@@ -44,6 +45,9 @@ const FILE_EDIT_TOOLS = new Set([
   'multi_replace_file_content',
 ]);
 const MAX_TAIL_READ_BYTES = 512 * 1024;
+const MAX_ZOMBIE_TAIL_BYTES = 256 * 1024;
+const MAX_CRON_SCAN_BYTES = 8 * 1024 * 1024;
+const MAX_KNOWN_CRON_TASKS = 32;
 const ACTION_LOOP_THRESHOLD = 3;
 const CONSENT_TTL_MS = 30 * 60 * 1000;
 const CASE_INSENSITIVE_FS = process.platform === 'darwin' || process.platform === 'win32';
@@ -130,22 +134,44 @@ function getSafeCid(raw) {
 }
 
 export function resolveAnchorPaths(opts = {}) {
+  const defaultRoot =
+    opts.antigravityDir ||
+    process.env.ANTI_CLAUDE_ANTIGRAVITY_DIR ||
+    path.join(os.homedir(), '.gemini', 'antigravity');
   const stateDir =
     opts.stateDir ||
     process.env.ANTI_CLAUDE_STATE_DIR ||
-    path.join(os.homedir(), '.gemini', 'antigravity', 'anti-claude');
+    path.join(defaultRoot, 'anti-claude');
   const conversationsDir =
     opts.conversationsDir ||
     process.env.ANTI_CLAUDE_CONVERSATIONS_DIR ||
-    path.join(os.homedir(), '.gemini', 'antigravity', 'conversations');
+    path.join(defaultRoot, 'conversations');
   const brainDir =
     opts.brainDir ||
     process.env.ANTI_CLAUDE_BRAIN_DIR ||
-    path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
+    path.join(defaultRoot, 'brain');
+  const inferredRoot =
+    opts.antigravityDir ||
+    process.env.ANTI_CLAUDE_ANTIGRAVITY_DIR ||
+    (opts.brainDir
+      ? path.dirname(opts.brainDir)
+      : opts.conversationsDir
+        ? path.dirname(opts.conversationsDir)
+        : opts.stateDir
+          ? path.dirname(opts.stateDir)
+          : process.env.ANTI_CLAUDE_STATE_DIR
+            ? path.dirname(process.env.ANTI_CLAUDE_STATE_DIR)
+            : defaultRoot);
+  const annotationsDir =
+    opts.annotationsDir ||
+    process.env.ANTI_CLAUDE_ANNOTATIONS_DIR ||
+    path.join(inferredRoot, 'annotations');
   return {
+    antigravityDir: inferredRoot,
     stateDir,
     conversationsDir,
     brainDir,
+    annotationsDir,
     prefsFile: opts.studioPrefsFile || path.join(stateDir, 'studio-prefs.json'),
     userConfigFile: opts.userConfigFile || path.join(stateDir, 'user', 'config.json'),
     proposalsDir: opts.proposalsDir || path.join(stateDir, 'anchor-proposals'),
@@ -525,6 +551,537 @@ function countConversationUserTurnsFast(cid, payload, paths) {
   }
 }
 
+function parseTranscriptArgString(raw) {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+      try {
+        const unquoted = JSON.parse(trimmed);
+        if (typeof unquoted === 'string') return unquoted;
+      } catch {}
+      return trimmed.slice(1, -1);
+    }
+    return trimmed;
+  }
+  if (raw === null || raw === undefined) return '';
+  return String(raw);
+}
+
+function parseTranscriptArgBool(raw) {
+  if (typeof raw === 'boolean') return raw;
+  const s = parseTranscriptArgString(raw).trim().toLowerCase();
+  return s === 'true' || s === '1';
+}
+
+function canonicalTaskIdKeys(cid, taskId) {
+  const raw = String(taskId || '').trim();
+  if (!raw) return [];
+  const shortId = raw.includes('/') ? raw.split('/').pop() : raw;
+  const fullId = cid && /^task-\d+$/i.test(shortId) ? `${cid}/${shortId}` : raw;
+  return Array.from(new Set([raw, fullId, shortId].filter(Boolean)));
+}
+
+function extractTaskIdFromOutput(outText, toolResult, cid, { allowBareTaskId = true } = {}) {
+  if (toolResult && typeof toolResult === 'object') {
+    const direct = toolResult.taskId || toolResult.TaskId || toolResult.task_id || toolResult.id;
+    if (typeof direct === 'string' && direct.trim()) return direct.trim();
+  }
+  const text = String(outText || '');
+  if (!text) return '';
+  const trimmed = text.trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      const obj = JSON.parse(trimmed);
+      const val = obj?.taskId || obj?.TaskId || obj?.task_id || obj?.id;
+      if (typeof val === 'string' && val.trim()) return val.trim();
+    } catch {}
+  }
+  const explicitMatch =
+    text.match(/\btask\s*id\s*[:=]\s*["']?([A-Za-z0-9_-]{4,128}\/task-\d+|task-\d+)["']?/i) ||
+    text.match(/\bTaskId\s*[:=]\s*["']?([A-Za-z0-9_-]{4,128}\/task-\d+|task-\d+)["']?/i);
+  if (explicitMatch?.[1]) return explicitMatch[1];
+  if (cid) {
+    const escCid = cid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const cidMatch = text.match(new RegExp(`(?:^|[^A-Za-z0-9_-])(${escCid}\\/task-\\d+)\\b`, 'i'));
+    if (cidMatch?.[1]) return cidMatch[1];
+  }
+  const anyScoped = text.match(/\b([A-Za-z0-9_-]{4,128}\/task-\d+)\b/i);
+  if (anyScoped?.[1]) return anyScoped[1];
+  if (allowBareTaskId) {
+    const bare = text.match(/\b(task-\d+)\b/i);
+    if (bare?.[1]) return bare[1];
+  }
+  return '';
+}
+
+function pruneBoundedTimestampMap(obj, maxEntries = MAX_KNOWN_CRON_TASKS) {
+  if (!obj || typeof obj !== 'object') return {};
+  const entries = Object.entries(obj);
+  if (entries.length <= maxEntries) return obj;
+  entries.sort((a, b) => {
+    const ta = typeof a[1] === 'number' ? a[1] : Number(a[1]?.recordedAt || 0);
+    const tb = typeof b[1] === 'number' ? b[1] : Number(b[1]?.recordedAt || 0);
+    return ta - tb;
+  });
+  return Object.fromEntries(entries.slice(-maxEntries));
+}
+
+function recordKnownCronTask(state, taskId, info) {
+  const tid = String(taskId || '').trim();
+  if (!tid || !state || typeof state !== 'object') return false;
+  if (!state.knownCronTaskIds || typeof state.knownCronTaskIds !== 'object') state.knownCronTaskIds = {};
+  const recordedAt = Number(info?.recordedAt) || Date.now();
+  const createdAt = Number(info?.createdAt) > 0 ? Number(info.createdAt) : 0;
+  state.knownCronTaskIds[tid] = {
+    cron: Boolean(info?.cron),
+    daemon: Boolean(info?.daemon),
+    recordedAt,
+    createdAt,
+    fromScan: Boolean(info?.fromScan),
+  };
+  state.knownCronTaskIds = pruneBoundedTimestampMap(state.knownCronTaskIds, MAX_KNOWN_CRON_TASKS);
+  return true;
+}
+
+function isConversationArchivedPbtxt(cid, paths) {
+  if (!cid || !paths?.annotationsDir) return false;
+  const pbPath = path.join(paths.annotationsDir, `${cid}.pbtxt`);
+  if (!fs.existsSync(pbPath)) return false;
+  let fd = null;
+  try {
+    const st = fs.statSync(pbPath);
+    if (!st.isFile() || st.size <= 0) return false;
+    const len = Math.min(st.size, 64 * 1024);
+    const buf = Buffer.allocUnsafe(len);
+    fd = fs.openSync(pbPath, 'r');
+    const n = fs.readSync(fd, buf, 0, len, 0);
+    if (n <= 0) return false;
+    return /\barchived\s*:\s*true\b/i.test(buf.subarray(0, n).toString('utf8'));
+  } catch {
+    return false;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+function resolveTranscriptCandidates(cid, payload, paths) {
+  const out = [];
+  const seen = new Set();
+  const pushIfExists = (p) => {
+    if (!p || typeof p !== 'string') return;
+    const trimmed = p.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    try {
+      if (fs.existsSync(trimmed) && fs.statSync(trimmed).isFile()) out.push(trimmed);
+    } catch {}
+  };
+  const explicit = typeof payload?.transcriptPath === 'string' ? payload.transcriptPath.trim() : '';
+  if (explicit) {
+    const dir = path.dirname(explicit);
+    // Prefer compact `transcript.jsonl` over `transcript_full.jsonl` so bulky thinking blobs
+    // do not crowd out recent SYSTEM_MESSAGE cron wakeups inside the bounded tail window.
+    if (path.basename(explicit) === 'transcript_full.jsonl') {
+      pushIfExists(path.join(dir, 'transcript.jsonl'));
+      pushIfExists(explicit);
+    } else {
+      pushIfExists(explicit);
+      pushIfExists(path.join(dir, 'transcript.jsonl'));
+      pushIfExists(path.join(dir, 'transcript_full.jsonl'));
+    }
+  }
+  if (cid && paths?.brainDir) {
+    const logsDir = path.join(paths.brainDir, cid, '.system_generated', 'logs');
+    pushIfExists(path.join(logsDir, 'transcript.jsonl'));
+    pushIfExists(path.join(logsDir, 'transcript_full.jsonl'));
+  }
+  return out;
+}
+
+function readTranscriptTailLines(filePath, maxBytes = MAX_ZOMBIE_TAIL_BYTES) {
+  if (!filePath || !fs.existsSync(filePath)) return [];
+  let fd = null;
+  try {
+    const st = fs.statSync(filePath);
+    if (!st.isFile() || st.size <= 0) return [];
+    const readLen = Math.min(st.size, maxBytes);
+    const startOffset = st.size - readLen;
+    const buf = Buffer.allocUnsafe(readLen);
+    fd = fs.openSync(filePath, 'r');
+    const n = fs.readSync(fd, buf, 0, readLen, startOffset);
+    if (n <= 0) return [];
+    let slice = buf.subarray(0, n);
+    if (startOffset > 0) {
+      const firstNl = slice.indexOf(0x0a);
+      if (firstNl === -1) return [];
+      slice = slice.subarray(firstNl + 1);
+    }
+    return slice.toString('utf8').split(/\r?\n/).filter(Boolean);
+  } catch {
+    return [];
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+function extractSenderTaskId(parsed, cid) {
+  const content = String(parsed?.content || '');
+  for (const m of content.matchAll(/\bsender=([^\s\]<>"]+)/gi)) {
+    const candidate = m?.[1] || '';
+    const tm = candidate.match(/^(?:([A-Za-z0-9_-]{4,128})\/)?(task-\d+)$/i);
+    if (!tm) continue;
+    if (tm[1] && tm[1] !== cid) continue;
+    return tm[1] ? `${tm[1]}/${tm[2]}` : tm[2];
+  }
+  const fallback = typeof parsed?.sender === 'string' ? parsed.sender.trim() : '';
+  const fm = fallback.match(/^(?:([A-Za-z0-9_-]{4,128})\/)?(task-\d+)$/i);
+  if (!fm || (fm[1] && fm[1] !== cid)) return '';
+  return fm[1] ? `${fm[1]}/${fm[2]}` : fm[2];
+}
+
+function isHumanNewerThanEvent(userEv, sysEv) {
+  if (!userEv || !sysEv) return false;
+  if (userEv.ts > 0 && sysEv.ts > 0 && userEv.ts !== sysEv.ts) return userEv.ts > sysEv.ts;
+  if (userEv.stepIdx >= 0 && sysEv.stepIdx >= 0 && userEv.stepIdx !== sysEv.stepIdx) {
+    return userEv.stepIdx > sysEv.stepIdx;
+  }
+  return userEv.lineIdx > sysEv.lineIdx;
+}
+
+function findManageTaskKillAfter(parsedRows, afterIdx, cid, taskId) {
+  const targetKeys = new Set(canonicalTaskIdKeys(cid, taskId).map((k) => k.toLowerCase()));
+  for (let i = afterIdx + 1; i < parsedRows.length; i += 1) {
+    const row = parsedRows[i];
+    if (!row || row.type !== 'PLANNER_RESPONSE') continue;
+    const tcs = Array.isArray(row.tool_calls) ? row.tool_calls : Array.isArray(row.toolCalls) ? row.toolCalls : [];
+    for (const tc of tcs) {
+      if (String(tc?.name || '').trim().toLowerCase() !== 'manage_task') continue;
+      const a = tc?.args && typeof tc.args === 'object' ? tc.args : {};
+      const act = parseTranscriptArgString(a.Action ?? a.action ?? '').trim().toLowerCase();
+      const tid = parseTranscriptArgString(a.TaskId ?? a.taskId ?? a.task_id ?? '').trim().toLowerCase();
+      if (act === 'kill' && tid && targetKeys.has(tid)) return true;
+    }
+  }
+  return false;
+}
+
+function scanTranscriptForTaskCronMeta(filePaths, cid, taskId, maxBytesTotal = MAX_CRON_SCAN_BYTES) {
+  const targetKeys = new Set(canonicalTaskIdKeys(cid, taskId).map((k) => k.toLowerCase()));
+  const numMatch = String(taskId || '').match(/task-(\d+)$/i);
+  const targetTaskNum = numMatch ? parseInt(numMatch[1], 10) : null;
+  let remainingBudget = maxBytesTotal;
+
+  for (const filePath of filePaths) {
+    if (remainingBudget <= 0) break;
+    let fd = null;
+    try {
+      const st = fs.statSync(filePath);
+      if (!st.isFile() || st.size <= 0) continue;
+      const scanSize = Math.min(st.size, remainingBudget);
+      const startOffset = st.size - scanSize;
+      remainingBudget -= scanSize;
+
+      fd = fs.openSync(filePath, 'r');
+      const chunkSize = 256 * 1024;
+      let pos = startOffset;
+      let carry = '';
+      let skippedPrefix = startOffset > 0;
+      let pendingTools = [];
+      let toolCursor = 0;
+      const scheduleCalls = [];
+      let sawGenericTask = false;
+      let sawBgRunCmd = false;
+
+      const processLine = (line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return null;
+        if (!trimmed.includes('"PLANNER_RESPONSE"') && !trimmed.includes('"GENERIC"')) return null;
+        let row = null;
+        try {
+          row = JSON.parse(trimmed);
+        } catch {
+          return null;
+        }
+        if (!row || typeof row !== 'object') return null;
+
+        if (row.type === 'PLANNER_RESPONSE') {
+          const rowTs = row.created_at ? Date.parse(row.created_at) || 0 : 0;
+          const tcs = Array.isArray(row.tool_calls) ? row.tool_calls : Array.isArray(row.toolCalls) ? row.toolCalls : [];
+          pendingTools = tcs.map((tc) => {
+            const name = String(tc?.name || '').trim().toLowerCase();
+            const a = tc?.args && typeof tc.args === 'object' ? tc.args : {};
+            if (name === 'schedule') {
+              const cronExpr = parseTranscriptArgString(a.CronExpression ?? a.cronExpression ?? '').trim();
+              const isDaemon = parseTranscriptArgBool(a.IsDaemon ?? a.isDaemon ?? false);
+              const entry = {
+                name: 'schedule',
+                cron: Boolean(cronExpr),
+                daemon: isDaemon,
+                ts: rowTs,
+                stepIdx: Number.isInteger(row.step_index) ? row.step_index : -1,
+              };
+              scheduleCalls.push(entry);
+              return entry;
+            }
+            if (name === 'run_command' && (a.WaitMsBeforeAsync !== undefined || a.IsDaemon !== undefined)) {
+              sawBgRunCmd = true;
+            }
+            return { name, cron: false, daemon: false, ts: rowTs, stepIdx: Number.isInteger(row.step_index) ? row.step_index : -1 };
+          });
+          toolCursor = 0;
+          return null;
+        }
+
+        if (row.type === 'GENERIC') {
+          const meta = toolCursor < pendingTools.length ? pendingTools[toolCursor++] : null;
+          const rowTs = row.created_at ? Date.parse(row.created_at) || 0 : 0;
+          const contentStr = String(row.content || '');
+          const foundTid = extractTaskIdFromOutput(contentStr, null, cid, { allowBareTaskId: false });
+          if (foundTid) {
+            sawGenericTask = true;
+            if (targetKeys.has(foundTid.toLowerCase())) {
+              if (meta) {
+                return { cron: meta.name === 'schedule' && meta.cron, daemon: meta.daemon, createdAt: meta.ts || rowTs };
+              }
+              if (/Task Description:\s*Cron:/i.test(contentStr)) {
+                return { cron: true, daemon: /\bIsDaemon:\s*true\b/i.test(contentStr), createdAt: rowTs };
+              }
+            }
+          } else if (
+            meta &&
+            (meta.name === 'schedule' || meta.name === 'run_command') &&
+            targetTaskNum !== null &&
+            Number.isInteger(row.step_index) &&
+            row.step_index === targetTaskNum
+          ) {
+            return { cron: meta.name === 'schedule' && meta.cron, daemon: meta.daemon, createdAt: meta.ts || rowTs };
+          }
+        }
+        return null;
+      };
+
+      const endOffset = startOffset + scanSize;
+      const decoder = new StringDecoder('utf8');
+      while (pos < endOffset) {
+        const toRead = Math.min(chunkSize, endOffset - pos);
+        const buf = Buffer.allocUnsafe(toRead);
+        const n = fs.readSync(fd, buf, 0, toRead, pos);
+        if (n <= 0) break;
+        pos += n;
+        const text = carry + decoder.write(buf.subarray(0, n));
+        const parts = text.split(/\r?\n/);
+        carry = parts.pop() || '';
+        for (const part of parts) {
+          if (skippedPrefix) {
+            skippedPrefix = false;
+            continue;
+          }
+          const matched = processLine(part);
+          if (matched) return matched;
+        }
+      }
+      carry += decoder.end();
+      if (carry && !skippedPrefix) {
+        const matched = processLine(carry);
+        if (matched) return matched;
+      }
+
+      if (!sawGenericTask) {
+        if (targetTaskNum !== null) {
+          const byStep = scheduleCalls.find((sc) => sc.stepIdx === targetTaskNum - 1 || sc.stepIdx === targetTaskNum);
+          if (byStep) return { cron: byStep.cron, daemon: byStep.daemon, createdAt: byStep.ts || 0 };
+        }
+        if (scheduleCalls.length === 1 && !sawBgRunCmd) {
+          return { cron: scheduleCalls[0].cron, daemon: scheduleCalls[0].daemon, createdAt: scheduleCalls[0].ts || 0 };
+        }
+      }
+    } catch {
+      continue;
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {}
+      }
+    }
+  }
+  return null;
+}
+
+export function inspectZombieStandingCron(cid, payload, paths, state, opts = {}) {
+  const safeCid = getSafeCid(cid);
+  if (!safeCid) return { active: false };
+  if (payload && typeof payload === 'object') {
+    if (payload.isSubagent === true) return { active: false, reason: 'child_conversation' };
+    const rawParent = String(payload.parentConversationId || payload.parent_conversation_id || '').trim();
+    if (rawParent && rawParent !== safeCid) return { active: false, reason: 'child_conversation' };
+  }
+
+  const toCid = String(state?.retiredParentSchedules?.toCid || '').trim();
+  const hasRetired = Boolean(toCid);
+  const isArchived = isConversationArchivedPbtxt(safeCid, paths);
+  if (!hasRetired && !isArchived) return { active: false };
+
+  if (isChildConversation(safeCid, payload, opts)) {
+    return { active: false, reason: 'child_conversation' };
+  }
+
+  const candidates = resolveTranscriptCandidates(safeCid, payload, paths);
+  const tailLines = candidates.length > 0 ? readTranscriptTailLines(candidates[0], MAX_ZOMBIE_TAIL_BYTES) : [];
+  const parsedRows = [];
+  let latestUser = null;
+  let latestSystemTick = null;
+  let latestSystemRowIdx = -1;
+
+  for (let i = 0; i < tailLines.length; i += 1) {
+    let row = null;
+    try {
+      row = JSON.parse(tailLines[i]);
+    } catch {
+      parsedRows.push(null);
+      continue;
+    }
+    parsedRows.push(row);
+    if (!row || typeof row !== 'object') continue;
+    const stepIdx = Number.isInteger(row.step_index) ? row.step_index : -1;
+    const parsedTs = row.created_at ? Date.parse(row.created_at) : 0;
+    const ts = Number.isFinite(parsedTs) ? parsedTs : 0;
+
+    if ((row.source === 'USER_EXPLICIT' || row.source === 'USER') && row.type === 'USER_INPUT') {
+      const content = String(row.content || '').trim();
+      if (!/^The following is a <SYSTEM_MESSAGE>/i.test(content)) {
+        latestUser = { ts, stepIdx, lineIdx: i };
+      }
+      continue;
+    }
+    if (row.type === 'SYSTEM_MESSAGE' && (!row.source || row.source === 'SYSTEM')) {
+      const taskId = extractSenderTaskId(row, safeCid);
+      if (taskId) {
+        latestSystemTick = { taskId, ts, stepIdx, lineIdx: i };
+        latestSystemRowIdx = parsedRows.length - 1;
+      }
+    }
+  }
+
+  if (!latestSystemTick) {
+    const retiredAt = Number(state?.retiredParentSchedules?.retiredAt || 0);
+    const humanRecent = Boolean(latestUser && retiredAt > 0 && latestUser.ts > retiredAt + 500);
+    if (humanRecent) return { active: false, humanActiveThisTurn: true, reason: 'human_active' };
+    return { active: false, reason: 'no_cron_tick', legacyScheduleHandover: hasRetired };
+  }
+
+  if (isHumanNewerThanEvent(latestUser, latestSystemTick)) {
+    return { active: false, humanActiveThisTurn: true, reason: 'human_active' };
+  }
+
+  const tickStepKey = `${latestSystemTick.stepIdx >= 0 ? `s${latestSystemTick.stepIdx}` : `l${latestSystemTick.lineIdx}`}:${latestSystemTick.ts}`;
+  const unknownTickKey = `${latestSystemTick.taskId}:${tickStepKey}`;
+  const keys = canonicalTaskIdKeys(safeCid, latestSystemTick.taskId);
+  let taskMeta = null;
+  for (const k of keys) {
+    const hit = state?.knownCronTaskIds?.[k];
+    if (hit && typeof hit === 'object') {
+      taskMeta = hit;
+      break;
+    }
+  }
+
+  let stateDirty = false;
+  if (!taskMeta) {
+    if (state?.lastUnknownCronTick === unknownTickKey) {
+      return { active: false, reason: 'unknown_task', legacyScheduleHandover: hasRetired, stateDirty: false };
+    }
+    const scanned = scanTranscriptForTaskCronMeta(candidates, safeCid, latestSystemTick.taskId, MAX_CRON_SCAN_BYTES);
+    if (!scanned) {
+      if (state && typeof state === 'object') {
+        state.lastUnknownCronTick = unknownTickKey;
+        stateDirty = true;
+      }
+      return { active: false, reason: 'unknown_task', legacyScheduleHandover: hasRetired, stateDirty };
+    }
+    const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+    recordKnownCronTask(state, latestSystemTick.taskId, {
+      cron: scanned.cron,
+      daemon: scanned.daemon,
+      recordedAt: now,
+      createdAt: scanned.createdAt || 0,
+      fromScan: true,
+    });
+    taskMeta = {
+      cron: scanned.cron,
+      daemon: scanned.daemon,
+      createdAt: scanned.createdAt || 0,
+      fromScan: true,
+    };
+    stateDirty = true;
+  }
+
+  const retiredAt = Number(state?.retiredParentSchedules?.retiredAt || 0);
+  const taskCreatedAt = Number(taskMeta.createdAt || (taskMeta.fromScan ? 0 : taskMeta.recordedAt) || 0);
+  if (hasRetired && retiredAt > 0 && taskCreatedAt > retiredAt + 500) {
+    return { active: false, reason: 'created_after_retirement', stateDirty };
+  }
+
+  // Exempt IsDaemon=true ONLY on archived_soft (intentional standalone archived automations);
+  // on retired_deny (explicit milestone handoff schedule retirement), intercept any CronExpression task.
+  if (taskMeta.daemon === true && !hasRetired) {
+    return { active: false, reason: 'daemon_cron', stateDirty };
+  }
+  if (taskMeta.cron !== true) {
+    return { active: false, reason: 'non_standing_cron', stateDirty };
+  }
+
+  let killedInCurrentTick = findManageTaskKillAfter(parsedRows, latestSystemRowIdx, safeCid, latestSystemTick.taskId);
+  if (!killedInCurrentTick && state?.killedCronTaskIds && latestSystemTick.ts > 0) {
+    for (const k of keys) {
+      const killedAt = Number(state.killedCronTaskIds[k] || 0);
+      if (killedAt > 0 && killedAt >= latestSystemTick.ts) {
+        killedInCurrentTick = true;
+        break;
+      }
+    }
+  }
+
+  return {
+    active: true,
+    mode: hasRetired ? 'retired_deny' : 'archived_soft',
+    taskId: latestSystemTick.taskId,
+    toCid,
+    tickStepKey,
+    killedInCurrentTick,
+    stateDirty,
+  };
+}
+
+function buildZombieCronPreInvocationDirective(zombie) {
+  return (
+    `[AGY Studio Zombie Cron Guard · Schedule Handover] This handed-off conversation (successor: conversation://${zombie.toCid}) ` +
+    `was woken by retired standing cron \`${zombie.taskId}\`. ` +
+    `You MUST immediately call \`manage_task({ Action: "kill", TaskId: "${zombie.taskId}" })\` and end your turn without running any other tools or work.`
+  );
+}
+
+function appendUserMarkdownNotice(out, notice) {
+  if (!notice) return out;
+  const prev = out?.metadata?.user_markdown || '';
+  return {
+    ...(out && typeof out === 'object' ? out : {}),
+    systemMessage: '',
+    metadata: {
+      ...(out?.metadata && typeof out.metadata === 'object' ? out.metadata : {}),
+      user_markdown: prev ? `${prev}\n\n${notice}` : notice,
+    },
+  };
+}
+
 export function evaluateLocksPreToolUse(payload, opts = {}) {
   const paths = resolveAnchorPaths(opts);
   if (!isAnchorsEnabled(paths.prefsFile)) return { decision: 'allow' };
@@ -538,16 +1095,28 @@ export function evaluateLocksPreToolUse(payload, opts = {}) {
   if (cid) {
     const { stateFile, state: handoffConvState } = loadConvAnchorState(paths.pluginDataDir, cid);
 
-    // 0a. Parent Schedule Handover Guard: stop orphaned parent timers from colliding, while auto-clearing if user speaks again in old chat
-    if (handoffConvState?.retiredParentSchedules?.toCid) {
-      const retiredAt = Number(handoffConvState.retiredParentSchedules.retiredAt || 0);
-      const turnInfo = countConversationUserTurnsFast(cid, payload, paths);
-      if (turnInfo.found && retiredAt > 0 && turnInfo.latestUserTs > retiredAt + 500) {
-        delete handoffConvState.retiredParentSchedules;
+    // 0a. Zombie Standing Cron & Parent Schedule Handover Guard (single-turn human reply exempt without deleting state)
+    if (toolName !== 'manage_task') {
+      const zombie = inspectZombieStandingCron(cid, payload, paths, handoffConvState, opts);
+      if (zombie.active && zombie.mode === 'retired_deny' && !zombie.killedInCurrentTick) {
+        handoffConvState.zombieCronDenyCount = (Number(handoffConvState.zombieCronDenyCount) || 0) + 1;
         try {
           writeAtomicJson(stateFile, handoffConvState);
         } catch {}
-      } else {
+        return {
+          decision: 'deny',
+          reason:
+            `[AGY Studio Schedule Handover] This parent conversation was handed off to conversation://${zombie.toCid} ` +
+            `and woken by standing cron \`${zombie.taskId}\`. Do NOT execute tools here; immediately call ` +
+            `\`manage_task({ Action: "kill", TaskId: "${zombie.taskId}" })\` and end your turn.`,
+        };
+      }
+      if (zombie.stateDirty) {
+        try {
+          writeAtomicJson(stateFile, handoffConvState);
+        } catch {}
+      }
+      if (zombie.legacyScheduleHandover) {
         const targetToCid = String(handoffConvState.retiredParentSchedules.toCid);
         const isRoCmd =
           toolName === 'run_command' && isReadOnlyShellInspection(String(args.CommandLine || args.command || ''));
@@ -744,12 +1313,43 @@ export function evaluateActionLoopPostToolUse(payload, opts = {}) {
   const failed = exitCode !== 0 || Boolean(payload?.toolResult?.isError);
 
   const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid);
+  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   if (!failed) {
     let dirty = false;
     if (state.loopCount > 0) {
       state.loopSig = '';
       state.loopCount = 0;
       dirty = true;
+    }
+    if (toolName === 'schedule') {
+      const cronExpr = parseTranscriptArgString(args.CronExpression ?? args.cronExpression ?? '').trim();
+      const isDaemon = parseTranscriptArgBool(args.IsDaemon ?? args.isDaemon ?? false);
+      const taskId = extractTaskIdFromOutput(outText, payload?.toolResult, cid, { allowBareTaskId: true });
+      if (taskId && recordKnownCronTask(state, taskId, { cron: Boolean(cronExpr), daemon: isDaemon, recordedAt: now, createdAt: now })) {
+        dirty = true;
+      }
+    } else if (toolName === 'run_command') {
+      const isBgTaskOut =
+        /\bTool is running as a background task with task id:/i.test(outText) ||
+        Boolean(payload?.toolResult && typeof payload.toolResult === 'object' && (payload.toolResult.taskId || payload.toolResult.TaskId));
+      if (isBgTaskOut) {
+        const taskId = extractTaskIdFromOutput(outText, payload?.toolResult, cid, { allowBareTaskId: true });
+        const isDaemon = parseTranscriptArgBool(args.IsDaemon ?? args.isDaemon ?? false);
+        if (taskId && recordKnownCronTask(state, taskId, { cron: false, daemon: isDaemon, recordedAt: now, createdAt: now })) {
+          dirty = true;
+        }
+      }
+    } else if (toolName === 'manage_task') {
+      const action = parseTranscriptArgString(args.Action ?? args.action ?? '').trim().toLowerCase();
+      const targetTid = parseTranscriptArgString(args.TaskId ?? args.taskId ?? args.task_id ?? '').trim();
+      if (action === 'kill' && targetTid) {
+        if (!state.killedCronTaskIds || typeof state.killedCronTaskIds !== 'object') state.killedCronTaskIds = {};
+        for (const k of canonicalTaskIdKeys(cid, targetTid)) {
+          state.killedCronTaskIds[k] = now;
+        }
+        state.killedCronTaskIds = pruneBoundedTimestampMap(state.killedCronTaskIds, MAX_KNOWN_CRON_TASKS);
+        dirty = true;
+      }
     }
     // 30-min deduplicated consent: if user approved a lockedFile edit and it succeeded,
     // cache consent for this `(cid, lockedFile)` so rapid follow-up edits do not re-prompt.
@@ -762,7 +1362,6 @@ export function evaluateActionLoopPostToolUse(payload, opts = {}) {
         if (loaded) {
           const validRoots = [loaded.topLevel, loaded.mainRoot, loaded.locksRoot].filter(Boolean);
           const { lockedFiles } = normalizeLocksSchema(loaded.locks);
-          const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
           for (const entry of lockedFiles) {
             const lockRelRaw =
               typeof entry?.path === 'string' ? entry.path.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') : '';
@@ -1168,25 +1767,33 @@ export function evaluatePreInvocationCharterSync(payload, opts = {}) {
   const cid = getSafeCid(payload?.conversationId);
   if (!cid || isChildConversation(cid, payload, opts)) return {};
 
-  const rootCid = resolveRootCidForCharter(cid, paths.stateDir);
-  if (!rootCid) return {};
-
-  const charterFile = path.join(paths.stateDir, 'lineage-charter', `${rootCid}.json`);
-  const charter = readJsonSafe(charterFile, null);
-  const rev = Number(charter?.revision || 0);
-  if (!charter || typeof charter !== 'object' || rev <= 0) return {};
-
   const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid);
-  if (Number(state.injectedCharterRevision || 0) >= rev) return {};
+  const injectSteps = [];
+  let dirty = false;
 
-  const msg = buildIncrementalCharterSyncMessage(charter);
-  if (!msg) return {};
+  const rootCid = resolveRootCidForCharter(cid, paths.stateDir);
+  if (rootCid) {
+    const charterFile = path.join(paths.stateDir, 'lineage-charter', `${rootCid}.json`);
+    const charter = readJsonSafe(charterFile, null);
+    const rev = Number(charter?.revision || 0);
+    if (charter && typeof charter === 'object' && rev > 0 && Number(state.injectedCharterRevision || 0) < rev) {
+      const msg = buildIncrementalCharterSyncMessage(charter);
+      if (msg) {
+        state.injectedCharterRevision = rev;
+        dirty = true;
+        injectSteps.push({ systemMessage: { systemMessage: msg } });
+      }
+    }
+  }
 
-  state.injectedCharterRevision = rev;
-  writeAtomicJson(stateFile, state);
-  return {
-    injectSteps: [{ systemMessage: { systemMessage: msg } }],
-  };
+  const zombie = inspectZombieStandingCron(cid, payload, paths, state, opts);
+  if (zombie.stateDirty) dirty = true;
+  if (zombie.active && zombie.mode === 'retired_deny' && !zombie.killedInCurrentTick) {
+    injectSteps.push({ systemMessage: { systemMessage: buildZombieCronPreInvocationDirective(zombie) } });
+  }
+
+  if (dirty) writeAtomicJson(stateFile, state);
+  return injectSteps.length > 0 ? { injectSteps } : {};
 }
 
 export function evaluateStopBoundary(payload, opts = {}) {
@@ -1225,10 +1832,10 @@ export function evaluateStopBoundary(payload, opts = {}) {
   // 2. Compaction generation `G >= 3` zero-model-token inline user notice
   const sqlGen = readCompactionGenerationCount(cid, opts);
   const compactionGen = Math.max(sqlGen, Number(state.transcriptCheckpoints) || 0);
+  const zh = isZhUiConfigured(paths, opts);
   let out = {};
   if (compactionGen >= 3 && (Number(state.lastNudgedCompactionGen) || 0) < compactionGen) {
     state.lastNudgedCompactionGen = compactionGen;
-    const zh = isZhUiConfigured(paths, opts);
     out = {
       systemMessage: '',
       metadata: {
@@ -1237,6 +1844,26 @@ export function evaluateStopBoundary(payload, opts = {}) {
           : `💡 **AGY Studio**: This chat has reached **G=${compactionGen}** compactions. Click the **G${compactionGen}** dock pill to package progress & Git snapshot into a fresh chat cleanly.`,
       },
     };
+  }
+
+  // 3. Zombie standing cron zero-token user notices (`retired_deny` if unkilled, `archived_soft` once per tick)
+  const zombie = inspectZombieStandingCron(cid, payload, paths, state, opts);
+  if (zombie.active && !zombie.killedInCurrentTick) {
+    if (zombie.mode === 'retired_deny') {
+      const warn = zh
+        ? `⚠️ **AGY Studio**: 已交接会话仍被常驻定时任务 \`${zombie.taskId}\` 唤醒且尚未停止，请立即执行 \`manage_task(Action="kill", TaskId="${zombie.taskId}")\`。`
+        : `⚠️ **AGY Studio**: Handed-off conversation was woken by standing cron \`${zombie.taskId}\` without killing it. Run \`manage_task(Action="kill", TaskId="${zombie.taskId}")\` to stop it.`;
+      out = appendUserMarkdownNotice(out, warn);
+    } else if (zombie.mode === 'archived_soft') {
+      const tickKey = `${zombie.taskId}:${zombie.tickStepKey}`;
+      if (state.lastSoftNoticedCronTick !== tickKey) {
+        state.lastSoftNoticedCronTick = tickKey;
+        const notice = zh
+          ? `💡 **AGY Studio**: 已归档会话仍有活跃常驻定时任务 \`${zombie.taskId}\` 在后台触发；如无需继续监控，请运行 \`manage_task(Action="kill", TaskId="${zombie.taskId}")\`。`
+          : `💡 **AGY Studio**: This archived chat still has active standing cron \`${zombie.taskId}\`. Run \`manage_task(Action="kill", TaskId="${zombie.taskId}")\` if unintended.`;
+        out = appendUserMarkdownNotice(out, notice);
+      }
+    }
   }
 
   writeAtomicJson(stateFile, state);

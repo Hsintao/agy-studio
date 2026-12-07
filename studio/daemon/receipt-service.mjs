@@ -68,7 +68,6 @@ export { analyzeShellCommand, parseTranscriptEvidence, redactCommandText };
 
 export const RECEIPT_SCHEMA_VERSION = 1;
 export const RECEIPT_ACTIONS = new Set([
-  'getEvidenceReceipt',
   'exportReceiptMarkdown',
   'landWorktreeFromReceipt',
 ]);
@@ -1658,20 +1657,6 @@ export async function landWorktreeFromReceipt(
 }
 
 export async function handleReceiptRpc(action, payload = {}, opts = {}) {
-  if (action === 'getEvidenceReceipt') {
-    return buildEvidenceReceipt(
-      {
-        cid: payload?.cid || payload?.cascadeId || '',
-        repoRoot: payload?.repoRoot || '',
-        worktreePath: payload?.worktreePath || '',
-        dirPath: payload?.dirPath || '',
-        parentCid: payload?.parentCid || null,
-        raceGroupId: payload?.raceGroupId || null,
-        force: Boolean(payload?.force),
-      },
-      opts
-    );
-  }
   if (action === 'exportReceiptMarkdown') {
     const receipt = await buildEvidenceReceipt(
       {

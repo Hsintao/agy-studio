@@ -902,7 +902,10 @@ test('Remote Viewer Receipt Tab renders read-only receipt view & desktop drawer 
 test('handleReceiptRpc exports valid Markdown and rejects unknown actions', async () => {
   const unknown = await handleReceiptRpc('nonExistentAction', {});
   assert.equal(unknown.ok, false);
-  const badCid = await handleReceiptRpc('getEvidenceReceipt', { cid: '../etc/passwd' });
+  const retired = await handleReceiptRpc('getEvidenceReceipt', { cid: '../etc/passwd' });
+  assert.equal(retired.ok, false);
+  assert.match(retired.error, /^unknown_receipt_action:/);
+  const badCid = await handleReceiptRpc('exportReceiptMarkdown', { cid: '../etc/passwd' });
   assert.equal(badCid.ok, false);
   assert.equal(badCid.error, 'invalid_cascade_id');
 });
