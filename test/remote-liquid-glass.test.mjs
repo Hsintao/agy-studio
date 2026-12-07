@@ -365,3 +365,58 @@ test('sidebar conversation dot shows animated running indicator, green unread do
     globalThis.document = prevDoc;
   }
 });
+
+test('project and pinned headers display explicit session count (N 会话) plus eye-catching unread badge (N 未读) when unread exists', () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="list" class="rc-scroll-list"></div></body></html>', {
+    url: 'http://localhost/',
+  });
+  const prevDoc = globalThis.document;
+  globalThis.document = dom.window.document;
+  try {
+    const listEl = dom.window.document.getElementById('list');
+    const state = {
+      mobileTab: 'chats',
+      filter: 'all',
+      searchQuery: '',
+      sidebarGroupBy: 'project',
+      selectedProjectId: '',
+      collapsedProjects: new Set(['p-alpha', 'p-beta']),
+      expandedProjectGroups: new Set(),
+      projects: [
+        { id: 'p-alpha', name: 'gemini-test' },
+        { id: 'p-beta', name: 'shenmo-port' },
+      ],
+      conversations: [
+        { id: '11111111-1111-4111-8111-111111111111', title: 'Pinned Unread', status: 'IDLE', pinned: true, projectId: 'p-alpha', lastModifiedTime: '2026-12-07T06:05:00Z', waitingSteps: [] },
+        { id: '22222222-2222-4222-8222-222222222222', title: 'A1', status: 'IDLE', projectId: 'p-alpha', lastModifiedTime: '2026-12-07T06:04:00Z', waitingSteps: [] },
+        { id: '33333333-3333-4333-8333-333333333333', title: 'A2', status: 'IDLE', projectId: 'p-alpha', lastModifiedTime: '2026-12-07T06:03:00Z', waitingSteps: [] },
+        { id: '44444444-4444-4444-8444-444444444444', title: 'B1', status: 'IDLE', projectId: 'p-beta', lastModifiedTime: '2026-12-07T06:02:00Z', waitingSteps: [] },
+      ],
+    };
+    renderSidebarListView({
+      state,
+      refs: { sidebarList: listEl },
+      resolvedLayoutMode: 'mobile',
+      unreadIds: new Set(['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', '33333333-3333-4333-8333-333333333333']),
+      onSelectConversation: () => {},
+    });
+
+    const pinnedHead = listEl.querySelector('.rc-pinned-head');
+    assert.equal(pinnedHead.querySelector('.rc-proj-unread-badge')?.textContent, '1 未读');
+    assert.equal(pinnedHead.querySelector('.rc-proj-group-count')?.textContent, '1 会话');
+
+    const groups = Array.from(listEl.querySelectorAll('.rc-proj-group'));
+    assert.equal(groups.length, 2);
+    // gemini-test: 2 unread + 2 会话
+    assert.equal(groups[0].getAttribute('data-has-unread'), 'true');
+    assert.equal(groups[0].querySelector('.rc-proj-unread-badge')?.textContent, '2 未读');
+    assert.equal(groups[0].querySelector('.rc-proj-group-count')?.textContent, '2 会话');
+    // shenmo-port: 0 unread -> only 1 会话, no unread badge
+    assert.equal(groups[1].getAttribute('data-has-unread'), 'false');
+    assert.equal(groups[1].querySelector('.rc-proj-unread-badge'), null);
+    assert.equal(groups[1].querySelector('.rc-proj-group-count')?.textContent, '1 会话');
+  } finally {
+    dom.window.close();
+    globalThis.document = prevDoc;
+  }
+});

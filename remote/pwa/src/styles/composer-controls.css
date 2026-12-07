@@ -1005,7 +1005,7 @@ button.rc-footer-pill:disabled {
 /* Docked Step Plan Bar (update_steps) */
 .rc-step-plan-bar {
   border: 1px solid var(--rc-border);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--rc-surface);
   overflow: hidden;
 }

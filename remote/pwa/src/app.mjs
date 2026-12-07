@@ -1148,6 +1148,7 @@ function renderFilterChips() {
     state,
     refs: ensureWorkspaceShell(),
     resolvedLayoutMode: getResolvedLayoutMode(),
+    unreadIds: new Set(alertManager.getUnreadIds()),
     onSelectFilter: (id) => {
       state.filter = id;
       renderFilterChips();

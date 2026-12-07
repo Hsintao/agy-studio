@@ -10,8 +10,9 @@
 
 /* Sleek Official Mobile List Aesthetics & Inbox Chrome Cleanup */
 .rc-app[data-layout-mode="mobile"] .rc-sidebar-head {
-  padding: 8px 12px 8px;
-  gap: 7px;
+  padding: 12px 16px 6px;
+  gap: 10px;
+  max-width: 100%;
   background: var(--rc-sidebar-bg);
 }
 
@@ -23,8 +24,11 @@
 
 .rc-app[data-layout-mode="mobile"] .rc-chip {
   min-height: 32px;
-  padding: 0 11px;
-  font-size: 12px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  background: var(--rc-surface);
+  border: 1px solid var(--rc-border);
+  color: var(--rc-muted);
 }
 
 .rc-app[data-layout-mode="mobile"] .rc-chip.is-compact {
