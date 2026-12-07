@@ -512,14 +512,22 @@ export function readConversationSnapshotFromDisk(
           const tx = txMap.get(row.idx);
           const pb = decodeProtoStepFields(row);
           const normStatus = mapDiskStepStatus(row.status, tx?.status);
-          const useTx = Boolean(tx && (normStatus === 'DONE' || pb.text === ''));
-          const text = useTx && typeof tx.content === 'string' ? tx.content : pb.text || (typeof tx?.content === 'string' ? tx.content : '');
-          const thinking =
-            useTx && typeof tx.thinking === 'string' ? tx.thinking : pb.thinking || (typeof tx?.thinking === 'string' ? tx.thinking : '');
-          const toolCalls =
-            Array.isArray(tx?.tool_calls) && tx.tool_calls.length > 0
-              ? normalizeTranscriptToolCalls(tx.tool_calls)
-              : pb.toolCalls;
+          const txContent = typeof tx?.content === 'string' ? tx.content : '';
+          const txThinking = typeof tx?.thinking === 'string' ? tx.thinking : '';
+          const text = pb.text ? (txContent.length > pb.text.length ? txContent : pb.text) : txContent;
+          const thinking = pb.thinking ? (txThinking.length > pb.thinking.length ? txThinking : pb.thinking) : txThinking;
+          const txTools = Array.isArray(tx?.tool_calls) && tx.tool_calls.length > 0 ? normalizeTranscriptToolCalls(tx.tool_calls) : [];
+          let toolCalls = pb.toolCalls;
+          if (pb.toolCalls.length === 0) {
+            toolCalls = txTools;
+          } else if (txTools.length > 0) {
+            const txById = new Map(txTools.filter((t) => t.id).map((t) => [t.id, t]));
+            toolCalls = pb.toolCalls.map((tc, i) => {
+              if (!isEmptyToolArgs(tc.args)) return tc;
+              const match = (tc.id && txById.get(tc.id)) || txTools[i];
+              return match && !isEmptyToolArgs(match.args) ? { ...tc, args: match.args } : tc;
+            });
+          }
           return {
             idx: Number(row.idx),
             type: mapDiskStepType(row.step_type, tx?.type),
@@ -595,6 +603,8 @@ export function readConversationSnapshotFromDisk(
     latestStepPlan = extractLatestStepPlanFromDisk(cascadeId, { antigravityDir });
   }
 
+  const totalSteps = !hasBefore && steps.length > 0 ? Number(steps[steps.length - 1].idx) + 1 : null;
+
   return applySnapshotByteBudget({
     cascadeId,
     source: 'disk',
@@ -602,6 +612,7 @@ export function readConversationSnapshotFromDisk(
     turnActive: status === 'RUNNING' || status === 'WAITING',
     backgroundRunning: status === 'IDLE' && Array.isArray(activeStepIndices) && activeStepIndices.length > 0,
     steps,
+    ...(Number.isInteger(totalSteps) ? { totalSteps } : {}),
     ...(Array.isArray(activeStepIndices) ? { activeStepIndices } : {}),
     ...(activeOlderTasks.length > 0 ? { activeOlderTasks } : {}),
     ...(latestStepPlan ? { latestStepPlan } : {}),

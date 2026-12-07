@@ -356,8 +356,63 @@ async function handleConvoSnapshot(params = {}) {
       ? Number(rawBefore)
       : null;
 
+  // Fast path A: historical pagination (`beforeIdx !== null`) reads immutable steps directly from SQLite (~10ms vs full CDP deserialize).
+  if (beforeIdx !== null && beforeIdx > 0) {
+    const diskPage = readConversationSnapshotFromDisk(cascadeId, { beforeIdx });
+    if (
+      diskPage &&
+      diskPage.ok !== false &&
+      Array.isArray(diskPage.steps) &&
+      diskPage.steps.length > 0 &&
+      diskPage.steps[diskPage.steps.length - 1]?.idx === beforeIdx - 1
+    ) {
+      return diskPage;
+    }
+  }
+
   const primary = await resolvePrimaryHostEntry();
   if (primary) {
+    // Fast path B: idle/cold conversations whose SQLite DB is already caught up with host summary `stepCount`
+    // can be served via SQLite `ORDER BY idx DESC LIMIT 201` (~20ms) without forcing full-trajectory CDP deserialization.
+    if (beforeIdx === null) {
+      const metaRes = await evalOnHost(
+        primary,
+        `window.__agRemoteTap && typeof window.__agRemoteTap.getSummaryMeta === 'function' ? window.__agRemoteTap.getSummaryMeta(${JSON.stringify(cascadeId)}) : null`,
+        1500
+      );
+      const meta = metaRes.ok && metaRes.value?.ok ? metaRes.value : null;
+      const isColdIdle =
+        meta &&
+        !meta.turnActive &&
+        meta.status !== 'RUNNING' &&
+        meta.status !== 'WAITING' &&
+        !meta.hasStreaming &&
+        (!Array.isArray(meta.waitingSteps) || meta.waitingSteps.length === 0) &&
+        Number(meta.stepCount || 0) > 0;
+      if (isColdIdle) {
+        const diskSnap = readConversationSnapshotFromDisk(cascadeId);
+        if (
+          diskSnap &&
+          diskSnap.ok !== false &&
+          Array.isArray(diskSnap.steps) &&
+          diskSnap.steps.length > 0 &&
+          Number(diskSnap.totalSteps || 0) >= Number(meta.stepCount || 0)
+        ) {
+          const mergedStatus = String(meta.status || diskSnap.status || 'IDLE');
+          diskSnap.status = mergedStatus;
+          diskSnap.turnActive = false;
+          diskSnap.backgroundRunning = Boolean(meta.backgroundRunning || diskSnap.backgroundRunning);
+          diskSnap.waitingSteps = [];
+          diskSnap.resumeState = getRemoteResumeState(cascadeId, {
+            liveBusy: /RUNNING|BUSY|CANCEL/i.test(mergedStatus),
+            liveWaiting: false,
+            ...(bridgeState?.conversationsDir ? { conversationsDir: bridgeState.conversationsDir } : {}),
+          });
+          return diskSnap;
+        }
+      }
+    }
+
     const tapOpts = beforeIdx !== null ? { beforeIdx } : {};
     const r = await evalOnHost(
       primary,

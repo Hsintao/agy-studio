@@ -665,6 +665,30 @@ export function createRemoteTapModule(rt, modelApi = null) {
     };
   }
 
+  function getSummaryMeta(cid) {
+    if (rtState.disposed) return { ok: false, error: 'disposed' };
+    if (!UUID_RE.test(String(cid || ''))) return { ok: false, error: 'invalid_cascade_id' };
+    const { store } = locateHandles();
+    const st = store ? safeCall(() => store.getState()) : null;
+    const sum = st?.trajectorySummaries?.summaries?.[cid] || null;
+    if (!sum) return { ok: false, error: 'summary_not_found' };
+    const status = normalizeSummaryStatus(sum);
+    const turnActive = isSummaryTurnActive(sum);
+    const backgroundRunning = isSummaryBackgroundRunning(sum);
+    const waitingSteps = normalizeWaitingSteps(cid, sum.waitingSteps);
+    const streamEntry = streams.get(cid);
+    const hasStreaming = Boolean(status === 'RUNNING' && streamEntry?.lastText);
+    return {
+      ok: true,
+      status,
+      turnActive,
+      backgroundRunning,
+      stepCount: Number(sum.stepCount || 0),
+      waitingSteps,
+      hasStreaming,
+    };
+  }
+
   async function getSnapshot(cid, opts = {}) {
     if (rtState.disposed) return { ok: false, error: 'disposed' };
     if (!UUID_RE.test(String(cid || ''))) return { ok: false, error: 'invalid_cascade_id' };
@@ -1691,6 +1715,7 @@ export function createRemoteTapModule(rt, modelApi = null) {
     unwatch,
     getCapabilities,
     listSummaries,
+    getSummaryMeta,
     getSnapshot,
     invoke,
     notifyProjectOrderChanged: () => scheduleSummaryFlush(),
