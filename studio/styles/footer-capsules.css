@@ -7,42 +7,6 @@
  * Shared tokens inherit cleanly into Shadow DOM ([data-agy-picker-host="1"]).
  * ========================================================================== */
 
-:is(html:not([data-ag-theme-mode="dark"]):not(.dark), html:not([data-ag-theme-mode="dark"]) body:not(.dark)) {
-  --agy-pill-bg: rgba(28, 28, 26, 0.042);
-  --agy-pill-bg-hover: rgba(28, 28, 26, 0.082);
-  --agy-pill-border: rgba(28, 28, 26, 0.095);
-  --agy-pill-border-hover: rgba(28, 28, 26, 0.165);
-  --agy-speed-fast: #15803D;
-  --agy-speed-mid: #B45309;
-  --agy-speed-slow: #DC2626;
-  --agy-speed-active: #4F46E5;
-  --agy-sub-run: #2563EB;
-  --agy-sub-done: #059669;
-  --agy-lineage-accent: #B83A6B;
-  --agy-lineage-fg: #9A2C58;
-  --agy-lineage-cta-fg: #FFFFFF;
-  --agy-lineage-bg: color-mix(in srgb, #B83A6B 9%, var(--card, #F8F8F6));
-  --agy-lineage-border: color-mix(in srgb, #B83A6B 28%, transparent);
-}
-
-:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) {
-  --agy-pill-bg: rgba(255, 255, 255, 0.055);
-  --agy-pill-bg-hover: rgba(255, 255, 255, 0.098);
-  --agy-pill-border: rgba(255, 255, 255, 0.105);
-  --agy-pill-border-hover: rgba(255, 255, 255, 0.18);
-  --agy-speed-fast: #4ADE80;
-  --agy-speed-mid: #FBBF24;
-  --agy-speed-slow: #F87171;
-  --agy-speed-active: #818CF8;
-  --agy-sub-run: #60A5FA;
-  --agy-sub-done: #34D399;
-  --agy-lineage-accent: #F28AB3;
-  --agy-lineage-fg: #F7B3CE;
-  --agy-lineage-cta-fg: #2A0F1C;
-  --agy-lineage-bg: color-mix(in srgb, #F28AB3 12%, var(--card, #1E1E1C));
-  --agy-lineage-border: color-mix(in srgb, #F28AB3 34%, transparent);
-}
-
 /* ==========================================================================
  * Symmetrical 420px Minimum Width Floor & Smooth Panel Transitions
  * Outer width floor only applies at rest (never during data-split-transition)
@@ -249,7 +213,6 @@ button[data-testid="subagent-tab-open-full-view"] + button[data-testid="sidebar-
 }
 
 .agy-composer-footer[data-agy-has-row2="true"] {
-  --agy-model-order: 4;
   display: flex !important;
   flex-wrap: wrap !important;
   justify-content: flex-start !important;
@@ -1554,177 +1517,177 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-claude-quota-popov
 
 /* Compact Floating Subagent Selector Menu (#agy-subagent-menu) */
 #agy-subagent-menu#agy-subagent-menu {
-  position: fixed !important;
-  z-index: 2147483646 !important;
-  contain: layout style !important;
-  min-width: 248px !important;
-  max-width: 320px !important;
-  padding: 6px !important;
-  border-radius: 12px !important;
-  border: 1px solid rgba(28, 28, 26, 0.14) !important;
-  background: #FFFFFF !important;
-  color: #1C1C1A !important;
-  box-shadow: 0 14px 36px -8px rgba(0, 0, 0, 0.22), 0 2px 8px rgba(0, 0, 0, 0.08) !important;
-  font-family: var(--font-sans) !important;
-  display: none !important;
+  position: fixed;
+  z-index: var(--agy-z-host-tooltip);
+  contain: layout style;
+  min-width: 248px;
+  max-width: 320px;
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid rgba(28, 28, 26, 0.14);
+  background: #FFFFFF;
+  color: #1C1C1A;
+  box-shadow: 0 14px 36px -8px rgba(0, 0, 0, 0.22), 0 2px 8px rgba(0, 0, 0, 0.08);
+  font-family: var(--font-sans);
+  display: none;
 }
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-subagent-menu#agy-subagent-menu {
-  border-color: rgba(255, 255, 255, 0.14) !important;
-  background: #242422 !important;
-  color: #EFEFED !important;
-  box-shadow: 0 18px 42px -6px rgba(0, 0, 0, 0.65), 0 4px 12px rgba(0, 0, 0, 0.42) !important;
+  border-color: rgba(255, 255, 255, 0.14);
+  background: #242422;
+  color: #EFEFED;
+  box-shadow: 0 18px 42px -6px rgba(0, 0, 0, 0.65), 0 4px 12px rgba(0, 0, 0, 0.42);
 }
 #agy-subagent-menu#agy-subagent-menu[data-open="1"] {
-  display: block !important;
-  animation: agySubMenuIn 135ms cubic-bezier(0.22, 1, 0.36, 1) both !important;
+  display: block;
+  animation: agySubMenuIn 135ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 #agy-subagent-menu .agy-sub-menu-hdr {
-  display: flex !important;
-  align-items: center !important;
-  justify-content: space-between !important;
-  gap: 8px !important;
-  padding: 4px 8px 6px !important;
-  font-size: 11px !important;
-  font-weight: 500 !important;
-  color: var(--muted-foreground, #8E8D88) !important;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-foreground, #8E8D88);
 }
 #agy-subagent-menu .agy-sub-menu-clear {
-  border: none !important;
-  background: transparent !important;
-  padding: 1px 5px !important;
-  border-radius: 5px !important;
-  font-size: 11px !important;
-  font-weight: 500 !important;
-  color: var(--muted-foreground, #8E8D88) !important;
-  cursor: pointer !important;
+  border: none;
+  background: transparent;
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-foreground, #8E8D88);
+  cursor: pointer;
 }
 #agy-subagent-menu .agy-sub-menu-clear:hover {
-  background: color-mix(in srgb, currentColor 10%, transparent) !important;
-  color: inherit !important;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  color: inherit;
 }
 #agy-subagent-menu .agy-sub-menu-list {
-  display: flex !important;
-  flex-direction: column !important;
-  gap: 2px !important;
-  max-height: min(300px, 58vh) !important;
-  overflow-y: auto !important;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(300px, 58vh);
+  overflow-y: auto;
 }
 #agy-subagent-menu .agy-sub-menu-sep {
-  margin: 4px 4px 2px !important;
-  padding: 5px 4px 2px !important;
-  border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent) !important;
-  font-size: 10.5px !important;
-  font-weight: 500 !important;
-  color: var(--muted-foreground, #8E8D88) !important;
+  margin: 4px 4px 2px;
+  padding: 5px 4px 2px;
+  border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--muted-foreground, #8E8D88);
 }
 #agy-subagent-menu .agy-sub-menu-hist-toggle {
-  display: flex !important;
-  align-items: center !important;
-  width: 100% !important;
-  margin-top: 4px !important;
-  padding: 5px 8px !important;
-  border: none !important;
-  border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent) !important;
-  border-radius: 6px !important;
-  background: transparent !important;
-  color: var(--muted-foreground, #8E8D88) !important;
-  font-family: inherit !important;
-  font-size: 11px !important;
-  font-weight: 500 !important;
-  text-align: left !important;
-  cursor: pointer !important;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  margin-top: 4px;
+  padding: 5px 8px;
+  border: none;
+  border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground, #8E8D88);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
 }
 #agy-subagent-menu .agy-sub-menu-hist-toggle:hover {
-  background: color-mix(in srgb, currentColor 7%, transparent) !important;
-  color: inherit !important;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  color: inherit;
 }
 #agy-subagent-menu .agy-sub-menu-item {
-  display: flex !important;
-  align-items: center !important;
-  gap: 2px !important;
-  border-radius: 7px !important;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 7px;
 }
 #agy-subagent-menu .agy-sub-menu-item:hover,
 #agy-subagent-menu .agy-sub-menu-item.is-active {
-  background: color-mix(in srgb, currentColor 8%, transparent) !important;
+  background: color-mix(in srgb, currentColor 8%, transparent);
 }
 #agy-subagent-menu .agy-sub-menu-row {
-  display: flex !important;
-  align-items: center !important;
-  justify-content: space-between !important;
-  gap: 8px !important;
-  flex: 1 1 auto !important;
-  min-width: 0 !important;
-  padding: 6px 8px !important;
-  border: none !important;
-  border-radius: 7px !important;
-  background: transparent !important;
-  color: inherit !important;
-  font-family: inherit !important;
-  font-size: 12px !important;
-  cursor: pointer !important;
-  text-align: left !important;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
 }
 #agy-subagent-menu .agy-sub-menu-left {
-  display: inline-flex !important;
-  align-items: center !important;
-  gap: 6px !important;
-  min-width: 0 !important;
-  overflow: hidden !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
 }
 #agy-subagent-menu .agy-sub-menu-name {
-  overflow: hidden !important;
-  text-overflow: ellipsis !important;
-  white-space: nowrap !important;
-  font-weight: 450 !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 450;
 }
 #agy-subagent-menu .agy-sub-menu-tag {
-  flex-shrink: 0 !important;
-  padding: 0 4.5px !important;
-  height: 15px !important;
-  line-height: 15px !important;
-  border-radius: 4px !important;
-  font-size: 10px !important;
-  font-weight: 500 !important;
-  color: var(--muted-foreground, #8E8D88) !important;
-  background: color-mix(in srgb, currentColor 8%, transparent) !important;
+  flex-shrink: 0;
+  padding: 0 4.5px;
+  height: 15px;
+  line-height: 15px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--muted-foreground, #8E8D88);
+  background: color-mix(in srgb, currentColor 8%, transparent);
 }
 #agy-subagent-menu .agy-sub-menu-dot {
-  width: 6px !important;
-  height: 6px !important;
-  border-radius: 50% !important;
-  flex-shrink: 0 !important;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
 }
-#agy-subagent-menu .agy-sub-menu-dot.is-run { background: #3B82F6 !important; }
-#agy-subagent-menu .agy-sub-menu-dot.is-bg { background: #D97706 !important; }
-#agy-subagent-menu .agy-sub-menu-dot.is-alert { background: #DC2626 !important; }
-#agy-subagent-menu .agy-sub-menu-dot.is-ready { background: #22C55E !important; }
-#agy-subagent-menu .agy-sub-menu-dot.is-killed { background: #8E8D88 !important; opacity: 0.6 !important; }
+#agy-subagent-menu .agy-sub-menu-dot.is-run { background: #3B82F6; }
+#agy-subagent-menu .agy-sub-menu-dot.is-bg { background: #D97706; }
+#agy-subagent-menu .agy-sub-menu-dot.is-alert { background: #DC2626; }
+#agy-subagent-menu .agy-sub-menu-dot.is-ready { background: #22C55E; }
+#agy-subagent-menu .agy-sub-menu-dot.is-killed { background: #8E8D88; opacity: 0.6; }
 #agy-subagent-menu .agy-sub-menu-meta {
-  font-size: 11px !important;
-  font-variant-numeric: tabular-nums !important;
-  color: var(--muted-foreground, #8E8D88) !important;
-  white-space: nowrap !important;
-  flex-shrink: 0 !important;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground, #8E8D88);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 #agy-subagent-menu .agy-sub-menu-dismiss {
-  flex-shrink: 0 !important;
-  width: 20px !important;
-  height: 20px !important;
-  margin-right: 4px !important;
-  border: none !important;
-  border-radius: 5px !important;
-  background: transparent !important;
-  color: var(--muted-foreground, #8E8D88) !important;
-  font-size: 13px !important;
-  line-height: 1 !important;
-  cursor: pointer !important;
-  opacity: 0.55 !important;
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  margin-right: 4px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground, #8E8D88);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.55;
 }
 #agy-subagent-menu .agy-sub-menu-dismiss:hover {
-  opacity: 1 !important;
-  background: color-mix(in srgb, currentColor 12%, transparent) !important;
-  color: inherit !important;
+  opacity: 1;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  color: inherit;
 }
 
 /* Style B: Subtle Centered Timeline Divider replacing synthetic Resume user bubbles */

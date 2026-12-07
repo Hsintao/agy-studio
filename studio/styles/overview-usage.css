@@ -630,7 +630,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-claude-ov-sections
   position: fixed !important;
   top: 0 !important;
   left: 0 !important;
-  z-index: 2147483647 !important;
+  z-index: var(--agy-z-max) !important;
   pointer-events: none !important;
   contain: layout style !important;
   will-change: transform, opacity !important;
@@ -675,149 +675,149 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-claude-ov-sections
 }
 
 #agy-usage-tooltip#agy-usage-tooltip .agy-utt-hdr {
-  display: flex !important;
-  align-items: baseline !important;
-  justify-content: space-between !important;
-  gap: 8px !important;
-  margin-bottom: 4px !important;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
 }
 
 #agy-usage-tooltip#agy-usage-tooltip .agy-utt-title {
-  font-size: 12px !important;
-  font-weight: 600 !important;
-  color: inherit !important;
-  white-space: nowrap !important;
-  overflow: hidden !important;
-  text-overflow: ellipsis !important;
+  font-size: 12px;
+  font-weight: 600;
+  color: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 #agy-usage-tooltip#agy-usage-tooltip .agy-utt-sub {
-  font-size: 10.5px !important;
-  color: #6E6D68 !important;
-  white-space: nowrap !important;
-  flex-shrink: 0 !important;
+  font-size: 10.5px;
+  color: #6E6D68;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-usage-tooltip#agy-usage-tooltip .agy-utt-sub {
-  color: #9A9994 !important;
+  color: #9A9994;
 }
 
 #agy-usage-tooltip#agy-usage-tooltip .agy-utt-total {
-  display: flex !important;
-  align-items: baseline !important;
-  justify-content: space-between !important;
-  gap: 6px !important;
-  padding-bottom: 6px !important;
-  margin-bottom: 6px !important;
-  border-bottom: 1px solid rgba(28, 28, 26, 0.10) !important;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  padding-bottom: 6px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid rgba(28, 28, 26, 0.10);
 }
 
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-usage-tooltip#agy-usage-tooltip .agy-utt-total {
-  border-bottom-color: rgba(255, 255, 255, 0.10) !important;
+  border-bottom-color: rgba(255, 255, 255, 0.10);
 }
 
 #agy-usage-tooltip#agy-usage-tooltip .agy-utt-total b {
-  font-size: 14px !important;
-  font-weight: 600 !important;
-  color: inherit !important;
+  font-size: 14px;
+  font-weight: 600;
+  color: inherit;
 }
 
 #agy-usage-tooltip#agy-usage-tooltip .agy-utt-list {
-  display: flex !important;
-  flex-direction: column !important;
-  gap: 4px !important;
-  margin-bottom: 6px !important;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 6px;
 }
 
 #agy-usage-tooltip#agy-usage-tooltip .agy-utt-row {
-  display: flex !important;
-  align-items: center !important;
-  justify-content: space-between !important;
-  gap: 8px !important;
-  font-size: 11px !important;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
 }
 
 #agy-usage-tooltip#agy-usage-tooltip .agy-utt-row-l {
-  display: inline-flex !important;
-  align-items: center !important;
-  gap: 5px !important;
-  min-width: 0 !important;
-  overflow: hidden !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 #agy-usage-tooltip#agy-usage-tooltip .agy-utt-dot {
-  width: 6px !important;
-  height: 6px !important;
-  border-radius: 50% !important;
-  flex-shrink: 0 !important;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
 }
 
 #agy-usage-tooltip#agy-usage-tooltip .agy-utt-name {
-  overflow: hidden !important;
-  text-overflow: ellipsis !important;
-  white-space: nowrap !important;
-  color: inherit !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: inherit;
 }
 
 #agy-usage-tooltip#agy-usage-tooltip .agy-utt-val {
-  color: #6E6D68 !important;
-  white-space: nowrap !important;
-  flex-shrink: 0 !important;
+  color: #6E6D68;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-usage-tooltip#agy-usage-tooltip .agy-utt-val {
-  color: #9A9994 !important;
+  color: #9A9994;
 }
 
 #agy-usage-tooltip#agy-usage-tooltip .agy-utt-val strong {
-  color: #1C1C1A !important;
-  font-weight: 500 !important;
+  color: #1C1C1A;
+  font-weight: 500;
 }
 
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-usage-tooltip#agy-usage-tooltip .agy-utt-val strong {
-  color: #EFEFED !important;
+  color: #EFEFED;
 }
 
 #agy-usage-tooltip#agy-usage-tooltip .agy-utt-grid {
-  display: grid !important;
-  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-  gap: 3px 10px !important;
-  padding-top: 6px !important;
-  border-top: 1px solid rgba(28, 28, 26, 0.10) !important;
-  font-size: 10.5px !important;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px 10px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(28, 28, 26, 0.10);
+  font-size: 10.5px;
 }
 
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-usage-tooltip#agy-usage-tooltip .agy-utt-grid {
-  border-top-color: rgba(255, 255, 255, 0.10) !important;
+  border-top-color: rgba(255, 255, 255, 0.10);
 }
 
 #agy-usage-tooltip#agy-usage-tooltip .agy-utt-kv {
-  display: flex !important;
-  align-items: center !important;
-  justify-content: space-between !important;
-  gap: 4px !important;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
 }
 
 #agy-usage-tooltip#agy-usage-tooltip .agy-utt-k {
-  color: #6E6D68 !important;
+  color: #6E6D68;
 }
 
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-usage-tooltip#agy-usage-tooltip .agy-utt-k {
-  color: #9A9994 !important;
+  color: #9A9994;
 }
 
 #agy-usage-tooltip#agy-usage-tooltip .agy-utt-v {
-  font-weight: 500 !important;
-  color: inherit !important;
+  font-weight: 500;
+  color: inherit;
 }
 
 #agy-usage-tooltip#agy-usage-tooltip .agy-utt-empty {
-  color: #6E6D68 !important;
-  font-size: 11px !important;
+  color: #6E6D68;
+  font-size: 11px;
 }
 
 :is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #agy-usage-tooltip#agy-usage-tooltip .agy-utt-empty {
-  color: #9A9994 !important;
+  color: #9A9994;
 }
 
 /* ==========================================================================
