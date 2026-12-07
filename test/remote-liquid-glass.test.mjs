@@ -384,7 +384,7 @@ test('sidebar conversation dot shows spinning ring for active chat, calm hollow 
   }
 });
 
-test('project and pinned headers display running (N 进行), unread (N 未读), and session count (N 会话) badges cleanly', () => {
+test('project and pinned headers display running (N 进行) and unread badges without crowding with session count', () => {
   const dom = new JSDOM('<!doctype html><html><body><div id="filter"></div><div id="group"></div><div id="proj"></div><span id="badge"></span><div id="list" class="rc-scroll-list"></div></body></html>', {
     url: 'http://localhost/',
   });
@@ -454,19 +454,19 @@ test('project and pinned headers display running (N 进行), unread (N 未读), 
 
     const groups = Array.from(listEl.querySelectorAll('.rc-proj-group'));
     assert.equal(groups.length, 2);
-    // gemini-test: 2 foreground running (bg-only and waiting-approval excluded), 2 unread (1 unread + 1 waiting), 5 total
+    // gemini-test: 2 foreground running (bg-only and waiting-approval excluded), 2 unread (1 unread + 1 waiting), no session count
     assert.equal(groups[0].getAttribute('data-has-running'), 'true');
     assert.equal(groups[0].getAttribute('data-has-unread'), 'true');
     assert.equal(groups[0].querySelector('.rc-proj-running-badge')?.textContent, '2 进行');
     assert.ok(groups[0].querySelector('.rc-proj-running-badge .rc-proj-run-dot'));
     assert.equal(groups[0].querySelector('.rc-proj-unread-badge')?.textContent, '2 未读');
-    assert.equal(groups[0].querySelector('.rc-proj-group-count')?.textContent, '5 会话');
-    // shenmo-port: 0 running, 0 unread -> only 1 会话
+    assert.equal(groups[0].querySelector('.rc-proj-group-count'), null);
+    // shenmo-port: 0 running, 0 unread -> clean header with no badges or session count
     assert.equal(groups[1].getAttribute('data-has-running'), 'false');
     assert.equal(groups[1].getAttribute('data-has-unread'), 'false');
     assert.equal(groups[1].querySelector('.rc-proj-running-badge'), null);
     assert.equal(groups[1].querySelector('.rc-proj-unread-badge'), null);
-    assert.equal(groups[1].querySelector('.rc-proj-group-count')?.textContent, '1 会话');
+    assert.equal(groups[1].querySelector('.rc-proj-group-count'), null);
 
     // Mobile project picker sheet in recent mode should also display N 进行 + N 未读
     state.sidebarGroupBy = 'recent';

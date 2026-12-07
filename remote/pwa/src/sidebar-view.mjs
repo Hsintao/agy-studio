@@ -840,9 +840,6 @@ export function renderSidebarListView({
             grpUnread > 0
               ? el('span', { className: 'rc-proj-unread-badge', title: `${grpUnread} 条未读`, text: `${grpUnread} 未读` })
               : null,
-            grp.items.length > 0
-              ? el('span', { className: 'rc-proj-group-count', title: `共 ${grp.items.length} 个会话`, text: `${grp.items.length} 会话` })
-              : null,
             actionChildren.length > 0 ? el('div', { className: 'rc-proj-group-actions' }, ...actionChildren) : null
           )
         );
