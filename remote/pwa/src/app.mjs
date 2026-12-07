@@ -33,7 +33,7 @@ import {
 } from './studio-panel.mjs';
 import {
   STORAGE_KEYS,
-  applyNativeThemeSync, applyThemePref, normalizePaletteId, readInitialAppearancePrefs,
+  applyLiquidGlassPref, applyNativeThemeSync, applyThemePref, bindLiquidGlassMediaListener, normalizePaletteId, readInitialAppearancePrefs,
   bindNativeAndroidBridge,
   bindViewportHeightSync,
   createAlertManager,
@@ -85,7 +85,8 @@ import { createIdempotencyKey } from './ws-client.mjs';
 const storedLayoutPref = readStoredPref(STORAGE_KEYS.layoutPref, 'auto');
 const initialLayoutPref =
   storedLayoutPref === 'desktop' || storedLayoutPref === 'mobile' ? storedLayoutPref : 'auto';
-const { themePref: initialThemePref, palettePref: initialPalettePref } = readInitialAppearancePrefs();
+const { themePref: initialThemePref, palettePref: initialPalettePref, liquidGlassPref: initialLiquidGlassPref } =
+  readInitialAppearancePrefs();
 const storedGroupBy = readStoredPref(STORAGE_KEYS.sidebarGroupBy, 'auto');
 const storedOverviewCol = readStoredPref(STORAGE_KEYS.overviewCollapsed, '');
 
@@ -119,6 +120,7 @@ const state = {
   layoutPref: initialLayoutPref, // auto | desktop | mobile
   themePref: initialThemePref, // auto | light | dark
   palettePref: initialPalettePref,
+  liquidGlassPref: initialLiquidGlassPref,
   sidebarCollapsed: readStoredPref(STORAGE_KEYS.sidebarCollapsed, 'false') === 'true',
   overviewCollapsed:
     storedOverviewCol === 'true' || storedOverviewCol === 'false'
@@ -466,6 +468,7 @@ const moreMenuCtrl = createMoreMenuController({
   themeButtonLabel,
   writeThemePref: (v) => writeStoredPref(STORAGE_KEYS.themePref, v),
   writePalettePref: (v) => writeStoredPref(STORAGE_KEYS.palettePref, normalizePaletteId(v)),
+  writeLiquidGlassPref: (v) => writeStoredPref(STORAGE_KEYS.liquidGlass, v ? 'on' : 'off'),
   getLayoutMode: getResolvedLayoutMode,
   onToggleDesktopOverview: () => {
     state.overviewCollapsed = !state.overviewCollapsed;
@@ -1402,6 +1405,11 @@ const tapSession = createTapSessionController({
 
 async function boot() {
   applyThemePref(state.themePref, state.palettePref);
+  applyLiquidGlassPref(state.liquidGlassPref);
+  bindLiquidGlassMediaListener(() => {
+    applyLiquidGlassPref(state.liquidGlassPref);
+    if (state.identity && state.moreMenuOpen) renderMoreMenu();
+  });
   bindViewportHeightSync();
   bindNativeAndroidBridge({
     state,

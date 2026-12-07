@@ -1,0 +1,184 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { JSDOM } from 'jsdom';
+import {
+  STORAGE_KEYS,
+  applyLiquidGlassPref,
+  createMoreMenuController,
+  readInitialAppearancePrefs,
+} from '../remote/pwa/src/mobile-enhancements.mjs';
+import { renderMobileMoreMenu } from '../remote/pwa/src/studio-panel.mjs';
+
+test('liquid glass preference defaults to on, persists under ui.liquidGlass, and degrades on reduced transparency or missing CSS.supports', () => {
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevCSS = globalThis.CSS;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+
+  let reducedTransparency = false;
+  let supportsBlur = true;
+  dom.window.matchMedia = (q) => ({
+    matches: q.includes('prefers-reduced-transparency') ? reducedTransparency : q.includes('prefers-color-scheme: dark'),
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  globalThis.CSS = {
+    supports: () => supportsBlur,
+  };
+
+  try {
+    assert.equal(STORAGE_KEYS.liquidGlass, 'ui.liquidGlass');
+    const init = readInitialAppearancePrefs();
+    assert.equal(init.liquidGlassPref, true);
+
+    const onRes = applyLiquidGlassPref(true);
+    assert.equal(onRes.wanted, true);
+    assert.equal(onRes.on, true);
+    assert.equal(dom.window.document.documentElement.getAttribute('data-glass'), 'on');
+
+    const offRes = applyLiquidGlassPref(false);
+    assert.equal(offRes.wanted, false);
+    assert.equal(offRes.on, false);
+    assert.equal(dom.window.document.documentElement.getAttribute('data-glass'), 'off');
+
+    // Reduced transparency forces data-glass="off" while preserving wanted=true
+    reducedTransparency = true;
+    const redRes = applyLiquidGlassPref(true);
+    assert.equal(redRes.wanted, true);
+    assert.equal(redRes.on, false);
+    assert.equal(dom.window.document.documentElement.getAttribute('data-glass'), 'off');
+
+    // Unsupported backdrop-filter also forces data-glass="off"
+    reducedTransparency = false;
+    supportsBlur = false;
+    const unsupRes = applyLiquidGlassPref(true);
+    assert.equal(unsupRes.wanted, true);
+    assert.equal(unsupRes.on, false);
+    assert.equal(dom.window.document.documentElement.getAttribute('data-glass'), 'off');
+  } finally {
+    dom.window.close();
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.CSS = prevCSS;
+  }
+});
+
+test('Settings UI renders 3-way theme segmented control, Liquid Glass card, fallback note, and main summary status', () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="menu" class="rc-more-menu rc-hidden"></div></body></html>', {
+    url: 'http://localhost/',
+  });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevCSS = globalThis.CSS;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  let reducedTransparency = false;
+  dom.window.matchMedia = (q) => ({
+    matches: q.includes('prefers-reduced-transparency') ? reducedTransparency : q.includes('prefers-color-scheme: dark'),
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  globalThis.CSS = { supports: () => true };
+
+  try {
+    const menuEl = dom.window.document.getElementById('menu');
+    const state = {
+      moreMenuOpen: true,
+      wsStatus: 'connected',
+      wsRttMs: 35,
+      hostAttached: true,
+      source: 'cdp',
+      identity: { deviceName: 'Android Mobile', role: 'steer' },
+      globalPreset: 3,
+      themePref: 'dark',
+      palettePref: 'default',
+      liquidGlassPref: true,
+      layoutPref: 'auto',
+      sidebarGroupBy: 'auto',
+      newChatTurboDefault: true,
+    };
+    const stored = {};
+    const ctl = createMoreMenuController({
+      state,
+      getMenuEl: () => menuEl,
+      getWsClient: () => null,
+      renderMenu: renderMobileMoreMenu,
+      formatPresetBadge: () => ({ label: 'TURBO (3)' }),
+      layoutButtonLabel: () => '视图: 自动',
+      themeButtonLabel: (m) => (m === 'dark' ? '外观: 深色' : m === 'light' ? '外观: 浅色' : '外观: 跟随系统'),
+      writeThemePref: (v) => {
+        stored.theme = v;
+      },
+      writePalettePref: (v) => {
+        stored.palette = v;
+      },
+      writeLiquidGlassPref: (v) => {
+        stored.glass = v ? 'on' : 'off';
+      },
+      getLayoutMode: () => 'mobile',
+      alertManager: { getAlertLabel: () => '提醒: 开启', isEnabled: () => true },
+      setActionNotice: () => {},
+      writeLayoutPref: () => {},
+      applyLayoutAttrs: () => {},
+      renderSidebarList: () => {},
+      renderStudioPanels: () => {},
+      refreshAllData: () => {},
+      handleUnpairDevice: () => {},
+    });
+
+    // Root settings page shows "液态玻璃 开" in 显示与界面 subtitle
+    ctl.render();
+    const appearanceDir = menuEl.querySelector('[data-more-section="appearance"]');
+    assert.ok(appearanceDir);
+    assert.match(appearanceDir.textContent, /深色.*默认经典.*液态玻璃 开/);
+
+    // Navigate into 显示与界面
+    appearanceDir.click();
+    const segBtns = Array.from(menuEl.querySelectorAll('.rc-theme-seg-btn'));
+    assert.equal(segBtns.length, 3);
+    assert.equal(menuEl.querySelector('.rc-theme-seg-btn[data-theme-opt="dark"]')?.getAttribute('aria-checked'), 'true');
+
+    // Switch theme to light via 3-way segmented control
+    menuEl.querySelector('.rc-theme-seg-btn[data-theme-opt="light"]').click();
+    assert.equal(state.themePref, 'light');
+    assert.equal(stored.theme, 'light');
+    assert.equal(dom.window.document.documentElement.getAttribute('data-theme'), 'light');
+
+    // Toggle Liquid Glass switch off -> updates storage & data-glass immediately
+    const glassSwitch = Array.from(menuEl.querySelectorAll('button[role="switch"]')).find((b) =>
+      b.textContent.includes('液态玻璃')
+    );
+    assert.ok(glassSwitch);
+    assert.equal(glassSwitch.getAttribute('aria-checked'), 'true');
+    glassSwitch.click();
+    assert.equal(state.liquidGlassPref, false);
+    assert.equal(stored.glass, 'off');
+    assert.equal(dom.window.document.documentElement.getAttribute('data-glass'), 'off');
+
+    // Re-enable under reduced transparency -> shows fallback explanation
+    reducedTransparency = true;
+    Array.from(menuEl.querySelectorAll('button[role="switch"]'))
+      .find((b) => b.textContent.includes('液态玻璃'))
+      .click();
+    assert.equal(state.liquidGlassPref, true);
+    assert.equal(dom.window.document.documentElement.getAttribute('data-glass'), 'off');
+    assert.match(menuEl.querySelector('.rc-more-card-note')?.textContent || '', /已按关闭显示/);
+  } finally {
+    dom.window.close();
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.CSS = prevCSS;
+  }
+});
+
+test('liquid-glass.css enforces performance constraint (no backdrop-filter on scrolling project groups) and nowrap inline code', () => {
+  const css = fs.readFileSync(path.resolve('remote/pwa/src/styles/liquid-glass.css'), 'utf8');
+  assert.match(css, /\.rc-proj-group\{[^}]*backdrop-filter:none/);
+  assert.match(css, /\.rc-md-code[^}]*white-space:nowrap/);
+  assert.match(css, /:root\[data-glass="on"\]\[data-theme="dark"\]/);
+  assert.match(css, /:root\[data-glass="on"\] \[data-layout-mode="mobile"\]\[data-mobile-view="list"\] \.rc-mobile-nav\{position:fixed/);
+});

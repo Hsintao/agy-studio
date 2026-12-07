@@ -41,6 +41,7 @@ export const STORAGE_KEYS = {
   layoutPref: 'agy_remote_layout_mode',
   themePref: 'agy_remote_theme_v2',
   palettePref: 'agy_remote_palette_v1',
+  liquidGlass: 'ui.liquidGlass',
   sidebarCollapsed: 'agy_remote_sidebar_collapsed',
   overviewCollapsed: 'agy_remote_overview_collapsed',
   sidebarWidth: 'agy_remote_sidebar_w',
@@ -237,11 +238,63 @@ export function applyPalettePref(palettePref = DEFAULT_PALETTE_ID) {
   return normalized;
 }
 
+export function isLiquidGlassSupported() {
+  try {
+    if (typeof CSS === 'undefined' || typeof CSS.supports !== 'function') return true;
+    return CSS.supports('backdrop-filter', 'blur(1px)') || CSS.supports('-webkit-backdrop-filter', 'blur(1px)');
+  } catch {
+    return true;
+  }
+}
+
+export function isReducedTransparencyEnabled() {
+  try {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+    return Boolean(window.matchMedia('(prefers-reduced-transparency: reduce)')?.matches);
+  } catch {
+    return false;
+  }
+}
+
+export function readLiquidGlassPref() {
+  return readStoredPref(STORAGE_KEYS.liquidGlass, 'on') !== 'off';
+}
+
+export function applyLiquidGlassPref(wanted = undefined) {
+  const wantedBool = typeof wanted === 'boolean' ? wanted : readLiquidGlassPref();
+  const supported = isLiquidGlassSupported();
+  const reduced = isReducedTransparencyEnabled();
+  const effectiveOn = Boolean(wantedBool && supported && !reduced);
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.setAttribute('data-glass', effectiveOn ? 'on' : 'off');
+  }
+  return { wanted: wantedBool, on: effectiveOn, supported, reduced };
+}
+
+export function bindLiquidGlassMediaListener(onChange) {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return () => {};
+  try {
+    const mql = window.matchMedia('(prefers-reduced-transparency: reduce)');
+    if (!mql) return () => {};
+    const handler = () => onChange?.();
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', handler);
+      return () => mql.removeEventListener('change', handler);
+    }
+    if (typeof mql.addListener === 'function') {
+      mql.addListener(handler);
+      return () => mql.removeListener(handler);
+    }
+  } catch {}
+  return () => {};
+}
+
 export function readInitialAppearancePrefs() {
   const rawTheme = readStoredPref(STORAGE_KEYS.themePref, 'dark');
   const themePref = rawTheme === 'light' || rawTheme === 'auto' ? rawTheme : 'dark';
   const palettePref = normalizePaletteId(readStoredPref(STORAGE_KEYS.palettePref, DEFAULT_PALETTE_ID));
-  return { themePref, palettePref };
+  const liquidGlassPref = readLiquidGlassPref();
+  return { themePref, palettePref, liquidGlassPref };
 }
 
 export function applyNativeThemeSync(state, mode, palette, onUpdated) {
@@ -1584,6 +1637,7 @@ export function createMoreMenuController({
   themeButtonLabel = null,
   writeThemePref = null,
   writePalettePref = null,
+  writeLiquidGlassPref = null,
   getLayoutMode = null,
   onToggleDesktopOverview = null,
   onToggleSidebarGroupBy = null,
@@ -1608,6 +1662,10 @@ export function createMoreMenuController({
     const keepAliveOn = nativeMode ? isNativeKeepAliveEnabled() : false;
     const canSwitchTheme = typeof themeButtonLabel === 'function' && typeof writeThemePref === 'function';
     const canSwitchPalette = typeof writePalettePref === 'function';
+    const canSwitchLiquidGlass = typeof writeLiquidGlassPref === 'function';
+    const glassState = applyLiquidGlassPref(
+      typeof state.liquidGlassPref === 'boolean' ? state.liquidGlassPref : undefined
+    );
     const currentPalette = normalizePaletteId(state.palettePref || DEFAULT_PALETTE_ID);
     const darkMql =
       typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -1650,10 +1708,14 @@ export function createMoreMenuController({
             ? '新会话默认确认 TURBO: 开启'
             : '新会话默认确认 TURBO: 关闭'
           : '',
+      themePref: state.themePref || 'auto',
       themeLabel: canSwitchTheme ? themeButtonLabel(state.themePref || 'auto') : '',
       paletteId: currentPalette,
       paletteLabel: canSwitchPalette ? getPaletteMeta(currentPalette).name : '',
       palettePresets: canSwitchPalette ? THEME_PALETTES : [],
+      liquidGlassWanted: canSwitchLiquidGlass ? glassState.wanted : null,
+      liquidGlassEffective: canSwitchLiquidGlass ? glassState.on : null,
+      liquidGlassFallback: canSwitchLiquidGlass ? Boolean(glassState.wanted && !glassState.on) : false,
       isDarkTheme,
       layoutLabel: layoutButtonLabel(state.layoutPref),
       overviewLabel: isDesktopMode
@@ -1746,6 +1808,18 @@ export function createMoreMenuController({
               setActionNotice(next ? '通知已开启显示项目名' : '通知已关闭显示项目名');
             }
           : null,
+      onSelectTheme: canSwitchTheme
+        ? (nextMode) => {
+            const next = nextMode === 'light' || nextMode === 'dark' ? nextMode : 'auto';
+            if (state.themePref === next) return;
+            state.themePref = next;
+            writeThemePref(next);
+            applyThemePref(next, currentPalette);
+            if (nativeMode) syncNativeAppTheme(next, currentPalette);
+            render();
+            setActionNotice(`已切换${themeButtonLabel(next)}`);
+          }
+        : null,
       onCycleTheme: canSwitchTheme
         ? () => {
             const order = ['auto', 'light', 'dark'];
@@ -1757,6 +1831,20 @@ export function createMoreMenuController({
             if (nativeMode) syncNativeAppTheme(next, currentPalette);
             render();
             setActionNotice(`已切换${themeButtonLabel(next)}`);
+          }
+        : null,
+      onToggleLiquidGlass: canSwitchLiquidGlass
+        ? () => {
+            const nextWanted = !(typeof state.liquidGlassPref === 'boolean' ? state.liquidGlassPref : readLiquidGlassPref());
+            state.liquidGlassPref = nextWanted;
+            writeLiquidGlassPref(nextWanted);
+            const applied = applyLiquidGlassPref(nextWanted);
+            render();
+            if (nextWanted && !applied.on) {
+              setActionNotice('当前设备不支持模糊或已开启「降低透明度」，已按关闭显示');
+            } else {
+              setActionNotice(nextWanted ? '已开启液态玻璃效果' : '已关闭液态玻璃效果');
+            }
           }
         : null,
       onSelectPalette: canSwitchPalette
