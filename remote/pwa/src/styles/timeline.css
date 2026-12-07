@@ -134,8 +134,10 @@
   gap: 4px;
 }
 
-.rc-convo-item:hover {
-  background: var(--rc-hover);
+@media (hover: hover) {
+  .rc-convo-item:hover {
+    background: var(--rc-hover);
+  }
 }
 
 .rc-convo-item[data-selected="true"] {

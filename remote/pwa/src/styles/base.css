@@ -4,7 +4,6 @@
   --rc-chat-bg: #f4f4f1;
   --rc-sidebar-bg: #f9f9f8;
   --rc-surface: #ffffff;
-  --rc-surface-2: #f1f1ed;
   --rc-subtle: #f4f4f1;
   --rc-hover: rgba(31, 30, 29, 0.055);
   --rc-user-bubble: #fae9e1;
@@ -19,9 +18,7 @@
   --rc-muted: #6e6d68;
   --rc-muted-2: #8c8a84;
   --rc-accent: #d97757;
-  --rc-accent-2: #c65d3b;
   --rc-accent-soft: rgba(217, 119, 87, 0.14);
-  --rc-accent-line: rgba(217, 119, 87, 0.42);
   --rc-blue: #1a73e8;
   --rc-blue-soft: rgba(26, 115, 232, 0.12);
   --rc-green: #1f8f5f;
@@ -45,7 +42,6 @@
     --rc-chat-bg: #0f0e13;
     --rc-sidebar-bg: #0f0e13;
     --rc-surface: #18171d;
-    --rc-surface-2: #211f27;
     --rc-subtle: #211f27;
     --rc-hover: rgba(255, 255, 255, 0.06);
     --rc-user-bubble: #23212b;
@@ -60,9 +56,7 @@
     --rc-muted: #a7a3ae;
     --rc-muted-2: #6f6c77;
     --rc-accent: #f07a52;
-    --rc-accent-2: #e35d3a;
     --rc-accent-soft: rgba(240, 122, 82, 0.16);
-    --rc-accent-line: rgba(240, 122, 82, 0.45);
     --rc-blue: #60a5fa;
     --rc-blue-soft: rgba(96, 165, 250, 0.14);
     --rc-green: #34d399;
@@ -513,7 +507,7 @@ input {
   grid-template-columns: repeat(3, 1fr);
   gap: 6px;
   padding: 6px 10px calc(8px + var(--rc-inset-bottom, env(safe-area-inset-bottom, 0px)));
-  background: var(--rc-bg);
+  background: var(--rc-surface);
   border-top: 1px solid var(--rc-border);
 }
 
@@ -554,6 +548,7 @@ input {
 .rc-mobile-nav-btn[aria-pressed="true"] {
   background: var(--rc-accent-soft);
   color: var(--rc-accent);
+  border-radius: 16px;
 }
 
 .rc-nav-badge {
