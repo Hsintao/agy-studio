@@ -9,13 +9,14 @@ import { collectEnrichedChildren, createSubagentLifecycleStore, readLiveReduxSum
 
 export const MAIN_SUBAGENT_PILL_ID = 'agy-main-subagent-pill';
 export const SUBAGENT_MENU_ID = 'agy-subagent-menu';
+const byId = (id) => document.getElementById(id);
 
 export function createMainSubagentPillController({ subCacheByCid, isEnabled, isDisposed, onOpenSubagent, onPollActiveChild, onLayoutChange }) {
   const lifecycle = createSubagentLifecycleStore();
   let menuEl = null;
   let menuOpen = false;
   let showHistory = false;
-  let prevMainRunning = null;
+  let prevMainRun = null;
 
   function closeMenu() {
     menuOpen = false;
@@ -23,95 +24,77 @@ export function createMainSubagentPillController({ subCacheByCid, isEnabled, isD
     menuEl?.removeAttribute('data-open');
   }
 
-  function getClassified(cid = getActiveRouteCid()) {
-    const metricsPayload = typeof window === 'object' ? window.__ag_last_metrics || null : null;
+  function classify(cid = getActiveRouteCid()) {
     const now = Date.now();
-    const all = collectEnrichedChildren(cid, { metricsPayload, reduxSummaries: readLiveReduxSummaries(), subCacheByCid, now });
+    const all = collectEnrichedChildren(cid, {
+      metricsPayload: typeof window === 'object' ? window.__ag_last_metrics || null : null,
+      reduxSummaries: readLiveReduxSummaries(),
+      subCacheByCid,
+      now,
+    });
     const auxOpen = isAuxPanelOpen();
     const activeTabId = auxOpen ? getActiveSubagentTabId() : '';
     return { auxOpen, activeTabId, ...lifecycle.classify(all, { auxOpen, activeTabId, now }) };
   }
 
-  function syncTurnAdvanceRetirement(runningArg) {
-    const running = runningArg !== undefined ? runningArg : isComposerRunning();
-    if (prevMainRunning === null) {
-      prevMainRunning = running;
-      return;
-    }
-    const justStarted = !prevMainRunning && running;
-    prevMainRunning = running;
-    if (justStarted) {
-      const st = getClassified();
+  function syncTurnAdvanceRetirement(runArg) {
+    const run = runArg !== undefined ? runArg : isComposerRunning();
+    if (prevMainRun === null) { prevMainRun = run; return; }
+    const started = !prevMainRun && run;
+    prevMainRun = run;
+    if (started) {
+      const st = classify();
       lifecycle.markManySeen(st.all, { excludeId: st.auxOpen ? st.activeTabId : '' });
     }
   }
 
-  function refreshAfterRetire() {
-    const next = getClassified();
+  function afterRetire() {
+    const next = classify();
     if (!next.shouldShowMainPill) closeMenu();
-    else {
-      const pill = document.getElementById(MAIN_SUBAGENT_PILL_ID);
-      if (pill) renderOpenMenu(pill, next);
-    }
+    else { const p = byId(MAIN_SUBAGENT_PILL_ID); if (p) openMenu(p, next); }
     syncMainEntry();
   }
 
-  function ensureMenuEl() {
+  function ensureMenu() {
     if (menuEl?.isConnected) return menuEl;
-    menuEl = document.getElementById(SUBAGENT_MENU_ID);
+    menuEl = byId(SUBAGENT_MENU_ID);
     if (!menuEl) {
       menuEl = document.createElement('div');
       menuEl.id = SUBAGENT_MENU_ID;
-      markOwn(menuEl);
       menuEl.setAttribute('data-ag-i18n-ignore', '1');
       menuEl.addEventListener('click', (e) => {
-        if (e.target?.closest?.('[data-agy-sub-clear-done="1"]')) {
-          e.stopPropagation();
-          const st = getClassified();
-          lifecycle.markManySeen(st.unreadDone, { excludeId: st.auxOpen ? st.activeTabId : '' });
-          refreshAfterRetire();
-          return;
-        }
-        const dis = e.target?.closest?.('button[data-agy-dismiss-sub]');
-        if (dis) {
-          e.stopPropagation();
-          const target = getClassified().all.find((c) => c.id === dis.getAttribute('data-agy-dismiss-sub'));
-          if (target) lifecycle.markSeen(target);
-          refreshAfterRetire();
-          return;
-        }
-        if (e.target?.closest?.('[data-agy-toggle-sub-history="1"]')) {
-          e.stopPropagation();
-          showHistory = !showHistory;
-          const pill = document.getElementById(MAIN_SUBAGENT_PILL_ID);
-          if (pill) renderOpenMenu(pill, getClassified());
-          return;
-        }
-        const row = e.target?.closest?.('button[data-agy-open-sub]');
-        if (!row) return;
+        const hit = e.target?.closest?.('[data-agy-sub-clear-done="1"], button[data-agy-dismiss-sub], [data-agy-toggle-sub-history="1"], button[data-agy-open-sub]');
+        if (!hit) return;
         e.stopPropagation();
-        const cid = row.getAttribute('data-agy-open-sub');
-        const lbl = row.getAttribute('data-agy-sub-label') || '';
+        if (hit.hasAttribute('data-agy-sub-clear-done')) {
+          const st = classify();
+          lifecycle.markManySeen(st.unreadDone, { excludeId: st.auxOpen ? st.activeTabId : '' });
+          return afterRetire();
+        }
+        if (hit.hasAttribute('data-agy-dismiss-sub')) {
+          const t = classify().all.find((c) => c.id === hit.getAttribute('data-agy-dismiss-sub'));
+          if (t) lifecycle.markSeen(t);
+          return afterRetire();
+        }
+        if (hit.hasAttribute('data-agy-toggle-sub-history')) {
+          showHistory = !showHistory;
+          const p = byId(MAIN_SUBAGENT_PILL_ID);
+          if (p) openMenu(p, classify());
+          return;
+        }
+        const cid = hit.getAttribute('data-agy-open-sub'), lbl = hit.getAttribute('data-agy-sub-label') || '';
         closeMenu();
         if (cid) onOpenSubagent?.(cid, lbl);
       });
       document.body.appendChild(menuEl);
-    } else {
-      markOwn(menuEl);
     }
+    markOwn(menuEl);
     return menuEl;
   }
 
-  function renderOpenMenu(pill, st) {
-    const el = ensureMenuEl();
-    renderSubagentMenu(el, {
-      active: st.active,
-      unreadDone: st.unreadDone,
-      history: st.history,
-      auxOpen: st.auxOpen,
-      activeTabId: st.activeTabId,
-      showHistory,
-    });
+  function openMenu(pill, st) {
+    const el = ensureMenu();
+    renderSubagentMenu(el, { ...st, showHistory });
     el.setAttribute('data-open', '1');
     menuOpen = true;
     const r = pill.getBoundingClientRect();
@@ -120,32 +103,19 @@ export function createMainSubagentPillController({ subCacheByCid, isEnabled, isD
     el.style.bottom = `${Math.round(Math.max(10, window.innerHeight - r.top + 8))}px`;
   }
 
-  function handleDocClickOutside(e) {
+  const handleDocClickOutside = (e) => {
     if (menuOpen && !menuEl?.contains(e.target) && !e.target?.closest?.(`#${MAIN_SUBAGENT_PILL_ID}`)) closeMenu();
-  }
-
-  function handleDocKey(e) {
-    if (menuOpen && e.key === 'Escape') closeMenu();
-  }
+  };
+  const handleDocKey = (e) => { if (menuOpen && e.key === 'Escape') closeMenu(); };
 
   function syncMainEntry(mainBoxArg = null, cidArg = undefined) {
-    if (isDisposed() || !isEnabled()) {
-      document.getElementById(MAIN_SUBAGENT_PILL_ID)?.remove();
-      closeMenu();
-      return;
-    }
-    const mainBox =
-      mainBoxArg ||
-      document.getElementById('antigravity.agentSidePanelInputBox') ||
-      document.querySelector('[data-testid="conversation-view"] [data-testid="agent-input-box"]');
-    const leftGroup = mainBox?.querySelector('.agy-composer-footer')?.children?.[0];
-    if (!leftGroup) {
-      closeMenu();
-      return;
-    }
+    if (isDisposed() || !isEnabled()) { byId(MAIN_SUBAGENT_PILL_ID)?.remove(); closeMenu(); return; }
+    const box = mainBoxArg || byId('antigravity.agentSidePanelInputBox') || document.querySelector('[data-testid="conversation-view"] [data-testid="agent-input-box"]');
+    const left = box?.querySelector('.agy-composer-footer')?.children?.[0];
+    if (!left) { closeMenu(); return; }
 
-    const addBtn = leftGroup.querySelector(':scope > button:first-of-type');
-    const hasNative = Array.from(leftGroup.children).some(
+    const addBtn = left.querySelector(':scope > button:first-of-type');
+    const hasNative = Array.from(left.children).some(
       (ch) =>
         ch !== addBtn &&
         !OWN_FOOTER_PILL_IDS.has(ch.id) &&
@@ -157,66 +127,53 @@ export function createMainSubagentPillController({ subCacheByCid, isEnabled, isD
         ch.getBoundingClientRect().width > 1
     );
 
-    const state = getClassified(cidArg !== undefined ? cidArg : getActiveRouteCid());
-    let pill = document.getElementById(MAIN_SUBAGENT_PILL_ID);
-    if (hasNative || !state.shouldShowMainPill) {
-      if (pill) {
-        pill.remove();
-        onLayoutChange?.();
-      }
+    const st = classify(cidArg !== undefined ? cidArg : getActiveRouteCid());
+    let pill = byId(MAIN_SUBAGENT_PILL_ID);
+    if (hasNative || !st.shouldShowMainPill) {
+      if (pill) { pill.remove(); onLayoutChange?.(); }
       closeMenu();
       return;
     }
-    for (const ch of state.active) onPollActiveChild?.(ch.id);
+    for (const ch of st.active) onPollActiveChild?.(ch.id);
 
     if (!pill) {
       pill = document.createElement('button');
       pill.id = MAIN_SUBAGENT_PILL_ID;
       pill.type = 'button';
-      markOwn(pill);
       pill.setAttribute('data-no-drag', '');
       pill.setAttribute('data-ag-i18n-ignore', '1');
       pill.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        const latest = getClassified();
-        if (!latest.shouldShowMainPill) return closeMenu();
-        if (latest.relevant.length === 1) {
+        const cur = classify();
+        if (!cur.shouldShowMainPill) return closeMenu();
+        if (cur.relevant.length === 1) {
           closeMenu();
-          onOpenSubagent?.(latest.relevant[0].id, getSubagentLabel(latest.relevant[0]));
-        } else if (menuOpen) {
-          closeMenu();
-        } else {
-          showHistory = false;
-          renderOpenMenu(pill, latest);
-        }
+          onOpenSubagent?.(cur.relevant[0].id, getSubagentLabel(cur.relevant[0]));
+        } else if (menuOpen) closeMenu();
+        else { showHistory = false; openMenu(pill, cur); }
       });
       pill.addEventListener('contextmenu', (e) => {
-        const latest = getClassified();
-        if (latest.all.length <= 1) return;
+        const cur = classify();
+        if (cur.all.length <= 1) return;
         e.preventDefault();
         e.stopPropagation();
-        showHistory = latest.history.length > 0 && latest.relevant.length <= 1;
-        renderOpenMenu(pill, latest);
+        showHistory = cur.history.length > 0 && cur.relevant.length <= 1;
+        openMenu(pill, cur);
       });
-    } else {
-      markOwn(pill);
     }
-
-    if (pill.parentElement !== leftGroup) {
-      leftGroup.appendChild(pill);
-      onLayoutChange?.();
-    }
-    renderMainSubagentPill(pill, { ...state, historyCount: state.history.length });
-    if (menuOpen && menuEl) renderOpenMenu(pill, state);
+    markOwn(pill);
+    if (pill.parentElement !== left) { left.appendChild(pill); onLayoutChange?.(); }
+    renderMainSubagentPill(pill, { ...st, historyCount: st.history.length });
+    if (menuOpen && menuEl) openMenu(pill, st);
   }
 
   function removeDom() {
     closeMenu();
     try { menuEl?.remove(); } catch {}
     menuEl = null;
-    document.getElementById(MAIN_SUBAGENT_PILL_ID)?.remove();
-    document.getElementById(SUBAGENT_MENU_ID)?.remove();
+    byId(MAIN_SUBAGENT_PILL_ID)?.remove();
+    byId(SUBAGENT_MENU_ID)?.remove();
   }
 
   return {
@@ -227,9 +184,6 @@ export function createMainSubagentPillController({ subCacheByCid, isEnabled, isD
     handleDocClickOutside,
     handleDocKey,
     removeDom,
-    dispose() {
-      resetReduxStoreCache();
-      removeDom();
-    },
+    dispose() { resetReduxStoreCache(); removeDom(); },
   };
 }
