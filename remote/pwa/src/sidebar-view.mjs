@@ -387,264 +387,278 @@ export function renderSidebarListView({
   onOpenNewProject = null,
   onOpenConvoActions = null,
 }) {
-  clearNode(refs.sidebarList);
+  const listEl = refs.sidebarList;
+  const prevTab = listEl.dataset?.sidebarTab || '';
+  const curTab = resolvedLayoutMode === 'mobile' ? String(state.mobileTab || 'chats') : 'desktop';
+  const prevScrollTop = !prevTab || prevTab === curTab ? (listEl.scrollTop || 0) : 0;
+  const doc = listEl.ownerDocument || document;
+  const frag = doc.createDocumentFragment();
+  try {
+    const pendingApprovals = collectPendingApprovals(state);
+    const mobileApprovalsOnly = resolvedLayoutMode === 'mobile' && state.mobileTab === 'approvals';
 
-  const pendingApprovals = collectPendingApprovals(state);
-  const mobileApprovalsOnly = resolvedLayoutMode === 'mobile' && state.mobileTab === 'approvals';
+    if (pendingApprovals.length > 0) {
+      frag.appendChild(
+        el('div', { className: 'rc-sec-label', text: `待审批队列 (${pendingApprovals.length})` })
+      );
+      for (const item of pendingApprovals) {
+        const preview = item.commandLine || item.action || item.interactionCase || '等待确认';
+        frag.appendChild(
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'rc-approval-item',
+              onClick: () => onSelectConversation?.(item.cascadeId),
+            },
+            el(
+              'div',
+              { className: 'rc-convo-top' },
+              el('span', {
+                className: 'rc-convo-title',
+                text: item.parentTitle ? `[子代理] ${item.title}` : item.title,
+              }),
+              el('span', { className: 'rc-pill', 'data-tone': 'warn', text: item.toolName || '审批' })
+            ),
+            el('div', { className: 'rc-mono', text: preview })
+          )
+        );
+      }
+    } else if (mobileApprovalsOnly) {
+      frag.appendChild(
+        el('div', { className: 'rc-empty', text: '当前没有等待审批的桌面端操作。' })
+      );
+      return;
+    }
 
-  if (pendingApprovals.length > 0) {
-    refs.sidebarList.appendChild(
-      el('div', { className: 'rc-sec-label', text: `待审批队列 (${pendingApprovals.length})` })
-    );
-    for (const item of pendingApprovals) {
-      const preview = item.commandLine || item.action || item.interactionCase || '等待确认';
-      refs.sidebarList.appendChild(
+    if (mobileApprovalsOnly) {
+      return;
+    }
+
+    const list = filterConversations(state);
+    if (list.length === 0) {
+      frag.appendChild(
+        el('div', { className: 'rc-sec-label', text: '会话列表 (0)' })
+      );
+      frag.appendChild(
+        el('div', { className: 'rc-empty', text: '当前筛选条件下没有会话' })
+      );
+      return;
+    }
+
+    const pinnedItems = list.filter((c) => Boolean(c.pinned));
+    const regularItems = list.filter((c) => !c.pinned);
+
+    if (pinnedItems.length > 0) {
+      const isPinnedCollapsed = Boolean(state.pinnedCollapsed) && !String(state.searchQuery || '').trim();
+      const pinnedSec = el(
+        'div',
+        { className: 'rc-pinned-section', 'data-collapsed': isPinnedCollapsed ? 'true' : 'false' },
         el(
           'button',
           {
             type: 'button',
-            className: 'rc-approval-item',
-            onClick: () => onSelectConversation?.(item.cascadeId),
+            className: 'rc-pinned-head',
+            'aria-expanded': isPinnedCollapsed ? 'false' : 'true',
+            onClick: () => onToggleCollapsePinned?.(),
           },
-          el(
-            'div',
-            { className: 'rc-convo-top' },
-            el('span', {
-              className: 'rc-convo-title',
-              text: item.parentTitle ? `[子代理] ${item.title}` : item.title,
-            }),
-            el('span', { className: 'rc-pill', 'data-tone': 'warn', text: item.toolName || '审批' })
-          ),
-          el('div', { className: 'rc-mono', text: preview })
+          el('span', { className: 'rc-pinned-head-label', text: '置顶对话' }),
+          el('span', { className: 'rc-proj-group-count', text: String(pinnedItems.length) }),
+          el('span', { className: 'rc-proj-chevron', text: isPinnedCollapsed ? '▸' : '▾' })
         )
       );
-    }
-  } else if (mobileApprovalsOnly) {
-    refs.sidebarList.appendChild(
-      el('div', { className: 'rc-empty', text: '当前没有等待审批的桌面端操作。' })
-    );
-    return;
-  }
-
-  if (mobileApprovalsOnly) {
-    return;
-  }
-
-  const list = filterConversations(state);
-  if (list.length === 0) {
-    refs.sidebarList.appendChild(
-      el('div', { className: 'rc-sec-label', text: '会话列表 (0)' })
-    );
-    refs.sidebarList.appendChild(
-      el('div', { className: 'rc-empty', text: '当前筛选条件下没有会话' })
-    );
-    return;
-  }
-
-  const pinnedItems = list.filter((c) => Boolean(c.pinned));
-  const regularItems = list.filter((c) => !c.pinned);
-
-  if (pinnedItems.length > 0) {
-    const isPinnedCollapsed = Boolean(state.pinnedCollapsed) && !String(state.searchQuery || '').trim();
-    const pinnedSec = el(
-      'div',
-      { className: 'rc-pinned-section', 'data-collapsed': isPinnedCollapsed ? 'true' : 'false' },
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'rc-pinned-head',
-          'aria-expanded': isPinnedCollapsed ? 'false' : 'true',
-          onClick: () => onToggleCollapsePinned?.(),
-        },
-        el('span', { className: 'rc-pinned-head-label', text: '置顶对话' }),
-        el('span', { className: 'rc-proj-group-count', text: String(pinnedItems.length) }),
-        el('span', { className: 'rc-proj-chevron', text: isPinnedCollapsed ? '▸' : '▾' })
-      )
-    );
-    if (!isPinnedCollapsed) {
-      const pinnedWrap = el('div', { className: 'rc-pinned-items' });
-      for (const c of pinnedItems) {
-        pinnedWrap.appendChild(buildConversationRow(state, c, onSelectConversation, { showProjectSub: true, onOpenConvoActions }));
+      if (!isPinnedCollapsed) {
+        const pinnedWrap = el('div', { className: 'rc-pinned-items' });
+        for (const c of pinnedItems) {
+          pinnedWrap.appendChild(buildConversationRow(state, c, onSelectConversation, { showProjectSub: true, onOpenConvoActions }));
+        }
+        pinnedSec.appendChild(pinnedWrap);
       }
-      pinnedSec.appendChild(pinnedWrap);
-    }
-    refs.sidebarList.appendChild(pinnedSec);
-  }
-
-  if (regularItems.length === 0) {
-    return;
-  }
-
-  if (resolveEffectiveSidebarGroupBy(state) === 'project') {
-    const projects = getEffectiveSidebarProjects(state);
-    const hasFilter = Boolean(String(state.searchQuery || '').trim() || state.filter !== 'all' || state.selectedProjectId);
-    const groups = new Map();
-
-    // Seed groups in exact desktop project order so directory hierarchy & project names match desktop
-    for (const p of projects) {
-      if (!p || !p.id) continue;
-      if (state.selectedProjectId && p.id !== state.selectedProjectId) continue;
-      groups.set(p.id, {
-        key: p.id,
-        projectId: p.id,
-        name: p.name || 'Project',
-        project: p,
-        items: [],
-        hasRunning: false,
-      });
+      frag.appendChild(pinnedSec);
     }
 
-    for (const c of regularItems) {
-      const info = resolveConversationProjectInfo(state, c);
-      if (!groups.has(info.key)) {
-        groups.set(info.key, { ...info, items: [], hasRunning: false });
-      }
-      const g = groups.get(info.key);
-      g.items.push(c);
-      if (isRunningStatus(c.status)) g.hasRunning = true;
-    }
-
-    const rawVisibleGroups = Array.from(groups.values()).filter((g) => (hasFilter ? g.items.length > 0 : true));
-    if (rawVisibleGroups.length === 0) {
+    if (regularItems.length === 0) {
       return;
     }
-    for (const g of rawVisibleGroups) {
-      g.items.sort((a, b) => String(b.lastModifiedTime || '').localeCompare(String(a.lastModifiedTime || '')));
-    }
-    const visibleGroups = sortSidebarProjectGroups(rawVisibleGroups, state);
-    const activeSortMode = resolveEffectiveProjectSortMode(state);
-    const hasDesktopSort = Boolean(state?.tapProjectSortMode || state?.studioOverview?.studioPrefs?.sidebarProjectSortMode);
-    const sortBadge = hasDesktopSort && PROJECT_SORT_LABELS[activeSortMode] ? ` · ${PROJECT_SORT_LABELS[activeSortMode]}` : '';
 
-    refs.sidebarList.appendChild(
-      el(
-        'div',
-        { className: 'rc-sec-label rc-projects-sec-label' },
-        el('span', { text: `项目 (${visibleGroups.length})${sortBadge}` }),
-        onOpenNewProject
-          ? el('button', {
-              type: 'button',
-              className: 'rc-sec-action-btn',
-              title: '选择电脑目录新建项目',
-              text: '+ 新建项目',
-              onClick: () => onOpenNewProject(),
-            })
-          : null
-      )
-    );
+    if (resolveEffectiveSidebarGroupBy(state) === 'project') {
+      const projects = getEffectiveSidebarProjects(state);
+      const hasFilter = Boolean(String(state.searchQuery || '').trim() || state.filter !== 'all' || state.selectedProjectId);
+      const groups = new Map();
 
-    const forceShowAll = Boolean(String(state.searchQuery || '').trim() || state.selectedProjectId);
-    const DEFAULT_GROUP_LIMIT = 5;
-
-    for (const grp of visibleGroups) {
-      const isCollapsed = !forceShowAll && Boolean(state.collapsedProjects?.has?.(grp.key));
-      const isExpanded = forceShowAll || Boolean(state.expandedProjectGroups?.has?.(grp.key));
-      const visibleItems = isCollapsed
-        ? []
-        : isExpanded || grp.items.length <= DEFAULT_GROUP_LIMIT
-          ? grp.items
-          : grp.items.slice(0, DEFAULT_GROUP_LIMIT);
-
-      const actionChildren = [];
-      if (grp.projectId && onSelectProject) {
-        const filtered = state.selectedProjectId === grp.projectId;
-        actionChildren.push(
-          el('button', {
-            type: 'button',
-            className: 'rc-proj-act-btn rc-desktop-only',
-            title: filtered ? '取消仅看此项目' : '仅看此项目对话',
-            text: filtered ? '全部' : '仅看',
-            onClick: (ev) => {
-              ev?.stopPropagation?.();
-              onSelectProject(filtered ? '' : grp.projectId);
-            },
-          })
-        );
-      }
-      if (grp.project?.isGitRepo && onOpenProjectGit) {
-        actionChildren.push(
-          el('button', {
-            type: 'button',
-            className: 'rc-proj-act-btn rc-desktop-only',
-            title: '查看该项目 Git 状态与 Diff',
-            text: 'Git',
-            onClick: (ev) => {
-              ev?.stopPropagation?.();
-              onOpenProjectGit({ projectId: grp.projectId });
-            },
-          })
-        );
-      }
-      if (grp.projectId && onOpenNewChatInProject) {
-        actionChildren.push(
-          el('button', {
-            type: 'button',
-            className: 'rc-proj-act-btn rc-proj-add-btn',
-            title: `在 ${grp.name} 下新建会话`,
-            'aria-label': `在 ${grp.name} 下新建会话`,
-            text: '+',
-            onClick: (ev) => {
-              ev?.stopPropagation?.();
-              onOpenNewChatInProject(grp.projectId);
-            },
-          })
-        );
+      // Seed groups in exact desktop project order so directory hierarchy & project names match desktop
+      for (const p of projects) {
+        if (!p || !p.id) continue;
+        if (state.selectedProjectId && p.id !== state.selectedProjectId) continue;
+        groups.set(p.id, {
+          key: p.id,
+          projectId: p.id,
+          name: p.name || 'Project',
+          project: p,
+          items: [],
+          hasRunning: false,
+        });
       }
 
-      const sectionEl = el(
-        'div',
-        { className: 'rc-proj-group', 'data-collapsed': isCollapsed ? 'true' : 'false' },
+      for (const c of regularItems) {
+        const info = resolveConversationProjectInfo(state, c);
+        if (!groups.has(info.key)) {
+          groups.set(info.key, { ...info, items: [], hasRunning: false });
+        }
+        const g = groups.get(info.key);
+        g.items.push(c);
+        if (isRunningStatus(c.status)) g.hasRunning = true;
+      }
+
+      const rawVisibleGroups = Array.from(groups.values()).filter((g) => (hasFilter ? g.items.length > 0 : true));
+      if (rawVisibleGroups.length === 0) {
+        return;
+      }
+      for (const g of rawVisibleGroups) {
+        g.items.sort((a, b) => String(b.lastModifiedTime || '').localeCompare(String(a.lastModifiedTime || '')));
+      }
+      const visibleGroups = sortSidebarProjectGroups(rawVisibleGroups, state);
+      const activeSortMode = resolveEffectiveProjectSortMode(state);
+      const hasDesktopSort = Boolean(state?.tapProjectSortMode || state?.studioOverview?.studioPrefs?.sidebarProjectSortMode);
+      const sortBadge = hasDesktopSort && PROJECT_SORT_LABELS[activeSortMode] ? ` · ${PROJECT_SORT_LABELS[activeSortMode]}` : '';
+
+      frag.appendChild(
         el(
           'div',
-          {
-            className: 'rc-proj-group-head',
-            role: 'button',
-            tabindex: '0',
-            'aria-expanded': isCollapsed ? 'false' : 'true',
-            onClick: () => onToggleCollapseProject?.(grp.key),
-            onKeydown: (ev) => {
-              if (ev.key === 'Enter' || ev.key === ' ') {
-                ev.preventDefault();
-                onToggleCollapseProject?.(grp.key);
-              }
-            },
-          },
-          createSvgIcon('folder', { size: 14, className: 'rc-svg-icon rc-proj-folder-icon' }),
-          el('span', { className: 'rc-proj-group-name', text: grp.name }),
-          grp.items.length > 0 ? el('span', { className: 'rc-proj-group-count', text: String(grp.items.length) }) : null,
-          grp.hasRunning ? el('span', { className: 'rc-proj-run-dot', title: '包含运行中会话' }) : null,
-          actionChildren.length > 0 ? el('div', { className: 'rc-proj-group-actions' }, ...actionChildren) : null
+          { className: 'rc-sec-label rc-projects-sec-label' },
+          el('span', { text: `项目 (${visibleGroups.length})${sortBadge}` }),
+          onOpenNewProject
+            ? el('button', {
+                type: 'button',
+                className: 'rc-sec-action-btn',
+                title: '选择电脑目录新建项目',
+                text: '+ 新建项目',
+                onClick: () => onOpenNewProject(),
+              })
+            : null
         )
       );
 
-      if (!isCollapsed && grp.items.length > 0) {
-        const itemsWrap = el('div', { className: 'rc-proj-group-items' });
-        for (const c of visibleItems) {
-          itemsWrap.appendChild(buildConversationRow(state, c, onSelectConversation, { showProjectSub: false, onOpenConvoActions }));
-        }
-        if (grp.items.length > visibleItems.length) {
-          const restCount = grp.items.length - visibleItems.length;
-          itemsWrap.appendChild(
+      const forceShowAll = Boolean(String(state.searchQuery || '').trim() || state.selectedProjectId);
+      const DEFAULT_GROUP_LIMIT = 5;
+
+      for (const grp of visibleGroups) {
+        const isCollapsed = !forceShowAll && Boolean(state.collapsedProjects?.has?.(grp.key));
+        const isExpanded = forceShowAll || Boolean(state.expandedProjectGroups?.has?.(grp.key));
+        const visibleItems = isCollapsed
+          ? []
+          : isExpanded || grp.items.length <= DEFAULT_GROUP_LIMIT
+            ? grp.items
+            : grp.items.slice(0, DEFAULT_GROUP_LIMIT);
+
+        const actionChildren = [];
+        if (grp.projectId && onSelectProject) {
+          const filtered = state.selectedProjectId === grp.projectId;
+          actionChildren.push(
             el('button', {
               type: 'button',
-              className: 'rc-proj-more-btn',
-              text: `展开其余 ${restCount} 条会话`,
-              onClick: () => onExpandProjectGroup?.(grp.key),
+              className: 'rc-proj-act-btn rc-desktop-only',
+              title: filtered ? '取消仅看此项目' : '仅看此项目对话',
+              text: filtered ? '全部' : '仅看',
+              onClick: (ev) => {
+                ev?.stopPropagation?.();
+                onSelectProject(filtered ? '' : grp.projectId);
+              },
             })
           );
         }
-        sectionEl.appendChild(itemsWrap);
-      }
-      refs.sidebarList.appendChild(sectionEl);
-    }
-    return;
-  }
+        if (grp.project?.isGitRepo && onOpenProjectGit) {
+          actionChildren.push(
+            el('button', {
+              type: 'button',
+              className: 'rc-proj-act-btn rc-desktop-only',
+              title: '查看该项目 Git 状态与 Diff',
+              text: 'Git',
+              onClick: (ev) => {
+                ev?.stopPropagation?.();
+                onOpenProjectGit({ projectId: grp.projectId });
+              },
+            })
+          );
+        }
+        if (grp.projectId && onOpenNewChatInProject) {
+          actionChildren.push(
+            el('button', {
+              type: 'button',
+              className: 'rc-proj-act-btn rc-proj-add-btn',
+              title: `在 ${grp.name} 下新建会话`,
+              'aria-label': `在 ${grp.name} 下新建会话`,
+              text: '+',
+              onClick: (ev) => {
+                ev?.stopPropagation?.();
+                onOpenNewChatInProject(grp.projectId);
+              },
+            })
+          );
+        }
 
-  refs.sidebarList.appendChild(
-    el('div', { className: 'rc-sec-label', text: `会话列表 (${regularItems.length})` })
-  );
-  for (const c of regularItems) {
-    refs.sidebarList.appendChild(buildConversationRow(state, c, onSelectConversation, { showProjectSub: true, onOpenConvoActions }));
+        const sectionEl = el(
+          'div',
+          { className: 'rc-proj-group', 'data-collapsed': isCollapsed ? 'true' : 'false' },
+          el(
+            'div',
+            {
+              className: 'rc-proj-group-head',
+              role: 'button',
+              tabindex: '0',
+              'aria-expanded': isCollapsed ? 'false' : 'true',
+              onClick: () => onToggleCollapseProject?.(grp.key),
+              onKeydown: (ev) => {
+                if (ev.key === 'Enter' || ev.key === ' ') {
+                  ev.preventDefault();
+                  onToggleCollapseProject?.(grp.key);
+                }
+              },
+            },
+            createSvgIcon('folder', { size: 14, className: 'rc-svg-icon rc-proj-folder-icon' }),
+            el('span', { className: 'rc-proj-group-name', text: grp.name }),
+            grp.items.length > 0 ? el('span', { className: 'rc-proj-group-count', text: String(grp.items.length) }) : null,
+            grp.hasRunning ? el('span', { className: 'rc-proj-run-dot', title: '包含运行中会话' }) : null,
+            actionChildren.length > 0 ? el('div', { className: 'rc-proj-group-actions' }, ...actionChildren) : null
+          )
+        );
+
+        if (!isCollapsed && grp.items.length > 0) {
+          const itemsWrap = el('div', { className: 'rc-proj-group-items' });
+          for (const c of visibleItems) {
+            itemsWrap.appendChild(buildConversationRow(state, c, onSelectConversation, { showProjectSub: false, onOpenConvoActions }));
+          }
+          if (grp.items.length > visibleItems.length) {
+            const restCount = grp.items.length - visibleItems.length;
+            itemsWrap.appendChild(
+              el('button', {
+                type: 'button',
+                className: 'rc-proj-more-btn',
+                text: `展开其余 ${restCount} 条会话`,
+                onClick: () => onExpandProjectGroup?.(grp.key),
+              })
+            );
+          }
+          sectionEl.appendChild(itemsWrap);
+        }
+        frag.appendChild(sectionEl);
+      }
+      return;
+    }
+
+    frag.appendChild(
+      el('div', { className: 'rc-sec-label', text: `会话列表 (${regularItems.length})` })
+    );
+    for (const c of regularItems) {
+      frag.appendChild(buildConversationRow(state, c, onSelectConversation, { showProjectSub: true, onOpenConvoActions }));
+    }
+  } finally {
+    if (listEl.dataset) listEl.dataset.sidebarTab = curTab;
+    if (typeof listEl.replaceChildren === 'function') listEl.replaceChildren(frag);
+    else {
+      clearNode(listEl);
+      listEl.appendChild(frag);
+    }
+    if (prevScrollTop > 0) listEl.scrollTop = prevScrollTop;
   }
 }

@@ -10,6 +10,7 @@ import {
   readInitialAppearancePrefs,
 } from '../remote/pwa/src/mobile-enhancements.mjs';
 import { renderMobileMoreMenu } from '../remote/pwa/src/studio-panel.mjs';
+import { renderSidebarListView } from '../remote/pwa/src/sidebar-view.mjs';
 
 test('liquid glass preference defaults to on, persists under ui.liquidGlass, and degrades on reduced transparency or missing CSS.supports', () => {
   const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
@@ -186,4 +187,66 @@ test('liquid-glass.css enforces performance constraint (no backdrop-filter on sc
   assert.match(css, /:root\[data-glass="on"\] \[data-layout-mode="mobile"\]\[data-mobile-view="list"\] \.rc-mobile-nav\{position:fixed/);
   assert.match(css, /:is\(\.rc-attach-popover,\.rc-model-popover,\.rc-ctx-popover\)\{background:var\(--g-pop\)/);
   assert.doesNotMatch(css, /\.rc-attach-popover[^}]*backdrop-filter:/);
+});
+
+test('renderSidebarListView preserves sidebarList.scrollTop when expanding/collapsing a project group', () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="list" class="rc-scroll-list"></div></body></html>', {
+    url: 'http://localhost/',
+  });
+  const prevDoc = globalThis.document;
+  globalThis.document = dom.window.document;
+  try {
+    const listEl = dom.window.document.getElementById('list');
+    // Simulate Chromium/WebView clamping scrollTop to 0 when children are replaced
+    const origReplace = listEl.replaceChildren.bind(listEl);
+    listEl.replaceChildren = (...nodes) => {
+      listEl.scrollTop = 0;
+      return origReplace(...nodes);
+    };
+
+    const state = {
+      mobileTab: 'chats',
+      filter: 'all',
+      searchQuery: '',
+      sidebarGroupBy: 'project',
+      selectedProjectId: '',
+      collapsedProjects: new Set(['p-beta']),
+      expandedProjectGroups: new Set(),
+      projects: [
+        { id: 'p-alpha', name: 'alpha' },
+        { id: 'p-beta', name: 'beta' },
+      ],
+      conversations: [
+        { id: '11111111-1111-4111-8111-111111111111', title: 'Alpha Chat', status: 'IDLE', projectId: 'p-alpha', lastModifiedTime: '2026-12-07T06:00:00Z', waitingSteps: [] },
+        { id: '22222222-2222-4222-8222-222222222222', title: 'Beta Chat', status: 'IDLE', projectId: 'p-beta', lastModifiedTime: '2026-12-07T05:00:00Z', waitingSteps: [] },
+      ],
+    };
+
+    const render = () =>
+      renderSidebarListView({
+        state,
+        refs: { sidebarList: listEl },
+        resolvedLayoutMode: 'mobile',
+        onSelectConversation: () => {},
+        onToggleCollapseProject: (key) => {
+          if (state.collapsedProjects.has(key)) state.collapsedProjects.delete(key);
+          else state.collapsedProjects.add(key);
+          render();
+        },
+      });
+
+    render();
+    assert.equal(listEl.querySelectorAll('.rc-convo-item').length, 1);
+
+    // User scrolls down and clicks collapsed "beta" project header to expand
+    listEl.scrollTop = 480;
+    const heads = listEl.querySelectorAll('.rc-proj-group-head');
+    heads[1].click();
+
+    assert.equal(listEl.querySelectorAll('.rc-convo-item').length, 2, 'beta project should now be expanded');
+    assert.equal(listEl.scrollTop, 480, 'scrollTop must stay preserved after expanding project group');
+  } finally {
+    dom.window.close();
+    globalThis.document = prevDoc;
+  }
 });
