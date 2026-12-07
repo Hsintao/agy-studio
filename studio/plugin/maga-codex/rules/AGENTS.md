@@ -1,6 +1,6 @@
 <!-- BEGIN maga-codex-rule -->
-## MAGA Codex Review (`maga-codex`)
+## MAGA Codex (`maga-codex`)
 
-- **Strictly Opt-In**: Call `codex_review` ONLY when explicitly requested by the user or selected in Review Gate. NEVER hijack routine `maga-fleet` tasks (`scout`/`runner`/`worker`/`verifier`) or default reviews.
-- **Policy & Evidence**: Load `codex-review` skill first; respect relay repo allowlist (`codexRelayAllowedRepos`) and always verify findings against actual source/tests.
+- **Strictly Opt-In**: Use `codex_review` or `codex_exec`/`codex_resume` ONLY on explicit user request or Review Gate selection. NEVER hijack routine `maga-fleet` tasks (`scout`/`runner`/`worker`/`verifier`).
+- **Isolation & Verification**: Load `codex-review`/`codex-exec` skill first; enforce `codexRelayAllowedRepos`, `codexExecEnabled`, and linked-worktree isolation; verify all diffs/tests locally.
 <!-- END maga-codex-rule -->

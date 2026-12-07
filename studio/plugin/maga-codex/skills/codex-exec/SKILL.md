@@ -1,0 +1,31 @@
+---
+name: codex-exec
+description: Opt-in worktree-isolated coding execution (`codex_exec` / `codex_resume`) via local OpenAI Codex CLI under `--sandbox workspace-write`, explicit `owned_files` fencing, and post-run git delta audit.
+---
+
+# MAGA Codex Exec (`codex-exec`)
+
+Delegate bounded implementation or surgical refactoring tasks to local OpenAI Codex CLI via `maga-codex` MCP tools (`codex_status`, `codex_quota`, `codex_exec`, `codex_resume`, `codex_cancel`).
+
+## Strict Opt-In & Non-Hijack Policy
+- **Opt-In Gate**: `codex_exec` and `codex_resume` fail closed unless `codexExecEnabled: true` in AGY Studio Settings (`studio-prefs.json`) or `AGY_CODEX_EXEC_ENABLED=1`.
+- **Never Hijack `maga-fleet`**: Only invoke `codex_exec` / `codex_resume` when the user explicitly requests Codex coding/execution — never substitute for routine `maga-fleet` `worker` or `runner` subagents.
+
+## Mandatory Safety & Isolation Rules
+1. **Preflight (`codex_status` + `codex_quota`)**:
+   - Call `codex_status` with `{ cwd }` and verify:
+     - `exec_enabled.enabled === true`
+     - `worktree_isolation.allowed === true` (linked Git worktree on a non-protected feature branch; `main`, `master`, `release/*`, and detached HEAD are always blocked)
+     - `repo_access.allowed === true` (when using a third-party relay, the worktree/repo MUST be in `codexRelayAllowedRepos`; unlisted repos and `~/Research/**` are never auto-allowed)
+   - Optionally call `codex_quota` to inspect local spend telemetry and official ChatGPT rate limits (skipped automatically on third-party relays).
+2. **Scoped Dispatch (`codex_exec`)**:
+   - Pass exact `cwd` (linked worktree path), explicit `owned_files` (worktree-relative files or trailing-`/` directory prefixes; new files not yet on disk are permitted if parent dirs stay inside the worktree without symlink escape), and a concrete task `prompt` with acceptance criteria & test expectations.
+   - Codex runs strictly with `--sandbox workspace-write` and `approval_policy="never"` (never `--dangerously-bypass-approvals-and-sandbox` or `danger-full-access`).
+   - Only one write job may run per worktree at a time (`worktree_busy`), capped at 2 concurrent jobs globally.
+3. **Follow-Up Turns (`codex_resume`)**:
+   - Reuse the returned `session_id` with `codex_resume` in the same linked worktree and explicit `owned_files` scope.
+4. **Post-Run Audit & Independent Verification**:
+   - Inspect `out_of_scope_files`, `protected_path_violations` (`.git/`, `.githooks/`, `.agents/`, `AGENTS.md`, `GEMINI.md`), and `needs_audit`. If `needs_audit` is `true`, inspect `git diff` immediately and revert unauthorized edits.
+   - **Never trust `status: "DONE"` or `verification` claims blindly**: inspect modified files, run targeted local tests yourself, and invoke an independent Verifier (`maga-fleet` `verifier` or Opus/Carbon gate) before landing.
+5. **Abort (`codex_cancel`)**:
+   - Call `codex_cancel` (`{ job_id }` or `{ job_id: "all" }`) if a run stalls or drifts; entire process trees are terminated cleanly.

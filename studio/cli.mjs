@@ -278,7 +278,16 @@ export async function runDoctor() {
   const fastIoLegacyRulePresent = hasLegacyFastIoAgentsMdRule(AGENTS_MD);
   const hasFastIo = fastIoPluginInstalled || fastIoLegacyRulePresent;
   const studioPrefs = loadStudioPrefs();
-  const codexStatus = probeLocalCodexStatus();
+  let codexStatus = probeLocalCodexStatus({ studioPrefs });
+  if (codexStatus.codexAvailable || codexStatus.isThirdPartyRelay) {
+    try {
+      codexStatus = await probeLocalCodexStatus({
+        studioPrefs,
+        includeQuota: true,
+        timeoutMs: codexStatus.isThirdPartyRelay ? 500 : 2500,
+      });
+    } catch {}
+  }
   const codexPluginInstalled = codexStatus.pluginInstalled;
   const usage = await collectUsageStatsAsync({ force: true });
   const deployMeta = readDeployMeta();
@@ -374,10 +383,31 @@ export async function runDoctor() {
     codexPlugin: {
       installed: codexPluginInstalled,
       enabled: Boolean(studioPrefs?.codexPluginEnabled),
+      execEnabled: Boolean(codexStatus.execEnabled ?? studioPrefs?.codexExecEnabled),
       codexAvailable: Boolean(codexStatus.codexAvailable),
       ...(codexStatus.codexVersion ? { codexVersion: codexStatus.codexVersion } : {}),
       ...(codexStatus.provider ? { provider: codexStatus.provider } : {}),
       isThirdPartyRelay: Boolean(codexStatus.isThirdPartyRelay),
+      telemetry: {
+        totalRuns: Number(codexStatus.telemetry?.totalRuns || 0),
+        reviewRuns: Number(codexStatus.telemetry?.reviewRuns || 0),
+        execRuns: Number(codexStatus.telemetry?.execRuns || 0),
+        last7dEstimatedUsd: Number(codexStatus.telemetry?.last7dEstimatedUsd || 0),
+        ...(codexStatus.telemetry?.lastRunAt ? { lastRunAt: codexStatus.telemetry.lastRunAt } : {}),
+      },
+      officialQuota: codexStatus.officialQuota
+        ? {
+            available: Boolean(codexStatus.officialQuota.available),
+            ...(codexStatus.officialQuota.reason ? { reason: codexStatus.officialQuota.reason } : {}),
+            ...(codexStatus.officialQuota.planType ? { planType: codexStatus.officialQuota.planType } : {}),
+            ...(codexStatus.officialQuota.primary
+              ? { primaryRemainingPct: codexStatus.officialQuota.primary.remainingPct }
+              : {}),
+            ...(codexStatus.officialQuota.secondary
+              ? { secondaryRemainingPct: codexStatus.officialQuota.secondary.remainingPct }
+              : {}),
+          }
+        : { available: false, reason: codexStatus.codexAvailable ? 'unavailable' : 'codex_unavailable' },
     },
     ...(inspectLegacyLocalAnchorsFile(REPO_ROOT)
       ? {

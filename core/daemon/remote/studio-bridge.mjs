@@ -198,6 +198,7 @@ export function readRemoteStudioPrefs(opts = {}) {
     opusGateMode: p.opusGateMode || 'semi',
     opusGateModel: ['carbon', 'opus', 'codex'].includes(p.opusGateModel) ? p.opusGateModel : 'opus',
     codexPluginEnabled: Boolean(p.codexPluginEnabled),
+    codexExecEnabled: Boolean(p.codexExecEnabled),
     opusGateMinQuota5hPct: Number(p.opusGateMinQuota5hPct ?? 20),
     opusGateMinQuotaWeeklyPct: Number(p.opusGateMinQuotaWeeklyPct ?? 15),
     desktopSidebarListStyle: getActiveConfig()?.claudeUxHideSidebarProjects ? 'flat' : 'project',

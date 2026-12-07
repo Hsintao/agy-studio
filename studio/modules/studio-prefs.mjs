@@ -791,6 +791,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
             typeof raw.collapseToolDetails === 'boolean' ||
             typeof raw.stepPlanDockEnabled === 'boolean' ||
             typeof raw.codexPluginEnabled === 'boolean' ||
+            typeof raw.codexExecEnabled === 'boolean' ||
             typeof raw.autonomyProfile === 'string'
           ? raw
           : null;

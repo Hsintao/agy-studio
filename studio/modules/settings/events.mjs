@@ -49,6 +49,26 @@ export function loadGitWorkflowStatusIfNeeded(state, viewName, onLoaded) {
     });
 }
 
+export function loadCodexStatusIfNeeded(state, viewName, onLoaded, { force = false } = {}) {
+  if (!state || viewName !== 'models-opus-gate') return;
+  if (!force && (state.codexStatus || state.codexLoading)) return;
+  if (typeof window?.__agProjectCall !== 'function') return;
+  state.codexLoading = true;
+  const seq = (state._codexSeq = (state._codexSeq || 0) + 1);
+  Promise.resolve(window.__agProjectCall('codex.status', { includeQuota: true, forceRefresh: force }, 5000))
+    .then((res) => {
+      if (seq !== state._codexSeq) return;
+      state.codexLoading = false;
+      if (res && res.ok) {
+        state.codexStatus = res;
+        onLoaded?.();
+      }
+    })
+    .catch(() => {
+      if (seq === state._codexSeq) state.codexLoading = false;
+    });
+}
+
 function readAiSuggestionsInputs(root) {
   const apiKey = root.querySelector('[data-ms-ai-input="apiKey"]')?.value?.trim() || '';
   const model = root.querySelector('[data-ms-ai-input="model"]')?.value?.trim() || '';
@@ -138,6 +158,12 @@ export function bindSettingsRootEvents(root, {
       return;
     }
     if (await handleUpdateSettingsClick(target, { state, renderActiveHost, flashToast })) {
+      return;
+    }
+
+    const codexRefreshBtn = target.closest('[data-ms-codex-refresh]');
+    if (codexRefreshBtn) {
+      loadCodexStatusIfNeeded(state, 'models-opus-gate', () => renderActiveHost(true), { force: true });
       return;
     }
 

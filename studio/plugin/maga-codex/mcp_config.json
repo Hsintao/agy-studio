@@ -6,7 +6,10 @@
       "timeoutSeconds": -1,
       "tools": {
         "codex_review": { "eager": true, "background": "always" },
+        "codex_exec": { "eager": true, "background": "always" },
+        "codex_resume": { "eager": true, "background": "always" },
         "codex_status": { "eager": true, "background": "off" },
+        "codex_quota": { "eager": true, "background": "off" },
         "codex_cancel": { "eager": true, "background": "off" }
       }
     }
