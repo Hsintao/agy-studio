@@ -5,7 +5,7 @@ description: Seamless parallel & clean-context subagent playbook (scout, runner,
 
 # MAGA Seamless Subagent Delegation (`maga-delegate`)
 
-Delegate BOTH parallel work AND noisy single-thread loops via `invoke_subagent` to keep the main context clean, fast, and responsive. Reserve `swarm` strictly for `opus-gate` checkpoints or explicit user `/swarm`.
+Delegate BOTH parallel work AND noisy single-thread loops via `invoke_subagent` to keep the main context clean, fast, and responsive (both on direct single-model parents such as `Gemini 4 Carbon (High)` / `Neon (XHigh)` and inside `/plan` / Orchestrator). Reserve `swarm` strictly for `opus-gate` checkpoints (using `opus-gate` reviewer models per its skill) or explicit user `/swarm` (best suited for `>=3` cleanly decoupled parallel lanes)—on user `/swarm`, **always pin an explicit `model`** (`gemini-4-neon-high` for authors, `gemini-4-hydrogen-xhigh` for verifiers; never omit `model` and risk inheriting `Carbon`/`Opus`) and avoid `workspace: "share"` on repos that rely on gitignored `.env`, datasets, checkpoints, or local venvs.
 
 ## 1. Role Selection & Concurrency Caps
 
