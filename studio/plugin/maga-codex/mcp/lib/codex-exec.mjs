@@ -146,6 +146,76 @@ function buildSnapshotMap(worktreeRoot, entries, fsMod) {
   return map;
 }
 
+function hashProtectedEntry(absPath, fsMod) {
+  if (!fsMod || typeof fsMod.lstatSync !== 'function') return null;
+  try {
+    const st = fsMod.lstatSync(absPath);
+    if (st.isSymbolicLink()) return `SYM:${typeof fsMod.readlinkSync === 'function' ? fsMod.readlinkSync(absPath) : ''}`;
+    if (st.isDirectory()) return 'DIR';
+    if (st.size <= 4 * 1024 * 1024 && typeof fsMod.readFileSync === 'function') {
+      return `FILE:${st.size}:${crypto.createHash('sha256').update(fsMod.readFileSync(absPath)).digest('hex')}`;
+    }
+    return `STAT:${st.size}:${st.mtimeMs}`;
+  } catch {
+    return null;
+  }
+}
+
+function snapshotProtectedFiles(worktreeRoot, fsMod) {
+  const map = new Map();
+  if (!worktreeRoot || !fsMod || typeof fsMod.lstatSync !== 'function') return map;
+  const recordFile = (rel) => {
+    const fp = hashProtectedEntry(path.join(worktreeRoot, rel), fsMod);
+    if (fp) map.set(normRelPath(rel), fp);
+  };
+  const walkDir = (dirRel, depth = 0, budget = { count: 0 }) => {
+    if (depth > 12 || budget.count >= 2048 || typeof fsMod.readdirSync !== 'function') return;
+    let ents;
+    try { ents = fsMod.readdirSync(path.join(worktreeRoot, dirRel), { withFileTypes: true }); } catch { return; }
+    for (const ent of ents) {
+      if (budget.count >= 2048) break;
+      budget.count += 1;
+      const rel = `${dirRel}/${ent.name}`;
+      if (ent.isDirectory() && !ent.isSymbolicLink()) walkDir(rel, depth + 1, budget);
+      else recordFile(rel);
+    }
+  };
+  recordFile('AGENTS.md');
+  recordFile('GEMINI.md');
+  walkDir('.agents');
+  walkDir('.githooks');
+  try {
+    const gitSt = fsMod.lstatSync(path.join(worktreeRoot, '.git'));
+    if (gitSt.isDirectory() && !gitSt.isSymbolicLink()) {
+      recordFile('.git/HEAD');
+      recordFile('.git/config');
+      recordFile('.git/info/exclude');
+    } else {
+      recordFile('.git');
+    }
+  } catch {}
+  return map;
+}
+
+function parseIndexStageZ(stdout) {
+  const map = new Map();
+  const raw = String(stdout || '');
+  if (!raw) return map;
+  for (const rec of raw.split('\0')) {
+    if (!rec) continue;
+    const tabIdx = rec.indexOf('\t');
+    if (tabIdx <= 0) continue;
+    const meta = rec.slice(0, tabIdx).trim().replace(/\s+/g, ':');
+    const rel = normRelPath(rec.slice(tabIdx + 1));
+    if (!rel) continue;
+    const list = map.get(rel);
+    if (list) list.push(meta);
+    else map.set(rel, [meta]);
+  }
+  for (const [k, list] of map.entries()) map.set(k, list.sort().join('|'));
+  return map;
+}
+
 export function snapshotWorktreeState(worktreeRoot, { execFileSyncFn = execFileSync, fsImpl = fs, fsMod } = {}) {
   const fsUse = fsImpl || fsMod || fs;
   const gitOpts = { encoding: 'utf8', timeout: 4000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] };
@@ -158,12 +228,28 @@ export function snapshotWorktreeState(worktreeRoot, { execFileSyncFn = execFileS
     const h = String(execFileSyncFn('git', ['-C', worktreeRoot, 'rev-parse', '--verify', '-q', 'HEAD'], gitOpts) || '').trim();
     if (h) head = h;
   } catch {}
+  let stageOut = '';
+  try {
+    stageOut = String(execFileSyncFn('git', ['-C', worktreeRoot, 'ls-files', '--stage', '-z'], gitOpts) || '');
+  } catch {}
   const entries = parsePorcelainZ(porcelain);
-  return { head, entries, byPath: buildSnapshotMap(worktreeRoot, entries, fsUse) };
+  return {
+    head,
+    entries,
+    byPath: buildSnapshotMap(worktreeRoot, entries, fsUse),
+    indexMap: parseIndexStageZ(stageOut),
+    protectedFiles: snapshotProtectedFiles(worktreeRoot, fsUse),
+  };
 }
 
 function parseNulPathList(stdout) {
   return String(stdout || '').split('\0').map((s) => normRelPath(s)).filter(Boolean);
+}
+
+function diffStringMaps(preMap, postMap, changedSet) {
+  if (!(preMap instanceof Map) || !(postMap instanceof Map)) return;
+  for (const [k, v] of postMap.entries()) if (preMap.get(k) !== v) changedSet.add(k);
+  for (const k of preMap.keys()) if (!postMap.has(k)) changedSet.add(k);
 }
 
 export function computeWorktreeDelta(preSnap, postSnap, worktreeRoot, { execFileSyncFn = execFileSync } = {}) {
@@ -180,6 +266,8 @@ export function computeWorktreeDelta(preSnap, postSnap, worktreeRoot, { execFile
   for (const p of preMap.keys()) {
     if (!postMap.has(p)) changedSet.add(p);
   }
+  diffStringMaps(preSnap?.indexMap, postSnap?.indexMap, changedSet);
+  diffStringMaps(preSnap?.protectedFiles, postSnap?.protectedFiles, changedSet);
 
   let commitsAdded = 0;
   const preHead = preSnap?.head || null;
@@ -193,7 +281,7 @@ export function computeWorktreeDelta(preSnap, postSnap, worktreeRoot, { execFile
         commitsAdded = Number.isFinite(cnt) && cnt > 0 ? cnt : 1;
       } catch { commitsAdded = 1; }
       try {
-        const diffOut = execFileSyncFn('git', ['-C', worktreeRoot, 'diff', '--name-only', '-z', preHead, postHead], gitOpts);
+        const diffOut = execFileSyncFn('git', ['-C', worktreeRoot, 'diff', '--no-renames', '--name-only', '-z', preHead, postHead], gitOpts);
         for (const p of parseNulPathList(diffOut)) changedSet.add(p);
       } catch {}
     } else {
@@ -390,7 +478,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
   registry.set(jobId, job);
 
   const jsonlAcc = createJsonlAccumulator();
-  let stdoutLineBuf = '', stderrBuf = '', spawnError = null, timedOut = false;
+  let stdoutLineBuf = '', stderrBuf = '', spawnError = null, timedOut = false, childExited = false, cleanupUnresolved = false, activeChild = null;
 
   try {
     const preSnap = snapshotWorktreeState(wt.worktreeRoot, { execFileSyncFn: execFn, fsImpl: fsMod });
@@ -407,10 +495,12 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       try {
         child = spawnFn(spawnSpec.command, spawnSpec.args, { cwd: wt.worktreeRoot, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'], detached: platform !== 'win32', windowsHide: true, ...spawnSpec.spawnOptsPatch });
       } catch (err) { spawnError = err; return done({ code: null, signal: null }); }
+      activeChild = child;
       job.child = child;
       job.pid = Number.isInteger(child?.pid) ? child.pid : null;
       if (job.pid) recordActivePid(jobId, { pid: job.pid, pgid: job.pid, serverPid: merged.serverPid ?? process.pid, startedAt, platform }, { ...merged, fsMod });
-      job.onAfterKill = () => {
+      job.onAfterKill = (killRes) => {
+        if (killRes?.killed === false && !childExited) cleanupUnresolved = true;
         if (settled || postKillTimer) return;
         postKillTimer = setTimeout(() => { try { child?.stdout?.destroy?.(); } catch {} try { child?.stderr?.destroy?.(); } catch {} done({ code: null, signal: 'SIGKILL' }); }, 15);
       };
@@ -423,7 +513,8 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       });
       child.stderr?.on?.('data', (chunk) => { if (stderrBuf.length < 4096) stderrBuf += String(chunk).slice(0, 4096 - stderrBuf.length); });
       child.once?.('error', (err) => { spawnError = err; done({ code: null, signal: null }); });
-      child.once?.('close', (code, signal) => { if (stdoutLineBuf) { consumeJsonlEvent(stdoutLineBuf, jsonlAcc); stdoutLineBuf = ''; } done({ code, signal }); });
+      child.once?.('exit', () => { childExited = true; });
+      child.once?.('close', (code, signal) => { childExited = true; if (stdoutLineBuf) { consumeJsonlEvent(stdoutLineBuf, jsonlAcc); stdoutLineBuf = ''; } done({ code, signal }); });
       timeoutHandle = setTimeout(() => {
         timedOut = true;
         job.cancelReason = job.cancelReason || 'timeout';
@@ -440,6 +531,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
     const wallMs = Math.max(0, nowFn() - startedAt);
     const estimatedCostUsd = estimateCodexCostUsd(model, parsedEvents.usage);
     const needsAudit = audit.protectedPathViolations.length > 0 || audit.outOfScopeFiles.length > 0;
+    const unresolvedNow = Boolean(cleanupUnresolved && !childExited);
 
     const basePost = {
       kind: isResume ? 'resume' : 'exec',
@@ -461,7 +553,15 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       wall_ms: wallMs,
     };
 
-    const failRun = (error, extra = {}) => ({ ok: false, error, code: error, ...basePost, commands_run: parsedEvents.commands_run, ...extra });
+    const failRun = (error, extra = {}) => ({
+      ok: false,
+      error,
+      code: error,
+      ...basePost,
+      commands_run: parsedEvents.commands_run,
+      ...(unresolvedNow ? { cleanup_unresolved: true } : {}),
+      ...extra,
+    });
 
     let result;
     if (spawnError) result = failRun(spawnError.code === 'ENOENT' ? 'codex_binary_missing' : 'codex_spawn_failed', { message: redactMaskedOutput(spawnError.message || String(spawnError)) });
@@ -515,9 +615,24 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
 
     return result;
   } finally {
-    execCwds.delete(cwdKey);
-    registry.delete(jobId);
-    removeActivePid(jobId, { ...merged, fsMod });
+    if (cleanupUnresolved && !childExited && activeChild) {
+      job.status = 'cleanup_unresolved';
+      let lateCleaned = false;
+      const lateClean = () => {
+        if (lateCleaned) return;
+        lateCleaned = true;
+        execCwds.delete(cwdKey);
+        registry.delete(jobId);
+        removeActivePid(jobId, { ...merged, fsMod });
+      };
+      activeChild.once?.('exit', lateClean);
+      activeChild.once?.('close', lateClean);
+      if (childExited) lateClean();
+    } else {
+      execCwds.delete(cwdKey);
+      registry.delete(jobId);
+      removeActivePid(jobId, { ...merged, fsMod });
+    }
     try { fsMod.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   }
 }

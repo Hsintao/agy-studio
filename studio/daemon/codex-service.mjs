@@ -32,6 +32,8 @@ const REQUIRED_PLUGIN_FILES = CODEX_PLUGIN_FILES;
 const EXECUTABLE_PLUGIN_FILES = new Set(['mcp/codex-mcp-server.mjs']);
 const QUOTA_CACHE_TTL_MS = 30_000;
 const quotaCache = new Map();
+const quotaHomeGen = new Map();
+let nextQuotaGen = 0;
 
 export const CODEX_ACTIONS = new Set(['syncCodexPlugin', 'getCodexStatus', 'codex.status', 'codex.quota']);
 
@@ -70,35 +72,60 @@ function readStudioCodexPrefs(fsMod, opts = {}) {
 }
 
 async function cachedProbeOfficialCodexQuota(opts = {}) {
+  const transport = opts.transport ?? null;
+  if (transport?.isThirdPartyRelay === true) {
+    return { available: false, reason: 'third_party_relay', accountType: 'apiKey', planType: null, primary: null, secondary: null, credits: null };
+  }
   const fsMod = opts.fsImpl || opts.fsMod || fs;
   const codexHome = opts.codexHome || opts.env?.CODEX_HOME || process.env.CODEX_HOME || path.join(HOME, '.codex');
+  const homeKey = String(codexHome);
+  const tKey = `${homeKey}|${transport?.providerId || ''}|${transport?.baseUrl || ''}|${transport?.wireApi || ''}|${Boolean(transport?.isThirdPartyRelay)}`;
   const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
   const forceRefresh = Boolean(opts.forceRefresh);
   const tag = opts.probeQuotaFn || opts.spawnFn || null;
-  const cacheKey = String(codexHome);
-  const hit = quotaCache.get(cacheKey);
-  if (!forceRefresh && hit && hit.tag === tag && nowMs - hit.ts < QUOTA_CACHE_TTL_MS) {
-    return hit.value;
+
+  const prevHome = quotaHomeGen.get(homeKey);
+  if (prevHome && prevHome.tKey !== tKey) {
+    nextQuotaGen += 1;
+    quotaHomeGen.set(homeKey, { gen: nextQuotaGen, tKey });
   }
+  const hit = quotaCache.get(tKey);
+  if (!forceRefresh && hit && hit.tag === tag) {
+    if (hit.value && nowMs - hit.ts < QUOTA_CACHE_TTL_MS) return hit.value;
+    if (hit.inFlight) return hit.inFlight;
+  }
+
+  const gen = ++nextQuotaGen;
+  quotaHomeGen.set(homeKey, { gen, tKey });
   const probeFn = opts.probeQuotaFn || probeOfficialCodexQuota;
   const env = opts.env ? { ...opts.env } : { ...process.env };
   if (codexHome && !env.CODEX_HOME) env.CODEX_HOME = codexHome;
-  try {
-    const res = await probeFn({
-      timeoutMs: opts.timeoutMs ?? 4000,
-      transport: opts.transport ?? null,
-      spawnFn: opts.spawnFn,
-      env,
-      codexBin: opts.codexBin,
-      platform: opts.platform,
-      fsImpl: fsMod,
-    });
-    if (res && typeof res === 'object') {
-      quotaCache.set(cacheKey, { ts: nowMs, value: res, tag });
-      return res;
-    }
-  } catch {}
-  return { available: false, reason: 'probe_failed', accountType: null, planType: null, primary: null, secondary: null, credits: null };
+
+  const probePromise = (async () => {
+    try {
+      const res = await probeFn({
+        timeoutMs: opts.timeoutMs ?? 4000,
+        transport,
+        spawnFn: opts.spawnFn,
+        env,
+        codexBin: opts.codexBin,
+        platform: opts.platform,
+        fsImpl: fsMod,
+      });
+      if (res && typeof res === 'object') {
+        if (quotaHomeGen.get(homeKey)?.gen === gen && quotaCache.get(tKey)?.gen === gen) {
+          quotaCache.set(tKey, { gen, ts: nowMs, value: res, inFlight: null, tag });
+        }
+        return res;
+      }
+    } catch {}
+    const cur = quotaCache.get(tKey);
+    if (cur && cur.gen === gen) quotaCache.set(tKey, { ...cur, inFlight: null });
+    return { available: false, reason: 'probe_failed', accountType: null, planType: null, primary: null, secondary: null, credits: null };
+  })();
+
+  quotaCache.set(tKey, { gen, ts: !forceRefresh && hit?.tag === tag ? hit.ts : 0, value: !forceRefresh && hit?.tag === tag ? hit.value : null, inFlight: probePromise, tag });
+  return probePromise;
 }
 
 export function probeLocalCodexStatus(opts = {}) {
@@ -141,7 +168,7 @@ export function probeLocalCodexStatus(opts = {}) {
   const isThirdPartyRelay = Boolean(transport.isThirdPartyRelay);
 
   let telemetry = {
-    ok: true, totalRuns: 0, reviewRuns: 0, execRuns: 0, resumeRuns: 0,
+    ok: true, totalRuns: 0, last7dRuns: 0, reviewRuns: 0, execRuns: 0, resumeRuns: 0,
     totalEstimatedUsd: 0, last7dEstimatedUsd: 0, todayEstimatedUsd: 0, lastRunAt: null, lastModel: null, lastProvider: null,
   };
   try {

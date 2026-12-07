@@ -460,16 +460,53 @@ export function isCodexExecEnabled({ env = process.env, stateDir, homeDir, platf
   const fsUse = fsImpl || fsMod || fs;
   const resolved = resolvePolicyPaths({ env, stateDir, homeDir, platform });
   const prefs = readJsonSafe(resolved.pathMod.join(resolved.stateDir, 'studio-prefs.json'), fsUse);
-  if (prefs?.codexExecEnabled === true) return { enabled: true, source: 'prefs' };
+  if (Boolean(prefs?.codexPluginEnabled) && Boolean(prefs?.codexExecEnabled)) return { enabled: true, source: 'prefs' };
   if (String(env?.AGY_CODEX_EXEC_ENABLED || '').trim() === '1') return { enabled: true, source: 'env' };
   return { enabled: false, source: 'default' };
+}
+
+function normalizePolicyMatchKey(rawPath, policyOpts) {
+  const p = canonicalizePath(rawPath, policyOpts).replace(/\\/g, '/').replace(/\/+$/, '');
+  return policyOpts.platform === 'win32' || policyOpts.platform === 'darwin' ? p.toLowerCase() : p;
+}
+
+function resolveGitWorkflowGovernance(policyPath, { gitCommonDir, mainRoot, policyOpts }) {
+  const policy = readJsonSafe(policyPath, policyOpts.fsMod);
+  const validModes = new Set(['observe', 'protect-main', 'worktree-only']);
+  const defaultMode = validModes.has(policy?.defaultMode) ? policy.defaultMode : 'observe';
+  const projects = policy?.projects && typeof policy.projects === 'object' && !Array.isArray(policy.projects) ? policy.projects : {};
+  const commonKey = normalizePolicyMatchKey(gitCommonDir, policyOpts);
+  const mainKey = mainRoot ? normalizePolicyMatchKey(mainRoot, policyOpts) : '';
+  let matched = null;
+  for (const [key, entry] of Object.entries(projects)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const keyNorm = normalizePolicyMatchKey(key, policyOpts);
+    const entryMainNorm = typeof entry.mainRoot === 'string' && entry.mainRoot.trim() ? normalizePolicyMatchKey(entry.mainRoot, policyOpts) : '';
+    if (keyNorm === commonKey) { matched = entry; break; }
+    if (!matched && ((mainKey && keyNorm === mainKey) || (mainKey && entryMainNorm === mainKey))) matched = entry;
+  }
+  const mode = validModes.has(matched?.mode) ? matched.mode : defaultMode;
+  const extraBranches = Array.isArray(matched?.protectedBranches) ? matched.protectedBranches.filter((b) => typeof b === 'string' && b.trim()) : [];
+  return { mode, extraBranches };
+}
+
+function isBranchProtected(branch, extraBranches, platform) {
+  if (PROTECTED_BRANCH_RE.test(branch)) return true;
+  const fold = (s) => (platform === 'win32' || platform === 'darwin' ? s.toLowerCase() : s);
+  const b = fold(branch);
+  return extraBranches.some((raw) => {
+    const p = fold(raw.trim());
+    if (!p) return false;
+    return p.endsWith('/*') ? b.startsWith(p.slice(0, -1)) : b === p;
+  });
 }
 
 /** Enforce linked-worktree and branch isolation before any Codex write execution. */
 export function evaluateWorktreeIsolation({ cwd, allowNonWorktree = false, execFileSyncFn = execFileSync, fsImpl = fs, fsMod, env = process.env, stateDir, homeDir, platform } = {}) {
   const fsUse = fsImpl || fsMod || fs;
-  const policyOpts = { env, stateDir, homeDir, platform, fsMod: fsUse };
-  const { pathMod, stateDir: resolvedStateDir, platform: plat } = resolvePolicyPaths(policyOpts);
+  const plat = platform || process.platform;
+  const policyOpts = { env, stateDir, homeDir, platform: plat, fsMod: fsUse };
+  const { pathMod, stateDir: resolvedStateDir } = resolvePolicyPaths(policyOpts);
   const fail = (code, reason, extra = {}) => ({ allowed: false, code, reason, worktreeRoot: null, branch: null, isLinkedWorktree: false, isProtectedRepo: false, ...extra });
 
   if (typeof cwd !== 'string' || !cwd.trim()) return fail('not_a_git_repo', 'Working directory (cwd) is required.');
@@ -493,12 +530,11 @@ export function evaluateWorktreeIsolation({ cwd, allowNonWorktree = false, execF
   const gitCommonDir = canonicalizePath(pathMod.resolve(canonicalCwd, revLines[3]), policyOpts);
   const isLinkedWorktree = plat === 'win32' ? gitDir.toLowerCase() !== gitCommonDir.toLowerCase() : gitDir !== gitCommonDir;
 
-  const commonParent = pathMod.basename(gitCommonDir) === '.git' ? pathMod.dirname(gitCommonDir) : '';
+  const mainRoot = pathMod.basename(gitCommonDir) === '.git' ? pathMod.dirname(gitCommonDir) : worktreeRoot;
   const hasHooksGuard = fsUse.existsSync(pathMod.join(worktreeRoot, '.githooks', 'guard-main-branch.mjs')) ||
-    Boolean(commonParent && fsUse.existsSync(pathMod.join(commonParent, '.githooks', 'guard-main-branch.mjs')));
-  const repoPrefs = readJsonSafe(pathMod.join(worktreeRoot, 'studio-prefs.json'), fsUse);
-  const statePrefs = readJsonSafe(pathMod.join(resolvedStateDir, 'studio-prefs.json'), fsUse);
-  const isProtectedRepo = Boolean(hasHooksGuard || PROTECTED_WORKFLOW_MODES.has(repoPrefs?.gitWorkflowMode) || PROTECTED_WORKFLOW_MODES.has(statePrefs?.gitWorkflowMode));
+    Boolean(mainRoot && fsUse.existsSync(pathMod.join(mainRoot, '.githooks', 'guard-main-branch.mjs')));
+  const gov = resolveGitWorkflowGovernance(pathMod.join(resolvedStateDir, 'git-workflow-policy.json'), { gitCommonDir, mainRoot, policyOpts });
+  const isProtectedRepo = Boolean(hasHooksGuard || PROTECTED_WORKFLOW_MODES.has(gov.mode));
 
   let branch = null;
   try {
@@ -507,7 +543,7 @@ export function evaluateWorktreeIsolation({ cwd, allowNonWorktree = false, execF
   } catch {}
 
   if (!branch) return fail('detached_head_blocked', 'Detached HEAD is blocked for Codex write execution; check out a named feature branch in a linked worktree.', { worktreeRoot, branch: null, isLinkedWorktree, isProtectedRepo });
-  if (PROTECTED_BRANCH_RE.test(branch)) return fail('protected_branch_blocked', `Protected branch '${branch}' is blocked for Codex write execution; use a feature branch in a linked worktree.`, { worktreeRoot, branch, isLinkedWorktree, isProtectedRepo });
+  if (isBranchProtected(branch, gov.extraBranches, plat)) return fail('protected_branch_blocked', `Protected branch '${branch}' is blocked for Codex write execution; use a feature branch in a linked worktree.`, { worktreeRoot, branch, isLinkedWorktree, isProtectedRepo });
 
   if (!isLinkedWorktree) {
     if (allowNonWorktree !== true || isProtectedRepo) {

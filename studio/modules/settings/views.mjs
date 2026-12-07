@@ -659,9 +659,9 @@ function renderCodexStatusRow(state, L) {
     const cliPart = cs.codexAvailable ? (cs.codexVersion || 'codex') : L('未检测到 codex CLI', 'codex CLI unavailable');
     const oq = cs.officialQuota;
     const tel = cs.telemetry || {};
-    const runs7d = Number(tel.totalRuns || 0);
+    const runs7d = Number(tel.last7dRuns ?? tel.totalRuns ?? 0);
     const usd7d = Number(tel.last7dEstimatedUsd || 0).toFixed(2);
-    const telPart = L(`7d 本地用量: ${runs7d} 次 · 约 $${usd7d}`, `7d local: ${runs7d} runs · ~$${usd7d}`);
+    const telPart = L(`7d: ${runs7d} 次 · ~$${usd7d}`, `7d: ${runs7d} runs · ~$${usd7d}`);
     if (oq?.available) {
       const p5 = oq.primary && Number.isFinite(oq.primary.remainingPct) ? `${Math.round(oq.primary.remainingPct)}%` : '—';
       const p7 = oq.secondary && Number.isFinite(oq.secondary.remainingPct) ? `${Math.round(oq.secondary.remainingPct)}%` : '—';

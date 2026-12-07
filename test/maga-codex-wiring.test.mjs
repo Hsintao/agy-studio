@@ -373,6 +373,94 @@ test('codex.status({ includeQuota: true }) and codex.quota enforce 30s cache, fo
     assert.equal(failed.ok, true);
     assert.equal(failed.available, false);
     assert.equal(failed.officialQuota?.reason, 'probe_failed');
+
+    // Concurrent cache misses deduplicate into 1 probeQuotaFn invocation, and forceRefresh generation guard prevents stale overwrite
+    let releaseSlow = null;
+    const slowGate = new Promise((resolve) => {
+      releaseSlow = resolve;
+    });
+    let concCalls = 0;
+    const slowProbe = async () => {
+      concCalls += 1;
+      if (concCalls === 1) {
+        await slowGate;
+        return {
+          available: true,
+          reason: 'ok',
+          accountType: 'chatgpt',
+          planType: 'plus',
+          primary: { usedPercent: 50, remainingPct: 50, windowDurationMins: 300, resetsAt: 2000 },
+          secondary: null,
+          credits: null,
+        };
+      }
+      return {
+        available: true,
+        reason: 'ok',
+        accountType: 'chatgpt',
+        planType: 'pro',
+        primary: { usedPercent: 10, remainingPct: 90, windowDurationMins: 300, resetsAt: 3000 },
+        secondary: null,
+        credits: null,
+      };
+    };
+    const concOpts = { ...rpcOpts, codexHome: path.join(dirs.root, 'codex-conc'), probeQuotaFn: slowProbe, nowMs: 2_000_000 };
+    fs.mkdirSync(concOpts.codexHome, { recursive: true });
+    fs.writeFileSync(path.join(concOpts.codexHome, 'config.toml'), 'model_provider = "openai"\n', 'utf8');
+
+    const p1 = handleCodexRpc('codex.quota', {}, concOpts);
+    const p2 = handleCodexRpc('codex.quota', {}, concOpts);
+    const pForce = handleCodexRpc('codex.quota', { forceRefresh: true }, { ...concOpts, nowMs: 2_001_000 });
+    const forcedRes = await pForce;
+    assert.equal(forcedRes.officialQuota?.primary?.remainingPct, 90);
+    assert.equal(concCalls, 2, 'concurrent misses deduplicate to 1 + 1 forceRefresh');
+
+    releaseSlow();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.equal(r1.officialQuota?.primary?.remainingPct, 50);
+    assert.equal(r2.officialQuota?.primary?.remainingPct, 50);
+    assert.equal(concCalls, 2);
+
+    const postSlow = await handleCodexRpc('codex.quota', {}, { ...concOpts, nowMs: 2_002_000 });
+    assert.equal(postSlow.officialQuota?.primary?.remainingPct, 90, 'older in-flight probe must not overwrite newer generation');
+
+    // Switching from official transport to third-party relay within 30s TTL must short-circuit immediately
+    let relayProbeCalls = 0;
+    const relayHome = path.join(dirs.root, 'codex-relay-switch');
+    fs.mkdirSync(relayHome, { recursive: true });
+    fs.writeFileSync(path.join(relayHome, 'config.toml'), 'model_provider = "openai"\n', 'utf8');
+    const switchOpts = {
+      ...rpcOpts,
+      codexHome: relayHome,
+      nowMs: 3_000_000,
+      probeQuotaFn: async () => {
+        relayProbeCalls += 1;
+        return {
+          available: true,
+          reason: 'ok',
+          accountType: 'chatgpt',
+          planType: 'plus',
+          primary: { usedPercent: 20, remainingPct: 80, windowDurationMins: 300, resetsAt: 4000 },
+          secondary: null,
+          credits: null,
+        };
+      },
+    };
+    const officialFirst = await handleCodexRpc('codex.quota', {}, switchOpts);
+    assert.equal(officialFirst.available, true);
+    assert.equal(relayProbeCalls, 1);
+
+    fs.writeFileSync(
+      path.join(relayHome, 'config.toml'),
+      'model_provider = "crs"\n[model_providers.crs]\nname = "crs"\nbase_url = "https://relay.example.com/openai"\n',
+      'utf8'
+    );
+    const switchedRelay = await handleCodexRpc('codex.quota', {}, { ...switchOpts, nowMs: 3_005_000 });
+    assert.equal(switchedRelay.ok, true);
+    assert.equal(switchedRelay.available, false);
+    assert.equal(switchedRelay.officialQuota?.reason, 'third_party_relay');
+    assert.equal(switchedRelay.transport?.isThirdPartyRelay, true);
+    assert.equal(relayProbeCalls, 1, 'relay transport must short-circuit before cache or probe');
   } finally {
     dirs.cleanup();
   }
@@ -635,15 +723,15 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
           provider: 'crs',
           isThirdPartyRelay: true,
           officialQuota: { available: false, reason: 'third_party_relay' },
-          telemetry: { totalRuns: 5, last7dEstimatedUsd: 1.25 },
+          telemetry: { totalRuns: 19, last7dRuns: 4, last7dEstimatedUsd: 1.25 },
         },
       },
       L: (zh, en) => en,
     }
   );
   assert.match(l3RelayTelHtml, /crs · Relay/);
-  assert.match(l3RelayTelHtml, /5 runs/);
-  assert.match(l3RelayTelHtml, /\$1\.25/);
+  assert.match(l3RelayTelHtml, /7d: 4 runs · ~\$1\.25/);
+  assert.doesNotMatch(l3RelayTelHtml, /19 runs/);
 
   const l1Html = renderL1(
     { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' },

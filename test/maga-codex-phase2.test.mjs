@@ -31,6 +31,7 @@ const {
   MODEL_ID_RE,
   validateModelId,
   parseJsonlEvents,
+  killProcessTree,
   recordActivePid,
   removeActivePid,
   appendTelemetryReceipt,
@@ -180,12 +181,14 @@ test('Phase 2 static invariants: exec-schema, mcp_config, SKILL.md, AGENTS.md < 
 test('codex-policy: opt-in gate, protected branches/paths, real git worktree isolation & owned_files containment', () => {
   const sb = makeTempEnv('maga-cdx-pol-');
   try {
-    // 1. Exec opt-in gate
+    // 1. Exec opt-in gate (requires BOTH codexPluginEnabled && codexExecEnabled in prefs)
     assert.deepEqual(isCodexExecEnabled({ stateDir: sb.stateDir, env: {} }), { enabled: false, source: 'default' });
     fs.writeFileSync(path.join(sb.stateDir, 'studio-prefs.json'), '{bad json', 'utf8');
     assert.deepEqual(isCodexExecEnabled({ stateDir: sb.stateDir, env: {} }), { enabled: false, source: 'default' });
+    fs.writeFileSync(path.join(sb.stateDir, 'studio-prefs.json'), JSON.stringify({ codexPluginEnabled: false, codexExecEnabled: true }), 'utf8');
+    assert.deepEqual(isCodexExecEnabled({ stateDir: sb.stateDir, env: {} }), { enabled: false, source: 'default' });
     assert.deepEqual(isCodexExecEnabled({ stateDir: sb.stateDir, env: { AGY_CODEX_EXEC_ENABLED: '1' } }), { enabled: true, source: 'env' });
-    fs.writeFileSync(path.join(sb.stateDir, 'studio-prefs.json'), JSON.stringify({ codexExecEnabled: true }), 'utf8');
+    fs.writeFileSync(path.join(sb.stateDir, 'studio-prefs.json'), JSON.stringify({ codexPluginEnabled: true, codexExecEnabled: true }), 'utf8');
     assert.deepEqual(isCodexExecEnabled({ stateDir: sb.stateDir, env: {} }), { enabled: true, source: 'prefs' });
 
     // 2. Protected branch & path patterns
@@ -217,13 +220,30 @@ test('codex-policy: opt-in gate, protected branches/paths, real git worktree iso
     assert.equal(primAllow.allowed, true);
     assert.equal(primAllow.mode, 'primary_feature_branch');
 
-    // Protected repo via studio-prefs.json gitWorkflowMode=worktree-only rejects allowNonWorktree=true
-    fs.writeFileSync(path.join(mainRepo, 'studio-prefs.json'), JSON.stringify({ gitWorkflowMode: 'worktree-only' }), 'utf8');
+    // Protected repo + custom protectedBranches via <stateDir>/git-workflow-policy.json
+    const policyFile = path.join(sb.stateDir, 'git-workflow-policy.json');
+    const commonGitDirKey = path.join(mainRepo, '.git').replace(/\\/g, '/');
+    fs.writeFileSync(policyFile, JSON.stringify({
+      schema: 1,
+      defaultMode: 'observe',
+      projects: {
+        [commonGitDirKey]: { mode: 'protect-main', mainRoot: mainRepo, protectedBranches: ['production'] },
+      },
+    }), 'utf8');
     const prefsProt = evaluateWorktreeIsolation({ cwd: mainRepo, allowNonWorktree: true, stateDir: sb.stateDir, env: {} });
     assert.equal(prefsProt.allowed, false);
     assert.equal(prefsProt.code, 'worktree_required');
     assert.equal(prefsProt.isProtectedRepo, true);
-    fs.rmSync(path.join(mainRepo, 'studio-prefs.json'));
+
+    // Custom protected branch 'production' blocked even inside linked worktree
+    gitIn(wtDir, ['checkout', '-b', 'production']);
+    assert.equal(evaluateWorktreeIsolation({ cwd: wtDir, stateDir: sb.stateDir, env: {} }).code, 'protected_branch_blocked');
+    gitIn(wtDir, ['checkout', 'feat/iso-check']);
+
+    // defaultMode=worktree-only blocks allowNonWorktree even for unlisted repo
+    fs.writeFileSync(policyFile, JSON.stringify({ schema: 1, defaultMode: 'worktree-only', projects: {} }), 'utf8');
+    assert.equal(evaluateWorktreeIsolation({ cwd: mainRepo, allowNonWorktree: true, stateDir: sb.stateDir, env: {} }).code, 'worktree_required');
+    fs.rmSync(policyFile);
 
     // Protected repo (.githooks/guard-main-branch.mjs) rejects allowNonWorktree=true
     fs.mkdirSync(path.join(mainRepo, '.githooks'), { recursive: true });
@@ -310,6 +330,50 @@ test('codex-exec: delta snapshot, porcelain -z renames, scope audit, 5 gates, mu
     gitIn(wtDir, ['reset', '--hard', 'HEAD~1']);
     fs.writeFileSync(path.join(wtDir, 'src', 'app.mjs'), 'export const v = 1;\n', 'utf8');
 
+    // Audit 3: gitignored / .git/info/exclude governance files tamper detection (AGENTS.md, .agents/, .githooks/, .git pointer)
+    const commonExclude = path.join(sb.root, 'main-repo', '.git', 'info', 'exclude');
+    fs.appendFileSync(commonExclude, '\nAGENTS.md\nGEMINI.md\n.agents/\n.githooks/\n', 'utf8');
+    fs.mkdirSync(path.join(wtDir, '.agents'), { recursive: true });
+    fs.writeFileSync(path.join(wtDir, '.agents', 'locks.json'), '{"schema":1}\n', 'utf8');
+    const preProtSnap = snapshotWorktreeState(wtDir);
+    fs.writeFileSync(path.join(wtDir, 'AGENTS.md'), '# Ignored tamper\n', 'utf8');
+    fs.writeFileSync(path.join(wtDir, 'GEMINI.md'), '# Ignored gemini\n', 'utf8');
+    fs.writeFileSync(path.join(wtDir, '.agents', 'locks.json'), '{"tamper":true}\n', 'utf8');
+    fs.mkdirSync(path.join(wtDir, '.githooks'), { recursive: true });
+    fs.writeFileSync(path.join(wtDir, '.githooks', 'evil.sh'), 'echo hi\n', 'utf8');
+    const origGitPtr = fs.readFileSync(path.join(wtDir, '.git'), 'utf8');
+    fs.writeFileSync(path.join(wtDir, '.git'), `${origGitPtr} `, 'utf8');
+    const postProtSnap = snapshotWorktreeState(wtDir);
+    const protDelta = computeWorktreeDelta(preProtSnap, postProtSnap, wtDir);
+    const protAudit = auditChangedFiles(protDelta.changedFiles, ['src/app.mjs']);
+    assert.deepEqual(protAudit.protectedPathViolations, ['.agents/locks.json', '.git', '.githooks/evil.sh', 'AGENTS.md', 'GEMINI.md']);
+    assert.equal(protAudit.scopeClean, false);
+    fs.writeFileSync(path.join(wtDir, '.git'), origGitPtr, 'utf8');
+    fs.rmSync(path.join(wtDir, '.githooks'), { recursive: true, force: true });
+    fs.rmSync(path.join(wtDir, '.agents'), { recursive: true, force: true });
+    fs.rmSync(path.join(wtDir, 'GEMINI.md'), { force: true });
+    gitIn(wtDir, ['checkout', '--', 'AGENTS.md']);
+
+    // Audit 4: MM index-only change on already-dirty file (disk unchanged, staged index blob changed)
+    fs.writeFileSync(path.join(wtDir, 'src', 'other.mjs'), 'export const o = 777;\n', 'utf8');
+    const preIdxSnap = snapshotWorktreeState(wtDir);
+    gitIn(wtDir, ['add', 'src/other.mjs']);
+    const postIdxSnap = snapshotWorktreeState(wtDir);
+    const idxDelta = computeWorktreeDelta(preIdxSnap, postIdxSnap, wtDir);
+    assert.ok(idxDelta.changedFiles.includes('src/other.mjs'), 'Index-only stage change on dirty file must be detected');
+    gitIn(wtDir, ['reset', 'HEAD', '--', 'src/other.mjs']);
+    gitIn(wtDir, ['checkout', '--', 'src/other.mjs']);
+
+    // Audit 5: Committed rename (`--no-renames`) flags BOTH deleted source and added dest
+    const preRenSnap = snapshotWorktreeState(wtDir);
+    gitIn(wtDir, ['mv', 'src/other.mjs', 'src/renamed.mjs']);
+    gitIn(wtDir, ['commit', '-m', 'rename']);
+    const postRenSnap = snapshotWorktreeState(wtDir);
+    const renDelta = computeWorktreeDelta(preRenSnap, postRenSnap, wtDir);
+    const renAudit = auditChangedFiles(renDelta.changedFiles, ['src/renamed.mjs']);
+    assert.deepEqual(renAudit.outOfScopeFiles, ['src/other.mjs']);
+    gitIn(wtDir, ['reset', '--hard', 'HEAD~1']);
+
     // Audit scope & protected paths (even if AGENTS.md was listed in owned_files)
     const audit = auditChangedFiles(['src/dir/a.mjs', 'src/dir2/b.mjs', 'AGENTS.md'], ['src/dir/', 'AGENTS.md']);
     assert.deepEqual(audit.outOfScopeFiles, ['src/dir2/b.mjs']);
@@ -320,8 +384,8 @@ test('codex-exec: delta snapshot, porcelain -z renames, scope audit, 5 gates, mu
     const g1 = await runCodexExec({ cwd: wtDir, prompt: 'Edit', owned_files: ['src/app.mjs'], homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, env: {} });
     assert.equal(g1.code, 'exec_disabled');
 
-    // Enable exec
-    fs.writeFileSync(path.join(sb.stateDir, 'studio-prefs.json'), JSON.stringify({ codexExecEnabled: true }), 'utf8');
+    // Enable exec (requires BOTH codexPluginEnabled && codexExecEnabled)
+    fs.writeFileSync(path.join(sb.stateDir, 'studio-prefs.json'), JSON.stringify({ codexPluginEnabled: true, codexExecEnabled: true }), 'utf8');
 
     // Gate 2: worktree_required (when running on primary checkout)
     const g2 = await runCodexExec({ cwd: path.join(sb.root, 'main-repo'), prompt: 'Edit', owned_files: ['src/app.mjs'], homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, env: {} });
@@ -332,7 +396,7 @@ test('codex-exec: delta snapshot, porcelain -z renames, scope audit, 5 gates, mu
     assert.equal(g3.code, 'relay_repo_not_allowlisted');
 
     // Allowlist worktree
-    fs.writeFileSync(path.join(sb.stateDir, 'studio-prefs.json'), JSON.stringify({ codexExecEnabled: true, codexRelayAllowedRepos: [wtDir] }), 'utf8');
+    fs.writeFileSync(path.join(sb.stateDir, 'studio-prefs.json'), JSON.stringify({ codexPluginEnabled: true, codexExecEnabled: true, codexRelayAllowedRepos: [wtDir] }), 'utf8');
 
     // Gate 4: invalid_model + file_outside_cwd
     const g4a = await runCodexExec({ cwd: wtDir, prompt: 'Edit', owned_files: ['src/app.mjs'], model: '-c bad=1', homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, env: {} });
@@ -498,6 +562,86 @@ test('codex-exec: delta snapshot, porcelain -z renames, scope audit, 5 gates, mu
     assert.equal(toutRes.code, 'codex_timeout');
     assert.equal(ACTIVE_EXEC_CWDS.has(wtDir), false);
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(sb.stateDir, 'codex-active-pids.json'), 'utf8')).entries, {});
+
+    // Audit 6: Win32 failed taskkill retains PID + ACTIVE_EXEC_CWDS lock + surfaces cleanup_unresolved until child closes
+    const failKillAlive = await killProcessTree(74001, {
+      platform: 'win32',
+      killFn: () => true,
+      spawnFn: () => { const k = new EventEmitter(); setImmediate(() => k.emit('close', 1)); return k; },
+    });
+    assert.equal(failKillAlive.killed, false);
+    assert.equal(failKillAlive.reason, 'taskkill_failed');
+
+    const failKillEsrch = await killProcessTree(74002, {
+      platform: 'win32',
+      killFn: () => { const e = new Error('ESRCH'); e.code = 'ESRCH'; throw e; },
+      spawnFn: () => { const k = new EventEmitter(); setImmediate(() => k.emit('close', 1)); return k; },
+    });
+    assert.equal(failKillEsrch.killed, true);
+
+    const zombieChild = makeFakeChild(74003);
+    const unresReg = new Map();
+    const unresCwds = new Set();
+    const unresRes = await runCodexExec({
+      cwd: wtDir, prompt: 'Zombie kill failure', owned_files: ['src/app.mjs'],
+      homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, env: {},
+      platform: 'darwin', timeoutMs: 25, killGraceMs: 15,
+      jobRegistry: unresReg, activeExecCwds: unresCwds,
+      execFileSyncFn: (cmd, args) => cmd === 'codex' ? 'codex-cli 0.174.0\n' : execFileSync(cmd, args, { encoding: 'utf8' }),
+      killFn: () => { const e = new Error('EPERM'); e.code = 'EPERM'; throw e; },
+      spawnFn: () => zombieChild,
+    });
+    assert.equal(unresRes.code, 'codex_timeout');
+    assert.equal(unresRes.cleanup_unresolved, true);
+    assert.equal(unresCwds.has(wtDir), true);
+    assert.equal(unresReg.has(unresRes.job_id), true);
+    assert.ok(JSON.parse(fs.readFileSync(path.join(sb.stateDir, 'codex-active-pids.json'), 'utf8')).entries[unresRes.job_id]);
+
+    zombieChild.emit('close', 1, null);
+    assert.equal(unresCwds.has(wtDir), false);
+    assert.equal(unresReg.has(unresRes.job_id), false);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(sb.stateDir, 'codex-active-pids.json'), 'utf8')).entries[unresRes.job_id], undefined);
+
+    // Hermetic win32 end-to-end failed taskkill inside runCodexExec retains lowercased worktree lock & PID until child closes
+    const winMem = new Map();
+    const winFs = {
+      existsSync: (p) => winMem.has(p),
+      statSync: (p) => ({ isDirectory: () => p === 'C:\\wt' }),
+      readFileSync: (p) => { if (!winMem.has(p)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); return winMem.get(p); },
+      writeFileSync: (p, d) => winMem.set(p, String(d)),
+      renameSync: (a, b) => { winMem.set(b, winMem.get(a)); winMem.delete(a); },
+      mkdirSync: () => {},
+      mkdtempSync: () => path.join(sb.root, 'win-tmp'),
+      rmSync: () => {},
+      realpathSync: { native: (p) => p },
+    };
+    const winZombie = makeFakeChild(74004);
+    const winReg = new Map();
+    const winCwds = new Set();
+    const winUnres = await runCodexExec({
+      cwd: 'C:\\wt', prompt: 'Win32 zombie', owned_files: ['src/app.mjs'],
+      platform: 'win32', homeDir: 'C:\\Users\\a', codexHome: 'C:\\Users\\a\\.codex', stateDir: 'C:\\state',
+      env: { AGY_CODEX_EXEC_ENABLED: '1' }, timeoutMs: 25, killGraceMs: 15,
+      fsImpl: winFs, jobRegistry: winReg, activeExecCwds: winCwds, resolveSpawnSpec: false,
+      execFileSyncFn: (cmd, args) => {
+        if (cmd === 'codex') return 'codex-cli 0.174.0\n';
+        if (args.includes('--is-inside-work-tree')) return 'true\nC:\\wt\nC:\\repo\\.git\\worktrees\\wt\nC:\\repo\\.git\n';
+        if (args.includes('symbolic-ref')) return 'feat/win\n';
+        return '';
+      },
+      killFn: () => true,
+      spawnFn: (bin) => {
+        if (bin === 'taskkill') { const k = new EventEmitter(); setImmediate(() => k.emit('close', 1)); return k; }
+        return winZombie;
+      },
+    });
+    assert.equal(winUnres.code, 'codex_timeout');
+    assert.equal(winUnres.cleanup_unresolved, true);
+    assert.equal(winCwds.has('c:\\wt'), true);
+    assert.ok(JSON.parse(winMem.get('C:\\state\\codex-active-pids.json')).entries[winUnres.job_id]);
+    winZombie.emit('close', 1, null);
+    assert.equal(winCwds.has('c:\\wt'), false);
+    assert.equal(JSON.parse(winMem.get('C:\\state\\codex-active-pids.json')).entries[winUnres.job_id], undefined);
   } finally {
     sb.cleanup();
   }
@@ -616,6 +760,7 @@ test('codex-quota: relay short-circuit, apiKey error, ChatGPT 5h/7d snapshot, ti
     const sum = summarizeCodexTelemetry({ stateDir: sb.stateDir, windowDays: 7, nowMs: nowRef });
     assert.equal(sum.ok, true);
     assert.equal(sum.totalRuns, 3);
+    assert.equal(sum.last7dRuns, 2);
     assert.equal(sum.reviewRuns, 1);
     assert.equal(sum.execRuns, 1);
     assert.equal(sum.resumeRuns, 1);
@@ -699,11 +844,19 @@ test('codex-mcp-server: 6 MCP tools dispatch, status/quota extensions, arg-sanit
     assert.equal(blockedExec.code, 'exec_disabled');
 
     // Enable exec and test codex_exec + codex_cancel + codex_resume invalid session_id
-    fs.writeFileSync(path.join(sb.stateDir, 'studio-prefs.json'), JSON.stringify({ codexExecEnabled: true, codexRelayAllowedRepos: [wtDir] }), 'utf8');
+    fs.writeFileSync(path.join(sb.stateDir, 'studio-prefs.json'), JSON.stringify({ codexPluginEnabled: true, codexExecEnabled: true, codexRelayAllowedRepos: [wtDir] }), 'utf8');
     send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'codex_exec', arguments: { cwd: wtDir, prompt: 'Long edit', owned_files: ['src/app.mjs'] } } });
     await new Promise((r) => setTimeout(r, 25));
     send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'codex_cancel', arguments: { job_id: 'all' } } });
     send({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'codex_resume', arguments: { cwd: wtDir, session_id: '--bad', prompt: 'Next' } } });
+
+    // Audit 7a: split multi-byte UTF-8 JSON-RPC request across two Buffer chunks
+    const utf8Msg = `${JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'codex_resume', arguments: { cwd: wtDir, session_id: '-x', prompt: '你好🚀测试' } } })}\n`;
+    const utf8Buf = Buffer.from(utf8Msg, 'utf8');
+    const splitAt = utf8Msg.indexOf('你好') >= 0 ? Buffer.byteLength(utf8Msg.slice(0, utf8Msg.indexOf('你好')), 'utf8') + 1 : Math.floor(utf8Buf.length / 2);
+    input.write(utf8Buf.subarray(0, splitAt));
+    input.write(utf8Buf.subarray(splitAt));
+
     input.end();
     await server.waitIdle();
 
@@ -711,6 +864,24 @@ test('codex-mcp-server: 6 MCP tools dispatch, status/quota extensions, arg-sanit
     assert.equal(JSON.parse(mById.get(5).result.content[0].text).error, 'codex_cancelled');
     assert.equal(JSON.parse(mById.get(6).result.content[0].text).ok, true);
     assert.equal(JSON.parse(mById.get(7).result.content[0].text).code, 'invalid_session_id');
+    assert.equal(JSON.parse(mById.get(8).result.content[0].text).code, 'invalid_session_id');
+
+    // Audit 7b: shutdown() aborts in-flight codex_quota probe and awaits killProcessTree cleanup
+    fs.writeFileSync(path.join(sb.codexHome, 'config.toml'), 'model_provider = "openai"\n', 'utf8');
+    const qInput = new PassThrough();
+    const qOutput = new PassThrough();
+    const qKills = [];
+    let qChild = null;
+    const qServer = createMcpServer({
+      input: qInput, output: qOutput, homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir,
+      platform: 'darwin', skipStartupReap: true, env: {}, killGraceMs: 15,
+      spawnFn: () => { qChild = makeFakeChild(89555); return qChild; },
+      killFn: (pidArg, sig) => { qKills.push([pidArg, sig]); setImmediate(() => qChild?.emit('close', null, sig)); },
+    });
+    qInput.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'codex_quota', arguments: {} } })}\n`);
+    await new Promise((r) => setTimeout(r, 20));
+    await qServer.shutdown('test_shutdown');
+    assert.ok(qKills.some(([p]) => p === -89555), 'shutdown() must abort and kill in-flight codex_quota child');
   } finally {
     sb.cleanup();
   }

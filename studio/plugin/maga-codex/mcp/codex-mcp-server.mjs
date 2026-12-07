@@ -5,6 +5,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import {
   classifyCodexTransport,
@@ -336,14 +337,32 @@ export async function dispatchJsonRpcMessage(msg, runtimeOpts = {}) {
 export function createMcpServer(opts = {}) {
   const input = opts.input || process.stdin;
   const output = opts.output || process.stdout;
-  const runtimeOpts = { ...opts, jobRegistry: opts.jobRegistry || defaultActiveJobs };
+  const activeQuotaProbes = new Set();
+  const baseProbeQuota = opts.probeOfficialCodexQuotaFn || probeOfficialCodexQuota;
+  let shuttingDown = false;
+  const runtimeOpts = {
+    ...opts,
+    jobRegistry: opts.jobRegistry || defaultActiveJobs,
+    probeOfficialCodexQuotaFn: (probeOpts = {}) => {
+      const ac = new AbortController();
+      if (shuttingDown) ac.abort();
+      const entry = { controller: ac, promise: null };
+      const p = Promise.resolve()
+        .then(() => baseProbeQuota({ ...probeOpts, signal: probeOpts.signal || ac.signal }))
+        .finally(() => activeQuotaProbes.delete(entry));
+      entry.promise = p;
+      activeQuotaProbes.add(entry);
+      return p;
+    },
+  };
   const killAllFn = runtimeOpts.killAllActiveJobsFn || killAllActiveJobs;
   if (!runtimeOpts.skipStartupReap) {
     void reapStaleRecordedPids(runtimeOpts).catch(() => {});
   }
 
   let lineBuf = '';
-  let shuttingDown = false;
+  const decoder = new StringDecoder('utf8');
+  let inputClosed = false;
   let shutdownPromise = null;
   const inFlight = new Set();
 
@@ -377,7 +396,7 @@ export function createMcpServer(opts = {}) {
   };
 
   const onData = (chunk) => {
-    lineBuf += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    lineBuf += typeof chunk === 'string' ? chunk : decoder.write(chunk);
     const lines = lineBuf.split(/\r?\n/);
     lineBuf = lines.pop() || '';
     for (const line of lines) {
@@ -390,9 +409,20 @@ export function createMcpServer(opts = {}) {
     if (shuttingDown) return shutdownPromise;
     shuttingDown = true;
     shutdownPromise = (async () => {
-      try {
-        await killAllFn(reason, runtimeOpts);
-      } catch {}
+      for (const entry of activeQuotaProbes) entry.controller.abort();
+      const quotaWait = activeQuotaProbes.size > 0
+        ? Promise.race([
+            Promise.allSettled([...activeQuotaProbes].map((e) => e.promise)),
+            new Promise((resolve) => {
+              const t = setTimeout(resolve, Math.max(300, (runtimeOpts.killGraceMs ?? 200) + 150));
+              t?.unref?.();
+            }),
+          ])
+        : Promise.resolve();
+      await Promise.allSettled([
+        Promise.resolve().then(() => killAllFn(reason, runtimeOpts)),
+        quotaWait,
+      ]);
       if (inFlight.size > 0) {
         await Promise.race([
           Promise.allSettled([...inFlight]),
@@ -412,10 +442,14 @@ export function createMcpServer(opts = {}) {
   };
 
   const onInputClose = () => {
-    if (lineBuf.trim()) {
-      const p = processLine(lineBuf).finally(() => inFlight.delete(p));
-      inFlight.add(p);
-      lineBuf = '';
+    if (!inputClosed) {
+      inputClosed = true;
+      lineBuf += decoder.end();
+      if (lineBuf.trim()) {
+        const p = processLine(lineBuf).finally(() => inFlight.delete(p));
+        inFlight.add(p);
+        lineBuf = '';
+      }
     }
     void shutdown('mcp_disconnect');
   };

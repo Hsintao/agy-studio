@@ -306,18 +306,27 @@ export function killProcessTree(pid, opts = {}) {
   if (!Number.isInteger(pid) || pid <= 0) return Promise.resolve({ killed: false, reason: 'invalid_pid' });
 
   if (platform === 'win32') {
+    const isAliveWin = () => defaultIsPidAlive(pid, killFn);
     return new Promise((resolve) => {
-      let settled = false;
-      let timer = null;
+      let settled = false, timer = null;
       const done = (detail) => { if (!settled) { settled = true; if (timer) clearTimeout(timer); resolve(detail); } };
       try {
         const killer = spawnFn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-        killer?.once?.('close', (code) => done({ killed: true, method: 'taskkill', code }));
-        killer?.once?.('error', () => { try { killFn(pid, 'SIGTERM'); } catch {} done({ killed: true, method: 'kill_fallback' }); });
-        timer = setTimeout(() => done({ killed: true, method: 'taskkill_timeout' }), Math.max(200, graceMs));
+        killer?.once?.('close', (code) => {
+          if (code === 0) return done({ killed: true, method: 'taskkill', code: 0 });
+          if (!isAliveWin()) return done({ killed: true, method: 'already_exited', code });
+          done({ killed: false, method: 'taskkill_failed', reason: 'taskkill_failed', code });
+        });
+        killer?.once?.('error', () => {
+          try { killFn(pid, 'SIGTERM'); } catch {}
+          done(isAliveWin() ? { killed: false, method: 'taskkill_error', reason: 'taskkill_error' } : { killed: true, method: 'kill_fallback' });
+        });
+        timer = setTimeout(() => {
+          done(isAliveWin() ? { killed: false, method: 'taskkill_timeout', reason: 'taskkill_timeout' } : { killed: true, method: 'already_exited' });
+        }, Math.max(200, graceMs));
       } catch {
         try { killFn(pid, 'SIGTERM'); } catch {}
-        done({ killed: true, method: 'kill_fallback' });
+        done(isAliveWin() ? { killed: false, method: 'taskkill_error', reason: 'taskkill_error' } : { killed: true, method: 'kill_fallback' });
       }
     });
   }
@@ -343,7 +352,11 @@ export function killProcessTree(pid, opts = {}) {
     if (sendGroupOrPid('SIGTERM') === 'gone') return finish({ killed: true, method: 'already_exited' });
     timer = setTimeout(() => {
       const res = sendGroupOrPid('SIGKILL');
-      finish({ killed: true, method: res === 'gone' ? 'sigterm_group' : 'sigkill_escalation' });
+      finish({
+        killed: res !== 'failed',
+        method: res === 'gone' ? 'sigterm_group' : res === 'failed' ? 'sigkill_failed' : 'sigkill_escalation',
+        ...(res === 'failed' ? { reason: 'sigkill_failed' } : {}),
+      });
     }, graceMs);
   });
 }
@@ -485,7 +498,7 @@ export function triggerJobKill(job, opts = {}) {
       spawnFn: job.spawnFn || opts.spawnFn || spawn,
       killGraceMs: opts.killGraceMs ?? job.killGraceMs,
       child: job.child,
-    }).then((res) => { if (typeof job.onAfterKill === 'function') job.onAfterKill(); return res; });
+    }).then((res) => { if (typeof job.onAfterKill === 'function') job.onAfterKill(res); return res; });
   }
   return job.killPromise;
 }
@@ -577,11 +590,7 @@ export async function runCodexReview(params = {}, opts = {}) {
   const childEnv = opts.codexHome ? { ...env, CODEX_HOME: opts.codexHome } : { ...env };
 
   const jsonlAcc = createJsonlAccumulator();
-  let stdoutLineBuf = '';
-  let stderrBuf = '';
-  let spawnError = null;
-  let timedOut = false;
-
+  let stdoutLineBuf = '', stderrBuf = '', spawnError = null, timedOut = false, childExited = false, cleanupUnresolved = false, activeChild = null;
   const job = { jobId, pid: null, cwd: access.cwd, model, startedAt, status: 'running', cancelReason: null, killPromise: null, child: null, platform, killFn, spawnFn, killGraceMs: opts.killGraceMs, onAfterKill: null };
   registry.set(jobId, job);
 
@@ -599,10 +608,12 @@ export async function runCodexReview(params = {}, opts = {}) {
       try {
         child = spawnFn(spawnSpec.command, spawnSpec.args, { cwd: access.cwd, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'], detached: platform !== 'win32', windowsHide: true, ...spawnSpec.spawnOptsPatch });
       } catch (err) { spawnError = err; return done({ code: null, signal: null }); }
+      activeChild = child;
       job.child = child;
       job.pid = Number.isInteger(child?.pid) ? child.pid : null;
       if (job.pid) recordActivePid(jobId, { pid: job.pid, pgid: job.pid, serverPid: opts.serverPid ?? process.pid, startedAt, platform }, opts);
-      job.onAfterKill = () => {
+      job.onAfterKill = (killRes) => {
+        if (killRes?.killed === false && !childExited) cleanupUnresolved = true;
         if (settled || postKillTimer) return;
         postKillTimer = setTimeout(() => { try { child?.stdout?.destroy?.(); } catch {} try { child?.stderr?.destroy?.(); } catch {} done({ code: null, signal: 'SIGKILL' }); }, 15);
       };
@@ -615,7 +626,8 @@ export async function runCodexReview(params = {}, opts = {}) {
       });
       child.stderr?.on?.('data', (chunk) => { if (stderrBuf.length < 4096) stderrBuf += String(chunk).slice(0, 4096 - stderrBuf.length); });
       child.once?.('error', (err) => { spawnError = err; done({ code: null, signal: null }); });
-      child.once?.('close', (code, signal) => { if (stdoutLineBuf) { consumeJsonlEvent(stdoutLineBuf, jsonlAcc); stdoutLineBuf = ''; } done({ code, signal }); });
+      child.once?.('exit', () => { childExited = true; });
+      child.once?.('close', (code, signal) => { childExited = true; if (stdoutLineBuf) { consumeJsonlEvent(stdoutLineBuf, jsonlAcc); stdoutLineBuf = ''; } done({ code, signal }); });
       timeoutHandle = setTimeout(() => {
         timedOut = true;
         job.cancelReason = job.cancelReason || 'timeout';
@@ -628,7 +640,8 @@ export async function runCodexReview(params = {}, opts = {}) {
     const wallMs = Math.max(0, nowFn() - startedAt);
     const estimatedCostUsd = estimateCodexCostUsd(model, usage);
     const gitStat = collectGitStat(access.cwd, opts);
-    const fail = (error, extra = {}) => ({ ok: false, error, job_id: jobId, wall_ms: wallMs, usage, estimated_cost_usd: estimatedCostUsd, git_stat: gitStat, ...extra });
+    const unresolvedNow = Boolean(cleanupUnresolved && !childExited);
+    const fail = (error, extra = {}) => ({ ok: false, error, job_id: jobId, wall_ms: wallMs, usage, estimated_cost_usd: estimatedCostUsd, git_stat: gitStat, ...(unresolvedNow ? { cleanup_unresolved: true } : {}), ...extra });
 
     let result;
     if (spawnError) result = fail(spawnError.code === 'ENOENT' ? 'codex_binary_missing' : 'codex_spawn_failed', { message: redactMaskedOutput(spawnError.message || String(spawnError)) });
@@ -650,8 +663,22 @@ export async function runCodexReview(params = {}, opts = {}) {
     }, opts);
     return result;
   } finally {
-    registry.delete(jobId);
-    removeActivePid(jobId, opts);
+    if (cleanupUnresolved && !childExited && activeChild) {
+      job.status = 'cleanup_unresolved';
+      let lateCleaned = false;
+      const lateClean = () => {
+        if (lateCleaned) return;
+        lateCleaned = true;
+        registry.delete(jobId);
+        removeActivePid(jobId, opts);
+      };
+      activeChild.once?.('exit', lateClean);
+      activeChild.once?.('close', lateClean);
+      if (childExited) lateClean();
+    } else {
+      registry.delete(jobId);
+      removeActivePid(jobId, opts);
+    }
     try { fsMod.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   }
 }

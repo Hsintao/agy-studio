@@ -6,6 +6,7 @@
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
 import { resolvePolicyPaths } from './codex-policy.mjs';
 import { killProcessTree, resolveCodexSpawnSpec } from './codex-runner.mjs';
 
@@ -57,9 +58,13 @@ export async function probeOfficialCodexQuota({
   codexHome,
   killFn = process.kill,
   killGraceMs = 200,
+  signal = null,
 } = {}) {
   if (transport?.isThirdPartyRelay === true) {
     return emptyQuotaResult('third_party_relay', { accountType: 'apiKey' });
+  }
+  if (signal?.aborted) {
+    return emptyQuotaResult('aborted');
   }
 
   const fsUse = fsImpl || fsMod || fs;
@@ -84,17 +89,35 @@ export async function probeOfficialCodexQuota({
   let rateMsg = null;
   let initSentFollowups = false;
   let lineBuf = '';
+  const stdoutDecoder = new StringDecoder('utf8');
   let finished = false;
   let childClosed = false;
   let timer = null;
+  let killPromise = null;
 
+  const ensureKilled = () => {
+    if (!killPromise && !childClosed && Number.isInteger(child?.pid) && child.pid > 0) {
+      killPromise = killProcessTree(child.pid, { platform, killFn, spawnFn, killGraceMs, child });
+    }
+    return killPromise || Promise.resolve();
+  };
+
+  let onAbort = null;
   const outcome = await new Promise((resolve) => {
     const settle = (res) => {
       if (finished) return;
       finished = true;
       if (timer) clearTimeout(timer);
+      if (onAbort) signal?.removeEventListener?.('abort', onAbort);
       resolve(res);
     };
+
+    onAbort = () => {
+      settle(emptyQuotaResult('aborted'));
+      try { child.stdin?.end?.(); } catch {}
+      void ensureKilled();
+    };
+    signal?.addEventListener?.('abort', onAbort, { once: true });
 
     const writeMsg = (obj) => {
       try { child.stdin?.write?.(`${JSON.stringify(obj)}\n`); } catch {}
@@ -150,7 +173,7 @@ export async function probeOfficialCodexQuota({
 
     child.stdin?.on?.('error', () => {});
     child.stdout?.on?.('data', (chunk) => {
-      lineBuf += String(chunk);
+      lineBuf += typeof chunk === 'string' ? chunk : stdoutDecoder.write(chunk);
       const parts = lineBuf.split(/\r?\n/);
       lineBuf = parts.pop() || '';
       for (const p of parts) handleLine(p);
@@ -158,18 +181,18 @@ export async function probeOfficialCodexQuota({
     child.once?.('error', (err) => settle(emptyQuotaResult(err?.code === 'ENOENT' ? 'binary_missing' : 'probe_error')));
     child.once?.('close', () => {
       childClosed = true;
+      lineBuf += stdoutDecoder.end();
       if (lineBuf) { handleLine(lineBuf); lineBuf = ''; }
       tryFinalize(true);
     });
 
+    if (signal?.aborted) return onAbort();
     timer = setTimeout(() => settle(emptyQuotaResult('timeout')), Math.max(25, Number(timeoutMs) || 4000));
     writeMsg({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { clientInfo: { name: 'maga-codex', version: '1.0.0' } } });
   });
 
   try { child.stdin?.end?.(); } catch {}
-  if (!childClosed && Number.isInteger(child?.pid) && child.pid > 0) {
-    await killProcessTree(child.pid, { platform, killFn, spawnFn, killGraceMs, child });
-  }
+  await ensureKilled();
   return outcome;
 }
 
@@ -201,6 +224,7 @@ export function summarizeCodexTelemetry({ stateDir, windowDays = 7, nowMs = Date
   const empty = {
     ok: true,
     totalRuns: 0,
+    last7dRuns: 0,
     reviewRuns: 0,
     execRuns: 0,
     resumeRuns: 0,
@@ -223,7 +247,7 @@ export function summarizeCodexTelemetry({ stateDir, windowDays = 7, nowMs = Date
     const days = Number.isFinite(Number(windowDays)) && Number(windowDays) > 0 ? Number(windowDays) : 7;
     const windowStartMs = refNow - days * 86_400_000;
 
-    let totalRuns = 0, reviewRuns = 0, execRuns = 0, resumeRuns = 0;
+    let totalRuns = 0, last7dRuns = 0, reviewRuns = 0, execRuns = 0, resumeRuns = 0;
     let totalUsd = 0, last7dUsd = 0, todayUsd = 0;
     let lastRunMs = -Infinity, lastRunAt = null, lastModel = null, lastProvider = null;
 
@@ -246,7 +270,7 @@ export function summarizeCodexTelemetry({ stateDir, windowDays = 7, nowMs = Date
 
       const tsMs = typeof entry.ts === 'string' && entry.ts.trim() ? Date.parse(entry.ts) : NaN;
       if (Number.isFinite(tsMs)) {
-        if (tsMs >= windowStartMs) last7dUsd += validCost;
+        if (tsMs >= windowStartMs) { last7dRuns += 1; last7dUsd += validCost; }
         if (tsMs >= todayStartMs) todayUsd += validCost;
         if (tsMs >= lastRunMs) {
           lastRunMs = tsMs;
@@ -263,6 +287,7 @@ export function summarizeCodexTelemetry({ stateDir, windowDays = 7, nowMs = Date
     return {
       ok: true,
       totalRuns,
+      last7dRuns,
       reviewRuns,
       execRuns,
       resumeRuns,
