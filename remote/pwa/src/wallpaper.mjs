@@ -7,31 +7,357 @@ import { el } from './ui-helpers.mjs';
 export const WALLPAPER_STORAGE_KEYS = Object.freeze({
   id: 'ui.wallpaper',
   tone: 'ui.wallpaperTone',
+  opacity: 'ui.wallpaperOpacity',
+  blur: 'ui.wallpaperBlur',
+  radius: 'ui.cardRadius',
+  surfaceAlpha: 'ui.surfaceAlpha',
   custom: 'ui.wallpaperCustom',
+  projectGap: 'ui.projectGap',
+  customThemes: 'ui.customThemes',
+  activeCustomTheme: 'ui.activeCustomTheme',
+  glassLevel: 'ui.liquidGlassLevel',
 });
-
-export const BUILTIN_WALLPAPERS = Object.freeze([
-  { id: 'wp-01', name: '星夜霓虹', src: '/wallpapers/wp-01.jpg', mode: 'dark' },
-  { id: 'wp-02', name: '樱雨黄昏', src: '/wallpapers/wp-02.jpg', mode: 'both' },
-  { id: 'wp-03', name: '静谧书屋', src: '/wallpapers/wp-03.jpg', mode: 'dark' },
-  { id: 'wp-04', name: '澄澈海风', src: '/wallpapers/wp-04.jpg', mode: 'light' },
-  { id: 'wp-05', name: '紫藤月影', src: '/wallpapers/wp-05.jpg', mode: 'dark' },
-  { id: 'wp-06', name: '极光雪境', src: '/wallpapers/wp-06.jpg', mode: 'dark' },
-  { id: 'wp-07', name: '晨光花房', src: '/wallpapers/wp-07.jpg', mode: 'light' },
-  { id: 'wp-08', name: '绯红竹林', src: '/wallpapers/wp-08.jpg', mode: 'dark' },
-  { id: 'wp-09', name: '银河列车', src: '/wallpapers/wp-09.jpg', mode: 'dark' },
-  { id: 'wp-10', name: '琥珀咖啡馆', src: '/wallpapers/wp-10.jpg', mode: 'both' },
+export const MAX_CUSTOM_THEMES = 12;
+export const DEFAULT_GLASS_LEVEL = 'medium';
+export const GLASS_LEVELS = Object.freeze([
+  { id: 'low', label: '低', blurPx: 8, satPct: 125, hint: '低 · 8px 省电' },
+  { id: 'medium', label: '中', blurPx: 16, satPct: 150, hint: '中 · 16px 均衡' },
+  { id: 'high', label: '高', blurPx: 26, satPct: 170, hint: '高 · 26px 极致' },
 ]);
+
+export const VISUAL_THEME_PACKS = Object.freeze(
+  [
+    ['classic', '经典默认', '原生液态玻璃', 'auto', 'default', 'none', 82, 0, 18, 64],
+    ['azure-breeze', '澄澈海风', '浅色 · 青蓝雾感', 'light', 'slate-cobalt', 'wp-04', 48, 4, 20, 54],
+    ['morning-moss', '晨光花房', '浅色 · 松烟护眼', 'light', 'moss-studio', 'wp-07', 52, 4, 20, 56],
+    ['sakura-warm', '樱雨黄昏', '浅色 · 暖陶柔焦', 'light', 'claude-warm', 'wp-02', 52, 4, 20, 56],
+    ['cozy-amber', '静谧书屋', '深色 · 琥珀暖灯', 'dark', 'graphite-amber', 'wp-03', 68, 0, 18, 48],
+    ['cyber-iris', '星夜霓虹', '深色 · 星岚赛博', 'dark', 'nebula-iris', 'wp-01', 66, 0, 18, 46],
+    ['starlight-mono', '银河列车', '深色 · 极简深空', 'dark', 'monochrome', 'wp-09', 70, 0, 18, 50],
+  ].map(([id, name, desc, mode, palette, wallpaper, opacity, blur, radius, surfaceAlpha]) => ({
+    id,
+    name,
+    desc,
+    mode,
+    theme: mode,
+    palette,
+    wallpaper,
+    opacity,
+    blur,
+    radius,
+    surfaceAlpha,
+  }))
+);
+
+export const BUILTIN_WALLPAPERS = Object.freeze(
+  [
+    ['wp-01', '星夜霓虹', 'dark'],
+    ['wp-02', '樱雨黄昏', 'both'],
+    ['wp-03', '静谧书屋', 'dark'],
+    ['wp-04', '澄澈海风', 'light'],
+    ['wp-05', '紫藤月影', 'dark'],
+    ['wp-06', '极光雪境', 'dark'],
+    ['wp-07', '晨光花房', 'light'],
+    ['wp-08', '绯红竹林', 'dark'],
+    ['wp-09', '银河列车', 'dark'],
+    ['wp-10', '琥珀咖啡馆', 'both'],
+  ].map(([id, name, mode]) => ({ id, name, src: `/wallpapers/${id}.jpg`, mode }))
+);
 
 export const WALLPAPER_TONES = Object.freeze([
-  { id: 'vivid', label: '清透' },
-  { id: 'balanced', label: '均衡' },
-  { id: 'soft', label: '柔和护眼' },
+  { id: 'vivid', label: '清透', opacity: 56 },
+  { id: 'balanced', label: '均衡', opacity: 82 },
+  { id: 'soft', label: '柔和护眼', opacity: 100 },
 ]);
+
+export const DEFAULT_PROJECT_GAP_PX = 6;
+export const DEFAULT_WALLPAPER_BLUR_PX = 0;
+export const MIN_WALLPAPER_BLUR_PX = 0;
+export const MAX_WALLPAPER_BLUR_PX = 16;
+export const DEFAULT_CARD_RADIUS_PX = 18;
+export const MIN_CARD_RADIUS_PX = 10;
+export const MAX_CARD_RADIUS_PX = 26;
+export const DEFAULT_SURFACE_ALPHA = 64;
+export const MIN_SURFACE_ALPHA = 12;
+export const MAX_SURFACE_ALPHA = 95;
+export const MIN_WALLPAPER_OPACITY = 20;
+export const MAX_WALLPAPER_OPACITY = 100;
 
 const SAFE_DATA_IMG_RE = /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i;
 const VALID_TONES = new Set(WALLPAPER_TONES.map((t) => t.id));
+const TONE_TO_OPACITY = new Map(WALLPAPER_TONES.map((t) => [t.id, t.opacity]));
 const BUILTIN_BY_ID = new Map(BUILTIN_WALLPAPERS.map((w) => [w.id, w]));
+const THEME_PACK_BY_ID = new Map(VISUAL_THEME_PACKS.map((p) => [p.id, p]));
+
+export function getVisualThemePack(id) {
+  return THEME_PACK_BY_ID.get(String(id || '').trim()) || null;
+}
+
+export function matchVisualThemePack({ themePref = 'auto', palettePref = 'default', wallpaperId = 'none' } = {}) {
+  const wp = String(wallpaperId || 'none');
+  const pal = String(palettePref || 'default');
+  const th = String(themePref || 'auto');
+  for (const p of VISUAL_THEME_PACKS) {
+    if (p.wallpaper !== wp || p.palette !== pal) continue;
+    if (p.id === 'classic' || p.theme === th) return p.id;
+  }
+  return '';
+}
+
+const CUSTOM_THEME_SCALAR_KEYS = Object.freeze([
+  'theme',
+  'palette',
+  'listStyle',
+  'layout',
+  'glass',
+  'glassLevel',
+  'wallpaper',
+  'opacity',
+  'blur',
+  'radius',
+  'surfaceAlpha',
+  'projectGap',
+]);
+
+export function normalizeListStyle(raw) {
+  return raw === 'project' || raw === 'recent' ? raw : 'auto';
+}
+
+export function normalizeLayoutPref(raw) {
+  return raw === 'desktop' || raw === 'mobile' ? raw : 'auto';
+}
+
+export function normalizeComposerFooter(raw) {
+  const o = raw && typeof raw === 'object' ? raw : {};
+  return {
+    context: o.context !== false,
+    speed: o.speed !== false,
+    quota: o.quota !== false,
+  };
+}
+
+export function normalizeCustomTheme(raw, idx = 0) {
+  if (!raw || typeof raw !== 'object') return null;
+  const nm = String(raw.name || '').trim().slice(0, 24) || `我的主题 ${idx + 1}`;
+  const id = String(raw.id || '').trim().slice(0, 48) || `ct-${Date.now().toString(36)}-${idx}`;
+  const th = raw.theme === 'light' || raw.theme === 'dark' ? raw.theme : 'auto';
+  const pal = String(raw.palette || 'default').trim() || 'default';
+  const cu = sanitizeCustomWallpaperUrl(raw.customUrl || '');
+  const wp = normalizeWallpaperId(raw.wallpaper || 'none', cu);
+  return {
+    id,
+    name: nm,
+    theme: th,
+    palette: pal,
+    listStyle: normalizeListStyle(raw.listStyle),
+    layout: normalizeLayoutPref(raw.layout),
+    glass: raw.glass !== false,
+    glassLevel: normalizeGlassLevel(raw.glassLevel),
+    wallpaper: wp,
+    customUrl: wp === 'custom' ? cu : '',
+    opacity: normalizeWallpaperOpacity(raw.opacity),
+    blur: normalizeWallpaperBlurPx(raw.blur),
+    radius: normalizeCardRadiusPx(raw.radius),
+    surfaceAlpha: normalizeSurfaceAlpha(raw.surfaceAlpha),
+    projectGap: normalizeProjectGapPx(raw.projectGap),
+    composerFooter: normalizeComposerFooter(raw.composerFooter),
+  };
+}
+
+export function readCustomThemes() {
+  try {
+    const raw = safeReadLs(WALLPAPER_STORAGE_KEYS.customThemes, '');
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return [];
+    const out = [];
+    const seen = new Set();
+    for (let i = 0; i < arr.length && out.length < MAX_CUSTOM_THEMES; i += 1) {
+      const t = normalizeCustomTheme(arr[i], out.length);
+      if (t && !seen.has(t.id)) {
+        seen.add(t.id);
+        out.push(t);
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function backfillCustomThemes(currentSnapshot = {}) {
+  try {
+    const rawStr = safeReadLs(WALLPAPER_STORAGE_KEYS.customThemes, '');
+    if (!rawStr) return { list: [], changed: false };
+    const arr = JSON.parse(rawStr);
+    if (!Array.isArray(arr)) return { list: [], changed: false };
+    const snap = currentSnapshot && typeof currentSnapshot === 'object' ? currentSnapshot : {};
+    const snapFooter = normalizeComposerFooter(snap.composerFooter ?? snap.composerFooterVis);
+    const snapValues = {
+      theme: snap.theme ?? snap.themePref,
+      palette: snap.palette ?? snap.palettePref,
+      listStyle: snap.listStyle ?? snap.sidebarGroupBy,
+      layout: snap.layout ?? snap.layoutPref,
+      glass: snap.glass ?? snap.liquidGlassPref,
+      glassLevel: snap.glassLevel ?? snap.liquidGlassLevel,
+      wallpaper: snap.wallpaper ?? snap.wallpaperId,
+      opacity: snap.opacity ?? snap.wallpaperOpacity,
+      blur: snap.blur ?? snap.wallpaperBlurPx,
+      radius: snap.radius ?? snap.cardRadiusPx,
+      surfaceAlpha: snap.surfaceAlpha,
+      projectGap: snap.projectGap ?? snap.projectGapPx,
+    };
+    const out = [];
+    const seen = new Set();
+    let changed = false;
+    for (let i = 0; i < arr.length && out.length < MAX_CUSTOM_THEMES; i += 1) {
+      const raw = arr[i];
+      if (!raw || typeof raw !== 'object') continue;
+      const merged = { ...raw };
+      for (const k of CUSTOM_THEME_SCALAR_KEYS) {
+        if (!Object.prototype.hasOwnProperty.call(raw, k) || raw[k] === undefined || raw[k] === null) {
+          if (snapValues[k] !== undefined) {
+            merged[k] = snapValues[k];
+            if (k === 'wallpaper' && snapValues[k] === 'custom' && (raw.customUrl === undefined || raw.customUrl === null)) {
+              merged.customUrl = snap.customUrl ?? snap.wallpaperCustomUrl ?? '';
+            }
+          }
+          changed = true;
+        }
+      }
+      if (!raw.composerFooter || typeof raw.composerFooter !== 'object') {
+        merged.composerFooter = { ...snapFooter };
+        changed = true;
+      } else {
+        const cf = { ...raw.composerFooter };
+        for (const sk of ['context', 'speed', 'quota']) {
+          if (
+            !Object.prototype.hasOwnProperty.call(raw.composerFooter, sk) ||
+            raw.composerFooter[sk] === undefined ||
+            raw.composerFooter[sk] === null
+          ) {
+            cf[sk] = snapFooter[sk];
+            changed = true;
+          }
+        }
+        merged.composerFooter = cf;
+      }
+      const norm = normalizeCustomTheme(merged, out.length);
+      if (norm && !seen.has(norm.id)) {
+        seen.add(norm.id);
+        out.push(norm);
+      }
+    }
+    if (changed) {
+      safeWriteLs(WALLPAPER_STORAGE_KEYS.customThemes, out.length ? JSON.stringify(out) : '');
+    }
+    return { list: out, changed };
+  } catch {
+    return { list: readCustomThemes(), changed: false };
+  }
+}
+
+export function saveCustomTheme(entry, existing = undefined) {
+  const cur = Array.isArray(existing) ? existing.slice() : readCustomThemes();
+  const baseName = String(entry?.name || '').trim().slice(0, 24) || `我的主题 ${cur.length + 1}`;
+  const key = baseName.toLowerCase();
+  const hitIdx = cur.findIndex((t) => (entry?.id && t.id === entry.id) || t.name.toLowerCase() === key);
+  const norm = normalizeCustomTheme(
+    { ...entry, name: baseName, id: hitIdx >= 0 ? cur[hitIdx].id : `ct-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}` },
+    cur.length
+  );
+  if (!norm) return { ok: false, reason: 'invalid', list: cur };
+  const next = hitIdx >= 0 ? cur.map((t, i) => (i === hitIdx ? norm : t)) : [norm, ...cur].slice(0, MAX_CUSTOM_THEMES);
+  const saved = safeWriteLs(WALLPAPER_STORAGE_KEYS.customThemes, JSON.stringify(next));
+  return saved ? { ok: true, theme: norm, list: next, updated: hitIdx >= 0 } : { ok: false, reason: 'quota', list: cur };
+}
+
+export function deleteCustomTheme(id, existing = undefined) {
+  const cur = Array.isArray(existing) ? existing.slice() : readCustomThemes();
+  const hit = cur.find((t) => t.id === id) || null;
+  if (!hit) return { ok: false, removed: null, list: cur };
+  const next = cur.filter((t) => t.id !== id);
+  safeWriteLs(WALLPAPER_STORAGE_KEYS.customThemes, next.length ? JSON.stringify(next) : '');
+  return { ok: true, removed: hit, list: next };
+}
+
+export function formatCustomThemeDesc(t) {
+  return `透${t.surfaceAlpha}%·圆${t.radius}${t.blur ? `·柔${t.blur}` : ''}`;
+}
+
+export function readActiveCustomThemeId(list = undefined) {
+  const raw = String(safeReadLs(WALLPAPER_STORAGE_KEYS.activeCustomTheme, '') || '').trim();
+  if (!raw) return '';
+  const themes = Array.isArray(list) ? list : readCustomThemes();
+  return themes.some((t) => t.id === raw) ? raw : '';
+}
+
+export function writeActiveCustomThemeId(id) {
+  const clean = String(id || '').trim();
+  safeWriteLs(WALLPAPER_STORAGE_KEYS.activeCustomTheme, clean);
+  return clean;
+}
+
+export function matchCustomTheme(s = {}, list = []) {
+  const th = s.themePref === 'light' || s.themePref === 'dark' ? s.themePref : 'auto';
+  const pal = String(s.palettePref || 'default');
+  const ls = normalizeListStyle(s.listStyle ?? s.sidebarGroupBy);
+  const ly = normalizeLayoutPref(s.layoutPref ?? s.layout);
+  const gl = s.liquidGlassPref !== false;
+  const gll = normalizeGlassLevel(s.liquidGlassLevel ?? s.glassLevel);
+  const wp = String(s.wallpaperId || 'none');
+  const cu = wp === 'custom' ? sanitizeCustomWallpaperUrl(s.wallpaperCustomUrl || '') : '';
+  const op = normalizeWallpaperOpacity(s.wallpaperOpacity);
+  const bl = normalizeWallpaperBlurPx(s.wallpaperBlurPx);
+  const rd = normalizeCardRadiusPx(s.cardRadiusPx);
+  const al = normalizeSurfaceAlpha(s.surfaceAlpha);
+  const gp = normalizeProjectGapPx(s.projectGapPx);
+  const cf = normalizeComposerFooter(s.composerFooterVis ?? s.composerFooter);
+  for (const t of Array.isArray(list) ? list : []) {
+    const tcf = normalizeComposerFooter(t.composerFooter);
+    if (
+      t.theme === th &&
+      t.palette === pal &&
+      normalizeListStyle(t.listStyle) === ls &&
+      normalizeLayoutPref(t.layout) === ly &&
+      Boolean(t.glass) === gl &&
+      normalizeGlassLevel(t.glassLevel) === gll &&
+      t.wallpaper === wp &&
+      (wp !== 'custom' || t.customUrl === cu) &&
+      t.opacity === op &&
+      t.blur === bl &&
+      t.radius === rd &&
+      t.surfaceAlpha === al &&
+      t.projectGap === gp &&
+      tcf.context === cf.context &&
+      tcf.speed === cf.speed &&
+      tcf.quota === cf.quota
+    ) {
+      return t.id;
+    }
+  }
+  return '';
+}
+
+function clampInt(val, min, max, fallback) {
+  const n = Number(val);
+  if (Number.isFinite(n) && val !== '' && val !== null && val !== undefined) {
+    return Math.max(min, Math.min(max, Math.round(n)));
+  }
+  return fallback;
+}
+
+export function normalizeWallpaperBlurPx(val) {
+  return clampInt(val, MIN_WALLPAPER_BLUR_PX, MAX_WALLPAPER_BLUR_PX, DEFAULT_WALLPAPER_BLUR_PX);
+}
+
+export function normalizeCardRadiusPx(val) {
+  return clampInt(val, MIN_CARD_RADIUS_PX, MAX_CARD_RADIUS_PX, DEFAULT_CARD_RADIUS_PX);
+}
+
+export function normalizeSurfaceAlpha(val) {
+  return clampInt(val, MIN_SURFACE_ALPHA, MAX_SURFACE_ALPHA, DEFAULT_SURFACE_ALPHA);
+}
 
 function safeReadLs(key, fallback = '') {
   try {
@@ -56,6 +382,114 @@ function safeWriteLs(key, value) {
 export function normalizeWallpaperTone(tone) {
   const t = String(tone || '').trim().toLowerCase();
   return VALID_TONES.has(t) ? t : 'balanced';
+}
+
+export function normalizeWallpaperOpacity(opacity, fallbackTone = 'balanced') {
+  const n = Number(opacity);
+  if (Number.isFinite(n) && opacity !== '' && opacity !== null && opacity !== undefined) {
+    return Math.max(MIN_WALLPAPER_OPACITY, Math.min(MAX_WALLPAPER_OPACITY, Math.round(n)));
+  }
+  return TONE_TO_OPACITY.get(normalizeWallpaperTone(fallbackTone)) ?? 82;
+}
+
+export function matchWallpaperToneForOpacity(opacity) {
+  const op = normalizeWallpaperOpacity(opacity);
+  const hit = WALLPAPER_TONES.find((t) => t.opacity === op);
+  return hit ? hit.id : '';
+}
+
+export function normalizeProjectGapPx(gap) {
+  const n = Number(gap);
+  if (Number.isFinite(n) && gap !== '' && gap !== null && gap !== undefined) {
+    return Math.max(0, Math.min(20, Math.round(n)));
+  }
+  return DEFAULT_PROJECT_GAP_PX;
+}
+
+export function readInitialAppearanceTuning() {
+  const rawGap = safeReadLs(WALLPAPER_STORAGE_KEYS.projectGap, '');
+  const rawBlur = safeReadLs(WALLPAPER_STORAGE_KEYS.blur, '');
+  const rawRadius = safeReadLs(WALLPAPER_STORAGE_KEYS.radius, '');
+  const rawAlpha = safeReadLs(WALLPAPER_STORAGE_KEYS.surfaceAlpha, '');
+  return {
+    projectGapPx: normalizeProjectGapPx(rawGap === '' ? DEFAULT_PROJECT_GAP_PX : Number(rawGap)),
+    wallpaperBlurPx: normalizeWallpaperBlurPx(rawBlur === '' ? DEFAULT_WALLPAPER_BLUR_PX : Number(rawBlur)),
+    cardRadiusPx: normalizeCardRadiusPx(rawRadius === '' ? DEFAULT_CARD_RADIUS_PX : Number(rawRadius)),
+    surfaceAlpha: normalizeSurfaceAlpha(rawAlpha === '' ? DEFAULT_SURFACE_ALPHA : Number(rawAlpha)),
+  };
+}
+
+export function writeAppearanceTuning({ wallpaperBlurPx, cardRadiusPx, surfaceAlpha, projectGapPx } = {}) {
+  if (wallpaperBlurPx !== undefined) safeWriteLs(WALLPAPER_STORAGE_KEYS.blur, String(normalizeWallpaperBlurPx(wallpaperBlurPx)));
+  if (cardRadiusPx !== undefined) safeWriteLs(WALLPAPER_STORAGE_KEYS.radius, String(normalizeCardRadiusPx(cardRadiusPx)));
+  if (surfaceAlpha !== undefined) safeWriteLs(WALLPAPER_STORAGE_KEYS.surfaceAlpha, String(normalizeSurfaceAlpha(surfaceAlpha)));
+  if (projectGapPx !== undefined) safeWriteLs(WALLPAPER_STORAGE_KEYS.projectGap, String(normalizeProjectGapPx(projectGapPx)));
+}
+
+export function applyAppearanceTuning({ wallpaperBlurPx, cardRadiusPx, surfaceAlpha, projectGapPx } = {}) {
+  const out = {};
+  const style = typeof document !== 'undefined' ? document.documentElement?.style : null;
+  if (wallpaperBlurPx !== undefined) {
+    const b = normalizeWallpaperBlurPx(wallpaperBlurPx);
+    out.wallpaperBlurPx = b;
+    if (style) {
+      style.setProperty('--wp-blur', `${b}px`);
+      style.setProperty('--wp-scale', b > 0 ? '1.07' : '1');
+    }
+  }
+  if (cardRadiusPx !== undefined) {
+    const r = normalizeCardRadiusPx(cardRadiusPx);
+    out.cardRadiusPx = r;
+    if (style) style.setProperty('--rc-card-r', `${r}px`);
+  }
+  if (surfaceAlpha !== undefined) {
+    const a = normalizeSurfaceAlpha(surfaceAlpha);
+    out.surfaceAlpha = a;
+    if (style) style.setProperty('--rc-glass-a', String(a / 100));
+  }
+  if (projectGapPx !== undefined) {
+    const g = normalizeProjectGapPx(projectGapPx);
+    out.projectGapPx = g;
+    if (style) style.setProperty('--rc-proj-gap', `${g}px`);
+  }
+  return out;
+}
+
+export function readInitialProjectGap() {
+  return readInitialAppearanceTuning().projectGapPx;
+}
+
+export function writeProjectGap(gap) {
+  const norm = normalizeProjectGapPx(gap);
+  writeAppearanceTuning({ projectGapPx: norm });
+  return norm;
+}
+
+export function applyProjectGapPref(gap) {
+  return applyAppearanceTuning({ projectGapPx: gap }).projectGapPx;
+}
+
+export function normalizeGlassLevel(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  return s === 'low' || s === 'high' ? s : DEFAULT_GLASS_LEVEL;
+}
+
+export function readLiquidGlassLevel() {
+  return normalizeGlassLevel(safeReadLs(WALLPAPER_STORAGE_KEYS.glassLevel, DEFAULT_GLASS_LEVEL));
+}
+
+export function writeLiquidGlassLevel(level) {
+  const norm = normalizeGlassLevel(level);
+  safeWriteLs(WALLPAPER_STORAGE_KEYS.glassLevel, norm);
+  return norm;
+}
+
+export function applyLiquidGlassLevel(level) {
+  const norm = normalizeGlassLevel(level);
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.setAttribute('data-glass-level', norm);
+  }
+  return norm;
 }
 
 export function sanitizeCustomWallpaperUrl(url) {
@@ -85,7 +519,13 @@ export function getWallpaperSummaryLabel(id) {
   return BUILTIN_BY_ID.get(id)?.name || '默认背景';
 }
 
-export function getWallpaperToneLabel(tone) {
+export function getWallpaperToneLabel(tone, opacity = undefined) {
+  if (opacity !== undefined && opacity !== null) {
+    const op = normalizeWallpaperOpacity(opacity, tone);
+    const matched = matchWallpaperToneForOpacity(op);
+    if (matched) return WALLPAPER_TONES.find((t) => t.id === matched)?.label || `${op}%`;
+    return `自定义 ${op}%`;
+  }
   const norm = normalizeWallpaperTone(tone);
   return WALLPAPER_TONES.find((t) => t.id === norm)?.label || '均衡';
 }
@@ -93,11 +533,19 @@ export function getWallpaperToneLabel(tone) {
 export function readInitialWallpaperPrefs() {
   const customUrl = sanitizeCustomWallpaperUrl(safeReadLs(WALLPAPER_STORAGE_KEYS.custom, ''));
   const id = normalizeWallpaperId(safeReadLs(WALLPAPER_STORAGE_KEYS.id, 'none'), customUrl);
-  const tone = normalizeWallpaperTone(safeReadLs(WALLPAPER_STORAGE_KEYS.tone, 'balanced'));
-  return { wallpaperId: id, wallpaperTone: tone, wallpaperCustomUrl: customUrl };
+  const rawTone = safeReadLs(WALLPAPER_STORAGE_KEYS.tone, 'balanced');
+  const rawOp = safeReadLs(WALLPAPER_STORAGE_KEYS.opacity, '');
+  const opacity = normalizeWallpaperOpacity(rawOp === '' ? undefined : Number(rawOp), rawTone);
+  const matchedTone = matchWallpaperToneForOpacity(opacity);
+  return {
+    wallpaperId: id,
+    wallpaperTone: matchedTone || 'custom',
+    wallpaperOpacity: opacity,
+    wallpaperCustomUrl: customUrl,
+  };
 }
 
-export function writeWallpaperPrefs({ id, tone, customUrl } = {}) {
+export function writeWallpaperPrefs({ id, tone, opacity, customUrl } = {}) {
   let ok = true;
   if (customUrl !== undefined) {
     const clean = sanitizeCustomWallpaperUrl(customUrl);
@@ -108,28 +556,41 @@ export function writeWallpaperPrefs({ id, tone, customUrl } = {}) {
     const effectiveCustom = customUrl !== undefined ? customUrl : safeReadLs(WALLPAPER_STORAGE_KEYS.custom, '');
     ok = safeWriteLs(WALLPAPER_STORAGE_KEYS.id, normalizeWallpaperId(id, effectiveCustom)) && ok;
   }
-  if (tone !== undefined) {
-    ok = safeWriteLs(WALLPAPER_STORAGE_KEYS.tone, normalizeWallpaperTone(tone)) && ok;
+  if (opacity !== undefined) {
+    const normOp = normalizeWallpaperOpacity(opacity, tone);
+    const matched = matchWallpaperToneForOpacity(normOp);
+    ok = safeWriteLs(WALLPAPER_STORAGE_KEYS.opacity, String(normOp)) && ok;
+    ok = safeWriteLs(WALLPAPER_STORAGE_KEYS.tone, matched || 'custom') && ok;
+  } else if (tone !== undefined) {
+    const normTone = normalizeWallpaperTone(tone);
+    const presetOp = TONE_TO_OPACITY.get(normTone) ?? 82;
+    ok = safeWriteLs(WALLPAPER_STORAGE_KEYS.tone, normTone) && ok;
+    ok = safeWriteLs(WALLPAPER_STORAGE_KEYS.opacity, String(presetOp)) && ok;
   }
   return ok;
 }
 
-export function applyWallpaperPrefs({ id = 'none', tone = 'balanced', customUrl = '' } = {}) {
-  const normTone = normalizeWallpaperTone(tone);
+export function applyWallpaperPrefs({ id = 'none', tone = 'balanced', opacity = undefined, customUrl = '' } = {}) {
+  const normOp = normalizeWallpaperOpacity(opacity, tone);
+  const matchedTone = matchWallpaperToneForOpacity(normOp);
+  const effectiveTone = matchedTone || 'custom';
   const src = resolveWallpaperSrc(id, customUrl);
   const active = Boolean(src);
-  if (typeof document === 'undefined') return { active, id: active ? id : 'none', tone: normTone, src };
+  if (typeof document === 'undefined') {
+    return { active, id: active ? id : 'none', tone: effectiveTone, opacity: normOp, src };
+  }
   const root = document.documentElement;
   root.setAttribute('data-wallpaper', active ? 'on' : 'off');
-  root.setAttribute('data-wp-tone', normTone);
+  root.setAttribute('data-wp-tone', effectiveTone);
+  if (root.style) root.style.setProperty('--wp-op', String(normOp / 100));
 
   const body = document.body;
-  if (!body) return { active, id: active ? id : 'none', tone: normTone, src };
+  if (!body) return { active, id: active ? id : 'none', tone: effectiveTone, opacity: normOp, src };
 
   let layer = document.getElementById('rc-wp-layer');
   if (!active) {
     if (layer) layer.remove();
-    return { active: false, id: 'none', tone: normTone, src: '' };
+    return { active: false, id: 'none', tone: effectiveTone, opacity: normOp, src: '' };
   }
   if (!layer) {
     layer = el(
@@ -144,7 +605,7 @@ export function applyWallpaperPrefs({ id = 'none', tone = 'balanced', customUrl 
   if (img && img.getAttribute('src') !== src) {
     img.setAttribute('src', src);
   }
-  return { active: true, id: normalizeWallpaperId(id, customUrl), tone: normTone, src };
+  return { active: true, id: normalizeWallpaperId(id, customUrl), tone: effectiveTone, opacity: normOp, src };
 }
 
 export function compressCustomWallpaperFile(file, { maxEdge = 1080, quality = 0.8 } = {}) {
@@ -198,48 +659,103 @@ export function compressCustomWallpaperFile(file, { maxEdge = 1080, quality = 0.
 export function buildWallpaperPickerGroups({
   wallpaperId = 'none',
   wallpaperTone = 'balanced',
+  wallpaperOpacity = undefined,
+  wallpaperBlurPx = DEFAULT_WALLPAPER_BLUR_PX,
   wallpaperCustomUrl = '',
   onSelectWallpaper = null,
   onSelectTone = null,
+  onSelectOpacity = null,
+  onSelectBlur = null,
   onPickCustomFile = null,
 } = {}) {
   const normId = normalizeWallpaperId(wallpaperId, wallpaperCustomUrl);
-  const normTone = normalizeWallpaperTone(wallpaperTone);
+  const normOp = normalizeWallpaperOpacity(wallpaperOpacity, wallpaperTone);
+  const matchedTone = matchWallpaperToneForOpacity(normOp);
   const customSafe = sanitizeCustomWallpaperUrl(wallpaperCustomUrl);
   const groups = [];
 
-  if (onSelectTone) {
-    const toneBlock = el(
-      'div',
-      { className: 'rc-more-seg-block' },
-      el('div', { className: 'rc-more-row-title', text: '背景通透度与护眼遮罩' }),
-      el(
-        'div',
-        { className: 'rc-theme-seg', role: 'radiogroup', 'aria-label': '背景通透度' },
-        ...WALLPAPER_TONES.map((t) =>
-          el('button', {
-            type: 'button',
-            className: 'rc-theme-seg-btn',
-            role: 'radio',
-            'aria-checked': normTone === t.id ? 'true' : 'false',
-            'data-wp-tone-opt': t.id,
-            text: t.label,
-            onClick: (ev) => {
-              ev?.stopPropagation?.();
-              onSelectTone(t.id);
-            },
-          })
+  if (onSelectTone || onSelectOpacity || onSelectBlur) {
+    const tuningItems = [buildAppearancePreviewBlock({ wallpaperId: normId, wallpaperCustomUrl: customSafe })];
+    if (onSelectTone || onSelectOpacity) {
+      const segBtns = WALLPAPER_TONES.map((t) =>
+        el('button', {
+          type: 'button',
+          className: 'rc-theme-seg-btn',
+          role: 'radio',
+          'aria-checked': matchedTone === t.id ? 'true' : 'false',
+          'data-wp-tone-opt': t.id,
+          text: t.label,
+          onClick: (ev) => {
+            ev?.stopPropagation?.();
+            if (onSelectTone) onSelectTone(t.id);
+            else onSelectOpacity?.(t.opacity, { commit: true });
+          },
+        })
+      );
+
+      const valPill = el('span', { className: 'rc-range-val', text: `${normOp}%` });
+      const syncOpacityUi = (nextOp) => {
+        const hit = matchWallpaperToneForOpacity(nextOp);
+        valPill.textContent = `${nextOp}%`;
+        for (const btn of segBtns) {
+          btn.setAttribute('aria-checked', btn.getAttribute('data-wp-tone-opt') === hit ? 'true' : 'false');
+        }
+      };
+      const slider = createScrollSafeRange({
+        min: MIN_WALLPAPER_OPACITY,
+        max: MAX_WALLPAPER_OPACITY,
+        value: normOp,
+        ariaLabel: '背景遮罩浓度',
+        normalize: normalizeWallpaperOpacity,
+        onLive: (nextOp) => {
+          syncOpacityUi(nextOp);
+          onSelectOpacity?.(nextOp, { commit: false });
+        },
+        onCommit: (nextOp) => {
+          syncOpacityUi(nextOp);
+          onSelectOpacity?.(nextOp, { commit: true });
+        },
+      });
+
+      tuningItems.push(
+        el(
+          'div',
+          { className: 'rc-more-seg-block' },
+          el('div', { className: 'rc-range-head' }, el('span', { className: 'rc-more-row-title', text: '背景遮罩浓度' }), valPill),
+          el('div', { className: 'rc-theme-seg', role: 'radiogroup', 'aria-label': '背景通透度预设' }, ...segBtns),
+          el(
+            'div',
+            { className: 'rc-range-row' },
+            el('span', { className: 'rc-range-end', text: '更清透' }),
+            slider,
+            el('span', { className: 'rc-range-end', text: '更护眼' })
+          )
         )
-      )
+      );
+    }
+    if (onSelectBlur) {
+      tuningItems.push(
+        buildRangeSliderBlock({
+          title: '背景模糊度 (Blur)',
+          ariaLabel: '背景模糊度',
+          min: MIN_WALLPAPER_BLUR_PX,
+          max: MAX_WALLPAPER_BLUR_PX,
+          value: normalizeWallpaperBlurPx(wallpaperBlurPx),
+          unit: 'px',
+          lowLabel: '清晰',
+          highLabel: '柔焦',
+          normalize: normalizeWallpaperBlurPx,
+          onSelect: onSelectBlur,
+        })
+      );
+    }
+    tuningItems.push(
+      el('div', {
+        className: 'rc-more-card-note',
+        text: '模糊与遮罩仅作用于底层壁纸，确保前景文字与代码 100% 锐利清晰；浅色下建议开启 3–6px 柔焦。',
+      })
     );
-    const toneNote = el('div', {
-      className: 'rc-more-card-note',
-      text:
-        normId === 'none'
-          ? '选择任意壁纸后自动启用：随深浅主题叠加自适应遮罩，并提升卡片磨砂对比度。'
-          : '已启用自适应深浅遮罩与卡片对比度抬升；进入会话详情阅读长回复时会自动再略微加深。',
-    });
-    groups.push([toneBlock, toneNote]);
+    groups.push(tuningItems);
   }
 
   const fileInput = onPickCustomFile
@@ -324,4 +840,433 @@ export function buildWallpaperPickerGroups({
   const gridWrap = el('div', { className: 'rc-wp-grid-wrap' }, fileInput, el('div', { className: 'rc-wp-grid' }, ...tiles));
   groups.push([gridWrap]);
   return groups;
+}
+
+function createScrollSafeRange({ min, max, value, ariaLabel, normalize, onLive, onCommit }) {
+  let curVal = String(normalize(value));
+  let tActive = false;
+  let tAxis = '';
+  let tStartX = 0;
+  let tStartY = 0;
+  let tStartScroll = 0;
+  let tMovedVal = null;
+  let tGuardUntil = 0;
+
+  const mapTouchX = (sl, clientX) => {
+    const rect = sl.getBoundingClientRect?.();
+    if (rect && rect.width > 0) {
+      const pad = Math.min(10, rect.width * 0.1);
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left - pad) / Math.max(1, rect.width - pad * 2)));
+      return normalize(min + ratio * (max - min));
+    }
+    return normalize(sl.value);
+  };
+
+  let sl = null;
+  const finishTouch = (ev) => {
+    if (!tActive) return;
+    const committed = ev?.type !== 'touchcancel' && tAxis === 'x' && tMovedVal !== null;
+    const hadLive = tMovedVal !== null;
+    const finalVal = tMovedVal;
+    tActive = false;
+    tAxis = '';
+    tMovedVal = null;
+    tGuardUntil = Date.now() + 350;
+    if (committed) {
+      curVal = String(finalVal);
+      if (sl) sl.value = curVal;
+      onCommit?.(finalVal);
+    } else {
+      if (sl) sl.value = curVal;
+      if (hadLive) onLive?.(normalize(curVal));
+    }
+  };
+
+  sl = el('input', {
+    type: 'range',
+    className: 'rc-range',
+    min: String(min),
+    max: String(max),
+    step: '1',
+    value: curVal,
+    'aria-label': ariaLabel,
+    onClick: (ev) => ev?.stopPropagation?.(),
+    onPointerDown: (ev) => {
+      if (ev?.pointerType === 'touch') {
+        tActive = true;
+        tAxis = '';
+        tMovedVal = null;
+        sl.value = curVal;
+      }
+    },
+    onPointerCancel: (ev) => {
+      if (ev?.pointerType === 'touch') finishTouch({ type: 'touchcancel' });
+    },
+    onInput: (ev) => {
+      ev?.stopPropagation?.();
+      if (tActive || Date.now() < tGuardUntil) {
+        if (tAxis !== 'x') sl.value = curVal;
+        return;
+      }
+      const v = normalize(ev?.target?.value);
+      curVal = String(v);
+      onLive?.(v);
+    },
+    onChange: (ev) => {
+      ev?.stopPropagation?.();
+      if (tActive || Date.now() < tGuardUntil) {
+        if (tAxis !== 'x') sl.value = curVal;
+        return;
+      }
+      const v = normalize(ev?.target?.value);
+      curVal = String(v);
+      onCommit?.(v);
+    },
+  });
+
+  sl.addEventListener(
+    'touchstart',
+    (ev) => {
+      const t = ev.touches?.[0];
+      if (!t) return;
+      tActive = true;
+      tAxis = '';
+      tMovedVal = null;
+      tStartX = t.clientX;
+      tStartY = t.clientY;
+      tStartScroll = sl.closest?.('.rc-more-body')?.scrollTop || 0;
+      sl.value = curVal;
+    },
+    { passive: true }
+  );
+
+  sl.addEventListener(
+    'touchmove',
+    (ev) => {
+      if (!tActive) return;
+      const t = ev.touches?.[0];
+      if (!t) return;
+      const dx = Math.abs(t.clientX - tStartX);
+      const dy = Math.abs(t.clientY - tStartY);
+      const ds = Math.abs((sl.closest?.('.rc-more-body')?.scrollTop || 0) - tStartScroll);
+      if (!tAxis) {
+        if (ds > 2 || (dy > 6 && dy >= dx * 0.85)) {
+          tAxis = 'y';
+        } else if (dx >= 8 && dx > dy * 1.35) {
+          tAxis = 'x';
+        }
+      }
+      if (tAxis === 'x') {
+        if (ev.cancelable) ev.preventDefault();
+        const v = mapTouchX(sl, t.clientX);
+        sl.value = String(v);
+        if (v !== tMovedVal) {
+          tMovedVal = v;
+          onLive?.(v);
+        }
+      } else {
+        sl.value = curVal;
+      }
+    },
+    { passive: false }
+  );
+
+  sl.addEventListener('touchend', finishTouch, { passive: true });
+  sl.addEventListener('touchcancel', finishTouch, { passive: true });
+  return sl;
+}
+
+function buildRangeSliderBlock(o) {
+  if (!o.onSelect) return null;
+  const u = o.unit || '';
+  const cur = o.normalize(o.value);
+  const vp = el('span', { className: 'rc-range-val', text: `${cur}${u}` });
+  const sl = createScrollSafeRange({
+    min: o.min,
+    max: o.max,
+    value: cur,
+    ariaLabel: o.ariaLabel || o.title,
+    normalize: o.normalize,
+    onLive: (v) => {
+      vp.textContent = `${v}${u}`;
+      o.onSelect(v, { commit: false });
+    },
+    onCommit: (v) => {
+      vp.textContent = `${v}${u}`;
+      o.onSelect(v, { commit: true });
+    },
+  });
+  return el(
+    'div',
+    { className: 'rc-more-seg-block' },
+    el('div', { className: 'rc-range-head' }, el('span', { className: 'rc-more-row-title', text: o.title }), vp),
+    el('div', { className: 'rc-range-row' }, el('span', { className: 'rc-range-end', text: o.lowLabel || '' }), sl, el('span', { className: 'rc-range-end', text: o.highLabel || '' }))
+  );
+}
+
+export function buildCustomThemeBlock({
+  customThemes = [],
+  activeCustomId = '',
+  onApplyCustomTheme = null,
+  onSaveCustomTheme = null,
+  onDeleteCustomTheme = null,
+} = {}) {
+  if (!onSaveCustomTheme && !onApplyCustomTheme) return null;
+  const list = Array.isArray(customThemes) ? customThemes : [];
+  const activeTheme = activeCustomId ? list.find((t) => t.id === activeCustomId) || null : null;
+  const addLabel = activeTheme ? '+ 另存为' : '+ 保存当前';
+  const inp = el('input', {
+    type: 'text',
+    className: 'rc-ct-input',
+    maxLength: 24,
+    placeholder: `主题名称（默认：我的主题 ${list.length + 1}）`,
+    'aria-label': '自定义主题名称',
+    onClick: (ev) => ev?.stopPropagation?.(),
+    onKeyDown: (ev) => {
+      ev?.stopPropagation?.();
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        submit();
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        toggleForm(false);
+      }
+    },
+  });
+  const form = el('div', { className: 'rc-ct-form rc-hidden', onClick: (ev) => ev?.stopPropagation?.() });
+  const addBtn = onSaveCustomTheme
+    ? el('button', {
+        type: 'button',
+        className: 'rc-ct-add',
+        'data-save-custom-theme-open': 'true',
+        text: addLabel,
+        onClick: (ev) => {
+          ev?.stopPropagation?.();
+          toggleForm(form.classList.contains('rc-hidden'));
+        },
+      })
+    : null;
+  const toggleForm = (show) => {
+    form.classList.toggle('rc-hidden', !show);
+    if (addBtn) addBtn.textContent = show ? '收起' : addLabel;
+    if (show) {
+      inp.value = '';
+      setTimeout(() => inp.focus?.(), 0);
+    }
+  };
+  const submit = () => {
+    const nm = inp.value.trim();
+    toggleForm(false);
+    onSaveCustomTheme?.(nm);
+  };
+  form.append(
+    inp,
+    el('button', {
+      type: 'button',
+      className: 'rc-ct-btn is-primary',
+      'data-save-custom-theme-confirm': 'true',
+      text: '保存',
+      onClick: (ev) => {
+        ev?.stopPropagation?.();
+        submit();
+      },
+    }),
+    el('button', {
+      type: 'button',
+      className: 'rc-ct-btn',
+      text: '取消',
+      onClick: (ev) => {
+        ev?.stopPropagation?.();
+        toggleForm(false);
+      },
+    })
+  );
+
+  const cards = list.map((t) => {
+    const active = activeCustomId === t.id;
+    const src = resolveWallpaperSrc(t.wallpaper, t.customUrl);
+    const mt = t.theme === 'light' ? '浅' : t.theme === 'dark' ? '深' : '自';
+    const desc = formatCustomThemeDesc(t);
+    const cardBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: `rc-tp-card${src ? '' : ' is-classic'}`,
+        'data-custom-theme': t.id,
+        'aria-pressed': active ? 'true' : 'false',
+        onClick: (ev) => {
+          ev?.stopPropagation?.();
+          onApplyCustomTheme?.(t.id);
+        },
+      },
+      src ? el('img', { className: 'rc-tp-bg', src, alt: t.name, loading: 'lazy' }) : null,
+      el('span', { className: 'rc-tp-scrim', 'data-mode': t.theme, 'aria-hidden': 'true' }),
+      el('span', { className: 'rc-wp-mode-tag', text: active ? `${mt} ✓` : mt }),
+      el(
+        'span',
+        { className: 'rc-tp-meta' },
+        el('span', { className: 'rc-tp-name', text: t.name }),
+        el('span', { className: 'rc-tp-desc', text: desc })
+      )
+    );
+    let delArmed = false;
+    const delBtn = onDeleteCustomTheme
+      ? el('button', {
+          type: 'button',
+          className: 'rc-ct-del',
+          'data-del-custom-theme': t.id,
+          'aria-label': `删除主题 ${t.name}`,
+          text: '×',
+          onClick: (ev) => {
+            ev?.stopPropagation?.();
+            if (!delArmed) {
+              delArmed = true;
+              delBtn.textContent = '删?';
+              delBtn.setAttribute('data-confirm', 'true');
+              return;
+            }
+            onDeleteCustomTheme(t.id);
+          },
+        })
+      : null;
+    return el('div', { className: 'rc-tp-wrap' }, cardBtn, delBtn);
+  });
+
+  return el(
+    'div',
+    { className: 'rc-more-seg-block' },
+    el(
+      'div',
+      { className: 'rc-range-head' },
+      el('span', { className: 'rc-more-row-title', text: list.length ? `我的自定义主题 (${list.length})` : '我的自定义主题' }),
+      addBtn
+    ),
+    form,
+    list.length
+      ? el('div', { className: 'rc-tp-strip' }, ...cards)
+      : el('div', { className: 'rc-ct-empty', text: '调好本页所有显示与界面配置（外观、配色、列表、视图、玻璃、壁纸与底栏）后，点「+ 保存当前」即可存为专属主题。' }),
+    activeTheme
+      ? el('div', { className: 'rc-ct-empty', text: `正在使用「${activeTheme.name}」，修改本页任意显示配置将自动更新保存。` })
+      : null
+  );
+}
+
+export function buildThemePackStrip({ activePackId = '', onApplyThemePack = null } = {}) {
+  if (!onApplyThemePack) return null;
+  const cards = VISUAL_THEME_PACKS.map((pack) => {
+    const active = activePackId === pack.id;
+    const wpSrc = pack.wallpaper && pack.wallpaper !== 'none' ? BUILTIN_BY_ID.get(pack.wallpaper)?.src || '' : '';
+    const modeTag = pack.mode === 'light' ? '浅' : pack.mode === 'dark' ? '深' : '默认';
+    return el(
+      'button',
+      {
+        type: 'button',
+        className: `rc-tp-card${pack.id === 'classic' ? ' is-classic' : ''}`,
+        'data-theme-pack': pack.id,
+        'aria-pressed': active ? 'true' : 'false',
+        onClick: (ev) => {
+          ev?.stopPropagation?.();
+          onApplyThemePack(pack.id);
+        },
+      },
+      wpSrc
+        ? el('img', { className: 'rc-tp-bg', src: wpSrc, alt: pack.name, loading: 'lazy' })
+        : el('span', { className: 'rc-tp-classic-orb', 'aria-hidden': 'true' }),
+      el('span', { className: 'rc-tp-scrim', 'data-mode': pack.mode, 'aria-hidden': 'true' }),
+      el('span', { className: 'rc-wp-mode-tag', text: modeTag }),
+      active ? el('span', { className: 'rc-wp-check', text: '✓', 'aria-hidden': 'true' }) : null,
+      el(
+        'span',
+        { className: 'rc-tp-meta' },
+        el('span', { className: 'rc-tp-name', text: pack.name }),
+        el('span', { className: 'rc-tp-desc', text: pack.desc })
+      )
+    );
+  });
+  return el(
+    'div',
+    { className: 'rc-more-seg-block' },
+    el(
+      'div',
+      { className: 'rc-range-head' },
+      el('span', { className: 'rc-more-row-title', text: '一键视觉主题' }),
+      el('span', { className: 'rc-range-end', text: '联动外观·配色·壁纸' })
+    ),
+    el('div', { className: 'rc-tp-strip' }, ...cards)
+  );
+}
+
+export function buildAppearancePreviewBlock({ wallpaperId = 'none', wallpaperCustomUrl = '' } = {}) {
+  const src = resolveWallpaperSrc(wallpaperId, wallpaperCustomUrl);
+  const d = (c, ...k) => el('div', { className: c }, ...k);
+  const s = (c, text) => el('span', text !== undefined ? { className: c, text } : { className: c, 'aria-hidden': 'true' });
+  const card = (n, bc, bt, sub) =>
+    d(
+      'rc-tune-pv-card',
+      d('rc-tune-pv-head', s('rc-tune-pv-ico'), s('rc-tune-pv-name', n), s(bc, bt)),
+      sub ? d('rc-tune-pv-row', s('rc-tune-pv-dot'), s('rc-tune-pv-sub', sub)) : null
+    );
+  return d(
+    'rc-more-seg-block',
+    d('rc-range-head', s('rc-more-row-title', '实时效果示例'), s('rc-range-end', '拖动滑块即时生效')),
+    el(
+      'div',
+      { className: `rc-tune-pv${src ? '' : ' is-orb'}`, 'aria-hidden': 'true' },
+      src ? el('img', { className: 'rc-wp-img', src, alt: '' }) : null,
+      src ? d('rc-wp-scrim') : null,
+      d('rc-tune-pv-stack', card('gemini-test', 'rc-proj-running-badge', '1 进行', 'app优化 · 刚刚'), card('agy-studio', 'rc-proj-unread-badge', '2 未读'))
+    )
+  );
+}
+
+export function buildAppearanceTuningBlocks({
+  wallpaperId = 'none',
+  wallpaperCustomUrl = '',
+  cardRadiusPx = DEFAULT_CARD_RADIUS_PX,
+  surfaceAlpha = DEFAULT_SURFACE_ALPHA,
+  projectGapPx = DEFAULT_PROJECT_GAP_PX,
+  onSelectCardRadius = null,
+  onSelectSurfaceAlpha = null,
+  onSelectProjectGap = null,
+} = {}) {
+  const sliders = [
+    buildRangeSliderBlock({
+      title: '卡片圆角',
+      ariaLabel: '卡片圆角',
+      min: MIN_CARD_RADIUS_PX,
+      max: MAX_CARD_RADIUS_PX,
+      value: cardRadiusPx,
+      unit: 'px',
+      lowLabel: '利落',
+      highLabel: '圆润',
+      normalize: normalizeCardRadiusPx,
+      onSelect: onSelectCardRadius,
+    }),
+    buildRangeSliderBlock({
+      title: '卡片通透度',
+      ariaLabel: '卡片通透度',
+      min: MIN_SURFACE_ALPHA,
+      max: MAX_SURFACE_ALPHA,
+      value: surfaceAlpha,
+      unit: '%',
+      lowLabel: '极透',
+      highLabel: '磨砂',
+      normalize: normalizeSurfaceAlpha,
+      onSelect: onSelectSurfaceAlpha,
+    }),
+    buildRangeSliderBlock({
+      title: '主页项目间距',
+      ariaLabel: '项目卡片间距',
+      min: 0,
+      max: 20,
+      value: projectGapPx,
+      unit: 'px',
+      lowLabel: '紧凑',
+      highLabel: '宽松',
+      normalize: normalizeProjectGapPx,
+      onSelect: onSelectProjectGap,
+    }),
+  ].filter(Boolean);
+  if (!sliders.length) return [];
+  return [buildAppearancePreviewBlock({ wallpaperId, wallpaperCustomUrl }), ...sliders];
 }

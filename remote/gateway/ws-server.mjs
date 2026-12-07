@@ -9,6 +9,19 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { MAX_TICKETS_PER_DEVICE, ensureRemoteDir, getRemotePaths, readDevices, readJsonSafe, writeJsonAtomic } from './config.mjs';
+import {
+  WS_DEFLATE_MIN_BYTES,
+  clientOffersPerMessageDeflate,
+  deflateWsPayload,
+  encodeClosePayload,
+  encodeWsFrame,
+  filterSummariesDeltaForWatcher,
+  inflateWsPayload,
+  seedWatcherConvoSigs,
+  writeHttpRejection,
+} from './ws-codec.mjs';
+
+const DEFAULT_MAX_CONCURRENT_READS = 16;
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const PRE_AUTH_MAX_FRAME_BYTES = 32 * 1024;
@@ -180,52 +193,6 @@ function sha256Hex(text) {
   return crypto.createHash('sha256').update(String(text || ''), 'utf8').digest('hex');
 }
 
-function encodeWsFrame(opcode, payloadBuf = Buffer.alloc(0)) {
-  const len = payloadBuf.length;
-  let header;
-  if (len < 126) {
-    header = Buffer.allocUnsafe(2);
-    header[0] = 0x80 | (opcode & 0x0f);
-    header[1] = len;
-  } else if (len <= 0xffff) {
-    header = Buffer.allocUnsafe(4);
-    header[0] = 0x80 | (opcode & 0x0f);
-    header[1] = 126;
-    header.writeUInt16BE(len, 2);
-  } else {
-    header = Buffer.allocUnsafe(10);
-    header[0] = 0x80 | (opcode & 0x0f);
-    header[1] = 127;
-    header.writeBigUInt64BE(BigInt(len), 2);
-  }
-  return len > 0 ? Buffer.concat([header, payloadBuf]) : header;
-}
-
-function encodeClosePayload(code = 1000, reason = '') {
-  const reasonBuf = Buffer.from(String(reason).slice(0, 120), 'utf8');
-  const buf = Buffer.allocUnsafe(2 + reasonBuf.length);
-  buf.writeUInt16BE(code, 0);
-  if (reasonBuf.length > 0) reasonBuf.copy(buf, 2);
-  return buf;
-}
-
-function writeHttpRejection(socket, status, error) {
-  const body = JSON.stringify({ ok: false, error });
-  const text = status === 401 ? 'Unauthorized' : status === 403 ? 'Forbidden' : 'Bad Request';
-  try {
-    socket.write(
-      `HTTP/1.1 ${status} ${text}\r\n` +
-        'Content-Type: application/json; charset=utf-8\r\n' +
-        `Content-Length: ${Buffer.byteLength(body, 'utf8')}\r\n` +
-        'Connection: close\r\n\r\n' +
-        body
-    );
-  } catch {}
-  try {
-    socket.destroy();
-  } catch {}
-}
-
 export function createWsServer({
   remoteDir = null,
   transportGuard,
@@ -310,13 +277,22 @@ export function createWsServer({
 
   function deliverFrameToClient(client, frame) {
     if (client.closed) return;
+    let outFrame = frame;
+    if (client.watcherOnly && outFrame && typeof outFrame === 'object') {
+      if (outFrame.kind === 'stream') return;
+      if (outFrame.kind === 'summaries' && client.watcherConvoSigs) {
+        const filtered = filterSummariesDeltaForWatcher(outFrame.data, client.watcherConvoSigs);
+        if (!filtered) return;
+        outFrame = { ...outFrame, data: filtered };
+      }
+    }
     if (client.bufferingWelcome) {
       if (client.welcomeBuffer.length < MAX_WELCOME_BUFFER_SIZE) {
-        client.welcomeBuffer.push(frame);
+        client.welcomeBuffer.push(outFrame);
       }
       return;
     }
-    client.sendJson(frame);
+    client.sendJson(outFrame);
   }
 
   function recordAndBroadcastTap(payload) {
@@ -572,6 +548,9 @@ export function createWsServer({
       };
     }
     const conversations = Array.isArray(listPayload?.conversations) ? listPayload.conversations : [];
+    if (client.watcherOnly && client.watcherConvoSigs) {
+      seedWatcherConvoSigs(client.watcherConvoSigs, conversations);
+    }
 
     client.sendJson({
       type: 'welcome',
@@ -1336,6 +1315,9 @@ export function createWsServer({
       if (Number.isInteger(params.beforeIdx) && params.beforeIdx >= 0) {
         reqParams.beforeIdx = params.beforeIdx;
       }
+      if (Number.isInteger(params.limit) && params.limit >= 10 && params.limit <= 200) {
+        reqParams.limit = params.limit;
+      }
       try {
         const result = await udsClient.request('convo.snapshot', reqParams);
         if (!client.closed) client.sendJson({ type: 'res', reqId, ok: true, result });
@@ -1470,13 +1452,14 @@ export function createWsServer({
     }
   }
 
-  function attachWsConnection(socket, head, clientKey) {
+  function attachWsConnection(socket, head, clientKey, { deflateEnabled = false } = {}) {
     socket.setNoDelay?.(true);
     socket.setKeepAlive?.(true, 15_000);
 
     let rxBuf = head && head.length > 0 ? Buffer.from(head) : Buffer.alloc(0);
     let fragChunks = null;
     let fragBytes = 0;
+    let fragCompressed = false;
     let closeSent = false;
 
     const client = {
@@ -1489,10 +1472,13 @@ export function createWsServer({
       awaitingPong: false,
       missedPongs: 0,
       activeWriteDispatches: 0,
+      activeReadDispatches: 0,
+      deflateEnabled: Boolean(deflateEnabled),
       device: null,
       clientKey,
       companionCapable: false,
       watchedCids: new Set(),
+      watcherConvoSigs: new Map(),
       socketDestroyed: () => socket.destroyed,
       markAlive() {
         client.lastRxAt = now();
@@ -1511,7 +1497,15 @@ export function createWsServer({
           return;
         }
         try {
-          socket.write(encodeWsFrame(0x1, Buffer.from(JSON.stringify(obj), 'utf8')));
+          const rawBuf = Buffer.from(JSON.stringify(obj), 'utf8');
+          if (client.deflateEnabled && rawBuf.length >= WS_DEFLATE_MIN_BYTES) {
+            const compressed = deflateWsPayload(rawBuf);
+            if (compressed) {
+              socket.write(encodeWsFrame(0x1, compressed, true));
+              return;
+            }
+          }
+          socket.write(encodeWsFrame(0x1, rawBuf));
         } catch {}
       },
       sendServerPing() {
@@ -1663,6 +1657,22 @@ export function createWsServer({
               });
             return;
           }
+          const reqMethod = parsed.type === 'req' ? String(parsed.method || '').trim() : '';
+          if (reqMethod && READ_METHODS.has(reqMethod) && reqMethod !== 'convo.watch') {
+            if (client.activeReadDispatches >= DEFAULT_MAX_CONCURRENT_READS) {
+              if (parsed.reqId !== undefined && parsed.reqId !== null) {
+                client.sendJson({ type: 'res', reqId: parsed.reqId, ok: false, error: 'too_many_concurrent_reads' });
+              }
+              return;
+            }
+            client.activeReadDispatches += 1;
+            handleAuthenticatedMessage(client, parsed)
+              .catch(() => {})
+              .finally(() => {
+                client.activeReadDispatches = Math.max(0, client.activeReadDispatches - 1);
+              });
+            return;
+          }
         }
       }
       processing = processing.then(() => onTextFrame(text)).catch(() => {});
@@ -1677,10 +1687,14 @@ export function createWsServer({
         const b1 = rxBuf[1];
         const fin = (b0 & 0x80) !== 0;
         const rsv = b0 & 0x70;
+        const rsv1 = (b0 & 0x40) !== 0;
+        const rsv23 = b0 & 0x30;
         const opcode = b0 & 0x0f;
         const masked = (b1 & 0x80) !== 0;
+        const isControl = (opcode & 0x08) !== 0;
+        const validRsv = rsv23 === 0 && (!rsv1 || (client.deflateEnabled && !isControl && opcode === 0x1));
 
-        if (rsv !== 0 || !masked) {
+        if (!validRsv || !masked) {
           client.close(1002, 'protocol_error');
           return;
         }
@@ -1719,7 +1733,6 @@ export function createWsServer({
           unmasked[i] = rawPayload[i] ^ maskKey[i & 3];
         }
 
-        const isControl = (opcode & 0x08) !== 0;
         if (isControl) {
           if (!fin || payloadLen > 125) {
             client.close(1002, 'invalid_control_frame');
@@ -1748,10 +1761,21 @@ export function createWsServer({
             return;
           }
           if (fin) {
-            enqueueTextFrame(unmasked.toString('utf8'));
+            if (rsv1) {
+              try {
+                const inflated = inflateWsPayload(unmasked, effectiveMaxFrameBytes);
+                enqueueTextFrame(inflated.toString('utf8'));
+              } catch (err) {
+                client.close(err?.code === 'ERR_BUFFER_TOO_LARGE' ? 1009 : 1002, 'invalid_compressed_frame');
+                return;
+              }
+            } else {
+              enqueueTextFrame(unmasked.toString('utf8'));
+            }
           } else {
             fragChunks = [unmasked];
             fragBytes = unmasked.length;
+            fragCompressed = rsv1;
           }
           continue;
         }
@@ -1764,15 +1788,28 @@ export function createWsServer({
           fragBytes += unmasked.length;
           if (fragBytes > effectiveMaxFrameBytes) {
             fragChunks = null;
+            fragCompressed = false;
             client.close(1009, 'message_too_large');
             return;
           }
           fragChunks.push(unmasked);
           if (fin) {
-            const full = Buffer.concat(fragChunks, fragBytes).toString('utf8');
+            const fullBuf = Buffer.concat(fragChunks, fragBytes);
+            const wasCompressed = fragCompressed;
             fragChunks = null;
             fragBytes = 0;
-            enqueueTextFrame(full);
+            fragCompressed = false;
+            if (wasCompressed) {
+              try {
+                const inflated = inflateWsPayload(fullBuf, effectiveMaxFrameBytes);
+                enqueueTextFrame(inflated.toString('utf8'));
+              } catch (err) {
+                client.close(err?.code === 'ERR_BUFFER_TOO_LARGE' ? 1009 : 1002, 'invalid_compressed_frame');
+                return;
+              }
+            } else {
+              enqueueTextFrame(fullBuf.toString('utf8'));
+            }
           }
           continue;
         }
@@ -1857,16 +1894,20 @@ export function createWsServer({
 
     const clientKey = transportGuard.getClientKey(req, check.edge);
     const acceptKey = crypto.createHash('sha1').update(`${wsKey}${WS_GUID}`, 'utf8').digest('base64');
+    const deflateEnabled = clientOffersPerMessageDeflate(req);
 
     socket.write(
       'HTTP/1.1 101 Switching Protocols\r\n' +
         'Upgrade: websocket\r\n' +
         'Connection: Upgrade\r\n' +
         `Sec-WebSocket-Accept: ${acceptKey}\r\n` +
+        (deflateEnabled
+          ? 'Sec-WebSocket-Extensions: permessage-deflate; server_no_context_takeover; client_no_context_takeover\r\n'
+          : '') +
         '\r\n'
     );
 
-    attachWsConnection(socket, head, clientKey);
+    attachWsConnection(socket, head, clientKey, { deflateEnabled });
   }
 
   function close() {

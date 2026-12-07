@@ -139,13 +139,18 @@ export function resolveConversationProjectInfo(state, c) {
   return { key: 'standalone', projectId: '', name: '独立会话', project: null };
 }
 
+function syncAnimPhase(node, periodMs) {
+  if (node?.style?.setProperty) node.style.setProperty('animation-delay', `-${Date.now() % periodMs}ms`);
+  return node;
+}
+
 function buildConversationRow(state, c, onSelectConversation, { showProjectSub = false, onOpenConvoActions = null, unreadSet = null } = {}) {
   const waitCount = getEffectiveWaitingCount(state, c);
   const statusInfo = normalizeRunStatus(c.status);
   const fgRunning = isRunningStatus(c.status);
   const bgActive = !fgRunning && hasBackgroundTasks(c);
   const isUnread = !fgRunning && waitCount === 0 && Boolean(unreadSet?.has?.(c.id));
-  const dotTone = waitCount > 0 ? 'warn' : fgRunning ? 'info' : isUnread ? 'ok' : bgActive ? 'info' : statusInfo.tone === 'danger' ? 'danger' : 'neutral';
+  const dotTone = waitCount > 0 ? 'warn' : fgRunning ? 'info' : isUnread ? 'unread' : bgActive ? 'info' : statusInfo.tone === 'danger' ? 'danger' : 'neutral';
   const isSelected = state.selectedId === c.id;
   const wtMeta = state.studioOverview?.worktreeByCid?.[c.id] || null;
   const projInfo = showProjectSub ? resolveConversationProjectInfo(state, c) : null;
@@ -153,86 +158,136 @@ function buildConversationRow(state, c, onSelectConversation, { showProjectSub =
   const hasRichMeta = Boolean(
     (showProjectSub && projInfo && projInfo.key !== 'standalone') || c.parentConversationId || wtMeta?.branch
   );
+  const dotEl = el('span', {
+    className: 'rc-convo-dot',
+    'data-tone': dotTone,
+    'data-running': fgRunning && waitCount === 0 ? 'true' : 'false',
+    'data-bg': bgActive && waitCount === 0 ? 'true' : 'false',
+    'data-unread': isUnread ? 'true' : 'false',
+  });
+  if (fgRunning && waitCount === 0) syncAnimPhase(dotEl, 850);
+  else if (bgActive && waitCount === 0) syncAnimPhase(dotEl, 2600);
+  const unreadBadge =
+    c.pinned && isUnread && waitCount === 0 && !fgRunning
+      ? el('span', { className: 'rc-proj-unread-badge', text: '未读' })
+      : null;
+  const statusPill =
+    waitCount > 0
+      ? el('span', { className: 'rc-pill rc-convo-status', 'data-tone': 'warn', text: `待审批 ${waitCount}` })
+      : isRunningStatus(c.status) && subRunningCount > 0
+        ? el('span', { className: 'rc-pill rc-convo-status', 'data-tone': 'info', text: `${subRunningCount + 1} 任务` })
+        : bgActive
+          ? el('span', {
+              className: 'rc-pill rc-convo-status',
+              'data-tone': 'neutral',
+              text: subRunningCount > 0 ? `${subRunningCount} 后台` : '后台',
+            })
+          : null;
+  const timeEl = c.lastModifiedTime
+    ? el('span', { className: 'rc-convo-time', text: formatRelativeTime(c.lastModifiedTime) })
+    : null;
+  const actBtnEl = onOpenConvoActions
+    ? el(
+        'button',
+        {
+          type: 'button',
+          className: 'rc-convo-act-btn',
+          title: '会话操作（置顶、重命名、复制、归档）',
+          'aria-label': '会话操作',
+          onClick: (ev) => {
+            ev?.stopPropagation?.();
+            onOpenConvoActions(c, ev);
+          },
+        },
+        createSvgIcon('more', { size: 16 })
+      )
+    : null;
+  const projSubEl =
+    showProjectSub && projInfo && projInfo.key !== 'standalone'
+      ? el(
+          'span',
+          { className: 'rc-convo-proj-sub' },
+          createSvgIcon('folder', { size: 12, className: 'rc-svg-icon rc-convo-proj-icon' }),
+          el('span', { text: projInfo.name })
+        )
+      : null;
+  const metaTimeEl = c.lastModifiedTime
+    ? el('span', { className: 'rc-convo-meta-time', text: `· ${formatRelativeTime(c.lastModifiedTime)}` })
+    : null;
+
+  const rowAttrs = {
+    role: 'button',
+    tabindex: '0',
+    className: `rc-convo-item${c.pinned ? ' is-pinned' : ''}`,
+    'data-selected': isSelected ? 'true' : 'false',
+    'data-waiting': waitCount > 0 ? 'true' : 'false',
+    'data-pinned': c.pinned ? 'true' : 'false',
+    'data-running': fgRunning && waitCount === 0 ? 'true' : 'false',
+    'data-unread': isUnread ? 'true' : 'false',
+    onClick: () => onSelectConversation?.(c.id),
+    onKeydown: (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        if (ev.target && ev.target.closest?.('.rc-convo-act-btn')) return;
+        ev.preventDefault();
+        onSelectConversation?.(c.id);
+      }
+    },
+  };
+
+  if (c.pinned) {
+    return el(
+      'div',
+      rowAttrs,
+      el(
+        'span',
+        { className: 'rc-pinned-lead', 'aria-hidden': 'true' },
+        createSvgIcon('pin', { size: 15, className: 'rc-svg-icon rc-pinned-ico' }),
+        dotEl
+      ),
+      el(
+        'div',
+        { className: 'rc-pinned-body' },
+        el(
+          'div',
+          { className: 'rc-convo-top' },
+          el('span', { className: 'rc-convo-title', text: c.title || c.summary || c.id.slice(0, 8) }),
+          timeEl,
+          actBtnEl
+        ),
+        el(
+          'div',
+          { className: `rc-convo-meta${hasRichMeta || unreadBadge || statusPill ? '' : ' is-steps-only'}` },
+          projSubEl,
+          c.parentConversationId ? el('span', { className: 'rc-pill', text: '子代理' }) : null,
+          wtMeta?.branch ? el('span', { className: 'rc-pill rc-convo-branch', 'data-tone': 'info', text: `⎇ ${wtMeta.branch}` }) : null,
+          el('span', { className: 'rc-convo-steps', text: `${c.stepCount ?? 0} 步` }),
+          metaTimeEl,
+          unreadBadge || statusPill ? el('span', { className: 'rc-pinned-badges' }, unreadBadge, statusPill) : null
+        )
+      )
+    );
+  }
+
   return el(
     'div',
-    {
-      role: 'button',
-      tabindex: '0',
-      className: `rc-convo-item${c.pinned ? ' is-pinned' : ''}`,
-      'data-selected': isSelected ? 'true' : 'false',
-      'data-waiting': waitCount > 0 ? 'true' : 'false',
-      'data-pinned': c.pinned ? 'true' : 'false',
-      onClick: () => onSelectConversation?.(c.id),
-      onKeydown: (ev) => {
-        if (ev.key === 'Enter' || ev.key === ' ') {
-          if (ev.target && ev.target.closest?.('.rc-convo-act-btn')) return;
-          ev.preventDefault();
-          onSelectConversation?.(c.id);
-        }
-      },
-    },
+    rowAttrs,
     el(
       'div',
       { className: 'rc-convo-top' },
-      el('span', {
-        className: 'rc-convo-dot',
-        'data-tone': dotTone,
-        'data-running': fgRunning && waitCount === 0 ? 'true' : 'false',
-        'data-bg': bgActive && waitCount === 0 ? 'true' : 'false',
-        'data-unread': isUnread ? 'true' : 'false',
-      }),
+      dotEl,
       el('span', { className: 'rc-convo-title', text: c.title || c.summary || c.id.slice(0, 8) }),
-      c.pinned && isUnread && waitCount === 0 && !fgRunning
-        ? el('span', { className: 'rc-proj-unread-badge', text: '未读' })
-        : null,
-      waitCount > 0
-        ? el('span', { className: 'rc-pill rc-convo-status', 'data-tone': 'warn', text: `待审批 ${waitCount}` })
-        : isRunningStatus(c.status) && subRunningCount > 0
-          ? el('span', { className: 'rc-pill rc-convo-status', 'data-tone': 'info', text: `${subRunningCount + 1} 任务` })
-          : bgActive
-            ? el('span', {
-                className: 'rc-pill rc-convo-status',
-                'data-tone': 'neutral',
-                text: subRunningCount > 0 ? `${subRunningCount} 后台` : '后台',
-              })
-            : null,
-      c.lastModifiedTime
-        ? el('span', { className: 'rc-convo-time', text: formatRelativeTime(c.lastModifiedTime) })
-        : null,
-      onOpenConvoActions
-        ? el(
-            'button',
-            {
-              type: 'button',
-              className: 'rc-convo-act-btn',
-              title: '会话操作（置顶、重命名、复制、归档）',
-              'aria-label': '会话操作',
-              onClick: (ev) => {
-                ev?.stopPropagation?.();
-                onOpenConvoActions(c, ev);
-              },
-            },
-            createSvgIcon('more', { size: 16 })
-          )
-        : null
+      statusPill,
+      timeEl,
+      actBtnEl
     ),
     el(
       'div',
       { className: `rc-convo-meta${hasRichMeta ? '' : ' is-steps-only'}` },
-      showProjectSub && projInfo && projInfo.key !== 'standalone'
-        ? el(
-            'span',
-            { className: 'rc-convo-proj-sub' },
-            createSvgIcon('folder', { size: 12, className: 'rc-svg-icon rc-convo-proj-icon' }),
-            el('span', { text: projInfo.name })
-          )
-        : null,
+      projSubEl,
       c.parentConversationId ? el('span', { className: 'rc-pill', text: '子代理' }) : null,
       wtMeta?.branch ? el('span', { className: 'rc-pill rc-convo-branch', 'data-tone': 'info', text: `⎇ ${wtMeta.branch}` }) : null,
       el('span', { className: 'rc-convo-steps', text: `${c.stepCount ?? 0} 步` }),
-      c.lastModifiedTime
-        ? el('span', { className: 'rc-convo-meta-time', text: `· ${formatRelativeTime(c.lastModifiedTime)}` })
-        : null
+      metaTimeEl
     )
   );
 }
@@ -275,7 +330,7 @@ function buildRunningBadge(count) {
   return el(
     'span',
     { className: 'rc-proj-running-badge', title: `${count} 个进行中会话` },
-    el('span', { className: 'rc-proj-run-dot', 'aria-hidden': 'true' }),
+    syncAnimPhase(el('span', { className: 'rc-proj-run-dot', 'aria-hidden': 'true' }), 850),
     el('span', { text: `${count} 进行` })
   );
 }
@@ -835,11 +890,14 @@ export function renderSidebarListView({
               },
             },
             createSvgIcon('folder', { size: 14, className: 'rc-svg-icon rc-proj-folder-icon' }),
-            el('span', { className: 'rc-proj-group-name', text: grp.name }),
+            el(
+              'span',
+              { className: 'rc-proj-group-main' },
+              el('span', { className: 'rc-proj-group-name', text: grp.name }),
+              el('span', { className: 'rc-proj-group-count', text: `${grp.items.length} 个会话` })
+            ),
             buildRunningBadge(grpRunning),
-            grpUnread > 0
-              ? el('span', { className: 'rc-proj-unread-badge', title: `${grpUnread} 条未读`, text: `${grpUnread} 未读` })
-              : null,
+            grpUnread > 0 ? el('span', { className: 'rc-proj-unread-badge', text: `${grpUnread} 未读` }) : null,
             actionChildren.length > 0 ? el('div', { className: 'rc-proj-group-actions' }, ...actionChildren) : null
           )
         );

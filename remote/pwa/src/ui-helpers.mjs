@@ -106,6 +106,9 @@ const ICON_SHAPES = {
     ['path', { d: 'M2.25 5.75A1.5 1.5 0 0 1 3.75 4.25h1.5l1-1.5h3.5l1 1.5h1.5a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-8.5a1.5 1.5 0 0 1-1.5-1.5v-6z' }],
     ['circle', { cx: '8', cy: '8.75', r: '2.25' }],
   ],
+  back: [
+    ['polyline', { points: '10.25 3.25 5.25 8 10.25 12.75', 'stroke-width': '2.1' }],
+  ],
 };
 
 export function createSvgIcon(kind, { size = 15, className = 'rc-svg-icon' } = {}) {

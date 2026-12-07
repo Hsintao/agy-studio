@@ -1628,34 +1628,21 @@ export function renderSlashCommandBar(
 }
 
 export function createMoreMenuController({
-  state,
-  getMenuEl,
-  getWsClient,
-  renderMenu,
-  formatPresetBadge,
-  layoutButtonLabel,
-  themeButtonLabel = null,
-  writeThemePref = null,
-  writePalettePref = null,
-  writeLiquidGlassPref = null,
-  onSelectWallpaper = null,
-  onSelectWallpaperTone = null,
-  onPickCustomWallpaper = null,
-  getLayoutMode = null,
-  onToggleDesktopOverview = null,
-  onToggleSidebarGroupBy = null,
-  onToggleNewChatTurboDefault = null,
-  alertManager,
-  setActionNotice,
-  writeLayoutPref,
-  applyLayoutAttrs,
-  renderSidebarList,
-  renderStudioPanels,
-  syncComposerControls = null,
-  refreshAllData,
-  handleUnpairDevice,
+  state, getMenuEl, getWsClient, renderMenu, formatPresetBadge, layoutButtonLabel,
+  themeButtonLabel = null, writeThemePref = null, writePalettePref = null,
+  writeLiquidGlassPref = null, onSelectGlassLevel = null,
+  onApplyThemePack = null, onApplyCustomTheme = null, onSaveCustomTheme = null, onDeleteCustomTheme = null,
+  onOpenAppearanceSection = null, onThemeConfigEdited = null,
+  onSelectWallpaper = null, onSelectWallpaperTone = null, onSelectWallpaperOpacity = null,
+  onSelectWallpaperBlur = null, onSelectCardRadius = null, onSelectSurfaceAlpha = null,
+  onPickCustomWallpaper = null, onSelectProjectGap = null,
+  getLayoutMode = null, onToggleDesktopOverview = null, onToggleSidebarGroupBy = null,
+  onToggleNewChatTurboDefault = null, alertManager, setActionNotice,
+  writeLayoutPref, applyLayoutAttrs, renderSidebarList, renderStudioPanels,
+  syncComposerControls = null, refreshAllData, handleUnpairDevice,
 }) {
   let activeSection = '';
+  let appearanceRev = 0;
   function render() {
     if (!state.moreMenuOpen) activeSection = '';
     const rttSuffix = state.wsStatus === 'connected' && state.wsRttMs > 0 ? ` · ${state.wsRttMs}ms` : '';
@@ -1682,6 +1669,9 @@ export function createMoreMenuController({
       section: activeSection,
       onSelectSection: (nextSection) => {
         activeSection = nextSection || '';
+        if (['appearance', 'wallpaper', 'palette', 'composerFooter'].includes(activeSection) && onOpenAppearanceSection?.()) {
+          appearanceRev += 1;
+        }
         render();
       },
       onClose: () => {
@@ -1697,6 +1687,7 @@ export function createMoreMenuController({
       newChatTurboEnabled: Boolean(state.newChatTurboDefault),
       alertsEnabled: typeof alertManager.isEnabled === 'function' ? alertManager.isEnabled() : true,
       keepAliveEnabled: keepAliveOn,
+      listStyle: state.sidebarGroupBy || 'auto',
       listStyleLabel:
         typeof onToggleSidebarGroupBy === 'function'
           ? state.sidebarGroupBy === 'auto'
@@ -1716,16 +1707,60 @@ export function createMoreMenuController({
       paletteId: currentPalette,
       paletteLabel: canSwitchPalette ? getPaletteMeta(currentPalette).name : '',
       palettePresets: canSwitchPalette ? THEME_PALETTES : [],
-      liquidGlassWanted: canSwitchLiquidGlass ? glassState.wanted : null,
-      liquidGlassEffective: canSwitchLiquidGlass ? glassState.on : null,
+      liquidGlassWanted: canSwitchLiquidGlass ? glassState.wanted : null, liquidGlassEffective: canSwitchLiquidGlass ? glassState.on : null,
       liquidGlassFallback: canSwitchLiquidGlass ? Boolean(glassState.wanted && !glassState.on) : false,
+      liquidGlassLevel: state.liquidGlassLevel || 'medium',
+      onSelectGlassLevel: typeof onSelectGlassLevel === 'function' ? (lvl) => { onSelectGlassLevel(lvl); render(); } : null,
       wallpaperId: state.wallpaperId || 'none',
       wallpaperTone: state.wallpaperTone || 'balanced',
+      wallpaperOpacity: Number.isFinite(Number(state.wallpaperOpacity)) ? Number(state.wallpaperOpacity) : 82,
+      wallpaperBlurPx: Number.isFinite(Number(state.wallpaperBlurPx)) ? Number(state.wallpaperBlurPx) : 0,
+      cardRadiusPx: Number.isFinite(Number(state.cardRadiusPx)) ? Number(state.cardRadiusPx) : 18,
+      surfaceAlpha: Number.isFinite(Number(state.surfaceAlpha)) ? Number(state.surfaceAlpha) : 64,
       wallpaperCustomUrl: state.wallpaperCustomUrl || '',
+      projectGapPx: Number.isFinite(Number(state.projectGapPx)) ? Number(state.projectGapPx) : 6,
+      customThemes: Array.isArray(state.customThemes) ? state.customThemes : [],
+      activeCustomThemeId: state.activeCustomThemeId || '',
+      appearanceRev,
+      onApplyThemePack:
+        typeof onApplyThemePack === 'function'
+          ? (packId) => {
+              onApplyThemePack(packId);
+              if (nativeMode) syncNativeAppTheme(state.themePref || 'auto', normalizePaletteId(state.palettePref));
+              appearanceRev += 1;
+              render();
+            }
+          : null,
+      onApplyCustomTheme:
+        typeof onApplyCustomTheme === 'function'
+          ? (id) => {
+              onApplyCustomTheme(id);
+              if (nativeMode) syncNativeAppTheme(state.themePref || 'auto', normalizePaletteId(state.palettePref));
+              appearanceRev += 1;
+              render();
+            }
+          : null,
+      onSaveCustomTheme:
+        typeof onSaveCustomTheme === 'function'
+          ? (name) => {
+              onSaveCustomTheme(name);
+              appearanceRev += 1;
+              render();
+            }
+          : null,
+      onDeleteCustomTheme:
+        typeof onDeleteCustomTheme === 'function'
+          ? (id) => {
+              onDeleteCustomTheme(id);
+              appearanceRev += 1;
+              render();
+            }
+          : null,
       onSelectWallpaper:
         typeof onSelectWallpaper === 'function'
           ? (id) => {
               onSelectWallpaper(id);
+              appearanceRev += 1;
               render();
             }
           : null,
@@ -1733,16 +1768,31 @@ export function createMoreMenuController({
         typeof onSelectWallpaperTone === 'function'
           ? (tone) => {
               onSelectWallpaperTone(tone);
+              appearanceRev += 1;
               render();
             }
           : null,
+      onSelectWallpaperOpacity:
+        typeof onSelectWallpaperOpacity === 'function' ? (opacity, opts) => onSelectWallpaperOpacity(opacity, opts) : null,
+      onSelectWallpaperBlur:
+        typeof onSelectWallpaperBlur === 'function' ? (blur, opts) => onSelectWallpaperBlur(blur, opts) : null,
+      onSelectCardRadius:
+        typeof onSelectCardRadius === 'function' ? (radius, opts) => onSelectCardRadius(radius, opts) : null,
+      onSelectSurfaceAlpha:
+        typeof onSelectSurfaceAlpha === 'function' ? (alpha, opts) => onSelectSurfaceAlpha(alpha, opts) : null,
       onPickCustomWallpaper:
         typeof onPickCustomWallpaper === 'function'
           ? (file) => {
-              Promise.resolve(onPickCustomWallpaper(file)).finally(() => render());
+              Promise.resolve(onPickCustomWallpaper(file)).finally(() => {
+                appearanceRev += 1;
+                render();
+              });
             }
           : null,
+      onSelectProjectGap:
+        typeof onSelectProjectGap === 'function' ? (gap, opts) => onSelectProjectGap(gap, opts) : null,
       isDarkTheme,
+      layoutPref: state.layoutPref || 'auto',
       layoutLabel: layoutButtonLabel(state.layoutPref),
       overviewLabel: isDesktopMode
         ? state.overviewCollapsed
@@ -1761,6 +1811,7 @@ export function createMoreMenuController({
               const next = saveComposerFooterVis({ ...cur, [key]: cur[key] === false });
               state.composerFooterVis = next;
               syncComposerControls();
+              onThemeConfigEdited?.();
               render();
               const names = { context: '上下文占用', speed: 'Token 速度', quota: '剩余额度' };
               setActionNotice(`${next[key] ? '已显示' : '已隐藏'}输入框底部：${names[key]}`);
@@ -1777,6 +1828,7 @@ export function createMoreMenuController({
         typeof onToggleSidebarGroupBy === 'function'
           ? () => {
               onToggleSidebarGroupBy();
+              onThemeConfigEdited?.();
               render();
             }
           : null,
@@ -1842,6 +1894,7 @@ export function createMoreMenuController({
             writeThemePref(next);
             applyThemePref(next, currentPalette);
             if (nativeMode) syncNativeAppTheme(next, currentPalette);
+            onThemeConfigEdited?.();
             render();
             setActionNotice(`已切换${themeButtonLabel(next)}`);
           }
@@ -1855,6 +1908,7 @@ export function createMoreMenuController({
             writeThemePref(next);
             applyThemePref(next, currentPalette);
             if (nativeMode) syncNativeAppTheme(next, currentPalette);
+            onThemeConfigEdited?.();
             render();
             setActionNotice(`已切换${themeButtonLabel(next)}`);
           }
@@ -1865,6 +1919,7 @@ export function createMoreMenuController({
             state.liquidGlassPref = nextWanted;
             writeLiquidGlassPref(nextWanted);
             const applied = applyLiquidGlassPref(nextWanted);
+            onThemeConfigEdited?.();
             render();
             if (nextWanted && !applied.on) {
               setActionNotice('当前设备不支持模糊或已开启「降低透明度」，已按关闭显示');
@@ -1880,6 +1935,7 @@ export function createMoreMenuController({
             writePalettePref(next);
             applyThemePref(state.themePref || 'auto', next);
             if (nativeMode) syncNativeAppTheme(state.themePref || 'auto', next);
+            onThemeConfigEdited?.();
             render();
             setActionNotice(`已切换配色：${getPaletteMeta(next).name}`);
           }
@@ -1889,6 +1945,7 @@ export function createMoreMenuController({
         const next = order[(order.indexOf(state.layoutPref) + 1) % order.length];
         state.layoutPref = next;
         writeLayoutPref(next);
+        onThemeConfigEdited?.();
         state.moreMenuOpen = false;
         applyLayoutAttrs();
         renderSidebarList();

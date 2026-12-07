@@ -5,9 +5,16 @@
  */
 import { appendNodes, clearNode, el } from './ui-helpers.mjs';
 import {
+  GLASS_LEVELS,
+  buildAppearanceTuningBlocks,
+  buildCustomThemeBlock,
+  buildThemePackStrip,
   buildWallpaperPickerGroups,
   getWallpaperSummaryLabel,
   getWallpaperToneLabel,
+  matchCustomTheme,
+  matchVisualThemePack,
+  normalizeGlassLevel,
 } from './wallpaper.mjs';
 
 export function formatCompactTokens(n) {
@@ -399,69 +406,31 @@ export function renderOpusGateBanner(
 }
 
 const SETTINGS_SVG_NS = 'http://www.w3.org/2000/svg';
+const SETTINGS_ICONS = {
+  appearance: ['M4 6h16M4 12h16M4 18h16', [9, 6, 2], [15, 12, 2], [11, 18, 2]],
+  notifications: ['M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0'],
+  session: ['M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10zM9 12l2 2 4-4'],
+  native: ['M8.5 2h7A2.5 2.5 0 0 1 18 4.5v15a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 6 19.5v-15A2.5 2.5 0 0 1 8.5 2zM12 18h.01'],
+  composerFooter: ['M5.5 4h13A2.5 2.5 0 0 1 21 6.5v11a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5v-11A2.5 2.5 0 0 1 5.5 4zM3 15h18M7 17.5h3M13 17.5h4'],
+  refresh: ['M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6'],
+  reconnect: ['M5 12.55a11 11 0 0 1 14.08 0M8.53 16.11a6 6 0 0 1 6.95 0', [12, 19.5, 1]],
+  overview: ['M4.5 3h4A1.5 1.5 0 0 1 10 4.5v6A1.5 1.5 0 0 1 8.5 12h-4A1.5 1.5 0 0 1 3 10.5v-6A1.5 1.5 0 0 1 4.5 3zM15.5 3h4A1.5 1.5 0 0 1 21 4.5v2A1.5 1.5 0 0 1 19.5 8h-4A1.5 1.5 0 0 1 14 6.5v-2A1.5 1.5 0 0 1 15.5 3zM15.5 12h4a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-4a1.5 1.5 0 0 1-1.5-1.5v-6a1.5 1.5 0 0 1 1.5-1.5zM4.5 16h4a1.5 1.5 0 0 1 1.5 1.5v2A1.5 1.5 0 0 1 8.5 21h-4A1.5 1.5 0 0 1 3 19.5v-2A1.5 1.5 0 0 1 4.5 16z'],
+  update: ['M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8.5 11.5L12 8l3.5 3.5M12 16V8'],
+  unpair: ['M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9'],
+  back: ['M15 18l-6-6 6-6'],
+  next: ['M9 18l6-6-6-6'],
+};
 
 function createSettingsSvg(name, size = 16) {
-  const svg = document.createElementNS(SETTINGS_SVG_NS, 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('width', String(size));
-  svg.setAttribute('height', String(size));
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '1.85');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('stroke-linejoin', 'round');
-  svg.setAttribute('aria-hidden', 'true');
-  const add = (tag, attrs) => {
-    const node = document.createElementNS(SETTINGS_SVG_NS, tag);
-    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
-    svg.appendChild(node);
+  const mk = (t, a) => {
+    const n = document.createElementNS(SETTINGS_SVG_NS, t);
+    for (const [k, v] of Object.entries(a)) n.setAttribute(k, String(v));
+    return n;
   };
-  if (name === 'appearance') {
-    add('line', { x1: '4', y1: '6', x2: '20', y2: '6' });
-    add('line', { x1: '4', y1: '12', x2: '20', y2: '12' });
-    add('line', { x1: '4', y1: '18', x2: '20', y2: '18' });
-    add('circle', { cx: '9', cy: '6', r: '2', fill: 'currentColor' });
-    add('circle', { cx: '15', cy: '12', r: '2', fill: 'currentColor' });
-    add('circle', { cx: '11', cy: '18', r: '2', fill: 'currentColor' });
-  } else if (name === 'notifications') {
-    add('path', { d: 'M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9' });
-    add('path', { d: 'M13.73 21a2 2 0 0 1-3.46 0' });
-  } else if (name === 'session') {
-    add('path', { d: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z' });
-    add('path', { d: 'M9 12l2 2 4-4' });
-  } else if (name === 'native') {
-    add('rect', { x: '6', y: '2', width: '12', height: '20', rx: '2.5' });
-    add('line', { x1: '12', y1: '18', x2: '12.01', y2: '18' });
-  } else if (name === 'composerFooter') {
-    add('rect', { x: '3', y: '4', width: '18', height: '16', rx: '2.5' });
-    add('line', { x1: '3', y1: '15', x2: '21', y2: '15' });
-    add('line', { x1: '7', y1: '17.5', x2: '10', y2: '17.5' });
-    add('line', { x1: '13', y1: '17.5', x2: '17', y2: '17.5' });
-  } else if (name === 'refresh') {
-    add('path', { d: 'M21 12a9 9 0 1 1-2.64-6.36' });
-    add('polyline', { points: '21 3 21 9 15 9' });
-  } else if (name === 'reconnect') {
-    add('path', { d: 'M5 12.55a11 11 0 0 1 14.08 0' });
-    add('path', { d: 'M8.53 16.11a6 6 0 0 1 6.95 0' });
-    add('circle', { cx: '12', cy: '19.5', r: '1', fill: 'currentColor' });
-  } else if (name === 'overview') {
-    add('rect', { x: '3', y: '3', width: '7', height: '9', rx: '1.5' });
-    add('rect', { x: '14', y: '3', width: '7', height: '5', rx: '1.5' });
-    add('rect', { x: '14', y: '12', width: '7', height: '9', rx: '1.5' });
-    add('rect', { x: '3', y: '16', width: '7', height: '5', rx: '1.5' });
-  } else if (name === 'update') {
-    add('circle', { cx: '12', cy: '12', r: '9' });
-    add('polyline', { points: '8.5 11.5 12 8 15.5 11.5' });
-    add('line', { x1: '12', y1: '16', x2: '12', y2: '8' });
-  } else if (name === 'unpair') {
-    add('path', { d: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4' });
-    add('polyline', { points: '16 17 21 12 16 7' });
-    add('line', { x1: '21', y1: '12', x2: '9', y2: '12' });
-  } else if (name === 'back') {
-    add('polyline', { points: '15 18 9 12 15 6' });
-  } else {
-    add('polyline', { points: '9 18 15 12 9 6' });
-  }
+  const svg = mk('svg', { viewBox: '0 0 24 24', width: size, height: size, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.85, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' });
+  const [d, ...dots] = SETTINGS_ICONS[name] || SETTINGS_ICONS.next;
+  svg.appendChild(mk('path', { d }));
+  for (const [cx, cy, r] of dots) svg.appendChild(mk('circle', { cx, cy, r, fill: 'currentColor' }));
   return svg;
 }
 
@@ -488,6 +457,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
     deviceLine = '',
     role = 'observe',
     presetLabel = '',
+    listStyle = 'auto',
     listStyleLabel = '',
     newChatTurboLabel = '',
     newChatTurboEnabled = null,
@@ -499,13 +469,33 @@ export function renderMobileMoreMenu(container, opts = {}) {
     liquidGlassWanted = null,
     liquidGlassEffective = null,
     liquidGlassFallback = false,
+    liquidGlassLevel = 'medium',
+    onSelectGlassLevel = null,
     wallpaperId = 'none',
     wallpaperTone = 'balanced',
+    wallpaperOpacity = 82,
+    wallpaperBlurPx = 0,
+    cardRadiusPx = 18,
+    surfaceAlpha = 64,
     wallpaperCustomUrl = '',
+    projectGapPx = 6,
+    customThemes = [],
+    activeCustomThemeId = '',
+    appearanceRev = null,
+    onApplyThemePack = null,
+    onApplyCustomTheme = null,
+    onSaveCustomTheme = null,
+    onDeleteCustomTheme = null,
     onSelectWallpaper = null,
     onSelectWallpaperTone = null,
+    onSelectWallpaperOpacity = null,
+    onSelectWallpaperBlur = null,
+    onSelectCardRadius = null,
+    onSelectSurfaceAlpha = null,
     onPickCustomWallpaper = null,
+    onSelectProjectGap = null,
     isDarkTheme = true,
+    layoutPref = 'auto',
     layoutLabel = '',
     overviewLabel = '查看配额与概览',
     alertLabel = '',
@@ -542,8 +532,11 @@ export function renderMobileMoreMenu(container, opts = {}) {
       container.classList.add('rc-hidden');
       container.classList.remove('is-entering');
       container.removeAttribute('data-more-sig');
+      container.removeAttribute('data-more-sec');
     }
     container.onclick = null;
+    container.onpointerdown = null;
+    container.__rcDownOnBackdrop = undefined;
     return;
   }
 
@@ -551,6 +544,10 @@ export function renderMobileMoreMenu(container, opts = {}) {
   const hostClean = String(hostLine || '在线').trim();
   const hostBase = hostClean.replace(/\s*·\s*\d+ms\s*$/, '');
   const footerSig = `${composerFooterVis?.context !== false ? 1 : 0}${composerFooterVis?.speed !== false ? 1 : 0}${composerFooterVis?.quota !== false ? 1 : 0}`;
+  const tuningSig =
+    appearanceRev !== null
+      ? `r${appearanceRev}`
+      : `${wallpaperTone || 'balanced'}:${wallpaperOpacity}:${wallpaperBlurPx}:${cardRadiusPx}:${surfaceAlpha}:${projectGapPx}`;
   const renderSig = [
     section || '',
     hostBase,
@@ -568,9 +565,11 @@ export function renderMobileMoreMenu(container, opts = {}) {
     liquidGlassWanted === null ? '' : liquidGlassWanted ? 1 : 0,
     liquidGlassEffective === null ? '' : liquidGlassEffective ? 1 : 0,
     liquidGlassFallback ? 1 : 0,
+    normalizeGlassLevel(liquidGlassLevel),
     wallpaperId || 'none',
-    wallpaperTone || 'balanced',
     wallpaperCustomUrl ? wallpaperCustomUrl.length : 0,
+    activeCustomThemeId || '',
+    tuningSig,
     isDarkTheme ? 1 : 0,
     layoutLabel || '',
     overviewLabel || '',
@@ -594,12 +593,23 @@ export function renderMobileMoreMenu(container, opts = {}) {
     return;
   }
 
+  const prevSection = container.getAttribute('data-more-sec') || '';
+  const sameSection = !wasHidden && prevSection === (section || '');
+  const prevBodyTop = sameSection ? container.querySelector('.rc-more-body')?.scrollTop || 0 : 0;
+  const prevStrips = sameSection ? Array.from(container.querySelectorAll('.rc-tp-strip'), (n) => n.scrollLeft || 0) : [];
+
   clearNode(container);
   container.setAttribute('data-more-sig', renderSig);
+  container.setAttribute('data-more-sec', section || '');
   container.classList.remove('rc-hidden');
   container.classList.toggle('is-entering', wasHidden);
+  container.onpointerdown = (ev) => {
+    container.__rcDownOnBackdrop = ev.target === container;
+  };
   container.onclick = (ev) => {
-    if (ev.target === container) onClose?.();
+    const downOnBackdrop = container.__rcDownOnBackdrop;
+    container.__rcDownOnBackdrop = undefined;
+    if (ev.target === container && downOnBackdrop !== false) onClose?.();
   };
 
   const navigateSection = (nextSection) => {
@@ -778,11 +788,15 @@ export function renderMobileMoreMenu(container, opts = {}) {
   ].filter(Boolean);
 
   const glassOnForSwitch = liquidGlassWanted !== null ? Boolean(liquidGlassWanted) : true;
+  const activeGlassLevel = normalizeGlassLevel(liquidGlassLevel);
+  const activeGlassMeta = GLASS_LEVELS.find((x) => x.id === activeGlassLevel) || GLASS_LEVELS[1];
   const glassSummaryText =
     liquidGlassWanted !== null
       ? liquidGlassEffective === false && liquidGlassWanted
         ? '液态玻璃 关'
-        : `液态玻璃 ${glassOnForSwitch ? '开' : '关'}`
+        : glassOnForSwitch
+          ? `液态玻璃 开·${activeGlassMeta.label}`
+          : '液态玻璃 关'
       : '';
   const appearanceGlassCard =
     onToggleLiquidGlass && liquidGlassWanted !== null
@@ -790,13 +804,43 @@ export function renderMobileMoreMenu(container, opts = {}) {
           mkSwitchRow('液态玻璃', glassOnForSwitch, onToggleLiquidGlass, {
             desc: '顶栏、底栏、输入区、卡片和弹窗使用半透明毛玻璃效果。',
           }),
+          glassOnForSwitch && onSelectGlassLevel
+            ? el(
+                'div',
+                { className: 'rc-more-seg-block' },
+                el(
+                  'div',
+                  { className: 'rc-range-head' },
+                  el('span', { className: 'rc-more-row-title', text: '液态效果强度' }),
+                  el('span', { className: 'rc-range-val', text: activeGlassMeta.hint })
+                ),
+                el(
+                  'div',
+                  { className: 'rc-theme-seg', role: 'radiogroup', 'aria-label': '液态效果强度' },
+                  ...GLASS_LEVELS.map((opt) =>
+                    el('button', {
+                      type: 'button',
+                      className: 'rc-theme-seg-btn',
+                      role: 'radio',
+                      'aria-checked': activeGlassLevel === opt.id ? 'true' : 'false',
+                      'data-glass-level-opt': opt.id,
+                      text: opt.label,
+                      onClick: (ev) => {
+                        ev?.stopPropagation?.();
+                        onSelectGlassLevel(opt.id);
+                      },
+                    })
+                  )
+                )
+              )
+            : null,
           el('div', {
             className: 'rc-more-card-note',
             text: liquidGlassFallback
               ? '当前设备不支持模糊或系统开启了“降低透明度”，已按关闭显示。'
-              : '设备不支持模糊效果，或系统开启了“降低透明度”时，会自动按关闭显示。',
+              : '低档 (8px) 最省电、中档 (16px) 均衡、高档 (26px) 质感最强。',
           }),
-        ]
+        ].filter(Boolean)
       : [];
 
   const paletteItems =
@@ -836,18 +880,67 @@ export function renderMobileMoreMenu(container, opts = {}) {
       : [];
 
   const wpLabel = getWallpaperSummaryLabel(wallpaperId);
-  const wpSub = wallpaperId && wallpaperId !== 'none' ? `${wpLabel} · ${getWallpaperToneLabel(wallpaperTone)}` : wpLabel;
+  const wpSub = wallpaperId && wallpaperId !== 'none' ? `${wpLabel} · ${getWallpaperToneLabel(wallpaperTone, wallpaperOpacity)}` : wpLabel;
+  const explicitCustomId =
+    activeCustomThemeId && (customThemes || []).some((t) => t.id === activeCustomThemeId) ? activeCustomThemeId : '';
+  const activeCustomId =
+    explicitCustomId ||
+    matchCustomTheme(
+      {
+        themePref,
+        palettePref: paletteId,
+        listStyle,
+        layoutPref,
+        liquidGlassPref: liquidGlassWanted !== false,
+        liquidGlassLevel: activeGlassLevel,
+        wallpaperId,
+        wallpaperCustomUrl,
+        wallpaperOpacity,
+        wallpaperBlurPx,
+        cardRadiusPx,
+        surfaceAlpha,
+        projectGapPx,
+        composerFooterVis: footerVis,
+      },
+      customThemes
+    );
+  const activePackId = activeCustomId ? '' : matchVisualThemePack({ themePref, palettePref: paletteId, wallpaperId });
+  const themePackBlock = buildThemePackStrip({ activePackId, onApplyThemePack });
+  const appearanceThemePackGroup = themePackBlock ? [themePackBlock] : [];
+  const customThemeBlock = buildCustomThemeBlock({
+    customThemes,
+    activeCustomId,
+    onApplyCustomTheme,
+    onSaveCustomTheme,
+    onDeleteCustomTheme,
+  });
+  const appearanceCustomThemeGroup = customThemeBlock ? [customThemeBlock] : [];
   const wallpaperGroups =
     onSelectWallpaper
       ? buildWallpaperPickerGroups({
           wallpaperId,
           wallpaperTone,
+          wallpaperOpacity,
+          wallpaperBlurPx,
           wallpaperCustomUrl,
           onSelectWallpaper,
           onSelectTone: onSelectWallpaperTone,
+          onSelectOpacity: onSelectWallpaperOpacity,
+          onSelectBlur: onSelectWallpaperBlur,
           onPickCustomFile: onPickCustomWallpaper,
         })
       : [];
+
+  const appearanceTuningGroup = buildAppearanceTuningBlocks({
+    wallpaperId,
+    wallpaperCustomUrl,
+    cardRadiusPx,
+    surfaceAlpha,
+    projectGapPx,
+    onSelectCardRadius,
+    onSelectSurfaceAlpha,
+    onSelectProjectGap,
+  });
 
   const appearanceSecondary = [
     onSelectWallpaper
@@ -936,14 +1029,14 @@ export function renderMobileMoreMenu(container, opts = {}) {
   const nativeSub = nativeVersion ? `v${nativeVersion} · 后台监听 / 更新` : '保活、服务器与更新';
 
   const categories = [
-    appearancePrimary.length > 0 || appearanceGlassCard.length > 0 || appearanceSecondary.length > 0
+    appearanceThemePackGroup.length > 0 || appearanceCustomThemeGroup.length > 0 || appearancePrimary.length > 0 || appearanceGlassCard.length > 0 || appearanceTuningGroup.length > 0 || appearanceSecondary.length > 0
       ? {
           id: 'appearance',
           icon: 'appearance',
           tone: 'accent',
           title: '显示与界面',
           sub: appearanceSub,
-          groups: [appearancePrimary, appearanceGlassCard, appearanceSecondary].filter((g) => g.length > 0),
+          groups: [appearanceThemePackGroup, appearanceCustomThemeGroup, appearancePrimary, appearanceGlassCard, appearanceTuningGroup, appearanceSecondary].filter((g) => g.length > 0),
         }
       : null,
     notificationItems.length > 0
@@ -1074,6 +1167,15 @@ export function renderMobileMoreMenu(container, opts = {}) {
     }
     sheet.appendChild(body);
     container.appendChild(sheet);
+    if (sameSection) {
+      if (prevBodyTop) body.scrollTop = prevBodyTop;
+      if (prevStrips.length) {
+        const strips = sheet.querySelectorAll('.rc-tp-strip');
+        prevStrips.forEach((left, i) => {
+          if (left && strips[i]) strips[i].scrollLeft = left;
+        });
+      }
+    }
     return;
   }
 
@@ -1152,6 +1254,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
 
   sheet.appendChild(body);
   container.appendChild(sheet);
+  if (sameSection && prevBodyTop) body.scrollTop = prevBodyTop;
 }
 
 const convoActionDom = new WeakMap();

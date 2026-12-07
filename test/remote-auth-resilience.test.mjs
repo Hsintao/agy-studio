@@ -79,6 +79,7 @@ function createSwHarness({ origin = 'https://remote.example.test', initialCache 
     fetch: wrappedFetch,
     URL,
     Request,
+    Response,
     AbortSignal,
     Set,
     Promise,
@@ -247,6 +248,40 @@ test('sw.js: reauth bypasses SW, manual redirects skip cache/fallback, genuine o
     assert.equal(r2.response, badGatewayRes);
     assert.equal(h.putCalls.length, 1, '502 must not be written to cache');
   }
+
+  // 7. Transient 502 Bad Gateway on navigate falls back to cached shell when warm,
+  //    or serves friendly Liquid Glass auto-retry recovery page when cache is empty
+  {
+    const badGatewayRes = { ok: false, status: 502, body: '<h1>502 Bad Gateway</h1>Lucky/web', clone() { return this; } };
+    const hCached = createSwHarness({
+      initialCache: { '/index.html': cachedIndex, '/': cachedIndex },
+      fetchImpl: async () => badGatewayRes,
+    });
+    const resCached = await hCached.dispatchFetch({
+      method: 'GET',
+      mode: 'navigate',
+      url: 'https://remote.example.test/',
+    });
+    assert.equal(resCached.respondWithCalled, true);
+    assert.equal(resCached.response, cachedIndex, '502 with warm cache must serve cached app shell');
+
+    const hCold = createSwHarness({
+      initialCache: {},
+      fetchImpl: async () => badGatewayRes,
+    });
+    const resCold = await hCold.dispatchFetch({
+      method: 'GET',
+      mode: 'navigate',
+      url: 'https://remote.example.test/',
+    });
+    assert.equal(resCold.respondWithCalled, true);
+    assert.equal(resCold.response.status, 503);
+    const html = await resCold.response.text();
+    assert.match(html, /服务正在部署或重启中/);
+    assert.match(html, /HTTP 502/);
+    assert.match(html, /\/api\/health/);
+    assert.match(html, /立即重试/);
+  }
 });
 
 test('triggerGuardedAuthReload: navigates to /?reauth=<ts>, respects 60s cooldown, skips unsent draft, and falls back if assign throws', async () => {
@@ -377,4 +412,80 @@ test('app.mjs and Android auth/tunnel resilience source contracts stay aligned',
   );
   assert.match(mainKt, /override fun onReceivedHttpError\(/);
   assert.match(mainKt, /NativeWsWatcher\.notifyNetworkAvailable\(\)/);
+});
+
+test('ws-client: reverse-proxy 502/503/504 text/html error pages stay in reconnecting state and never trigger auth_expired reauth navigation', async () => {
+  const wsMod = await import(pathToFileURL(path.join(PWA_DIR, 'src', 'ws-client.mjs')).href);
+  const mkHeaders = (ct) => ({ get: (k) => (String(k).toLowerCase() === 'content-type' ? ct : '') });
+
+  // 1. 5xx & 429 HTML pages (e.g. Lucky/web 502 Bad Gateway) must NEVER be misclassified as auth redirects
+  for (const status of [500, 502, 503, 504, 520, 429]) {
+    assert.equal(
+      wsMod.isCloudflareAuthRedirectResponse({ status, headers: mkHeaders('text/html; charset=utf-8') }),
+      false,
+      `HTTP ${status} text/html must not be treated as Cloudflare auth redirect`
+    );
+  }
+  // 2. Genuine Cloudflare Access redirects & 200/401/403 HTML login pages are still detected
+  assert.equal(wsMod.isCloudflareAuthRedirectResponse({ type: 'opaqueredirect', status: 0 }), true);
+  assert.equal(wsMod.isCloudflareAuthRedirectResponse({ status: 302, headers: mkHeaders('text/html') }), true);
+  assert.equal(wsMod.isCloudflareAuthRedirectResponse({ status: 200, headers: mkHeaders('text/html; charset=utf-8') }), true);
+  assert.equal(wsMod.isCloudflareAuthRedirectResponse({ status: 403, headers: mkHeaders('text/html') }), true);
+  assert.equal(wsMod.isCloudflareAuthRedirectResponse({ status: 200, headers: mkHeaders('application/json') }), false);
+
+  // 3. Live ws-client connect() against Lucky/web 502 HTML emits reconnecting (never auth_expired)
+  const prevFetch = globalThis.fetch;
+  const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const prevWin = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const statuses = [];
+  let client = null;
+  try {
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { onLine: true },
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        location: { protocol: 'https:', host: 'agy.example.test' },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+      configurable: true,
+      writable: true,
+    });
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 502,
+      type: 'basic',
+      url: 'https://agy.example.test/api/auth/challenge',
+      headers: mkHeaders('text/html; charset=utf-8'),
+      json: async () => {
+        throw new SyntaxError('Unexpected token <');
+      },
+    });
+    client = wsMod.createRemoteWsClient(
+      { deviceId: 'dev-1', privateKey: {} },
+      {
+        onStatus: (st, detail) => statuses.push({ st, detail }),
+      }
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(
+      statuses.some((s) => s.st === 'reconnecting' && /502/.test(s.detail)),
+      `expected reconnecting status mentioning 502, got ${JSON.stringify(statuses)}`
+    );
+    assert.equal(
+      statuses.some((s) => s.st === 'auth_expired'),
+      false,
+      '502 HTML from reverse proxy must never emit auth_expired'
+    );
+  } finally {
+    client?.dispose?.();
+    globalThis.fetch = prevFetch;
+    if (prevNav) Object.defineProperty(globalThis, 'navigator', prevNav);
+    else delete globalThis.navigator;
+    if (prevWin) Object.defineProperty(globalThis, 'window', prevWin);
+    else delete globalThis.window;
+  }
 });
