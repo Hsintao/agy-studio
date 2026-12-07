@@ -5,6 +5,7 @@
  */
 import { appendNodes, clearNode, el } from './ui-helpers.mjs';
 import {
+  buildProjectGapSliderBlock,
   buildWallpaperPickerGroups,
   getWallpaperSummaryLabel,
   getWallpaperToneLabel,
@@ -501,10 +502,14 @@ export function renderMobileMoreMenu(container, opts = {}) {
     liquidGlassFallback = false,
     wallpaperId = 'none',
     wallpaperTone = 'balanced',
+    wallpaperOpacity = 82,
     wallpaperCustomUrl = '',
+    projectGapPx = 6,
     onSelectWallpaper = null,
     onSelectWallpaperTone = null,
+    onSelectWallpaperOpacity = null,
     onPickCustomWallpaper = null,
+    onSelectProjectGap = null,
     isDarkTheme = true,
     layoutLabel = '',
     overviewLabel = '查看配额与概览',
@@ -570,7 +575,9 @@ export function renderMobileMoreMenu(container, opts = {}) {
     liquidGlassFallback ? 1 : 0,
     wallpaperId || 'none',
     wallpaperTone || 'balanced',
+    Number.isFinite(Number(wallpaperOpacity)) ? Number(wallpaperOpacity) : 82,
     wallpaperCustomUrl ? wallpaperCustomUrl.length : 0,
+    Number.isFinite(Number(projectGapPx)) ? Number(projectGapPx) : 6,
     isDarkTheme ? 1 : 0,
     layoutLabel || '',
     overviewLabel || '',
@@ -836,18 +843,23 @@ export function renderMobileMoreMenu(container, opts = {}) {
       : [];
 
   const wpLabel = getWallpaperSummaryLabel(wallpaperId);
-  const wpSub = wallpaperId && wallpaperId !== 'none' ? `${wpLabel} · ${getWallpaperToneLabel(wallpaperTone)}` : wpLabel;
+  const wpSub = wallpaperId && wallpaperId !== 'none' ? `${wpLabel} · ${getWallpaperToneLabel(wallpaperTone, wallpaperOpacity)}` : wpLabel;
   const wallpaperGroups =
     onSelectWallpaper
       ? buildWallpaperPickerGroups({
           wallpaperId,
           wallpaperTone,
+          wallpaperOpacity,
           wallpaperCustomUrl,
           onSelectWallpaper,
           onSelectTone: onSelectWallpaperTone,
+          onSelectOpacity: onSelectWallpaperOpacity,
           onPickCustomFile: onPickCustomWallpaper,
         })
       : [];
+
+  const projectGapBlock = buildProjectGapSliderBlock({ projectGapPx, onSelectProjectGap });
+  const appearanceSpacingGroup = projectGapBlock ? [projectGapBlock] : [];
 
   const appearanceSecondary = [
     onSelectWallpaper
@@ -943,7 +955,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
           tone: 'accent',
           title: '显示与界面',
           sub: appearanceSub,
-          groups: [appearancePrimary, appearanceGlassCard, appearanceSecondary].filter((g) => g.length > 0),
+          groups: [appearancePrimary, appearanceGlassCard, appearanceSpacingGroup, appearanceSecondary].filter((g) => g.length > 0),
         }
       : null,
     notificationItems.length > 0

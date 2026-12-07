@@ -37,11 +37,14 @@ import {
   renderResumeBanner,
 } from './studio-panel.mjs';
 import {
+  applyProjectGapPref,
   applyWallpaperPrefs,
   compressCustomWallpaperFile,
   getWallpaperSummaryLabel,
   getWallpaperToneLabel,
+  readInitialProjectGap,
   readInitialWallpaperPrefs,
+  writeProjectGap,
   writeWallpaperPrefs,
 } from './wallpaper.mjs';
 import {
@@ -103,8 +106,10 @@ const { themePref: initialThemePref, palettePref: initialPalettePref, liquidGlas
 const {
   wallpaperId: initialWallpaperId,
   wallpaperTone: initialWallpaperTone,
+  wallpaperOpacity: initialWallpaperOpacity,
   wallpaperCustomUrl: initialWallpaperCustomUrl,
 } = readInitialWallpaperPrefs();
+const initialProjectGapPx = readInitialProjectGap();
 const storedGroupBy = readStoredPref(STORAGE_KEYS.sidebarGroupBy, 'auto');
 const storedOverviewCol = readStoredPref(STORAGE_KEYS.overviewCollapsed, '');
 
@@ -141,7 +146,9 @@ const state = {
   liquidGlassPref: initialLiquidGlassPref,
   wallpaperId: initialWallpaperId,
   wallpaperTone: initialWallpaperTone,
+  wallpaperOpacity: initialWallpaperOpacity,
   wallpaperCustomUrl: initialWallpaperCustomUrl,
+  projectGapPx: initialProjectGapPx,
   sidebarCollapsed: readStoredPref(STORAGE_KEYS.sidebarCollapsed, 'false') === 'true',
   overviewCollapsed:
     storedOverviewCol === 'true' || storedOverviewCol === 'false'
@@ -495,6 +502,7 @@ const moreMenuCtrl = createMoreMenuController({
     const applied = applyWallpaperPrefs({
       id: nextId,
       tone: state.wallpaperTone,
+      opacity: state.wallpaperOpacity,
       customUrl: state.wallpaperCustomUrl,
     });
     state.wallpaperId = applied.id;
@@ -508,8 +516,21 @@ const moreMenuCtrl = createMoreMenuController({
       customUrl: state.wallpaperCustomUrl,
     });
     state.wallpaperTone = applied.tone;
-    writeWallpaperPrefs({ tone: applied.tone });
-    setActionNotice(`背景通透度已切换：${getWallpaperToneLabel(applied.tone)}`);
+    state.wallpaperOpacity = applied.opacity;
+    writeWallpaperPrefs({ tone: applied.tone, opacity: applied.opacity });
+    setActionNotice(`背景遮罩已切换：${getWallpaperToneLabel(applied.tone, applied.opacity)}`);
+  },
+  onSelectWallpaperOpacity: (nextOpacity, { commit = true } = {}) => {
+    const applied = applyWallpaperPrefs({
+      id: state.wallpaperId,
+      opacity: nextOpacity,
+      customUrl: state.wallpaperCustomUrl,
+    });
+    state.wallpaperTone = applied.tone;
+    state.wallpaperOpacity = applied.opacity;
+    if (commit) {
+      writeWallpaperPrefs({ opacity: applied.opacity });
+    }
   },
   onPickCustomWallpaper: async (file) => {
     try {
@@ -520,12 +541,22 @@ const moreMenuCtrl = createMoreMenuController({
         return;
       }
       state.wallpaperCustomUrl = dataUrl;
-      const applied = applyWallpaperPrefs({ id: 'custom', tone: state.wallpaperTone, customUrl: dataUrl });
+      const applied = applyWallpaperPrefs({
+        id: 'custom',
+        tone: state.wallpaperTone,
+        opacity: state.wallpaperOpacity,
+        customUrl: dataUrl,
+      });
       state.wallpaperId = applied.id;
       setActionNotice('已更换为自定义背景壁纸');
     } catch (err) {
       setActionNotice(err?.message || '自定义壁纸读取失败');
     }
+  },
+  onSelectProjectGap: (nextGap, { commit = true } = {}) => {
+    const applied = applyProjectGapPref(nextGap);
+    state.projectGapPx = applied;
+    if (commit) writeProjectGap(applied);
   },
   getLayoutMode: getResolvedLayoutMode,
   onToggleDesktopOverview: () => {
@@ -1494,8 +1525,10 @@ async function boot() {
   applyWallpaperPrefs({
     id: state.wallpaperId,
     tone: state.wallpaperTone,
+    opacity: state.wallpaperOpacity,
     customUrl: state.wallpaperCustomUrl,
   });
+  applyProjectGapPref(state.projectGapPx);
   bindLiquidGlassMediaListener(() => {
     applyLiquidGlassPref(state.liquidGlassPref);
     if (state.identity && state.moreMenuOpen) renderMoreMenu();

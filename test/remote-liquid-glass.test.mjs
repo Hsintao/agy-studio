@@ -19,9 +19,12 @@ import {
 } from '../remote/pwa/src/inbox-view.mjs';
 import {
   BUILTIN_WALLPAPERS,
+  applyProjectGapPref,
   applyWallpaperPrefs,
+  readInitialProjectGap,
   readInitialWallpaperPrefs,
   sanitizeCustomWallpaperUrl,
+  writeProjectGap,
   writeWallpaperPrefs,
 } from '../remote/pwa/src/wallpaper.mjs';
 import { resolveStaticFile } from '../remote/gateway/transport.mjs';
@@ -201,6 +204,8 @@ test('liquid-glass.css enforces performance constraint (no backdrop-filter on sc
   assert.doesNotMatch(mobileCss, /\.rc-more-menu\s*\{[^}]*backdrop-filter:/);
   assert.match(mobileCss, /\.rc-more-group\s*\{[^}]*flex-shrink:\s*0/);
   assert.match(mobileCss, /\.rc-more-body\s*\{[^}]*min-height:\s*0/);
+  assert.match(mobileCss, /\[data-mobile-view=detail\]\s*\.rc-notice-bar\s*\{[^}]*--rc-inset-top/);
+  assert.match(css, /\[data-mobile-view="list"\]\s*\.rc-main\{margin-bottom:calc\(76px/);
   assert.match(css, /:is\(\.rc-more-sheet,\.rc-modal-card\)\{background:linear-gradient\(150deg,var\(--g-m\)\)/);
   assert.match(css, /:root\[data-glass="on"\]\[data-theme="dark"\]/);
   assert.match(css, /:root\[data-glass="on"\] \[data-layout-mode="mobile"\]\[data-mobile-view="list"\] \.rc-mobile-nav\{position:fixed/);
@@ -577,9 +582,19 @@ test('adaptive wallpaper manager persists preferences, sanitizes custom data URL
         state.wallpaperId = applyWallpaperPrefs({ id, tone: state.wallpaperTone, customUrl: state.wallpaperCustomUrl }).id;
       },
       onSelectWallpaperTone: (tone) => {
-        state.wallpaperTone = applyWallpaperPrefs({ id: state.wallpaperId, tone, customUrl: state.wallpaperCustomUrl }).tone;
+        const res = applyWallpaperPrefs({ id: state.wallpaperId, tone, customUrl: state.wallpaperCustomUrl });
+        state.wallpaperTone = res.tone;
+        state.wallpaperOpacity = res.opacity;
+      },
+      onSelectWallpaperOpacity: (opacity) => {
+        const res = applyWallpaperPrefs({ id: state.wallpaperId, opacity, customUrl: state.wallpaperCustomUrl });
+        state.wallpaperTone = res.tone;
+        state.wallpaperOpacity = res.opacity;
       },
       onPickCustomWallpaper: () => {},
+      onSelectProjectGap: (gap) => {
+        state.projectGapPx = applyProjectGapPref(gap);
+      },
       getLayoutMode: () => 'mobile',
       alertManager: { getAlertLabel: () => '提醒: 开启', isEnabled: () => true },
       setActionNotice: () => {},
@@ -605,7 +620,35 @@ test('adaptive wallpaper manager persists preferences, sanitizes custom data URL
 
     menuEl.querySelector('.rc-theme-seg-btn[data-wp-tone-opt="vivid"]').click();
     assert.equal(state.wallpaperTone, 'vivid');
+    assert.equal(state.wallpaperOpacity, 56);
     assert.equal(dom.window.document.documentElement.getAttribute('data-wp-tone'), 'vivid');
+    assert.equal(dom.window.document.documentElement.style.getPropertyValue('--wp-op'), '0.56');
+
+    // Dragging slider to custom non-preset value deselects all 3 preset buttons above
+    const wpSlider = menuEl.querySelector('input.rc-range[aria-label="背景遮罩浓度"]');
+    assert.ok(wpSlider);
+    assert.equal(wpSlider.value, '56');
+    wpSlider.value = '68';
+    wpSlider.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    assert.equal(state.wallpaperOpacity, 68);
+    assert.equal(state.wallpaperTone, 'custom');
+    assert.equal(dom.window.document.documentElement.style.getPropertyValue('--wp-op'), '0.68');
+    const checkedPresets = Array.from(menuEl.querySelectorAll('.rc-theme-seg-btn[data-wp-tone-opt]')).filter(
+      (b) => b.getAttribute('aria-checked') === 'true'
+    );
+    assert.equal(checkedPresets.length, 0, 'custom slider point must deselect all 3 preset stops');
+
+    // Project gap slider in 显示与界面 updates --rc-proj-gap and persists
+    assert.equal(readInitialProjectGap(), 6);
+    assert.equal(writeProjectGap(3), 3);
+    assert.equal(readInitialProjectGap(), 3);
+    menuEl.querySelector('.rc-more-back-btn').click();
+    const gapSlider = menuEl.querySelector('input.rc-range[aria-label="项目卡片间距"]');
+    assert.ok(gapSlider, 'expected project gap slider in 显示与界面');
+    gapSlider.value = '2';
+    gapSlider.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    assert.equal(state.projectGapPx, 2);
+    assert.equal(dom.window.document.documentElement.style.getPropertyValue('--rc-proj-gap'), '2px');
 
     // Static gateway resolution for built wallpaper asset
     const resolved = resolveStaticFile('/wallpapers/wp-01.jpg', path.resolve('remote/pwa/dist'));

@@ -1640,7 +1640,9 @@ export function createMoreMenuController({
   writeLiquidGlassPref = null,
   onSelectWallpaper = null,
   onSelectWallpaperTone = null,
+  onSelectWallpaperOpacity = null,
   onPickCustomWallpaper = null,
+  onSelectProjectGap = null,
   getLayoutMode = null,
   onToggleDesktopOverview = null,
   onToggleSidebarGroupBy = null,
@@ -1721,7 +1723,9 @@ export function createMoreMenuController({
       liquidGlassFallback: canSwitchLiquidGlass ? Boolean(glassState.wanted && !glassState.on) : false,
       wallpaperId: state.wallpaperId || 'none',
       wallpaperTone: state.wallpaperTone || 'balanced',
+      wallpaperOpacity: Number.isFinite(Number(state.wallpaperOpacity)) ? Number(state.wallpaperOpacity) : 82,
       wallpaperCustomUrl: state.wallpaperCustomUrl || '',
+      projectGapPx: Number.isFinite(Number(state.projectGapPx)) ? Number(state.projectGapPx) : 6,
       onSelectWallpaper:
         typeof onSelectWallpaper === 'function'
           ? (id) => {
@@ -1736,10 +1740,24 @@ export function createMoreMenuController({
               render();
             }
           : null,
+      onSelectWallpaperOpacity:
+        typeof onSelectWallpaperOpacity === 'function'
+          ? (opacity, opts) => {
+              onSelectWallpaperOpacity(opacity, opts);
+              if (opts?.commit) render();
+            }
+          : null,
       onPickCustomWallpaper:
         typeof onPickCustomWallpaper === 'function'
           ? (file) => {
               Promise.resolve(onPickCustomWallpaper(file)).finally(() => render());
+            }
+          : null,
+      onSelectProjectGap:
+        typeof onSelectProjectGap === 'function'
+          ? (gap, opts) => {
+              onSelectProjectGap(gap, opts);
+              if (opts?.commit) render();
             }
           : null,
       isDarkTheme,

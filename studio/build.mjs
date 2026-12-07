@@ -395,7 +395,7 @@ export async function buildRemotePwa({ outDir = REMOTE_PWA_DIST, allowPrebuilt =
     target: ['chrome126', 'safari17'],
     minifyWhitespace: true,
     minifyIdentifiers: false,
-    minifySyntax: false,
+    minifySyntax: true,
     keepNames: false,
     legalComments: 'none',
   });
