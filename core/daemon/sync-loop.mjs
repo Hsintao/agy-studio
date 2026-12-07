@@ -25,6 +25,7 @@ import {
   isAntigravityFallbackPort
 } from './cdp-attach.mjs';
 import { createHostDriftMonitor } from '../../studio/daemon/host-tripwire.mjs';
+import { runMaintenanceTick } from '../../studio/daemon/maintenance-service.mjs';
 
 let isSyncing = false;
 let syncTickCount = 0;
@@ -173,6 +174,7 @@ export async function sync(opts = {}) {
     }
     if (!readOnly && !RUN_ONCE) {
       hostDriftMonitor.tick({ cdpReachable: pendingPages.length > 0 || attachedTargets.size > 0 }).catch(() => {});
+      runMaintenanceTick().catch(() => {});
     }
   } finally {
     isSyncing = false;

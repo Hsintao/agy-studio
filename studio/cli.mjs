@@ -12,6 +12,7 @@
  *   node studio/cli.mjs off | on        Pause or resume AGY Studio UI injection without uninstalling
  *   node studio/cli.mjs safe-mode       Inspect or clear host-drift read-only safe mode (status|off|on)
  *   node studio/cli.mjs learn           Distill cross-session pivots & mid-chat corrections into a Learn Pack
+ *   node studio/cli.mjs maintain        Inspect daily/weekly maintenance digest or safely archive stale/merged chats
  *   node studio/cli.mjs remote <subcmd> Manage AGY Studio Remote gateway & paired devices (on|off|status|pair|devices|revoke)
  */
 import { execFileSync } from 'node:child_process';
@@ -608,11 +609,92 @@ if (isMainModule) {
         console.log(`[AGY Studio] Archive: ${res.archivePath}\n`);
         console.log(res.prompt);
       }
+    } else if (cmd === 'maintain') {
+      const {
+        archiveStaleConversations,
+        computeActionableCount,
+        getMaintenanceDigest,
+        runMaintenanceTick,
+      } = await import('./daemon/maintenance-service.mjs');
+      const dirFlag = getArgValue(cliArgs, '--dir');
+      const refresh = cliArgs.includes('--refresh');
+      const archiveMerged = cliArgs.includes('--archive-merged');
+      const apply = cliArgs.includes('--apply');
+      const dryRunFlag = cliArgs.includes('--dry-run');
+      const asJson = cliArgs.includes('--json');
+      const scoped = Boolean(dirFlag);
+      const maintOpts = {
+        ...(scoped ? { authorizedDirs: [path.resolve(dirFlag)], scopeStaleToRepos: true, persist: false } : {}),
+      };
+      let tickResult = null;
+      let digest = null;
+      if (scoped) {
+        // Scoped `--dir` runs never read unrelated global snapshots and never overwrite global maintenance-snapshot.json
+        tickResult = await runMaintenanceTick({ ...maintOpts, force: true });
+        digest = tickResult;
+      } else {
+        if (refresh) {
+          tickResult = await runMaintenanceTick({ ...maintOpts, force: true });
+        }
+        digest = getMaintenanceDigest(maintOpts);
+        if (archiveMerged && !refresh && !digest.generatedAtMs) {
+          tickResult = await runMaintenanceTick(maintOpts);
+          digest = getMaintenanceDigest(maintOpts);
+        }
+      }
+      let archiveResult = null;
+      const effectiveDryRun = archiveMerged ? (dryRunFlag || !apply) : !apply;
+      if (archiveMerged) {
+        const mergedCids = (digest.staleChats || [])
+          .filter((c) => c.reason === 'merged')
+          .map((c) => c.cid);
+        archiveResult = await archiveStaleConversations(
+          { cids: mergedCids, dryRun: effectiveDryRun },
+          maintOpts
+        );
+        if (archiveResult?.archived?.length > 0) {
+          if (scoped) {
+            const archivedSet = new Set(archiveResult.archived);
+            const remainingStale = (digest.staleChats || []).filter((c) => !archivedSet.has(c?.cid));
+            digest = {
+              ...digest,
+              staleChats: remainingStale,
+              actionableCount: computeActionableCount({ ...digest, staleChats: remainingStale }),
+            };
+          } else {
+            digest = getMaintenanceDigest(maintOpts);
+          }
+        }
+      }
+      const out = {
+        ...digest,
+        dryRun: effectiveDryRun,
+        ...(tickResult?.skipped ? { skipped: tickResult.skipped } : {}),
+        ...(archiveResult ? { archive: archiveResult } : {}),
+      };
+      if (asJson) {
+        console.log(JSON.stringify(out, null, 2));
+      } else {
+        console.log(
+          `[AGY Studio] Maintenance Digest | enabled=${digest.enabled} snoozed=${digest.snoozed} actionable=${digest.actionableCount}`
+        );
+        console.log(
+          `  staleChats=${digest.staleChats.length} orphanWorktrees=${digest.orphanWorktrees.length} releaseRadar=${digest.releaseRadar.length} bursts=${digest.guardFriction.recentBursts.length} learnRadar=${digest.learnRadar.length}`
+        );
+        if (archiveResult) {
+          console.log(
+            `  archive (${archiveResult.dryRun ? 'dry-run' : 'apply'}): candidates=${archiveResult.candidates?.length || 0} archived=${archiveResult.archived?.length || 0} skipped=${archiveResult.skipped?.length || 0}${archiveResult.reason ? ` (${archiveResult.reason})` : ''}`
+          );
+        }
+      }
+      if (archiveResult && !archiveResult.dryRun && archiveResult.ok === false) {
+        process.exit(1);
+      }
     } else if (cmd === 'remote') {
       const res = await handleRemoteCommand(cliArgs);
       console.log(JSON.stringify(res, null, 2));
     } else {
-      console.error(`Unknown command: ${cmd}\nUse: install | plan | deploy | sync-rules | doctor | rollback | off | on | safe-mode | learn | remote`);
+      console.error(`Unknown command: ${cmd}\nUse: install | plan | deploy | sync-rules | doctor | rollback | off | on | safe-mode | learn | maintain | remote`);
       process.exit(1);
     }
   } catch (err) {

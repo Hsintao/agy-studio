@@ -995,6 +995,23 @@ export async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
         result: await handleLearnPackRpc(action, payload, convDir ? { conversationsDir: convDir } : {}),
       };
     }
+    if (
+      action === 'getMaintenanceDigest' ||
+      action === 'refreshMaintenanceDigest' ||
+      action === 'snoozeMaintenanceDigest' ||
+      action === 'archiveStaleConversations'
+    ) {
+      const { handleMaintenanceRpc } = await import('../../studio/daemon/maintenance-service.mjs');
+      const convDir = callerEntry?.endpoint?.conversationsDir;
+      const authorizedDirs = getAuthorizedProjectDirs();
+      return {
+        reqId,
+        result: await handleMaintenanceRpc(action, payload, {
+          ...(convDir ? { conversationsDir: convDir } : {}),
+          authorizedDirs,
+        }),
+      };
+    }
     if (action === 'revealFile') {
       const rawTarget = typeof payload?.targetPath === 'string' ? payload.targetPath.trim() : '';
       if (!rawTarget) return { reqId, result: { ok: false, error: 'missing_path' } };

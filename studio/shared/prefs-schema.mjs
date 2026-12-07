@@ -85,6 +85,8 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   anchorsMode: 'semi',
   // Fleet Verify & Land Signal
   fleetVerifyMode: 'semi',
+  // Minimal Maintenance & Evolution
+  maintenanceDigestEnabled: true,
   // Appearance & Motion
   motionLevel: 'full',
   effortMotion: 'full',
@@ -370,6 +372,7 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     autoCompactTriggers,
     anchorsMode,
     fleetVerifyMode,
+    maintenanceDigestEnabled: boolOr('maintenanceDigestEnabled', def.maintenanceDigestEnabled !== false),
     motionLevel: enumOr('motionLevel', def.motionLevel),
     effortMotion: enumOr('effortMotion', def.effortMotion),
   };
