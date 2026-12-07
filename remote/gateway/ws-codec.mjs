@@ -53,7 +53,10 @@ export function deflateWsPayload(rawBuf) {
 
 export function inflateWsPayload(payloadBuf, maxOutputLength) {
   const withTail = Buffer.concat([payloadBuf, WS_DEFLATE_TAIL]);
-  return zlib.inflateRawSync(withTail, { maxOutputLength });
+  return zlib.inflateRawSync(withTail, {
+    finishFlush: zlib.constants.Z_SYNC_FLUSH,
+    maxOutputLength,
+  });
 }
 
 export function clientOffersPerMessageDeflate(req) {

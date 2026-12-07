@@ -397,6 +397,131 @@ test('ws-server dispatches READ_METHODS concurrently and supports RFC 7692 perme
     releaseInbox();
     const inboxRes = await inboxPromise;
     assert.equal(inboxRes.ok, true);
+
+    // Also verify true RFC 7692 permessage-deflate wire handshake & compressed client->server + server->client frames (Chromium/Android WebView path)
+    const { default: net } = await import('node:net');
+    const { default: crypto } = await import('node:crypto');
+    const { default: zlib } = await import('node:zlib');
+    const { inflateWsPayload } = await import('../remote/gateway/ws-codec.mjs');
+    const rawSock = net.createConnection(port, '127.0.0.1');
+    await new Promise((res, rej) => {
+      rawSock.once('connect', res);
+      rawSock.once('error', rej);
+    });
+    const wsKey = crypto.randomBytes(16).toString('base64');
+    rawSock.write(
+      `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${wsKey}\r\nSec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\r\n\r\n`
+    );
+
+    const makeMaskedClientFrame = (payloadBuf, rsv1 = false) => {
+      const mask = crypto.randomBytes(4);
+      const masked = Buffer.allocUnsafe(payloadBuf.length);
+      for (let i = 0; i < payloadBuf.length; i++) masked[i] = payloadBuf[i] ^ mask[i & 3];
+      const b0 = 0x80 | (rsv1 ? 0x40 : 0) | 0x01;
+      let hdr;
+      if (payloadBuf.length < 126) {
+        hdr = Buffer.from([b0, 0x80 | payloadBuf.length]);
+      } else {
+        hdr = Buffer.allocUnsafe(4);
+        hdr[0] = b0;
+        hdr[1] = 0x80 | 126;
+        hdr.writeUInt16BE(payloadBuf.length, 2);
+      }
+      return Buffer.concat([hdr, mask, masked]);
+    };
+
+    const compressClientMsg = (obj) => {
+      const raw = Buffer.from(JSON.stringify(obj), 'utf8');
+      const def = zlib.deflateRawSync(raw, { finishFlush: zlib.constants.Z_SYNC_FLUSH });
+      return def.subarray(0, def.length - 4);
+    };
+
+    let sockBuf = Buffer.alloc(0);
+    let upgradeHeaders = '';
+    const parsedFrames = [];
+    let notifyFrame = null;
+    const drainFrames = () => {
+      if (!upgradeHeaders) {
+        const sep = sockBuf.indexOf('\r\n\r\n');
+        if (sep === -1) return;
+        upgradeHeaders = sockBuf.subarray(0, sep).toString('utf8');
+        sockBuf = sockBuf.subarray(sep + 4);
+      }
+      while (sockBuf.length >= 2) {
+        const b0 = sockBuf[0];
+        const b1 = sockBuf[1];
+        const rsv1 = (b0 & 0x40) !== 0;
+        const opcode = b0 & 0x0f;
+        let off = 2;
+        let len = b1 & 0x7f;
+        if (len === 126) {
+          if (sockBuf.length < 4) return;
+          len = sockBuf.readUInt16BE(2);
+          off = 4;
+        } else if (len === 127) {
+          if (sockBuf.length < 10) return;
+          len = Number(sockBuf.readBigUInt64BE(2));
+          off = 10;
+        }
+        if (sockBuf.length < off + len) return;
+        const payload = sockBuf.subarray(off, off + len);
+        sockBuf = sockBuf.subarray(off + len);
+        if (opcode === 1) {
+          const text = (rsv1 ? inflateWsPayload(payload, 2 * 1024 * 1024) : payload).toString('utf8');
+          parsedFrames.push({ rsv1, msg: JSON.parse(text) });
+          if (notifyFrame) {
+            const fn = notifyFrame;
+            notifyFrame = null;
+            fn();
+          }
+        }
+      }
+    };
+    rawSock.on('data', (chunk) => {
+      sockBuf = Buffer.concat([sockBuf, chunk]);
+      drainFrames();
+    });
+    const waitForMsg = async (pred) => {
+      const deadline = Date.now() + 2000;
+      while (Date.now() < deadline) {
+        const found = parsedFrames.find(pred);
+        if (found) return found;
+        await new Promise((res) => {
+          notifyFrame = res;
+          setTimeout(res, 100);
+        });
+      }
+      throw new Error('timeout waiting for compressed WS frame');
+    };
+
+    // Send Chromium-style RSV1=1 compressed hello!
+    rawSock.write(
+      makeMaskedClientFrame(
+        compressClientMsg({ type: 'hello', protocol: 'maga-remote/1', deviceId: 'dev-1', nonce: 'n2', signature: 's2' }),
+        true
+      )
+    );
+    const welcomeFrame = await waitForMsg((f) => f.msg.type === 'welcome');
+    assert.match(upgradeHeaders, /Sec-WebSocket-Extensions: permessage-deflate/i);
+    assert.equal(welcomeFrame.msg.type, 'welcome');
+
+    // Request a >1KB snapshot via compressed request and verify server replies with RSV1=1 compressed frame!
+    rawSock.write(
+      makeMaskedClientFrame(
+        compressClientMsg({
+          type: 'req',
+          reqId: 'req-z1',
+          method: 'convo.snapshot',
+          params: { cascadeId: '11111111-2222-4333-8444-555555555555', limit: 40 },
+        }),
+        true
+      )
+    );
+    const compressedSnapFrame = await waitForMsg((f) => f.msg.type === 'res' && f.msg.reqId === 'req-z1');
+    assert.equal(compressedSnapFrame.rsv1, true, 'server must compress >1KB response with RSV1=1');
+    assert.equal(compressedSnapFrame.msg.ok, true);
+    assert.equal(compressedSnapFrame.msg.result.steps[0].text.length, 2400);
+    rawSock.destroy();
   } finally {
     try { ws?.close(); } catch {}
     try { wsServer?.close(); } catch {}
