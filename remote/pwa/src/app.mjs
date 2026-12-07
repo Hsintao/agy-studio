@@ -1687,29 +1687,10 @@ async function boot() {
         if (hasActiveWork()) {
           return;
         }
+        // Never force-reload mid-session during a deploy/restart window (prevents 502 race & reading jumps);
+        // keep current SPA running smoothly and let the user refresh when convenient.
         swReloading = true;
-        const attemptReload = (left = 8) => {
-          fetch('/api/health', { cache: 'no-store' })
-            .then((res) => {
-              const ct = String(res?.headers?.get?.('content-type') || '').toLowerCase();
-              if (res && res.ok && !ct.includes('text/html')) {
-                if (hasActiveWork()) {
-                  swReloading = false;
-                  return;
-                }
-                window.location.reload();
-              } else if (left > 0) {
-                setTimeout(() => attemptReload(left - 1), 2500);
-              } else {
-                swReloading = false;
-              }
-            })
-            .catch(() => {
-              if (left > 0) setTimeout(() => attemptReload(left - 1), 2500);
-              else swReloading = false;
-            });
-        };
-        attemptReload();
+        setActionNotice('服务已更新，点右上角刷新即可应用最新版');
       });
     }
     navigator.serviceWorker
