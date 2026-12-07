@@ -480,124 +480,124 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-recent-section 
 /* 右键 / ⋯ 对话与项目操作浮动菜单 */
 #ag-recent-row-menu,
 #ag-project-action-menu {
-  position: fixed !important;
-  z-index: 2147483640 !important;
-  width: 196px !important;
-  padding: 4px !important;
-  border-radius: 10px !important;
-  font-family: var(--font-sans) !important;
-  display: flex !important;
-  flex-direction: column !important;
-  gap: 1px !important;
-  -webkit-app-region: no-drag !important;
+  position: fixed;
+  z-index: var(--agy-z-host-toast);
+  width: 196px;
+  padding: 4px;
+  border-radius: 10px;
+  font-family: var(--font-sans);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  -webkit-app-region: no-drag;
 }
 
 #ag-project-action-menu {
-  width: 216px !important;
+  width: 216px;
 }
 
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-recent-row-menu, #ag-project-action-menu) {
-  background-color: #FFFFFF !important;
-  border: 1px solid #E5E4DF !important;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1), 0 1px 3px rgba(0, 0, 0, 0.05) !important;
+  background-color: #FFFFFF;
+  border: 1px solid #E5E4DF;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1), 0 1px 3px rgba(0, 0, 0, 0.05);
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) :is(#ag-recent-row-menu, #ag-project-action-menu) {
-  background-color: #2B2B29 !important;
-  border: 1px solid rgba(255, 255, 255, 0.1) !important;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45) !important;
+  background-color: #2B2B29;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
 }
 
 :is(#ag-recent-row-menu, #ag-project-action-menu) .ag-rm-item,
 :is(#ag-recent-row-menu, #ag-project-action-menu) .ag-rm-meta {
-  width: 100% !important;
-  height: 30px !important;
-  padding: 0 8px !important;
-  border: none !important;
-  border-radius: 6px !important;
-  background: transparent !important;
-  display: flex !important;
-  align-items: center !important;
-  gap: 8px !important;
-  font-family: var(--font-sans) !important;
-  font-size: 13px !important;
-  line-height: 18px !important;
-  text-align: left !important;
-  cursor: pointer !important;
-  transition: background-color 100ms ease, color 100ms ease !important;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 18px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease;
 }
 
 :is(#ag-recent-row-menu, #ag-project-action-menu) .ag-rm-meta {
-  cursor: default !important;
-  color: #8E8D88 !important;
+  cursor: default;
+  color: #8E8D88;
 }
 
 :is(#ag-recent-row-menu, #ag-project-action-menu) .ag-rm-item:disabled {
-  opacity: 0.42 !important;
-  cursor: not-allowed !important;
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 :is(#ag-recent-row-menu, #ag-project-action-menu) .ag-rm-label {
-  min-width: 0 !important;
-  flex: 1 1 0% !important;
-  white-space: nowrap !important;
-  overflow: hidden !important;
-  text-overflow: ellipsis !important;
+  min-width: 0;
+  flex: 1 1 0%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-recent-row-menu, #ag-project-action-menu) .ag-rm-item {
-  color: #141413 !important;
+  color: #141413;
 }
 
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-recent-row-menu, #ag-project-action-menu) .ag-rm-item:not(:disabled):hover {
-  background-color: #F3F2EE !important;
+  background-color: #F3F2EE;
 }
 
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-recent-row-menu, #ag-project-action-menu) .ag-rm-project {
-  color: #5C5B57 !important;
+  color: #5C5B57;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) :is(#ag-recent-row-menu, #ag-project-action-menu) .ag-rm-item {
-  color: #ECECEA !important;
+  color: #ECECEA;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) :is(#ag-recent-row-menu, #ag-project-action-menu) .ag-rm-item:not(:disabled):hover {
-  background-color: rgba(255, 255, 255, 0.08) !important;
+  background-color: rgba(255, 255, 255, 0.08);
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) :is(#ag-recent-row-menu, #ag-project-action-menu) .ag-rm-project {
-  color: #A8A7A2 !important;
+  color: #A8A7A2;
 }
 
 :is(#ag-recent-row-menu, #ag-project-action-menu) .ag-rm-sep {
-  height: 1px !important;
-  margin: 3px 6px !important;
+  height: 1px;
+  margin: 3px 6px;
 }
 
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-recent-row-menu, #ag-project-action-menu) .ag-rm-sep {
-  background-color: #ECEBE6 !important;
+  background-color: #ECEBE6;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) :is(#ag-recent-row-menu, #ag-project-action-menu) .ag-rm-sep {
-  background-color: rgba(255, 255, 255, 0.08) !important;
+  background-color: rgba(255, 255, 255, 0.08);
 }
 
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-recent-row-menu, #ag-project-action-menu) .ag-rm-danger {
-  color: #C93B3B !important;
+  color: #C93B3B;
 }
 
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-recent-row-menu, #ag-project-action-menu) .ag-rm-danger[data-confirm="1"],
 html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-recent-row-menu, #ag-project-action-menu) .ag-rm-danger:not(:disabled):hover {
-  background-color: rgba(201, 59, 59, 0.09) !important;
+  background-color: rgba(201, 59, 59, 0.09);
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) :is(#ag-recent-row-menu, #ag-project-action-menu) .ag-rm-danger {
-  color: #F06A6A !important;
+  color: #F06A6A;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) :is(#ag-recent-row-menu, #ag-project-action-menu) .ag-rm-danger[data-confirm="1"],
 :is(html[data-ag-theme-mode="dark"] body, body.dark) :is(#ag-recent-row-menu, #ag-project-action-menu) .ag-rm-danger:not(:disabled):hover {
-  background-color: rgba(240, 106, 106, 0.14) !important;
+  background-color: rgba(240, 106, 106, 0.14);
 }
 
 /* ============================================================================
@@ -638,9 +638,9 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sid
 }
 
 #ag-claude-ux-settings-panel {
-  width: 100% !important;
-  height: 100% !important;
-  overflow-y: auto !important;
-  font-family: var(--font-sans) !important;
-  -webkit-font-smoothing: antialiased !important;
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
 }

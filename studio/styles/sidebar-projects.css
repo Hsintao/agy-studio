@@ -455,141 +455,141 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) #ag-claude-sidebar-project
 
 /* Floating Project Sort Menu */
 #ag-sbp-sort-menu {
-  position: fixed !important;
-  z-index: 2147482900 !important;
-  width: 196px !important;
-  padding: 5px !important;
-  border-radius: 10px !important;
-  background-color: #FFFFFF !important;
-  border: 1px solid rgba(31, 30, 29, 0.12) !important;
-  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.14), 0 1px 4px rgba(0, 0, 0, 0.06) !important;
-  font-family: var(--font-sans) !important;
-  color: #1C1C1A !important;
+  position: fixed;
+  z-index: var(--agy-z-host-popover);
+  width: 196px;
+  padding: 5px;
+  border-radius: 10px;
+  background-color: #FFFFFF;
+  border: 1px solid rgba(31, 30, 29, 0.12);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.14), 0 1px 4px rgba(0, 0, 0, 0.06);
+  font-family: var(--font-sans);
+  color: #1C1C1A;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-sbp-sort-menu {
-  background-color: #262624 !important;
-  border-color: rgba(255, 255, 255, 0.12) !important;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.44) !important;
-  color: #ECECEA !important;
+  background-color: #262624;
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.44);
+  color: #ECECEA;
 }
 
 #ag-sbp-sort-menu .ag-sbp-sm-hdr {
-  padding: 4px 8px 5px !important;
-  font-size: 11px !important;
-  font-weight: 500 !important;
-  color: #8E8D88 !important;
+  padding: 4px 8px 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: #8E8D88;
 }
 
 #ag-sbp-sort-menu .ag-sbp-sm-item {
-  width: 100% !important;
-  height: 28px !important;
-  padding: 0 8px !important;
-  border: none !important;
-  border-radius: 7px !important;
-  background: transparent !important;
-  color: inherit !important;
-  display: flex !important;
-  align-items: center !important;
-  justify-content: space-between !important;
-  font-size: 12.5px !important;
-  cursor: pointer !important;
-  text-align: left !important;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
 }
 
 #ag-sbp-sort-menu .ag-sbp-sm-item:hover {
-  background-color: #EFEFED !important;
+  background-color: #EFEFED;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-sbp-sort-menu .ag-sbp-sm-item:hover {
-  background-color: rgba(255, 255, 255, 0.08) !important;
+  background-color: rgba(255, 255, 255, 0.08);
 }
 
 #ag-sbp-sort-menu .ag-sbp-sm-check {
-  font-size: 12px !important;
-  font-weight: 600 !important;
-  color: #2F75C3 !important;
+  font-size: 12px;
+  font-weight: 600;
+  color: #2F75C3;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-sbp-sort-menu .ag-sbp-sm-check {
-  color: #60A5FA !important;
+  color: #60A5FA;
 }
 
 #ag-sbp-sort-menu .ag-sbp-sm-sep {
-  height: 1px !important;
-  margin: 4px 4px !important;
-  background-color: rgba(31, 30, 29, 0.08) !important;
+  height: 1px;
+  margin: 4px 4px;
+  background-color: rgba(31, 30, 29, 0.08);
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-sbp-sort-menu .ag-sbp-sm-sep {
-  background-color: rgba(255, 255, 255, 0.08) !important;
+  background-color: rgba(255, 255, 255, 0.08);
 }
 
 #ag-sbp-sort-menu .ag-sbp-sm-cd-wrap {
-  padding: 3px 6px 4px !important;
-  display: flex !important;
-  flex-direction: column !important;
-  gap: 5px !important;
+  padding: 3px 6px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
 }
 
 #ag-sbp-sort-menu .ag-sbp-sm-cd-hdr {
-  display: flex !important;
-  align-items: center !important;
-  justify-content: space-between !important;
-  font-size: 11px !important;
-  color: #8E8D88 !important;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #8E8D88;
 }
 
 #ag-sbp-sort-menu .ag-sbp-sm-now {
-  border: none !important;
-  background: transparent !important;
-  padding: 1px 4px !important;
-  border-radius: 4px !important;
-  font-size: 11px !important;
-  color: #2F75C3 !important;
-  cursor: pointer !important;
+  border: none;
+  background: transparent;
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-size: 11px;
+  color: #2F75C3;
+  cursor: pointer;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-sbp-sort-menu .ag-sbp-sm-now {
-  color: #60A5FA !important;
+  color: #60A5FA;
 }
 
 #ag-sbp-sort-menu .ag-sbp-sm-now:hover {
-  background-color: rgba(47, 117, 195, 0.1) !important;
+  background-color: rgba(47, 117, 195, 0.1);
 }
 
 #ag-sbp-sort-menu .ag-sbp-sm-cd-pills {
-  display: grid !important;
-  grid-template-columns: repeat(3, 1fr) !important;
-  gap: 4px !important;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
 }
 
 #ag-sbp-sort-menu .ag-sbp-sm-cd-pill {
-  height: 22px !important;
-  border: 1px solid rgba(31, 30, 29, 0.1) !important;
-  border-radius: 6px !important;
-  background: transparent !important;
-  color: #5E5D59 !important;
-  font-size: 11px !important;
-  cursor: pointer !important;
+  height: 22px;
+  border: 1px solid rgba(31, 30, 29, 0.1);
+  border-radius: 6px;
+  background: transparent;
+  color: #5E5D59;
+  font-size: 11px;
+  cursor: pointer;
 }
 
 #ag-sbp-sort-menu .ag-sbp-sm-cd-pill[data-active="true"] {
-  background-color: rgba(47, 117, 195, 0.12) !important;
-  border-color: rgba(47, 117, 195, 0.3) !important;
-  color: #2F75C3 !important;
-  font-weight: 500 !important;
+  background-color: rgba(47, 117, 195, 0.12);
+  border-color: rgba(47, 117, 195, 0.3);
+  color: #2F75C3;
+  font-weight: 500;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-sbp-sort-menu .ag-sbp-sm-cd-pill {
-  border-color: rgba(255, 255, 255, 0.12) !important;
-  color: #A8A7A1 !important;
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #A8A7A1;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-sbp-sort-menu .ag-sbp-sm-cd-pill[data-active="true"] {
-  background-color: rgba(96, 165, 250, 0.16) !important;
-  border-color: rgba(96, 165, 250, 0.34) !important;
-  color: #7BB7F8 !important;
+  background-color: rgba(96, 165, 250, 0.16);
+  border-color: rgba(96, 165, 250, 0.34);
+  color: #7BB7F8;
 }
 
 /* 5-State Running Indicators (Subagent Bot, Timer Clock, Command Terminal, Bg-Wait Dot) */

@@ -55,7 +55,8 @@ export const JS_END = '/* === END AGY-STUDIO === */';
 export const CSS_BEGIN = '/* === BEGIN AGY-STUDIO-CSS === */';
 export const CSS_END = '/* === END AGY-STUDIO-CSS === */';
 
-const STYLE_FILES = [
+export const STYLE_FILES = [
+  '00-tokens.css',
   'composer-bar-undo.css',
   'sidebar-recents-settings.css',
   'projects-grid-modal.css',
@@ -159,7 +160,9 @@ export async function compileStudioCoreIife() {
     format: 'iife',
     platform: 'browser',
     target: ['chrome126'],
-    minify: false,
+    minifyWhitespace: true,
+    minifySyntax: true,
+    minifyIdentifiers: false,
     keepNames: false,
     legalComments: 'none',
   });

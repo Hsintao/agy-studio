@@ -6,7 +6,6 @@ body,
 body[data-agy-theme],
 body[data-agy-font] {
   --ag-sans-stack: "Google Sans Flex", "Google Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif !important;
-  --font-sans: var(--ag-sans-stack) !important;
   -webkit-font-smoothing: antialiased !important;
   -moz-osx-font-smoothing: grayscale !important;
 }
