@@ -1025,15 +1025,18 @@ test('Settings UI update-view & update-events: XSS escape, inline confirm flow, 
 
     const root = dom.window.document.getElementById('root');
     const rerender = () => {
-      root.innerHTML = viewsMod.renderL1(
-        { customizeModelList: false, hiddenModels: [], hideThinkingProse: false, overviewUsageEnabled: true, motionLevel: 'full' },
-        { modules: { i18n: false, claudeUxHideSidebarProjects: false }, cjkFontScale: '95' },
-        { executors: [] },
-        { studioPrefs: { getHostPref: () => 0, getStepStreamMode: () => 'compact' }, state, L }
+      root.replaceChildren(
+        viewsMod.renderL1(
+          { customizeModelList: false, hiddenModels: [], hideThinkingProse: false, overviewUsageEnabled: true, motionLevel: 'full' },
+          { modules: { i18n: false, claudeUxHideSidebarProjects: false }, cjkFontScale: '95' },
+          { executors: [] },
+          { studioPrefs: { getHostPref: () => 0, getStepStreamMode: () => 'compact' }, state, L }
+        )
       );
     };
     rerender();
 
+    assert.equal(root.querySelector('img'), null, 'release notes HTML must not parse as element');
     assert.equal(root.innerHTML.includes('<img src=x'), false, 'release notes HTML must be escaped');
     assert.ok(root.innerHTML.includes('&lt;img src=x onerror=alert(1)&gt;'));
     assert.ok(root.textContent.includes('Update to v1.7.0'));
@@ -1100,7 +1103,9 @@ test('Settings UI update-view & update-events: XSS escape, inline confirm flow, 
     assert.equal(state.updateVersionInfo.local.version, '1.7.0');
     assert.equal(state.updateJob.phase, 'succeeded');
     assert.ok(root.textContent.includes('Updated to v1.7.0'));
-    assert.ok(updateViewMod.renderUpdateCard(state, L).includes('AGY Studio v1.7.0'));
+    const updHost = dom.window.document.createElement('div');
+    updHost.appendChild(updateViewMod.renderUpdateCard(state, L, dom.window.document));
+    assert.ok((updHost.textContent || '').includes('AGY Studio v1.7.0'));
   } finally {
     if (prevWin) Object.defineProperty(globalThis, 'window', prevWin);
     else delete globalThis.window;

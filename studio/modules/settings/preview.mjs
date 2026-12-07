@@ -1,14 +1,14 @@
 /**
  * Interactive Shadow DOM Live Preview Controller for MAGA Settings (Effort Bar + Orchestrator + Capsule Pill).
  */
+import { h } from '../../shared/dom-kit.mjs';
 import {
   PREVIEW_MODEL_LIST,
   PREVIEW_SAMPLE_GROUPS,
-  SVG_CHECK_SM,
-  SVG_CHEV_R,
-  SVG_DOWN_SM,
   TIER_NAMES,
-  esc,
+  createCheckSmIcon,
+  createChevRightIcon,
+  createDownSmIcon,
   extractPreviewTierName,
 } from './constants.mjs';
 
@@ -135,7 +135,7 @@ export function createFxPreviewController({
     }
   }
 
-  function renderCapsulePreviewHtml(p) {
+  function renderCapsulePreview(p, doc) {
     const activeModel = PREVIEW_SAMPLE_GROUPS[state.fxPreviewModel] ? state.fxPreviewModel : 'Gemini 4 Neon';
     const secondaryModel = activeModel === 'Claude Opus 5.5' ? 'Gemini 4 Neon' : 'Claude Opus 5.5';
     const activeAccent = dotColorSafe(activeModel);
@@ -144,55 +144,97 @@ export function createFxPreviewController({
     const secTier = extractPreviewTierName(state.fxPreviewSelectedByModel[secondaryModel], 'Medium');
     const showFxInPreview = Boolean(p.showEffortBar || state.fxStudioTab !== 'capsule');
 
-    const railHtml = PREVIEW_MODEL_LIST.map(([name, shortLbl]) => {
+    const railBtns = PREVIEW_MODEL_LIST.map(([name, shortLbl]) => {
       const accent = dotColorSafe(name);
       const isSelected = activeModel === name;
-      return `<button type="button" class="agy-ms-model-chip" role="radio" data-ms-fx-model="${esc(name)}" aria-checked="${isSelected ? 'true' : 'false'}" style="--sample-accent:${esc(accent)}"><span class="agy-ms-fx-sample-dot" aria-hidden="true"></span><span>${esc(shortLbl)}</span></button>`;
-    }).join('');
+      return h(
+        'button',
+        {
+          doc,
+          type: 'button',
+          className: 'agy-ms-model-chip',
+          role: 'radio',
+          'data-ms-fx-model': name,
+          'aria-checked': isSelected ? 'true' : 'false',
+          style: { '--sample-accent': accent },
+        },
+        h('span', { className: 'agy-ms-fx-sample-dot', 'aria-hidden': 'true', doc }),
+        h('span', { doc }, shortLbl)
+      );
+    });
 
-    return `
-      <div class="agy-ms-preview-stage">
-        <div class="agy-ms-preview-hdr">
-          <span class="agy-ms-preview-cap">${esc(L('实时交互预览', 'Live Interactive Preview'))}</span>
-          <span class="agy-ms-preview-sub">${esc(`${activeModel} · ${activeTier}`)}</span>
-        </div>
-        <div class="agy-ms-studio-split">
-          <div class="agy-ms-model-rail" role="radiogroup" aria-label="${esc(L('预览模型元素', 'Preview model element'))}">${railHtml}</div>
-          <div class="agy-ms-prev-col">
-            <div class="agy-ms-prev-menu">
-              <div class="agy-ms-prev-row is-active">
-                <span class="agy-ms-prev-row-l">
-                  ${p.showModelDots ? `<span class="agy-ms-prev-dot" style="--prev-accent:${esc(activeAccent)}" aria-hidden="true"></span>` : ''}
-                  <span>${esc(activeModel)}</span>
-                  ${!p.hideDefaultEffort ? `<span class="agy-ms-prev-tier" style="--prev-accent:${esc(activeAccent)}">${esc(activeTier)}</span>` : ''}
-                  ${!p.hideModelTags ? '<span class="agy-ms-prev-badge">New</span>' : ''}
-                </span>
-                ${SVG_CHECK_SM}
-              </div>
-              <div class="agy-ms-prev-row">
-                <span class="agy-ms-prev-row-l">
-                  ${p.showModelDots ? `<span class="agy-ms-prev-dot" style="--prev-accent:${esc(secAccent)}" aria-hidden="true"></span>` : ''}
-                  <span>${esc(secondaryModel)}</span>
-                  ${!p.hideDefaultEffort ? `<span class="agy-ms-prev-tier" style="--prev-accent:${esc(secAccent)}">${esc(secTier)}</span>` : ''}
-                </span>
-                ${SVG_CHEV_R}
-              </div>
-              ${showFxInPreview ? '<div class="agy-ms-prev-fx-host agy-ms-fx-shadow-host"></div>' : ''}
-              ${
-                !p.showEffortBar && state.fxStudioTab !== 'capsule'
-                  ? `<div class="agy-ms-prev-hint">${esc(L('已在菜单中隐藏，当前仅作预览', 'Hidden in menu · preview only'))}</div>`
-                  : ''
-              }
-            </div>
-            <div class="agy-ms-prev-pill" style="--prev-accent:${esc(activeAccent)}">
-              ${p.showModelDots ? '<span class="agy-ms-prev-dot" aria-hidden="true"></span>' : ''}
-              <span>${esc(activeModel)}</span>
-              <span class="agy-ms-prev-effort">${esc(activeTier)}</span>
-              ${SVG_DOWN_SM}
-            </div>
-          </div>
-        </div>
-      </div>`;
+    return h(
+      'div',
+      { className: 'agy-ms-preview-stage', doc },
+      h(
+        'div',
+        { className: 'agy-ms-preview-hdr', doc },
+        h('span', { className: 'agy-ms-preview-cap', doc }, L('实时交互预览', 'Live Interactive Preview')),
+        h('span', { className: 'agy-ms-preview-sub', doc }, `${activeModel} · ${activeTier}`)
+      ),
+      h(
+        'div',
+        { className: 'agy-ms-studio-split', doc },
+        h(
+          'div',
+          { className: 'agy-ms-model-rail', role: 'radiogroup', 'aria-label': L('预览模型元素', 'Preview model element'), doc },
+          railBtns
+        ),
+        h(
+          'div',
+          { className: 'agy-ms-prev-col', doc },
+          h(
+            'div',
+            { className: 'agy-ms-prev-menu', doc },
+            h(
+              'div',
+              { className: 'agy-ms-prev-row is-active', doc },
+              h(
+                'span',
+                { className: 'agy-ms-prev-row-l', doc },
+                p.showModelDots
+                  ? h('span', { className: 'agy-ms-prev-dot', style: { '--prev-accent': activeAccent }, 'aria-hidden': 'true', doc })
+                  : null,
+                h('span', { doc }, activeModel),
+                !p.hideDefaultEffort
+                  ? h('span', { className: 'agy-ms-prev-tier', style: { '--prev-accent': activeAccent }, doc }, activeTier)
+                  : null,
+                !p.hideModelTags ? h('span', { className: 'agy-ms-prev-badge', doc }, 'New') : null
+              ),
+              createCheckSmIcon(doc)
+            ),
+            h(
+              'div',
+              { className: 'agy-ms-prev-row', doc },
+              h(
+                'span',
+                { className: 'agy-ms-prev-row-l', doc },
+                p.showModelDots
+                  ? h('span', { className: 'agy-ms-prev-dot', style: { '--prev-accent': secAccent }, 'aria-hidden': 'true', doc })
+                  : null,
+                h('span', { doc }, secondaryModel),
+                !p.hideDefaultEffort
+                  ? h('span', { className: 'agy-ms-prev-tier', style: { '--prev-accent': secAccent }, doc }, secTier)
+                  : null
+              ),
+              createChevRightIcon(doc)
+            ),
+            showFxInPreview ? h('div', { className: 'agy-ms-prev-fx-host agy-ms-fx-shadow-host', doc }) : null,
+            !p.showEffortBar && state.fxStudioTab !== 'capsule'
+              ? h('div', { className: 'agy-ms-prev-hint', doc }, L('已在菜单中隐藏，当前仅作预览', 'Hidden in menu · preview only'))
+              : null
+          ),
+          h(
+            'div',
+            { className: 'agy-ms-prev-pill', style: { '--prev-accent': activeAccent }, doc },
+            p.showModelDots ? h('span', { className: 'agy-ms-prev-dot', 'aria-hidden': 'true', doc }) : null,
+            h('span', { doc }, activeModel),
+            h('span', { className: 'agy-ms-prev-effort', doc }, activeTier),
+            createDownSmIcon(doc)
+          )
+        )
+      )
+    );
   }
 
   return {
@@ -200,6 +242,6 @@ export function createFxPreviewController({
     mountFxPreviewInto,
     detachBeforeRebuild,
     disposeFxPreview,
-    renderCapsulePreviewHtml,
+    renderCapsulePreview,
   };
 }

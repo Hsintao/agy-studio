@@ -1,7 +1,8 @@
 /**
- * Zero-dependency ISO/IEC 18004 QR Code (Byte mode, ECC Level L, Versions 1..10) -> Inline SVG.
+ * Zero-dependency ISO/IEC 18004 QR Code (Byte mode, ECC Level L, Versions 1..10) -> Inline SVG / Pure-DOM SVGElement.
  * Pure ESM; safe inside Electron renderer without network requests.
  */
+import { svgEl } from '../../shared/dom-kit.mjs';
 
 // [version, totalCodewords, ecPerBlock, g1Blocks, g1DataCw, g2Blocks, g2DataCw, alignCoords]
 const VERSION_SPECS = [
@@ -345,10 +346,7 @@ export function encodeQrMatrix(text) {
   return { version, size, modules };
 }
 
-export function renderQrSvg(
-  text,
-  { sizePx = 188, quietZone = 4, dark = '#111111', light = '#FFFFFF' } = {}
-) {
+function buildQrSvgGeometry(text, { sizePx = 188, quietZone = 4 } = {}) {
   const { size, modules } = encodeQrMatrix(text);
   const border = Math.max(1, Math.min(8, Math.floor(quietZone)));
   const total = size + border * 2;
@@ -359,10 +357,39 @@ export function renderQrSvg(
       if (modules[r][c]) parts.push(`M${c + border},${r + border}h1v1h-1z`);
     }
   }
+  return { total, px, d: parts.join('') };
+}
+
+export function renderQrSvg(
+  text,
+  { sizePx = 188, quietZone = 4, dark = '#111111', light = '#FFFFFF' } = {}
+) {
+  const { total, px, d } = buildQrSvgGeometry(text, { sizePx, quietZone });
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" ` +
     `width="${px}" height="${px}" role="img" aria-label="QR Code" shape-rendering="crispEdges">` +
     `<rect width="${total}" height="${total}" fill="${light}"/>` +
-    `<path d="${parts.join('')}" fill="${dark}"/></svg>`
+    `<path d="${d}" fill="${dark}"/></svg>`
+  );
+}
+
+export function renderQrSvgEl(
+  text,
+  { sizePx = 188, quietZone = 4, dark = '#111111', light = '#FFFFFF', doc } = {}
+) {
+  const { total, px, d } = buildQrSvgGeometry(text, { sizePx, quietZone });
+  return svgEl(
+    'svg',
+    {
+      doc,
+      viewBox: `0 0 ${total} ${total}`,
+      width: String(px),
+      height: String(px),
+      role: 'img',
+      'aria-label': 'QR Code',
+      'shape-rendering': 'crispEdges',
+    },
+    svgEl('rect', { doc, width: String(total), height: String(total), fill: light }),
+    svgEl('path', { doc, d, fill: dark })
   );
 }

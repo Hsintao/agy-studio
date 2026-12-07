@@ -8,16 +8,16 @@
 
 import { markOwn } from '../core/dom.mjs';
 import { isZhUi, L } from '../core/env.mjs';
+import { h } from '../shared/dom-kit.mjs';
 import {
   SPANS,
-  esc,
   fmtTokens,
   localDay,
   computeTotals,
   createModelColorResolver,
   buildChevronSvg,
   buildRefreshIconSvg,
-  buildUsageBodyHtml,
+  buildUsageBody,
   resolveUsageInteraction,
   createSharedUsageTooltip,
 } from './usage-card-core.mjs';
@@ -29,7 +29,8 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
 
   let disposed = false;
   let cardEl = null;
-  let lastCardHtml = '';
+  let lastRenderSig = '';
+  let lastDataRef = null;
   let usageData = null;
   let fetchInFlight = false;
   let lastFetchTs = 0;
@@ -44,7 +45,8 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
       try { cardEl.remove(); } catch {}
       cardEl = null;
     }
-    lastCardHtml = '';
+    lastRenderSig = '';
+    lastDataRef = null;
     lastRenderCtx = null;
   }
 
@@ -104,40 +106,62 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
   function renderCard() {
     if (!cardEl) return;
     tooltip.hide();
+    const doc = cardEl.ownerDocument;
     const today = localDay();
     let todayTotals = usageData ? computeTotals(usageData, today) : null;
-    let bodyHtml = '';
+    let bodyEl = null;
     if (uiState.open) {
-      const res = buildUsageBodyHtml({
+      const res = buildUsageBody({
         data: usageData,
         today,
         period: uiState.period,
         shift: uiState.shift,
         selectedBarIdx: uiState.selectedBarIdx,
         colorForModel,
+        doc,
       });
       todayTotals = res.totals;
       lastRenderCtx = res.renderCtx;
-      bodyHtml = res.bodyHtml;
+      bodyEl = res.bodyEl;
     }
-    const todayBadge = usageData && todayTotals ? `${L('今日', 'Today')} ${fmtTokens(todayTotals.today)}` : L('读取中…', 'Loading…');
+    const dataStamp = usageData
+      ? `${usageData.generatedAt || ''}:${todayTotals?.today || 0}:${todayTotals?.all || 0}:${(usageData.days || []).length}`
+      : 'loading';
+    const nextSig = `${today}|${isZhUi() ? 'zh' : 'en'}|${uiState.open ? 1 : 0}|${uiState.period}|${uiState.shift}|${uiState.selectedBarIdx ?? ''}|${fetchInFlight ? 1 : 0}|${dataStamp}`;
+    if (nextSig === lastRenderSig && lastDataRef === usageData) return;
+    lastRenderSig = nextSig;
+    lastDataRef = usageData;
 
-    const nextHtml = `<div class="ag-ov-card-hdr">
-      <button type="button" class="ag-ov-hdr-toggle" data-agy-usage-action="toggle">
-        ${buildChevronSvg(uiState.open)}
-        <span>${esc(L('用量统计', 'Token Usage'))}</span>
-      </button>
-      <div class="agy-usage-hdr-right">
-        <span class="ag-ov-muted ag-ov-tabular">${esc(todayBadge)}</span>
-        <button type="button" class="ag-ov-icon-btn" data-agy-usage-action="refresh" title="${esc(L('刷新用量统计', 'Refresh usage stats'))}" aria-label="${esc(L('刷新用量统计', 'Refresh usage stats'))}">
-          ${buildRefreshIconSvg(fetchInFlight)}
-        </button>
-      </div>
-    </div>${bodyHtml}`;
-    if (nextHtml !== lastCardHtml) {
-      lastCardHtml = nextHtml;
-      cardEl.innerHTML = nextHtml;
-    }
+    const todayBadge = usageData && todayTotals ? `${L('今日', 'Today')} ${fmtTokens(todayTotals.today)}` : L('读取中…', 'Loading…');
+    const refreshLbl = L('刷新用量统计', 'Refresh usage stats');
+    const hdrEl = h(
+      'div',
+      { className: 'ag-ov-card-hdr', doc },
+      h(
+        'button',
+        { type: 'button', className: 'ag-ov-hdr-toggle', 'data-agy-usage-action': 'toggle', doc },
+        buildChevronSvg(uiState.open, doc),
+        h('span', { doc }, L('用量统计', 'Token Usage'))
+      ),
+      h(
+        'div',
+        { className: 'agy-usage-hdr-right', doc },
+        h('span', { className: 'ag-ov-muted ag-ov-tabular', doc }, todayBadge),
+        h(
+          'button',
+          {
+            doc,
+            type: 'button',
+            className: 'ag-ov-icon-btn',
+            'data-agy-usage-action': 'refresh',
+            title: refreshLbl,
+            'aria-label': refreshLbl,
+          },
+          buildRefreshIconSvg(fetchInFlight, doc)
+        )
+      )
+    );
+    cardEl.replaceChildren(...(bodyEl ? [hdrEl, bodyEl] : [hdrEl]));
   }
 
   function applyInteraction(act) {
