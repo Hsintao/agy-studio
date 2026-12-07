@@ -3,103 +3,100 @@
  */
 import { getActiveRouteCid } from '../../core/env.mjs';
 
-export function getAuxToggleBtn() {
-  return document.querySelector('button[data-testid="toggle-aux-sidebar"]');
-}
-
-export function getOverviewToggleBtn() {
-  return document.querySelector('button[data-testid="toggle-overview-panel"]');
-}
+export const SUBAGENT_NODE_SEL = '[data-testid="subagent-node"]';
+const getAuxBtn = () => document.querySelector('button[data-testid="toggle-aux-sidebar"]');
+const getOvBtn = () => document.querySelector('button[data-testid="toggle-overview-panel"]');
 
 export function isAuxPanelOpen() {
-  const btn = getAuxToggleBtn();
+  const btn = getAuxBtn();
   if (btn) return btn.getAttribute('aria-expanded') === 'true';
-  const split = document.querySelector('[data-testid="aux-pane-split"]');
-  const auxPane = split?.children?.[2];
-  return Boolean(auxPane && auxPane.getBoundingClientRect().width > 40);
+  const aux = document.querySelector('[data-testid="aux-pane-split"]')?.children?.[2];
+  return Boolean(aux && aux.getBoundingClientRect().width > 40);
 }
 
-export function isOverviewOpen() {
-  const btn = getOverviewToggleBtn();
-  return Boolean(btn && btn.getAttribute('aria-pressed') === 'true');
-}
+export const isOverviewOpen = () => getOvBtn()?.getAttribute('aria-pressed') === 'true';
 
 export function getActiveSubagentTabId() {
   try {
-    const tab = new URLSearchParams(location.search).get('tab') || '';
-    const m = tab.match(/^subagent_convo__(.+)$/);
+    const m = (new URLSearchParams(location.search).get('tab') || '').match(/^subagent_convo__(.+)$/);
     return m ? m[1] : '';
   } catch {
     return '';
   }
 }
 
-export function findNativeSubagentNode(subagentId, label) {
-  const nodes = document.querySelectorAll('button[data-testid="subagent-node"]');
-  for (const node of nodes) {
+export function extractSubagentNodeCascadeId(node) {
+  if (!node) return '';
+  const direct = String(node.getAttribute?.('data-cascade-id') || '').trim();
+  if (direct) return direct;
+  try {
     const fk = Object.keys(node).find((k) => k.startsWith('__reactFiber$'));
-    let fiber = fk ? node[fk] : null;
-    for (let i = 0; i < 6 && fiber; i++) {
-      const p = fiber.memoizedProps || {};
-      if (p.conversationId === subagentId || p.cascadeId === subagentId || p.id === subagentId) {
-        return node;
-      }
-      fiber = fiber.return;
+    let f = fk ? node[fk] : null;
+    for (let i = 0; i < 6 && f; i += 1, f = f.return) {
+      const p = f.memoizedProps || {};
+      const raw = p.conversationId || p.cascadeId || p.id;
+      if (typeof raw === 'string' && raw.trim()) return raw.trim();
     }
+  } catch {}
+  return '';
+}
+
+export function findNativeSubagentNode(subId, label) {
+  const nodes = document.querySelectorAll(SUBAGENT_NODE_SEL);
+  for (const n of nodes) {
+    if (extractSubagentNodeCascadeId(n) === subId) return n;
   }
   if (label) {
     const lower = label.toLowerCase();
-    for (const node of nodes) {
-      const txt = (node.textContent || '').trim().toLowerCase();
-      if (txt === lower || txt.includes(`(${lower})`)) return node;
+    for (const n of nodes) {
+      const txt = (n.textContent || '').trim().toLowerCase();
+      if (txt === lower || txt.includes(`(${lower})`)) return n;
     }
   }
   return null;
 }
 
-export function pushSubagentTab(subagentId) {
+export function pushSubagentTab(subId) {
   try {
     const url = new URL(location.href);
-    url.searchParams.set('tab', `subagent_convo__${subagentId}`);
+    url.searchParams.set('tab', `subagent_convo__${subId}`);
     history.pushState(history.state, '', url.pathname + url.search + url.hash);
     window.dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
   } catch {}
 }
 
-export function createPanelHandoffController({
-  studioPrefs,
-  isDisposed,
-  closeMenu,
-  onAfterPanelSync,
-}) {
+export function createPanelHandoffController({ studioPrefs, isDisposed, closeMenu, onAfterPanelSync }) {
   let prevAuxOpen = null;
   let prevOvOpen = null;
   let mutualGuardUntil = 0;
-  let restoreOverviewForCid = '';
-  let restoreHoldReserve = '0px';
-  let restoreHoldGutter = '0px';
-  const autoOpenedOverviewCids = new Set();
+  let restoreCid = '';
+  let holdRes = '0px';
+  let holdGut = '0px';
+  const autoOpenedCids = new Set();
 
   const activeTimers = new Set();
   const handoffTimers = new Set();
+  const autoFollowTimers = new Set();
   const activeRafs = new Set();
-  let replayingPanelClick = false;
+  let replaying = false;
   let bootedPreArm = false;
-  let preArmCloseTimer = 0;
+  let preArmTimer = 0;
   let subSwitchTimer = 0;
+  let af = { cid: '', vp: null, detached: false, lastClickTs: 0, cleanup: null };
 
-  const isMagaDrawerOpen = () => Boolean(document.documentElement?.hasAttribute?.('data-agy-maga-settings-open'));
-  const currentRouteKey = () => getActiveRouteCid() || '__current__';
+  const isDrawerOpen = () => Boolean(document.documentElement?.hasAttribute?.('data-agy-maga-settings-open'));
+  const routeKey = () => getActiveRouteCid() || '__current__';
+  const resetHold = () => {
+    restoreCid = '';
+    holdRes = '0px';
+    holdGut = '0px';
+  };
 
-  function prefersReducedMotion() {
+  function reducedMotion() {
     const ml = studioPrefs?.get?.()?.motionLevel || document.documentElement?.getAttribute?.('data-agy-motion');
     if (ml === 'reduced' || ml === 'off') return true;
     try {
-      return Boolean(
-        typeof window !== 'undefined' &&
-        typeof window.matchMedia === 'function' &&
-        window.matchMedia('(prefers-reduced-motion: reduce)')?.matches
-      );
+      return Boolean(window?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
     } catch {
       return false;
     }
@@ -123,52 +120,151 @@ export function createPanelHandoffController({
     return id;
   }
 
-  function clearHandoffTimers() {
-    for (const id of handoffTimers) clearTimeout(id);
-    handoffTimers.clear();
+  const clearPool = (pool) => {
+    for (const id of pool) clearTimeout(id);
+    pool.clear();
+  };
+
+  function unbindAf() {
+    try { af.cleanup?.(); } catch {}
+    af.vp = null;
+    af.cleanup = null;
   }
 
-  function clearHandoffState() {
-    clearHandoffTimers();
-    const root = document.documentElement;
-    if (!root) return;
-    root.removeAttribute?.('data-agy-panel-handoff');
+  function isScrollBtnVisible(btn) {
+    if (!btn?.isConnected || btn.getAttribute?.('aria-hidden') === 'true') return false;
+    if (btn.classList?.contains?.('opacity-0') || btn.classList?.contains?.('pointer-events-none')) return false;
     try {
-      if (typeof root.style?.removeProperty === 'function') {
-        root.style.removeProperty('--agy-hold-ov-reserve');
-        root.style.removeProperty('--agy-hold-ov-gutter');
+      const cs = typeof getComputedStyle === 'function' ? getComputedStyle(btn) : null;
+      if (cs && (cs.opacity === '0' || cs.pointerEvents === 'none' || cs.display === 'none')) return false;
+    } catch {}
+    return true;
+  }
+
+  function reattachAf() {
+    af.detached = false;
+    af.lastClickTs = 0;
+  }
+
+  function bindAfViewport(conv, cid) {
+    const vp = conv?.querySelector?.('[data-testid="autoscroll-viewport"]') || null;
+    if (!vp) {
+      unbindAf();
+      return null;
+    }
+    if (af.vp === vp && af.cid === cid) return vp;
+    unbindAf();
+    const isNew = af.cid !== cid;
+    af.cid = cid;
+    af.vp = vp;
+    if (isNew) reattachAf();
+
+    const host = vp.closest?.('[data-autoscroll-overlay-host]') || conv;
+    let lastTop = vp.scrollTop || 0;
+    const listeners = [
+      [vp, 'wheel', (e) => { if (Number(e?.deltaY || 0) < 0) af.detached = true; }, { passive: true }],
+      [vp, 'pointerdown', (e) => { if (e?.target?.closest?.('.agy-scroll-bottom')) reattachAf(); else if (e?.target === vp) af.detached = true; }, { passive: true }],
+      [vp, 'keydown', (e) => {
+        if (e?.key === 'PageUp' || e?.key === 'ArrowUp' || e?.key === 'Home') af.detached = true;
+        else if (e?.key === 'End') reattachAf();
+      }, { passive: true }],
+      [vp, 'scroll', () => {
+        const top = vp.scrollTop || 0;
+        const dist = Math.max(0, (vp.scrollHeight || 0) - (vp.clientHeight || 0) - top);
+        if (dist <= 28) {
+          if (af.detached) reattachAf();
+        } else if (top < lastTop - 4) {
+          af.detached = true;
+        }
+        lastTop = top;
+      }, { passive: true }],
+      [host, 'click', (e) => { if (!replaying && e?.target?.closest?.('.agy-scroll-bottom')) reattachAf(); }, true],
+    ];
+    for (const [t, ev, fn, opt] of listeners) t?.addEventListener?.(ev, fn, opt);
+    af.cleanup = () => {
+      for (const [t, ev, fn, opt] of listeners) t?.removeEventListener?.(ev, fn, opt);
+    };
+    return vp;
+  }
+
+  function syncSubagentAutoFollow({ forceReset = false } = {}) {
+    if (isDisposed() || !isAuxPanelOpen()) {
+      unbindAf();
+      clearPool(autoFollowTimers);
+      return false;
+    }
+    const conv = document.querySelector('[data-testid="subagent-tab-conversation"]');
+    const cid = conv?.getAttribute?.('data-cascade-id') || getActiveSubagentTabId();
+    if (!conv || !cid) return false;
+    if (forceReset) reattachAf();
+    const vp = bindAfViewport(conv, cid);
+    if (!vp || af.detached) return false;
+    const btn = conv.querySelector('.agy-scroll-bottom');
+    const now = Date.now();
+    if (isScrollBtnVisible(btn) && now - af.lastClickTs >= 180) {
+      af.lastClickTs = now;
+      safeClick(btn);
+      return true;
+    }
+    return false;
+  }
+
+  function settleAutoFollow(cid = '') {
+    clearPool(autoFollowTimers);
+    if (cid) {
+      af.cid = cid;
+      reattachAf();
+    }
+    trackRaf(() => syncSubagentAutoFollow());
+    for (const ms of [140, 360, 580]) {
+      trackTimeout(() => syncSubagentAutoFollow(), ms, autoFollowTimers);
+    }
+  }
+
+  function setHoldCss(root, res, gut, attr) {
+    if (!root) return;
+    try {
+      if (res === null) {
+        if (typeof root.style?.removeProperty === 'function') {
+          root.style.removeProperty('--agy-hold-ov-reserve');
+          root.style.removeProperty('--agy-hold-ov-gutter');
+        } else {
+          root.style?.setProperty?.('--agy-hold-ov-reserve', '');
+          root.style?.setProperty?.('--agy-hold-ov-gutter', '');
+        }
+        root.removeAttribute?.('data-agy-panel-handoff');
       } else {
-        root.style?.setProperty?.('--agy-hold-ov-reserve', '');
-        root.style?.setProperty?.('--agy-hold-ov-gutter', '');
+        root.style?.setProperty?.('--agy-hold-ov-reserve', res);
+        root.style?.setProperty?.('--agy-hold-ov-gutter', gut);
+        if (attr) root.setAttribute?.('data-agy-panel-handoff', attr);
       }
     } catch {}
   }
 
-  function safeNativeClick(el) {
+  function clearHandoffState() {
+    clearPool(handoffTimers);
+    setHoldCss(document.documentElement, null);
+  }
+
+  function safeClick(el) {
     if (!el || typeof el.click !== 'function') return;
-    replayingPanelClick = true;
-    try {
-      el.click();
-    } finally {
-      replayingPanelClick = false;
-    }
+    replaying = true;
+    try { el.click(); } finally { replaying = false; }
   }
 
   function getOverviewContextInfo() {
     const host = document.querySelector('[data-testid="overview-panel-host"]');
     if (!host) return null;
     const fk = Object.keys(host).find((k) => k.startsWith('__reactFiber$'));
-    let fiber = fk ? host[fk] : null;
-    for (let i = 0; i < 14 && fiber; i++, fiber = fiber.return) {
-      const v = fiber.memoizedProps?.value;
+    let f = fk ? host[fk] : null;
+    for (let i = 0; i < 14 && f; i++, f = f.return) {
+      const v = f.memoizedProps?.value;
       if (v && typeof v === 'object' && 'breakpoint' in v && 'presentation' in v) {
         return {
           breakpoint: v.breakpoint,
           presentation: v.presentation,
           cascadeId: v.cascadeId,
           hydrated: v.hydrated !== false,
-          isOpen: Boolean(v.isOpen),
-          isPanelVisible: Boolean(v.isPanelVisible),
         };
       }
     }
@@ -179,57 +275,35 @@ export function createPanelHandoffController({
     const split = document.querySelector('[data-testid="aux-pane-split"]');
     if (!split) return null;
     const fk = Object.keys(split).find((k) => k.startsWith('__reactFiber$'));
-    let fiber = fk ? split[fk] : null;
+    let f = fk ? split[fk] : null;
     let onResize = null;
     let unit = '%';
-    let hasExplicitUnit = false;
-    let explicitSidePanelWidth = null;
-    let fallbackSizingWidth = null;
-
-    for (let i = 0; i < 16 && fiber; i++, fiber = fiber.return) {
-      const props = fiber.memoizedProps;
-      if (!props || typeof props !== 'object') continue;
-      if (!onResize && typeof props.onResize === 'function') {
-        onResize = props.onResize;
+    let hasUnit = false;
+    let sideW = null;
+    let baseW = null;
+    for (let i = 0; i < 16 && f; i++, f = f.return) {
+      const p = f.memoizedProps;
+      if (!p || typeof p !== 'object') continue;
+      if (!onResize && typeof p.onResize === 'function') onResize = p.onResize;
+      if (!hasUnit && typeof p.auxPaneWidthUnit === 'string' && p.auxPaneWidthUnit) {
+        unit = p.auxPaneWidthUnit;
+        hasUnit = true;
+      } else if (!hasUnit && typeof p.baseSizing?.unit === 'string' && p.baseSizing.unit) {
+        unit = p.baseSizing.unit;
       }
-      if (!hasExplicitUnit && typeof props.auxPaneWidthUnit === 'string' && props.auxPaneWidthUnit) {
-        unit = props.auxPaneWidthUnit;
-        hasExplicitUnit = true;
-      } else if (!hasExplicitUnit && typeof props.baseSizing?.unit === 'string' && props.baseSizing.unit) {
-        unit = props.baseSizing.unit;
-      }
-      if (
-        explicitSidePanelWidth === null &&
-        typeof props.sidePanelWidth === 'number' &&
-        Number.isFinite(props.sidePanelWidth)
-      ) {
-        explicitSidePanelWidth = props.sidePanelWidth;
-      }
-      if (
-        fallbackSizingWidth === null &&
-        typeof props.baseSizing?.size === 'number' &&
-        Number.isFinite(props.baseSizing.size) &&
-        props.baseSizing.size > 0
-      ) {
-        fallbackSizingWidth = props.baseSizing.size;
-      }
+      if (sideW === null && typeof p.sidePanelWidth === 'number' && Number.isFinite(p.sidePanelWidth)) sideW = p.sidePanelWidth;
+      if (baseW === null && typeof p.baseSizing?.size === 'number' && Number.isFinite(p.baseSizing.size) && p.baseSizing.size > 0) baseW = p.baseSizing.size;
     }
-
-    const currentWidth = explicitSidePanelWidth !== null ? explicitSidePanelWidth : fallbackSizingWidth;
-    const targetWidth = unit === '%'
-      ? 50
-      : (Math.round((split.getBoundingClientRect?.().width || 0) / 2) || 480);
-    const needsResize = typeof onResize === 'function' && (currentWidth === null || Math.abs(currentWidth - targetWidth) >= 0.5);
-    return { split, onResize, unit, currentWidth, targetWidth, needsResize };
+    const curW = sideW !== null ? sideW : baseW;
+    const targetW = unit === '%' ? 50 : Math.round((split.getBoundingClientRect?.().width || 0) / 2) || 480;
+    return { split, onResize, targetW, needsResize: typeof onResize === 'function' && (curW === null || Math.abs(curW - targetW) >= 0.5) };
   }
 
   function preArmAuxEqualWidth() {
     const info = getAuxSplitFiberInfo();
-    if (!info || !info.needsResize || isAuxPanelOpen() || info.split.hasAttribute('data-split-transition')) {
-      return false;
-    }
+    if (!info?.needsResize || isAuxPanelOpen() || info.split.hasAttribute('data-split-transition')) return false;
     try {
-      info.onResize(info.targetWidth);
+      info.onResize(info.targetW);
       return true;
     } catch {
       return false;
@@ -237,191 +311,124 @@ export function createPanelHandoffController({
   }
 
   function schedulePreArmAfterClose() {
-    if (preArmCloseTimer) {
-      clearTimeout(preArmCloseTimer);
-      activeTimers.delete(preArmCloseTimer);
-      preArmCloseTimer = 0;
+    if (preArmTimer) {
+      clearTimeout(preArmTimer);
+      activeTimers.delete(preArmTimer);
     }
-    preArmCloseTimer = trackTimeout(() => {
-      preArmCloseTimer = 0;
+    preArmTimer = trackTimeout(() => {
+      preArmTimer = 0;
       const split = document.querySelector('[data-testid="aux-pane-split"]');
-      if (!isAuxPanelOpen() && !split?.hasAttribute('data-split-transition')) {
-        preArmAuxEqualWidth();
-      }
+      if (!isAuxPanelOpen() && !split?.hasAttribute('data-split-transition')) preArmAuxEqualWidth();
     }, 560);
   }
 
-  function readHostOverviewHold() {
+  function readHostOvHold() {
     const host = document.querySelector('[data-testid="overview-panel-host"]');
-    let reserve = '0px';
-    let gutter = '0px';
-    if (host) {
-      let hostCs = null;
-      try {
-        hostCs = typeof getComputedStyle === 'function' ? getComputedStyle(host) : null;
-      } catch {}
-      reserve = (host.style?.getPropertyValue?.('--overview-panel-reserve')
-        || hostCs?.getPropertyValue?.('--overview-panel-reserve')
-        || '').trim() || '0px';
-      gutter = (host.style?.getPropertyValue?.('--overview-panel-gutter-reserve')
-        || hostCs?.getPropertyValue?.('--overview-panel-gutter-reserve')
-        || '').trim() || '0px';
-    }
-    return { reserve, gutter };
+    if (!host) return { reserve: '0px', gutter: '0px' };
+    let cs = null;
+    try { cs = typeof getComputedStyle === 'function' ? getComputedStyle(host) : null; } catch {}
+    const readVar = (name) => (host.style?.getPropertyValue?.(name) || cs?.getPropertyValue?.(name) || '').trim() || '0px';
+    return { reserve: readVar('--overview-panel-reserve'), gutter: readVar('--overview-panel-gutter-reserve') };
   }
 
-  function armAuxToOvHold({ allowFallback = false } = {}) {
-    if (prefersReducedMotion()) return false;
-    let res = restoreHoldReserve || '0px';
-    let gut = restoreHoldGutter || '0px';
+  function armAuxToOvHold(allowFallback = false) {
+    if (reducedMotion()) return false;
+    let res = holdRes || '0px';
+    let gut = holdGut || '0px';
     if (res === '0px' && gut === '0px' && allowFallback) {
-      const splitW =
-        document.querySelector('[data-testid="aux-pane-split"]')?.getBoundingClientRect?.().width ||
-        (typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 0);
+      const splitW = document.querySelector('[data-testid="aux-pane-split"]')?.getBoundingClientRect?.().width || window?.innerWidth || 0;
       if (splitW >= 960) gut = '336px';
     }
     if (res === '0px' && gut === '0px') return false;
-    const root = document.documentElement;
-    if (root) {
-      try {
-        root.style?.setProperty?.('--agy-hold-ov-reserve', res);
-        root.style?.setProperty?.('--agy-hold-ov-gutter', gut);
-      } catch {}
-      root.setAttribute?.('data-agy-panel-handoff', 'aux-to-ov-closing');
-    }
+    setHoldCss(document.documentElement, res, gut, 'aux-to-ov-closing');
     return true;
   }
 
   function runOverviewToAuxHandoff(openAction) {
-    clearHandoffTimers();
+    clearPool(handoffTimers);
     const root = document.documentElement;
-    const { reserve, gutter } = readHostOverviewHold();
-    restoreHoldReserve = reserve;
-    restoreHoldGutter = gutter;
-
-    if (root) {
-      try {
-        root.style?.setProperty?.('--agy-hold-ov-reserve', reserve);
-        root.style?.setProperty?.('--agy-hold-ov-gutter', gutter);
-      } catch {}
-      root.setAttribute?.('data-agy-panel-handoff', 'ov-to-aux-closing');
-    }
+    const { reserve, gutter } = readHostOvHold();
+    holdRes = reserve;
+    holdGut = gutter;
+    setHoldCss(root, reserve, gutter, 'ov-to-aux-closing');
 
     mutualGuardUntil = Date.now() + 750;
-    const ovBtn = getOverviewToggleBtn();
+    const ovBtn = getOvBtn();
     if (ovBtn && isOverviewOpen()) {
-      restoreOverviewForCid = currentRouteKey();
-      safeNativeClick(ovBtn);
+      restoreCid = routeKey();
+      safeClick(ovBtn);
       prevOvOpen = false;
     }
-
     preArmAuxEqualWidth();
 
-    const reduced = prefersReducedMotion();
-    const phase2Delay = reduced ? 0 : 120;
-    const cleanupDelay = reduced ? 60 : 640;
-
+    const reduced = reducedMotion();
     trackTimeout(() => {
-      if (root) {
-        root.setAttribute?.('data-agy-panel-handoff', 'ov-to-aux-opening');
+      root?.setAttribute?.('data-agy-panel-handoff', 'ov-to-aux-opening');
+      openAction?.();
+    }, reduced ? 0 : 120, handoffTimers);
+    trackTimeout(clearHandoffState, reduced ? 60 : 640, handoffTimers);
+  }
+
+  function scheduleOverviewReplay({ routeCheck = '', held = false, clearRestoreOnFirst = false } = {}) {
+    let sentAt = 0;
+    const okRoute = () => !routeCheck || routeKey() === routeCheck;
+    const clickOv = () => {
+      const ob = getOvBtn();
+      if (!ob || ob.disabled || isOverviewOpen()) return false;
+      sentAt = Date.now();
+      safeClick(ob);
+      prevOvOpen = isOverviewOpen();
+      return true;
+    };
+    trackTimeout(() => {
+      if ((!routeCheck || !isAuxPanelOpen()) && okRoute()) {
+        clickOv();
+        if (clearRestoreOnFirst && isOverviewOpen()) restoreCid = '';
       }
-      if (typeof openAction === 'function') openAction();
-    }, phase2Delay, handoffTimers);
-
+    }, reducedMotion() ? 0 : 240, handoffTimers);
     trackTimeout(() => {
-      clearHandoffState();
-    }, cleanupDelay, handoffTimers);
+      const canRetry = !sentAt || Date.now() - sentAt >= 200;
+      if (canRetry && !isAuxPanelOpen() && okRoute() && !isOverviewOpen()) clickOv();
+      resetHold();
+      if (held) clearHandoffState();
+    }, 540, handoffTimers);
   }
 
   function scheduleOverviewRestoreIfNeeded() {
-    if (isMagaDrawerOpen()) return false;
-    const routeKey = currentRouteKey();
-    if (!restoreOverviewForCid) return false;
-    if (restoreOverviewForCid !== routeKey) {
-      restoreOverviewForCid = '';
-      restoreHoldReserve = '0px';
-      restoreHoldGutter = '0px';
+    if (isDrawerOpen() || !restoreCid) return false;
+    const rk = routeKey();
+    if (restoreCid !== rk || isOverviewOpen()) {
+      resetHold();
       return false;
     }
-    if (isOverviewOpen()) {
-      restoreOverviewForCid = '';
-      restoreHoldReserve = '0px';
-      restoreHoldGutter = '0px';
-      return false;
-    }
-
     mutualGuardUntil = Date.now() + 750;
-    clearHandoffTimers();
-    const held = armAuxToOvHold({ allowFallback: false });
-    const replayDelay = prefersReducedMotion() ? 0 : 240;
-
-    trackTimeout(() => {
-      if (!isAuxPanelOpen() && currentRouteKey() === routeKey) {
-        if (!isOverviewOpen()) {
-          const ovBtn = getOverviewToggleBtn();
-          if (ovBtn && !ovBtn.disabled) {
-            safeNativeClick(ovBtn);
-            prevOvOpen = isOverviewOpen();
-          }
-        }
-        if (isOverviewOpen()) {
-          restoreOverviewForCid = '';
-        }
-      }
-    }, replayDelay, handoffTimers);
-
-    trackTimeout(() => {
-      if (!isAuxPanelOpen() && currentRouteKey() === routeKey && !isOverviewOpen()) {
-        const ovBtn = getOverviewToggleBtn();
-        if (ovBtn && !ovBtn.disabled) {
-          safeNativeClick(ovBtn);
-          prevOvOpen = isOverviewOpen();
-        }
-      }
-      restoreOverviewForCid = '';
-      restoreHoldReserve = '0px';
-      restoreHoldGutter = '0px';
-      if (held) clearHandoffState();
-    }, 540, handoffTimers);
-
+    clearPool(handoffTimers);
+    scheduleOverviewReplay({ routeCheck: rk, held: armAuxToOvHold(false), clearRestoreOnFirst: true });
     return true;
   }
 
   function ensureDefaultOverviewOpen({ ignoreGuard = false } = {}) {
-    if (isMagaDrawerOpen()) return;
+    if (isDrawerOpen()) return;
     const cid = getActiveRouteCid();
-    if (!cid || autoOpenedOverviewCids.has(cid)) return;
-    if (isAuxPanelOpen()) return;
+    if (!cid || autoOpenedCids.has(cid) || isAuxPanelOpen()) return;
     if (!ignoreGuard && Date.now() < mutualGuardUntil) return;
-    if (handoffTimers.size > 0) return;
-    if (document.documentElement?.hasAttribute?.('data-agy-panel-handoff')) return;
+    if (handoffTimers.size > 0 || document.documentElement?.hasAttribute?.('data-agy-panel-handoff')) return;
     if (document.querySelector('[data-testid="aux-pane-split"][data-split-transition]')) return;
-
-    const ovBtn = getOverviewToggleBtn();
+    const ovBtn = getOvBtn();
     if (!ovBtn || ovBtn.disabled) return;
-
     const ctx = getOverviewContextInfo();
-    if (ctx) {
-      if (ctx.cascadeId && ctx.cascadeId !== cid) return;
-      if (!ctx.hydrated) return;
-      if (ctx.presentation === 'dropdown' || ctx.breakpoint === 'small') return;
+    if (ctx && ((ctx.cascadeId && ctx.cascadeId !== cid) || !ctx.hydrated || ctx.presentation === 'dropdown' || ctx.breakpoint === 'small')) return;
+    autoOpenedCids.add(cid);
+    if (!isOverviewOpen()) {
+      safeClick(ovBtn);
+      prevOvOpen = isOverviewOpen();
     }
-
-    if (isOverviewOpen()) {
-      autoOpenedOverviewCids.add(cid);
-      return;
-    }
-
-    autoOpenedOverviewCids.add(cid);
-    safeNativeClick(ovBtn);
-    prevOvOpen = isOverviewOpen();
   }
 
   function enforcePanelMutualExclusion() {
     const auxOpen = isAuxPanelOpen();
     const ovOpen = isOverviewOpen();
     const now = Date.now();
-
     if (prevAuxOpen === null || prevOvOpen === null) {
       prevAuxOpen = auxOpen;
       prevOvOpen = ovOpen;
@@ -431,64 +438,51 @@ export function createPanelHandoffController({
       }
       return;
     }
-
-    const auxJustOpened = !prevAuxOpen && auxOpen;
-    const auxJustClosed = prevAuxOpen && !auxOpen;
-    const ovJustOpened = !prevOvOpen && ovOpen;
-    const ovJustClosed = prevOvOpen && !ovOpen;
+    const auxOpened = !prevAuxOpen && auxOpen;
+    const auxClosed = prevAuxOpen && !auxOpen;
+    const ovClosed = prevOvOpen && !ovOpen;
+    const ovOpened = !prevOvOpen && ovOpen;
     prevAuxOpen = auxOpen;
     prevOvOpen = ovOpen;
 
-    if (isMagaDrawerOpen()) return;
-
-    if (ovJustClosed && now >= mutualGuardUntil && !restoreOverviewForCid) {
+    if (isDrawerOpen()) return;
+    if (ovClosed && now >= mutualGuardUntil && !restoreCid) {
       const cid = getActiveRouteCid();
-      if (cid) autoOpenedOverviewCids.add(cid);
+      if (cid) autoOpenedCids.add(cid);
     }
-
-    if (auxJustClosed) {
+    if (auxClosed) {
       schedulePreArmAfterClose();
-      const restored = scheduleOverviewRestoreIfNeeded();
-      if (!restored) {
+      if (!scheduleOverviewRestoreIfNeeded()) {
         const cid = getActiveRouteCid();
-        if (cid && !autoOpenedOverviewCids.has(cid)) {
-          const reduced = prefersReducedMotion();
-          mutualGuardUntil = Math.max(mutualGuardUntil, now + (reduced ? 0 : 280));
-          trackTimeout(() => {
-            ensureDefaultOverviewOpen({ ignoreGuard: true });
-          }, reduced ? 0 : 280);
+        if (cid && !autoOpenedCids.has(cid)) {
+          const delay = reducedMotion() ? 0 : 280;
+          mutualGuardUntil = Math.max(mutualGuardUntil, now + delay);
+          trackTimeout(() => ensureDefaultOverviewOpen({ ignoreGuard: true }), delay);
         }
       }
     }
+    if (now < mutualGuardUntil) return;
 
-    if (now < mutualGuardUntil) {
-      return;
-    }
-
-    if (auxJustOpened) {
-      if (document.documentElement?.getAttribute?.('data-agy-panel-handoff') === 'aux-to-ov-closing') {
-        clearHandoffState();
-      }
+    if (auxOpened) {
+      if (document.documentElement?.getAttribute?.('data-agy-panel-handoff') === 'aux-to-ov-closing') clearHandoffState();
       if (ovOpen) {
         mutualGuardUntil = now + 500;
-        const { reserve, gutter } = readHostOverviewHold();
-        restoreHoldReserve = reserve;
-        restoreHoldGutter = gutter;
-        const ovBtn = getOverviewToggleBtn();
+        const { reserve, gutter } = readHostOvHold();
+        holdRes = reserve;
+        holdGut = gutter;
+        const ovBtn = getOvBtn();
         if (ovBtn) {
-          restoreOverviewForCid = currentRouteKey();
-          safeNativeClick(ovBtn);
+          restoreCid = routeKey();
+          safeClick(ovBtn);
           prevOvOpen = false;
         }
       }
-    } else if (ovJustOpened) {
-      if (auxOpen) {
-        mutualGuardUntil = now + 500;
-        const auxBtn = getAuxToggleBtn();
-        if (auxBtn) {
-          safeNativeClick(auxBtn);
-          prevAuxOpen = false;
-        }
+    } else if (ovOpened && auxOpen) {
+      mutualGuardUntil = now + 500;
+      const auxBtn = getAuxBtn();
+      if (auxBtn) {
+        safeClick(auxBtn);
+        prevAuxOpen = false;
       }
     }
   }
@@ -502,7 +496,6 @@ export function createPanelHandoffController({
     if (subSwitchTimer) {
       clearTimeout(subSwitchTimer);
       activeTimers.delete(subSwitchTimer);
-      subSwitchTimer = 0;
     }
     subSwitchTimer = trackTimeout(() => {
       subSwitchTimer = 0;
@@ -510,41 +503,31 @@ export function createPanelHandoffController({
     }, 200);
   }
 
-  function performOpenSubagent(subagentId, label = '') {
-    const nativeNode = findNativeSubagentNode(subagentId, label);
-    if (nativeNode) {
-      safeNativeClick(nativeNode);
-    } else {
-      pushSubagentTab(subagentId);
-      if (!isAuxPanelOpen()) {
-        const auxBtn = getAuxToggleBtn();
-        if (auxBtn) safeNativeClick(auxBtn);
-      }
+  function openTargetTab(subId, label, { toggleAuxIfClosed = false } = {}) {
+    const node = findNativeSubagentNode(subId, label);
+    if (node) safeClick(node);
+    else {
+      pushSubagentTab(subId);
+      if (toggleAuxIfClosed && !isAuxPanelOpen()) safeClick(getAuxBtn());
     }
-
+    if (!toggleAuxIfClosed) pulseSubagentSwitch();
     trackRaf(() => {
-      if (!isAuxPanelOpen()) {
-        const auxBtn = getAuxToggleBtn();
-        if (auxBtn) safeNativeClick(auxBtn);
-      }
-      if (getActiveSubagentTabId() !== subagentId) {
-        pushSubagentTab(subagentId);
-      }
-      prevAuxOpen = isAuxPanelOpen();
+      if (toggleAuxIfClosed && !isAuxPanelOpen()) safeClick(getAuxBtn());
+      if (getActiveSubagentTabId() !== subId) pushSubagentTab(subId);
+      if (toggleAuxIfClosed) prevAuxOpen = isAuxPanelOpen();
+      settleAutoFollow(subId);
       onAfterPanelSync?.();
     });
   }
 
-  function openOrToggleSubagentSidePanel(subagentId, { label = '', allowToggleClose = true } = {}) {
-    if (!subagentId) return;
+  function openOrToggleSubagentSidePanel(subId, { label = '', allowToggleClose = true } = {}) {
+    if (!subId) return;
     const auxOpen = isAuxPanelOpen();
-    const activeTabId = getActiveSubagentTabId();
-
-    if (allowToggleClose && auxOpen && activeTabId === subagentId) {
+    if (allowToggleClose && auxOpen && getActiveSubagentTabId() === subId) {
       clearHandoffState();
-      const auxBtn = getAuxToggleBtn();
+      const auxBtn = getAuxBtn();
       if (auxBtn) {
-        safeNativeClick(auxBtn);
+        safeClick(auxBtn);
         trackRaf(() => {
           enforcePanelMutualExclusion();
           onAfterPanelSync?.();
@@ -552,99 +535,66 @@ export function createPanelHandoffController({
       }
       return;
     }
-
-    if (auxOpen) {
-      const nativeNode = findNativeSubagentNode(subagentId, label);
-      if (nativeNode) {
-        safeNativeClick(nativeNode);
-      } else {
-        pushSubagentTab(subagentId);
-      }
-      pulseSubagentSwitch();
-      trackRaf(() => {
-        if (getActiveSubagentTabId() !== subagentId) {
-          pushSubagentTab(subagentId);
-        }
-        onAfterPanelSync?.();
-      });
-      return;
-    }
-
-    if (isOverviewOpen()) {
-      runOverviewToAuxHandoff(() => performOpenSubagent(subagentId, label));
-      return;
-    }
-
+    if (auxOpen) return openTargetTab(subId, label);
+    if (isOverviewOpen()) return runOverviewToAuxHandoff(() => openTargetTab(subId, label, { toggleAuxIfClosed: true }));
     clearHandoffState();
     if (preArmAuxEqualWidth()) {
-      trackRaf(() => {
-        trackRaf(() => {
-          performOpenSubagent(subagentId, label);
-        });
-      });
+      trackRaf(() => trackRaf(() => openTargetTab(subId, label, { toggleAuxIfClosed: true })));
     } else {
-      performOpenSubagent(subagentId, label);
+      openTargetTab(subId, label, { toggleAuxIfClosed: true });
     }
   }
 
   function handleToggleClick(e) {
-    if (replayingPanelClick) return true;
-
+    if (replaying) return true;
     const auxBtn = e.target?.closest?.('button[data-testid="toggle-aux-sidebar"]');
     const ovBtn = e.target?.closest?.('button[data-testid="toggle-overview-panel"]');
-    const subNode = e.target?.closest?.('button[data-testid="subagent-node"]');
+    const ignoreSubCtrl = Boolean(e.target?.closest?.('[data-testid="subagent-expand"], button[aria-label*="Stop" i]'));
+    const subNode = ignoreSubCtrl ? null : e.target?.closest?.(SUBAGENT_NODE_SEL);
 
     if (ovBtn && isAuxPanelOpen() && !isOverviewOpen()) {
       e.preventDefault?.();
       e.stopPropagation?.();
       closeMenu?.();
-      restoreOverviewForCid = '';
+      restoreCid = '';
       clearHandoffState();
-      const held = armAuxToOvHold({ allowFallback: true });
+      const held = armAuxToOvHold(true);
       mutualGuardUntil = Date.now() + 750;
-      const a = getAuxToggleBtn();
+      const a = getAuxBtn();
       if (a) {
-        safeNativeClick(a);
+        safeClick(a);
         prevAuxOpen = false;
       }
-      const replayDelay = prefersReducedMotion() ? 0 : 240;
-      trackTimeout(() => {
-        if (!isOverviewOpen()) {
-          safeNativeClick(getOverviewToggleBtn());
-        }
-      }, replayDelay, handoffTimers);
-      trackTimeout(() => {
-        if (!isAuxPanelOpen() && !isOverviewOpen()) {
-          safeNativeClick(getOverviewToggleBtn());
-        }
-        restoreHoldReserve = '0px';
-        restoreHoldGutter = '0px';
-        if (held) clearHandoffState();
-      }, 540, handoffTimers);
+      scheduleOverviewReplay({ held });
       return true;
     }
-
     if (ovBtn && isOverviewOpen()) {
       const cid = getActiveRouteCid();
-      if (cid) autoOpenedOverviewCids.add(cid);
-      restoreOverviewForCid = '';
-      restoreHoldReserve = '0px';
-      restoreHoldGutter = '0px';
-      clearHandoffTimers();
+      if (cid) autoOpenedCids.add(cid);
+      resetHold();
+      clearPool(handoffTimers);
     }
-
     if ((auxBtn || subNode) && isOverviewOpen() && !isAuxPanelOpen()) {
       const targetBtn = auxBtn || subNode;
+      const targetCid = subNode ? extractSubagentNodeCascadeId(subNode) : '';
       e.preventDefault?.();
       e.stopPropagation?.();
       closeMenu?.();
-      runOverviewToAuxHandoff(() => safeNativeClick(targetBtn));
+      runOverviewToAuxHandoff(() => {
+        if (targetBtn && targetBtn.isConnected !== false) {
+          safeClick(targetBtn);
+          settleAutoFollow(targetCid);
+        } else if (targetCid) {
+          openTargetTab(targetCid, '', { toggleAuxIfClosed: true });
+        }
+      });
       return true;
     }
-
     if (auxBtn || ovBtn || subNode) {
+      const targetCid = subNode ? extractSubagentNodeCascadeId(subNode) : '';
       trackRaf(() => {
         enforcePanelMutualExclusion();
+        if (subNode) settleAutoFollow(targetCid);
         onAfterPanelSync?.();
       });
     }
@@ -652,16 +602,16 @@ export function createPanelHandoffController({
   }
 
   function dispose() {
-    restoreOverviewForCid = '';
-    restoreHoldReserve = '0px';
-    restoreHoldGutter = '0px';
-    autoOpenedOverviewCids.clear();
+    resetHold();
+    autoOpenedCids.clear();
     clearHandoffState();
-    for (const id of activeTimers) clearTimeout(id);
-    activeTimers.clear();
+    clearPool(autoFollowTimers);
+    unbindAf();
+    af = { cid: '', vp: null, detached: false, lastClickTs: 0, cleanup: null };
+    clearPool(activeTimers);
     for (const id of activeRafs) cancelAnimationFrame(id);
     activeRafs.clear();
-    preArmCloseTimer = 0;
+    preArmTimer = 0;
     subSwitchTimer = 0;
   }
 
@@ -669,6 +619,7 @@ export function createPanelHandoffController({
     enforcePanelMutualExclusion,
     ensureDefaultOverviewOpen,
     openOrToggleSubagentSidePanel,
+    syncSubagentAutoFollow,
     handleToggleClick,
     dispose,
   };

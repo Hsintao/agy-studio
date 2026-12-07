@@ -272,7 +272,7 @@ export function createOpusGatePillRuntime({
     for (let i = raw.length - 1; i >= 0; i--) {
       const ch = raw[i];
       if (!ch || !ch.id || ch.running !== true || ch.killed) continue;
-      const rawName = String(ch.agentName || ch.title || '').trim();
+      const rawName = String(ch.agentName || ch.role || ch.title || '').trim();
       if (!/(?:^|[\s@_-])(?:opus|carbon|review)(?:[\s_-]|$)/i.test(rawName)) continue;
       const hint = `${rawName} ${ch.modelName || ''} ${ch.model || ''}`;
       let model = getDefaultReviewerModel();

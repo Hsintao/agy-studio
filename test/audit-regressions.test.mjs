@@ -3537,7 +3537,7 @@ test('[claudeUxOverviewPanel] enhances right Overview panel with Google Blue Use
     assert.match(txt, /Google AI Pro/);
     assert.match(txt, /35% used/);
     assert.match(txt, /41% used/);
-    assert.match(txt, /Subagent task/);
+    assert.equal(sec.querySelector('[data-ov-card="sidechats"]'), null, 'duplicate custom sidechats card removed in favor of native Overview Subagents');
     assert.equal(txt.includes('Atlassian'), false, 'Connectors card starts collapsed by default');
 
     const quotaBoxes = sec.querySelectorAll('.ag-ov-quota-box');

@@ -3,9 +3,9 @@
  * Inspects active steps (`WHERE status IN (1, 2, 8)`) only for `notFullyIdle` conversations
  * to classify `subagent`, `command` (`run_command`), `timer` (`schedule`), or `bg-wait`.
  */
-import { statSync } from 'node:fs';
+import { copyFileSync, existsSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseProtoFields, readUtf8 } from './lib/proto-wire.mjs';
@@ -58,7 +58,32 @@ function inspectDbFiles(dbPath) {
   };
 }
 
+let uncTmpSeq = 0;
+
+function isUncPath(p) {
+  return typeof p === 'string' && p.startsWith('\\\\');
+}
+
 function withReadOnlyDb(dbPath, meta, fn, DbCtor) {
+  if (isUncPath(dbPath)) {
+    uncTmpSeq = (uncTmpSeq + 1) % 100000;
+    const tmpBase = path.join(tmpdir(), `ac-bg-unc-${process.pid}-${Date.now()}-${uncTmpSeq}.db`);
+    let tmpDb = null;
+    try {
+      copyFileSync(dbPath, tmpBase);
+      if (existsSync(`${dbPath}-wal`)) {
+        try { copyFileSync(`${dbPath}-wal`, `${tmpBase}-wal`); } catch {}
+      }
+      tmpDb = new DbCtor(tmpBase, { readOnly: true, timeout: 150 });
+      return fn(tmpDb);
+    } finally {
+      try { tmpDb?.close(); } catch {}
+      for (const sfx of ['', '-wal', '-shm']) {
+        try { rmSync(`${tmpBase}${sfx}`, { force: true }); } catch {}
+      }
+    }
+  }
+
   const run = (useImmutable) => {
     let db = null;
     try {
@@ -84,6 +109,33 @@ function withReadOnlyDb(dbPath, meta, fn, DbCtor) {
     return run(true);
   } catch {
     return run(false);
+  }
+}
+
+function parsePbTimestampMs(buf) {
+  if (!(buf instanceof Uint8Array) || buf.length === 0 || buf.length > 24) return 0;
+  const ts = parseProtoFields(buf);
+  const sec = Number(ts.get(1)?.[0] || 0);
+  if (!Number.isFinite(sec) || sec < 1_500_000_000 || sec > 4_000_000_000) return 0;
+  const nanos = Number(ts.get(2)?.[0] || 0);
+  const msPart = Number.isFinite(nanos) && nanos >= 0 && nanos < 1e9 ? Math.floor(nanos / 1e6) : 0;
+  return sec * 1000 + msPart;
+}
+
+export function extractStepTimestamps(metadataBuf) {
+  if (!(metadataBuf instanceof Uint8Array) || metadataBuf.length === 0) {
+    return { startedAtMs: 0, updatedAtMs: 0 };
+  }
+  try {
+    const meta = parseProtoFields(metadataBuf);
+    const createdAtMs = parsePbTimestampMs(meta.get(1)?.[0]);
+    const updatedAtMs = parsePbTimestampMs(meta.get(6)?.[0]);
+    return {
+      startedAtMs: createdAtMs || updatedAtMs || 0,
+      updatedAtMs: Math.max(createdAtMs, updatedAtMs),
+    };
+  } catch {
+    return { startedAtMs: 0, updatedAtMs: 0 };
   }
 }
 
@@ -278,6 +330,7 @@ export function inspectConversationBgState(
       const stepType = Number(row.step_type ?? 0);
       const stepIdx = Number(row.idx ?? 0);
       const { toolName, argsObj } = extractToolCallFromStep(row.metadata, row.step_payload);
+      const { startedAtMs, updatedAtMs } = extractStepTimestamps(row.metadata);
       let candidate = null;
 
       if (stepType === STEP_INVOKE_SUBAGENT || SUBAGENT_TOOLS.has(toolName)) {
@@ -323,6 +376,8 @@ export function inspectConversationBgState(
         detail: candidate.detail,
         notificationTimeoutSec: candidate.notificationTimeoutSec,
         isDaemon: candidate.isDaemon,
+        ...(startedAtMs > 0 ? { startedAtMs } : {}),
+        ...(updatedAtMs > 0 ? { updatedAtMs } : {}),
       });
       if (
         !best ||

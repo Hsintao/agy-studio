@@ -191,11 +191,14 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-pan
   font-family: var(--font-sans) !important;
 }
 
-[data-testid="overview-panel"][data-ag-ov-enhanced="1"] [data-ag-ov-native-tail="1"] {
+[data-testid="overview-panel"][data-ag-ov-enhanced="1"] [data-ag-ov-native-tail="1"]:not(:empty) {
   order: 3 !important;
-  border-top: 1px solid var(--ag-ov-border) !important;
-  margin-top: 2px !important;
-  padding-top: 4px !important;
+  margin: 0 8px 6px !important;
+  padding: 6px 8px !important;
+  border: 1px solid var(--ag-ov-border) !important;
+  border-radius: 10px !important;
+  background-color: var(--ag-ov-card) !important;
+  box-sizing: border-box !important;
 }
 
 #ag-claude-ov-sections .ag-ov-card {
@@ -746,22 +749,6 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-pan
   width: 34px;
   text-align: right;
   font-size: 12px;
-}
-
-/* Side chats */
-#ag-claude-ov-sections .ag-ov-dot-live {
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background-color: #16A34A;
-  flex-shrink: 0;
-}
-
-#ag-claude-ov-sections .ag-ov-status-run {
-  color: #16A34A;
-  font-weight: 500;
-  flex-shrink: 0;
 }
 
 /* Connectors & Inventory */

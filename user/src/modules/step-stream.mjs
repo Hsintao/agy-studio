@@ -47,13 +47,31 @@ export function createStepStreamModule(rt) {
     return null;
   }
 
+  const ACTIVE_STEP_STATUS_STR = new Set([
+    'PENDING',
+    'RUNNING',
+    'GENERATING',
+    'QUEUED',
+    'CORTEX_STEP_STATUS_PENDING',
+    'CORTEX_STEP_STATUS_RUNNING',
+    'CORTEX_STEP_STATUS_GENERATING',
+    'CORTEX_STEP_STATUS_QUEUED',
+  ]);
+
   function toolGroupHasActiveRunningStep(btn) {
     const steps = findToolGroupFiberSteps(btn);
-    if (!steps) return false;
-    for (const s of steps) {
-      if (!s) continue;
-      const st = s.status;
-      if (st === 2 || st === 'RUNNING' || st === 'CORTEX_STEP_STATUS_RUNNING') {
+    if (steps) {
+      for (const s of steps) {
+        if (!s) continue;
+        const st = s.status;
+        if (st === 1 || st === 2 || st === 8 || ACTIVE_STEP_STATUS_STR.has(st)) {
+          return true;
+        }
+      }
+    }
+    const panel = btn?.nextElementSibling;
+    if (panel && (!panel.classList || !panel.classList.contains('ag-collapse-ghost')) && panel.querySelector) {
+      if (panel.querySelector('[data-testid="ephemeral-tool-status"], .ag-orbit-dots, [data-maga-running="1"]')) {
         return true;
       }
     }
@@ -279,9 +297,32 @@ export function createStepStreamModule(rt) {
     setLeafText(span, finalSummary);
   }
 
+  function findWorkedCollapsibleFiberActive(btn) {
+    if (!btn) return false;
+    try {
+      const fk = Object.keys(btn).find((k) => k.startsWith('__reactFiber$'));
+      let f = fk ? btn[fk] : null;
+      for (let i = 0; i < 6 && f; i += 1, f = f.return) {
+        const p = f.memoizedProps;
+        if (p && (p.isActive === true || p.triggerVisible === false)) return true;
+      }
+    } catch {}
+    return false;
+  }
+
   function isWorkedTurnActive(btn, panel, panesArg) {
-    if (panel && panel.querySelector && panel.querySelector('[data-testid="ephemeral-tool-status"], .ag-orbit-dots')) {
+    if (btn && (btn.classList?.contains?.('hidden') || findWorkedCollapsibleFiberActive(btn))) {
       return true;
+    }
+    if (panel && panel.querySelector && panel.querySelector('[data-testid="ephemeral-tool-status"], .ag-orbit-dots, [data-maga-running="1"]')) {
+      return true;
+    }
+    const subConv = btn && btn.closest ? btn.closest('[data-testid="subagent-tab-conversation"]') : null;
+    if (subConv && subConv.getAttribute('data-agy-sub-active') === '1') {
+      const subWorked = subConv.querySelectorAll('button[data-testid="worked-for-collapsible"]');
+      if (subWorked.length > 0 && subWorked[subWorked.length - 1] === btn) {
+        return true;
+      }
     }
     const resp = btn && btn.closest ? btn.closest('[data-testid="agent-response"]') : null;
     if (!resp) return false;
@@ -424,7 +465,7 @@ export function createStepStreamModule(rt) {
     for (const inputBox of document.querySelectorAll(INPUT_BOX_SEL)) {
       let cur = inputBox.parentElement;
       for (let i = 0; i < 16 && cur; i++, cur = cur.parentElement) {
-        if (cur.querySelector('[data-testid="agent-response"]')) {
+        if (cur.querySelector('[data-testid="agent-response"], [data-testid="subagent-tab-conversation"]')) {
           if (cur.querySelectorAll(INPUT_BOX_SEL).length === 1) panes.push({ root: cur, inputBox });
           break;
         }
@@ -1191,7 +1232,12 @@ export function createStepStreamModule(rt) {
           classifyAndReconcileWorkedBtn(btn, panes);
         } else {
           const kind = workedKind.get(btn);
-          if (userToggled.has(btn) || kind === 'tools') {
+          if (kind === 'tools' && !userToggled.has(btn) && isWorkedTurnActive(btn, resolveWorkedPanel(btn), panes)) {
+            workedKind.delete(btn);
+            applyWorkedInlineSummary(btn, '');
+            if (wrap && wrap.hasAttribute('data-ag-inline-kind')) wrap.removeAttribute('data-ag-inline-kind');
+            tryToggleWorkedBtn(btn);
+          } else if (userToggled.has(btn) || kind === 'tools') {
             if (kind === 'tools') {
               if (wrap && wrap.getAttribute('data-ag-inline-kind') !== 'tools') {
                 wrap.setAttribute('data-ag-inline-kind', 'tools');
