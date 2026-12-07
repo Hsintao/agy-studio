@@ -414,8 +414,12 @@ function ensureGlobalUiListeners() {
     document.addEventListener('click', (ev) => {
       const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [];
       if (state.moreMenuOpen && workspaceRefs?.moreMenu) {
+        const targetDetached = Boolean(ev.target && ev.target.isConnected === false);
         const insideMenu =
-          path.includes(workspaceRefs.moreMenu) || workspaceRefs.moreMenu.contains(ev.target);
+          targetDetached ||
+          path.includes(workspaceRefs.moreMenu) ||
+          path.some((n) => n?.classList?.contains?.('rc-more-sheet')) ||
+          workspaceRefs.moreMenu.contains(ev.target);
         if (!insideMenu) {
           state.moreMenuOpen = false;
           renderMoreMenu();

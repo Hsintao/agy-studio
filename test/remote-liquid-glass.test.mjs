@@ -979,16 +979,24 @@ test('visual theme packs, appearance tuning sliders (blur/radius/surfaceAlpha), 
     menuEl.querySelector('[data-more-section="appearance"]').click();
     const packCards = Array.from(menuEl.querySelectorAll('.rc-tp-card'));
     assert.equal(packCards.length, 7, 'appearance subpage must show all 7 visual theme packs');
+
+    // Simulate user scrolling body vertically and theme-pack strip horizontally before clicking a Theme Pack
+    menuEl.querySelector('.rc-more-body').scrollTop = 140;
+    menuEl.querySelector('.rc-tp-strip').scrollLeft = 220;
     const azureCard = menuEl.querySelector('.rc-tp-card[data-theme-pack="azure-breeze"]');
     assert.ok(azureCard);
     azureCard.click();
     assert.deepEqual(appliedPacks, ['azure-breeze']);
+    assert.equal(state.moreMenuOpen, true, 'clicking theme pack must keep settings open');
+    assert.equal(menuEl.querySelector('.rc-more-subtitle')?.textContent, '显示与界面', 'must stay on appearance subpage');
+    assert.equal(menuEl.querySelector('.rc-more-body')?.scrollTop, 140, 'theme pack click must preserve vertical scrollTop');
+    assert.equal(menuEl.querySelector('.rc-tp-strip')?.scrollLeft, 220, 'theme pack click must preserve horizontal strip scrollLeft');
     assert.equal(menuEl.querySelector('.rc-tp-card[data-theme-pack="azure-breeze"]')?.getAttribute('aria-pressed'), 'true');
     assert.equal(rootStyle.getPropertyValue('--wp-blur'), '3px');
     assert.equal(rootStyle.getPropertyValue('--rc-card-r'), '20px');
     assert.equal(rootStyle.getPropertyValue('--rc-glass-a'), '0.72');
 
-    // Verify 卡片圆角, 卡片通透度, 主页项目间距 sliders exist on 显示与界面
+    // Verify 卡片圆角, 卡片通透度, 主页项目间距 sliders exist on 显示与界面 and DO NOT tear down DOM or close menu on drag/commit/WS ticks
     const radiusSlider = menuEl.querySelector('input[type="range"][aria-label="卡片圆角"]');
     const alphaSlider = menuEl.querySelector('input[type="range"][aria-label="卡片通透度"]');
     const gapSlider = menuEl.querySelector('input[type="range"][aria-label="项目卡片间距"]');
@@ -996,13 +1004,62 @@ test('visual theme packs, appearance tuning sliders (blur/radius/surfaceAlpha), 
     assert.ok(alphaSlider, 'card surface opacity slider must render');
     assert.ok(gapSlider, 'project gap slider must render');
 
-    // Navigate into 背景壁纸 subpage and verify 背景模糊度 slider
+    // Drag & commit radius slider + concurrent WS RTT render + follow-up click must keep exact DOM node & open state
+    radiusSlider.dispatchEvent(new dom.window.Event('pointerdown', { bubbles: true }));
+    radiusSlider.value = '24';
+    radiusSlider.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    state.wsRttMs = 42;
+    ctl.render(); // simulated WS tick mid-drag
+    assert.strictEqual(
+      menuEl.querySelector('input[type="range"][aria-label="卡片圆角"]'),
+      radiusSlider,
+      'WS tick mid-drag must NOT tear down active range slider'
+    );
+    radiusSlider.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    radiusSlider.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    assert.strictEqual(
+      menuEl.querySelector('input[type="range"][aria-label="卡片圆角"]'),
+      radiusSlider,
+      'slider commit must NOT destroy/recreate range DOM node'
+    );
+    assert.equal(state.moreMenuOpen, true, 'slider release must NOT close settings sheet');
+    assert.equal(menuEl.querySelector('.rc-more-body')?.scrollTop, 140, 'slider release must NOT reset scrollTop');
+    assert.equal(rootStyle.getPropertyValue('--rc-card-r'), '24px');
+
+    // Dragging pointer from inside sheet onto dimmed backdrop must NOT close settings
+    menuEl.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    assert.equal(state.moreMenuOpen, true, 'click on backdrop after pointerdown inside sheet must NOT close settings');
+
+    // Re-clicking active Theme Pack resets manually dragged slider back to pack default while preserving scroll
+    menuEl.querySelector('.rc-tp-card[data-theme-pack="azure-breeze"]').click();
+    assert.equal(menuEl.querySelector('input[type="range"][aria-label="卡片圆角"]')?.value, '20');
+    assert.equal(menuEl.querySelector('.rc-more-body')?.scrollTop, 140);
+    assert.equal(menuEl.querySelector('.rc-tp-strip')?.scrollLeft, 220);
+
+    // Navigate into 背景壁纸 subpage -> scroll down -> click wallpaper tile -> scrollTop preserved & subpage stays open
     const wpEntry = menuEl.querySelector('[data-more-section="wallpaper"]');
     assert.ok(wpEntry, 'wallpaper subpage entry must exist');
     wpEntry.click();
+    assert.equal(menuEl.querySelector('.rc-more-body')?.scrollTop, 0, 'navigating to new subpage starts at top');
+    menuEl.querySelector('.rc-more-body').scrollTop = 260;
+    menuEl.querySelector('.rc-wp-tile[data-wp-id="wp-07"]').click();
+    assert.equal(menuEl.querySelector('.rc-more-subtitle')?.textContent, '背景壁纸', 'must stay on wallpaper subpage');
+    assert.equal(menuEl.querySelector('.rc-more-body')?.scrollTop, 260, 'wallpaper click must preserve scrollTop');
+
     const blurSlider = menuEl.querySelector('input[type="range"][aria-label="背景模糊度"]');
     assert.ok(blurSlider, 'wallpaper blur slider must render on wallpaper subpage');
     assert.equal(blurSlider.value, '3');
+    blurSlider.value = '8';
+    blurSlider.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    blurSlider.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    assert.strictEqual(menuEl.querySelector('input[type="range"][aria-label="背景模糊度"]'), blurSlider);
+    assert.equal(rootStyle.getPropertyValue('--wp-blur'), '8px');
+    assert.equal(menuEl.querySelector('.rc-more-body')?.scrollTop, 260);
+
+    // Direct tap on dimmed backdrop (pointerdown + click on menuEl itself) STILL closes settings
+    menuEl.dispatchEvent(new dom.window.Event('pointerdown', { bubbles: true }));
+    menuEl.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    assert.equal(state.moreMenuOpen, false, 'direct backdrop tap must still close settings');
 
     // 4. Verify redesigned Light-Mode wallpaper glass CSS hooks exist in liquid-glass.css
     const css = fs.readFileSync(path.join(process.cwd(), 'remote/pwa/src/styles/liquid-glass.css'), 'utf8');

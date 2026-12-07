@@ -510,6 +510,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
     surfaceAlpha = 76,
     wallpaperCustomUrl = '',
     projectGapPx = 6,
+    appearanceRev = null,
     onApplyThemePack = null,
     onSelectWallpaper = null,
     onSelectWallpaperTone = null,
@@ -556,8 +557,11 @@ export function renderMobileMoreMenu(container, opts = {}) {
       container.classList.add('rc-hidden');
       container.classList.remove('is-entering');
       container.removeAttribute('data-more-sig');
+      container.removeAttribute('data-more-sec');
     }
     container.onclick = null;
+    container.onpointerdown = null;
+    container.__rcDownOnBackdrop = undefined;
     return;
   }
 
@@ -565,6 +569,10 @@ export function renderMobileMoreMenu(container, opts = {}) {
   const hostClean = String(hostLine || '在线').trim();
   const hostBase = hostClean.replace(/\s*·\s*\d+ms\s*$/, '');
   const footerSig = `${composerFooterVis?.context !== false ? 1 : 0}${composerFooterVis?.speed !== false ? 1 : 0}${composerFooterVis?.quota !== false ? 1 : 0}`;
+  const tuningSig =
+    appearanceRev !== null
+      ? `r${appearanceRev}`
+      : `${wallpaperTone || 'balanced'}:${wallpaperOpacity}:${wallpaperBlurPx}:${cardRadiusPx}:${surfaceAlpha}:${projectGapPx}`;
   const renderSig = [
     section || '',
     hostBase,
@@ -583,13 +591,8 @@ export function renderMobileMoreMenu(container, opts = {}) {
     liquidGlassEffective === null ? '' : liquidGlassEffective ? 1 : 0,
     liquidGlassFallback ? 1 : 0,
     wallpaperId || 'none',
-    wallpaperTone || 'balanced',
-    Number.isFinite(Number(wallpaperOpacity)) ? Number(wallpaperOpacity) : 82,
-    Number.isFinite(Number(wallpaperBlurPx)) ? Number(wallpaperBlurPx) : 0,
-    Number.isFinite(Number(cardRadiusPx)) ? Number(cardRadiusPx) : 18,
-    Number.isFinite(Number(surfaceAlpha)) ? Number(surfaceAlpha) : 76,
     wallpaperCustomUrl ? wallpaperCustomUrl.length : 0,
-    Number.isFinite(Number(projectGapPx)) ? Number(projectGapPx) : 6,
+    tuningSig,
     isDarkTheme ? 1 : 0,
     layoutLabel || '',
     overviewLabel || '',
@@ -613,12 +616,23 @@ export function renderMobileMoreMenu(container, opts = {}) {
     return;
   }
 
+  const prevSection = container.getAttribute('data-more-sec') || '';
+  const sameSection = !wasHidden && prevSection === (section || '');
+  const prevBodyTop = sameSection ? container.querySelector('.rc-more-body')?.scrollTop || 0 : 0;
+  const prevStripLeft = sameSection ? container.querySelector('.rc-tp-strip')?.scrollLeft || 0 : 0;
+
   clearNode(container);
   container.setAttribute('data-more-sig', renderSig);
+  container.setAttribute('data-more-sec', section || '');
   container.classList.remove('rc-hidden');
   container.classList.toggle('is-entering', wasHidden);
+  container.onpointerdown = (ev) => {
+    container.__rcDownOnBackdrop = ev.target === container;
+  };
   container.onclick = (ev) => {
-    if (ev.target === container) onClose?.();
+    const downOnBackdrop = container.__rcDownOnBackdrop;
+    container.__rcDownOnBackdrop = undefined;
+    if (ev.target === container && downOnBackdrop !== false) onClose?.();
   };
 
   const navigateSection = (nextSection) => {
@@ -1109,6 +1123,13 @@ export function renderMobileMoreMenu(container, opts = {}) {
     }
     sheet.appendChild(body);
     container.appendChild(sheet);
+    if (sameSection) {
+      if (prevBodyTop) body.scrollTop = prevBodyTop;
+      if (prevStripLeft) {
+        const strip = sheet.querySelector('.rc-tp-strip');
+        if (strip) strip.scrollLeft = prevStripLeft;
+      }
+    }
     return;
   }
 
@@ -1187,6 +1208,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
 
   sheet.appendChild(body);
   container.appendChild(sheet);
+  if (sameSection && prevBodyTop) body.scrollTop = prevBodyTop;
 }
 
 const convoActionDom = new WeakMap();

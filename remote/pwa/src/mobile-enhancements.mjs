@@ -1662,6 +1662,7 @@ export function createMoreMenuController({
   handleUnpairDevice,
 }) {
   let activeSection = '';
+  let appearanceRev = 0;
   function render() {
     if (!state.moreMenuOpen) activeSection = '';
     const rttSuffix = state.wsStatus === 'connected' && state.wsRttMs > 0 ? ` · ${state.wsRttMs}ms` : '';
@@ -1733,11 +1734,13 @@ export function createMoreMenuController({
       surfaceAlpha: Number.isFinite(Number(state.surfaceAlpha)) ? Number(state.surfaceAlpha) : 76,
       wallpaperCustomUrl: state.wallpaperCustomUrl || '',
       projectGapPx: Number.isFinite(Number(state.projectGapPx)) ? Number(state.projectGapPx) : 6,
+      appearanceRev,
       onApplyThemePack:
         typeof onApplyThemePack === 'function'
           ? (packId) => {
               onApplyThemePack(packId);
               if (nativeMode) syncNativeAppTheme(state.themePref || 'auto', normalizePaletteId(state.palettePref));
+              appearanceRev += 1;
               render();
             }
           : null,
@@ -1745,6 +1748,7 @@ export function createMoreMenuController({
         typeof onSelectWallpaper === 'function'
           ? (id) => {
               onSelectWallpaper(id);
+              appearanceRev += 1;
               render();
             }
           : null,
@@ -1752,50 +1756,29 @@ export function createMoreMenuController({
         typeof onSelectWallpaperTone === 'function'
           ? (tone) => {
               onSelectWallpaperTone(tone);
+              appearanceRev += 1;
               render();
             }
           : null,
       onSelectWallpaperOpacity:
-        typeof onSelectWallpaperOpacity === 'function'
-          ? (opacity, opts) => {
-              onSelectWallpaperOpacity(opacity, opts);
-              if (opts?.commit) render();
-            }
-          : null,
+        typeof onSelectWallpaperOpacity === 'function' ? (opacity, opts) => onSelectWallpaperOpacity(opacity, opts) : null,
       onSelectWallpaperBlur:
-        typeof onSelectWallpaperBlur === 'function'
-          ? (blur, opts) => {
-              onSelectWallpaperBlur(blur, opts);
-              if (opts?.commit) render();
-            }
-          : null,
+        typeof onSelectWallpaperBlur === 'function' ? (blur, opts) => onSelectWallpaperBlur(blur, opts) : null,
       onSelectCardRadius:
-        typeof onSelectCardRadius === 'function'
-          ? (radius, opts) => {
-              onSelectCardRadius(radius, opts);
-              if (opts?.commit) render();
-            }
-          : null,
+        typeof onSelectCardRadius === 'function' ? (radius, opts) => onSelectCardRadius(radius, opts) : null,
       onSelectSurfaceAlpha:
-        typeof onSelectSurfaceAlpha === 'function'
-          ? (alpha, opts) => {
-              onSelectSurfaceAlpha(alpha, opts);
-              if (opts?.commit) render();
-            }
-          : null,
+        typeof onSelectSurfaceAlpha === 'function' ? (alpha, opts) => onSelectSurfaceAlpha(alpha, opts) : null,
       onPickCustomWallpaper:
         typeof onPickCustomWallpaper === 'function'
           ? (file) => {
-              Promise.resolve(onPickCustomWallpaper(file)).finally(() => render());
+              Promise.resolve(onPickCustomWallpaper(file)).finally(() => {
+                appearanceRev += 1;
+                render();
+              });
             }
           : null,
       onSelectProjectGap:
-        typeof onSelectProjectGap === 'function'
-          ? (gap, opts) => {
-              onSelectProjectGap(gap, opts);
-              if (opts?.commit) render();
-            }
-          : null,
+        typeof onSelectProjectGap === 'function' ? (gap, opts) => onSelectProjectGap(gap, opts) : null,
       isDarkTheme,
       layoutLabel: layoutButtonLabel(state.layoutPref),
       overviewLabel: isDesktopMode

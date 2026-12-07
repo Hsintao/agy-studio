@@ -423,6 +423,7 @@ export function buildWallpaperPickerGroups({
         step: '1',
         value: String(normOp),
         'aria-label': '背景遮罩浓度',
+        onClick: (ev) => ev?.stopPropagation?.(),
         onInput: (ev) => {
           ev?.stopPropagation?.();
           const nextOp = normalizeWallpaperOpacity(ev?.target?.value);
@@ -588,6 +589,7 @@ function buildRangeSliderBlock({
     step: '1',
     value: String(cur),
     'aria-label': ariaLabel || title,
+    onClick: (ev) => ev?.stopPropagation?.(),
     onInput: (ev) => {
       ev?.stopPropagation?.();
       const next = normalize(ev?.target?.value);
