@@ -751,22 +751,26 @@ test('Remote inbox supports persistent dismiss & restore for non-blocking items,
     assert.equal(dismissRemoteInboxItem(blockingItem), false);
     assert.equal(computeRemoteInboxBadgeCount(inboxData, 0), 2);
 
+    let activeFilter = 'all';
     let renderAgain = null;
-    renderAgain = (data = inboxData) =>
+    renderAgain = (data = inboxData, nextFilter = activeFilter) => {
+      activeFilter = nextFilter;
       renderDecisionInboxView({
         containerEl: host,
         inboxData: data,
-        activeFilter: 'all',
+        activeFilter,
         isOverlay: false,
+        onSelectFilter: (f) => renderAgain(data, f),
         onDismissItem: (it) => {
           dismissRemoteInboxItem(it);
-          renderAgain(data);
+          renderAgain(data, activeFilter);
         },
-        onRestoreDismissed: () => {
-          restoreRemoteInboxDismissals();
-          renderAgain(data);
+        onRestoreDismissed: (it) => {
+          restoreRemoteInboxDismissals(it?.id || '');
+          renderAgain(data, activeFilter);
         },
       });
+    };
     renderAgain();
 
     // Only non-blocking landable card renders a dismiss button
@@ -776,26 +780,24 @@ test('Remote inbox supports persistent dismiss & restore for non-blocking items,
     const dismissBtn = cards[1].querySelector('[data-rc-inbox-action="dismiss"]');
     assert.ok(dismissBtn, 'unbound landable card must expose dismiss button');
 
-    // Click dismiss -> card disappears, badge drops from 2 to 1, restore bar appears
+    // Click dismiss -> card disappears from all, badge drops from 2 to 1, hidden tab shows (1) without middle banner
     dismissBtn.click();
     assert.equal(host.querySelectorAll('.rc-inbox-card').length, 1);
     assert.equal(computeRemoteInboxBadgeCount(inboxData, 0), 1);
-    assert.ok(host.querySelector('.rc-inbox-dismissed-bar'), 'restore bar should appear for dismissed items');
-    assert.match(host.querySelector('.rc-inbox-dismissed-bar').textContent, /已隐藏 1 条已移除项/);
+    assert.equal(host.querySelector('.rc-inbox-dismissed-bar'), null, 'all tab should not render middle dismissed bar');
+    const hiddenTab = host.querySelector('[data-rc-inbox-filter="dismissed"]');
+    assert.ok(hiddenTab, 'filter bar must expose dismissed tab');
+    assert.match(hiddenTab.textContent, /已隐藏 \(1\)/);
 
-    // When landable is the only item, badge drops all the way to 0 and dismissed pill merges into empty state
+    // When landable is the only item, all tab shows clean empty state (0) and never lists hidden items
     const landableOnly = { ok: true, counts: { total: 1, landable: 1 }, items: [landableItem] };
     assert.equal(computeRemoteInboxBadgeCount(landableOnly, 0), 0);
-    renderAgain(landableOnly);
-    assert.ok(
-      host.querySelector('.rc-inbox-empty .rc-inbox-dismissed-bar.is-empty-inline'),
-      'when inbox becomes empty, dismissed pill should nest cleanly inside .rc-inbox-empty'
-    );
-    assert.ok(
-      host.querySelector('.rc-inbox-empty .rc-inbox-restore-btn[data-rc-inbox-action="restore"]'),
-      'empty state should expose compact pill restore button'
-    );
-    renderAgain(inboxData);
+    renderAgain(landableOnly, 'all');
+    assert.equal(host.querySelectorAll('.rc-inbox-card').length, 0);
+    assert.equal(host.querySelector('.rc-inbox-dismissed-bar'), null);
+    assert.match(host.querySelector('[data-rc-inbox-filter="all"]').textContent, /全部 \(0\)/);
+    assert.match(host.querySelector('[data-rc-inbox-filter="dismissed"]').textContent, /已隐藏 \(1\)/);
+    renderAgain(inboxData, 'all');
 
     // If branch gets a new commit (fingerprint changes), item automatically resurfaces
     const updatedLandable = {
@@ -805,11 +807,21 @@ test('Remote inbox supports persistent dismiss & restore for non-blocking items,
     };
     assert.equal(computeRemoteInboxBadgeCount({ ok: true, counts: { total: 1 }, items: [updatedLandable] }, 0), 1);
 
-    // Clicking restore brings the dismissed item back immediately
-    host.querySelector('[data-rc-inbox-action="restore"]').click();
-    assert.equal(host.querySelectorAll('.rc-inbox-card').length, 2);
-    assert.equal(host.querySelector('.rc-inbox-dismissed-bar'), null);
+    // Switching to 已隐藏 tab shows hidden card with restore button; clicking restore returns it to 全部
+    host.querySelector('[data-rc-inbox-filter="dismissed"]').click();
+    const hiddenCards = Array.from(host.querySelectorAll('.rc-inbox-card'));
+    assert.equal(hiddenCards.length, 1);
+    assert.equal(hiddenCards[0].getAttribute('data-inbox-dismissed'), 'true');
+    assert.equal(hiddenCards[0].querySelector('[data-rc-inbox-action="dismiss"]'), null);
+    const restoreBtn = hiddenCards[0].querySelector('[data-rc-inbox-action="restore"]');
+    assert.ok(restoreBtn, 'dismissed tab card must expose restore button');
+    restoreBtn.click();
+    assert.equal(host.querySelectorAll('.rc-inbox-card').length, 0);
+    assert.match(host.querySelector('[data-rc-inbox-filter="dismissed"]').textContent, /已隐藏 \(0\)/);
+    assert.match(host.querySelector('[data-rc-inbox-filter="all"]').textContent, /全部 \(2\)/);
     assert.equal(computeRemoteInboxBadgeCount(inboxData, 0), 2);
+    host.querySelector('[data-rc-inbox-filter="all"]').click();
+    assert.equal(host.querySelectorAll('.rc-inbox-card').length, 2);
   } finally {
     dom.window.close();
     globalThis.window = prevWin;

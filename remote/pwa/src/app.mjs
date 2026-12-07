@@ -37,13 +37,16 @@ import {
   renderResumeBanner,
 } from './studio-panel.mjs';
 import {
+  applyAppearanceTuning,
   applyProjectGapPref,
   applyWallpaperPrefs,
   compressCustomWallpaperFile,
+  getVisualThemePack,
   getWallpaperSummaryLabel,
   getWallpaperToneLabel,
-  readInitialProjectGap,
+  readInitialAppearanceTuning,
   readInitialWallpaperPrefs,
+  writeAppearanceTuning,
   writeProjectGap,
   writeWallpaperPrefs,
 } from './wallpaper.mjs';
@@ -109,7 +112,12 @@ const {
   wallpaperOpacity: initialWallpaperOpacity,
   wallpaperCustomUrl: initialWallpaperCustomUrl,
 } = readInitialWallpaperPrefs();
-const initialProjectGapPx = readInitialProjectGap();
+const {
+  projectGapPx: initialProjectGapPx,
+  wallpaperBlurPx: initialWallpaperBlurPx,
+  cardRadiusPx: initialCardRadiusPx,
+  surfaceAlpha: initialSurfaceAlpha,
+} = readInitialAppearanceTuning();
 const storedGroupBy = readStoredPref(STORAGE_KEYS.sidebarGroupBy, 'auto');
 const storedOverviewCol = readStoredPref(STORAGE_KEYS.overviewCollapsed, '');
 
@@ -148,6 +156,9 @@ const state = {
   wallpaperTone: initialWallpaperTone,
   wallpaperOpacity: initialWallpaperOpacity,
   wallpaperCustomUrl: initialWallpaperCustomUrl,
+  wallpaperBlurPx: initialWallpaperBlurPx,
+  cardRadiusPx: initialCardRadiusPx,
+  surfaceAlpha: initialSurfaceAlpha,
   projectGapPx: initialProjectGapPx,
   sidebarCollapsed: readStoredPref(STORAGE_KEYS.sidebarCollapsed, 'false') === 'true',
   overviewCollapsed:
@@ -498,6 +509,39 @@ const moreMenuCtrl = createMoreMenuController({
   writeThemePref: (v) => writeStoredPref(STORAGE_KEYS.themePref, v),
   writePalettePref: (v) => writeStoredPref(STORAGE_KEYS.palettePref, normalizePaletteId(v)),
   writeLiquidGlassPref: (v) => writeStoredPref(STORAGE_KEYS.liquidGlass, v ? 'on' : 'off'),
+  onApplyThemePack: (packId) => {
+    const pack = getVisualThemePack(packId);
+    if (!pack) return;
+    state.themePref = pack.theme;
+    state.palettePref = normalizePaletteId(pack.palette);
+    writeStoredPref(STORAGE_KEYS.themePref, state.themePref);
+    writeStoredPref(STORAGE_KEYS.palettePref, state.palettePref);
+    applyThemePref(state.themePref, state.palettePref);
+    if (pack.wallpaper !== 'none' && !state.liquidGlassPref) {
+      state.liquidGlassPref = true;
+      writeStoredPref(STORAGE_KEYS.liquidGlass, 'on');
+      applyLiquidGlassPref(true);
+    }
+    const wpApplied = applyWallpaperPrefs({
+      id: pack.wallpaper,
+      opacity: pack.opacity,
+      customUrl: state.wallpaperCustomUrl,
+    });
+    state.wallpaperId = wpApplied.id;
+    state.wallpaperTone = wpApplied.tone;
+    state.wallpaperOpacity = wpApplied.opacity;
+    writeWallpaperPrefs({ id: wpApplied.id, opacity: wpApplied.opacity });
+    const tuned = applyAppearanceTuning({
+      wallpaperBlurPx: pack.blur,
+      cardRadiusPx: pack.radius,
+      surfaceAlpha: pack.surfaceAlpha,
+    });
+    state.wallpaperBlurPx = tuned.wallpaperBlurPx;
+    state.cardRadiusPx = tuned.cardRadiusPx;
+    state.surfaceAlpha = tuned.surfaceAlpha;
+    writeAppearanceTuning(tuned);
+    setActionNotice(`已切换主题：${pack.name}（${pack.desc}）`);
+  },
   onSelectWallpaper: (nextId) => {
     const applied = applyWallpaperPrefs({
       id: nextId,
@@ -552,6 +596,21 @@ const moreMenuCtrl = createMoreMenuController({
     } catch (err) {
       setActionNotice(err?.message || '自定义壁纸读取失败');
     }
+  },
+  onSelectWallpaperBlur: (nextBlur, { commit = true } = {}) => {
+    const { wallpaperBlurPx } = applyAppearanceTuning({ wallpaperBlurPx: nextBlur });
+    state.wallpaperBlurPx = wallpaperBlurPx;
+    if (commit) writeAppearanceTuning({ wallpaperBlurPx });
+  },
+  onSelectCardRadius: (nextRadius, { commit = true } = {}) => {
+    const { cardRadiusPx } = applyAppearanceTuning({ cardRadiusPx: nextRadius });
+    state.cardRadiusPx = cardRadiusPx;
+    if (commit) writeAppearanceTuning({ cardRadiusPx });
+  },
+  onSelectSurfaceAlpha: (nextAlpha, { commit = true } = {}) => {
+    const { surfaceAlpha } = applyAppearanceTuning({ surfaceAlpha: nextAlpha });
+    state.surfaceAlpha = surfaceAlpha;
+    if (commit) writeAppearanceTuning({ surfaceAlpha });
   },
   onSelectProjectGap: (nextGap, { commit = true } = {}) => {
     const applied = applyProjectGapPref(nextGap);
@@ -1276,9 +1335,10 @@ function handleDismissInboxItem(item) {
   }
 }
 
-function handleRestoreInboxDismissals() {
-  restoreRemoteInboxDismissals();
-  setActionNotice('已恢复被移除的收件箱条目');
+function handleRestoreInboxDismissals(item = null) {
+  const id = typeof item === 'string' ? item : item?.id || '';
+  restoreRemoteInboxDismissals(id);
+  setActionNotice(id ? '已恢复该收件箱条目' : '已恢复全部已隐藏条目');
   renderDecisionInbox();
   renderFilterChips();
   if (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals') {
@@ -1528,7 +1588,12 @@ async function boot() {
     opacity: state.wallpaperOpacity,
     customUrl: state.wallpaperCustomUrl,
   });
-  applyProjectGapPref(state.projectGapPx);
+  applyAppearanceTuning({
+    projectGapPx: state.projectGapPx,
+    wallpaperBlurPx: state.wallpaperBlurPx,
+    cardRadiusPx: state.cardRadiusPx,
+    surfaceAlpha: state.surfaceAlpha,
+  });
   bindLiquidGlassMediaListener(() => {
     applyLiquidGlassPref(state.liquidGlassPref);
     if (state.identity && state.moreMenuOpen) renderMoreMenu();
