@@ -776,11 +776,28 @@ export function createRemoteTapModule(rt, modelApi = null) {
 
     let latestStepPlan = null;
     if (beforeIdx === null && total > 0) {
-      const MAX_PLAN_LOOKBACK_STEPS = 400; // ~4 pages backward from newest step; stop immediately on first match
+      const MAX_PLAN_LOOKBACK_STEPS = 2500; // Covers long multi-step plans; cheap pre-filter skips non-plan steps in O(1)
       const minScanIdx = Math.max(0, total - MAX_PLAN_LOOKBACK_STEPS);
       let lastUserIdx = -1;
       for (let i = total - 1; i >= minScanIdx; i--) {
-        const rec = i >= startIdx && i < endIdx ? steps[i - startIdx] : extractStepRecord(rawSteps[i], i);
+        const raw = rawSteps[i];
+        if (!raw) continue;
+        const rawType = raw.type ?? raw.stepType;
+        if (lastUserIdx < 0 && (rawType === 14 || rawType === 'USER_INPUT' || rawType === 'CORTEX_STEP_TYPE_USER_INPUT')) {
+          lastUserIdx = i;
+        }
+        let rec = null;
+        if (i >= startIdx && i < endIdx) {
+          rec = steps[i - startIdx];
+        } else {
+          const metaName = String(raw?.metadata?.toolCall?.name || '');
+          const planTcs = raw?.step?.value?.toolCalls || raw?.plannerResponse?.toolCalls;
+          const maybePlan =
+            /update_?steps/i.test(metaName) ||
+            (Array.isArray(planTcs) && planTcs.some((tc) => /update_?steps/i.test(String(tc?.name || ''))));
+          if (!maybePlan) continue;
+          rec = extractStepRecord(raw, i);
+        }
         if (!rec) continue;
         if (lastUserIdx < 0 && (rec.type === 'USER_INPUT' || String(rec.type) === '14')) {
           lastUserIdx = i;

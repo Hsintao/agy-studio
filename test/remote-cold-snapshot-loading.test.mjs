@@ -228,6 +228,60 @@ test('readConversationSnapshotFromDisk respects adaptive limit and avoids duplic
   }
 });
 
+test('readConversationSnapshotFromDisk recovers deep in-progress update_steps plan >400 steps behind tail even with limit=40', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-disk-deep-plan-'));
+  try {
+    const convDir = path.join(tmpDir, 'conversations');
+    const cid = '66666666-7777-4888-8999-aaaaaaaaaaaa';
+    fs.mkdirSync(convDir, { recursive: true });
+    const db = new DatabaseSync(path.join(convDir, `${cid}.db`));
+    db.exec(`
+      CREATE TABLE steps (
+        idx INTEGER PRIMARY KEY,
+        step_type INTEGER,
+        status INTEGER,
+        metadata BLOB,
+        error_details BLOB,
+        step_payload BLOB
+      );
+    `);
+    const ins = db.prepare('INSERT INTO steps (idx, step_type, status, metadata, error_details, step_payload) VALUES (?, ?, ?, ?, NULL, ?)');
+    const makeToolMeta = (id, name, args) =>
+      encodeLenDelimited(
+        4,
+        Buffer.concat([
+          encodeLenDelimited(1, Buffer.from(id, 'utf8')),
+          encodeLenDelimited(2, Buffer.from(name, 'utf8')),
+          encodeLenDelimited(3, Buffer.from(args, 'utf8')),
+        ])
+      );
+    const planArgs = JSON.stringify({
+      steps: [
+        { title: '步骤 1', status: 'done' },
+        { title: '步骤 2（长耗时执行中）', status: 'in_progress' },
+        { title: '步骤 3', status: 'pending' },
+      ],
+    });
+    // Place update_steps at idx 50, followed by 800 tool steps (total 851 steps, gap = 800 > 400!)
+    ins.run(50, 132, 3, makeToolMeta('tc-plan', 'update_steps', planArgs), null);
+    const dummyMeta = makeToolMeta('tc-run', 'run_command', '{"CommandLine":"echo ok"}');
+    db.exec('BEGIN');
+    for (let i = 51; i <= 850; i++) {
+      ins.run(i, 132, 3, dummyMeta, null);
+    }
+    db.exec('COMMIT');
+    db.close();
+
+    const snap = readConversationSnapshotFromDisk(cid, { antigravityDir: tmpDir, limit: 40 });
+    assert.ok(snap.latestStepPlan, 'must recover deep update_steps plan 800 steps behind tail');
+    assert.equal(snap.latestStepPlan.stepIdx, 50);
+    assert.equal(snap.latestStepPlan.items.length, 3);
+    assert.equal(snap.latestStepPlan.items[1].status, 'in_progress');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('renderDetailTimeline lazily hydrates collapsed tool row details on toggle open', () => {
   const dom = new JSDOM('<!doctype html><html><body><h1 id="t"></h1><div id="s"></div><div id="tl"></div></body></html>');
   const prevDoc = globalThis.document;
