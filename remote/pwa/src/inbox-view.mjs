@@ -396,37 +396,43 @@ export function renderDecisionInboxView({
   );
 
   const listWrap = el('div', { className: 'rc-inbox-list' });
+  const isEmptyState = !error && !(loading && filtered.length === 0) && filtered.length === 0;
+  const dismissedBar =
+    dismissedCount > 0 && typeof onRestoreDismissed === 'function'
+      ? el(
+          'div',
+          {
+            className: isEmptyState
+              ? 'rc-inbox-dismissed-bar is-empty-inline'
+              : 'rc-inbox-dismissed-bar',
+          },
+          el('span', { className: 'rc-inbox-dismissed-text', text: `已隐藏 ${dismissedCount} 条已移除项` }),
+          el('button', {
+            type: 'button',
+            className: 'rc-inbox-restore-btn',
+            'data-rc-inbox-action': 'restore',
+            text: '恢复显示',
+            onClick: () => onRestoreDismissed(),
+          })
+        )
+      : null;
+
   if (error) {
     listWrap.appendChild(el('div', { className: 'rc-inbox-status is-err', text: `加载失败：${error}` }));
   } else if (loading && filtered.length === 0) {
     listWrap.appendChild(el('div', { className: 'rc-inbox-status', text: '正在加载跨对话决策收件箱…' }));
-  } else if (filtered.length === 0) {
-    listWrap.appendChild(
-      el('div', {
-        className: 'rc-empty',
-        text: activeFilter === 'all' ? '当前没有待处理决策或可合入回执。' : '当前分类下暂无条目。',
-      })
-    );
+  } else if (isEmptyState) {
+    const emptyText = activeFilter === 'all' ? '当前没有待处理决策或可合入回执。' : '当前分类下暂无条目。';
+    const emptyChildren = [el('div', { className: 'rc-inbox-empty-text', text: emptyText })];
+    if (dismissedBar) emptyChildren.push(dismissedBar);
+    listWrap.appendChild(el('div', { className: 'rc-empty rc-inbox-empty' }, ...emptyChildren));
   } else {
     for (const item of filtered) {
       listWrap.appendChild(renderInboxCard(item, { onJumpToConversation, onOpenReceipt, onDismissItem }));
     }
   }
-  if (dismissedCount > 0 && typeof onRestoreDismissed === 'function') {
-    listWrap.appendChild(
-      el(
-        'div',
-        { className: 'rc-inbox-dismissed-bar' },
-        el('span', { className: 'rc-inbox-dismissed-text', text: `已隐藏 ${dismissedCount} 条已移除项` }),
-        el('button', {
-          type: 'button',
-          className: 'rc-btn is-sm',
-          'data-rc-inbox-action': 'restore',
-          text: '恢复显示',
-          onClick: () => onRestoreDismissed(),
-        })
-      )
-    );
+  if (dismissedBar && !isEmptyState) {
+    listWrap.appendChild(dismissedBar);
   }
 
   const panel = el(

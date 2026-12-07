@@ -783,9 +783,19 @@ test('Remote inbox supports persistent dismiss & restore for non-blocking items,
     assert.ok(host.querySelector('.rc-inbox-dismissed-bar'), 'restore bar should appear for dismissed items');
     assert.match(host.querySelector('.rc-inbox-dismissed-bar').textContent, /已隐藏 1 条已移除项/);
 
-    // When landable is the only item, badge drops all the way to 0
+    // When landable is the only item, badge drops all the way to 0 and dismissed pill merges into empty state
     const landableOnly = { ok: true, counts: { total: 1, landable: 1 }, items: [landableItem] };
     assert.equal(computeRemoteInboxBadgeCount(landableOnly, 0), 0);
+    renderAgain(landableOnly);
+    assert.ok(
+      host.querySelector('.rc-inbox-empty .rc-inbox-dismissed-bar.is-empty-inline'),
+      'when inbox becomes empty, dismissed pill should nest cleanly inside .rc-inbox-empty'
+    );
+    assert.ok(
+      host.querySelector('.rc-inbox-empty .rc-inbox-restore-btn[data-rc-inbox-action="restore"]'),
+      'empty state should expose compact pill restore button'
+    );
+    renderAgain(inboxData);
 
     // If branch gets a new commit (fingerprint changes), item automatically resurfaces
     const updatedLandable = {
