@@ -669,10 +669,9 @@ export function createRemoteWsClient(identity, handlers = {}) {
     if (!connected) return null;
 
     activeWatchId = nextId;
-    try {
-      await request('convo.watch', { cascadeId: nextId, watch: true });
-    } catch {}
-    return request('convo.snapshot', { cascadeId: nextId });
+    const snapPromise = request('convo.snapshot', { cascadeId: nextId });
+    request('convo.watch', { cascadeId: nextId, watch: true }).catch(() => {});
+    return snapPromise;
   }
 
   function refreshList(includeSubagents = false) {

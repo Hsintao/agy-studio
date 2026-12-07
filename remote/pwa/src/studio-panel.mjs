@@ -4,6 +4,11 @@
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
 import { appendNodes, clearNode, el } from './ui-helpers.mjs';
+import {
+  buildWallpaperPickerGroups,
+  getWallpaperSummaryLabel,
+  getWallpaperToneLabel,
+} from './wallpaper.mjs';
 
 export function formatCompactTokens(n) {
   const v = Number(n || 0);
@@ -486,10 +491,20 @@ export function renderMobileMoreMenu(container, opts = {}) {
     listStyleLabel = '',
     newChatTurboLabel = '',
     newChatTurboEnabled = null,
+    themePref = 'auto',
     themeLabel = '',
     paletteId = 'default',
     paletteLabel = '',
     palettePresets = [],
+    liquidGlassWanted = null,
+    liquidGlassEffective = null,
+    liquidGlassFallback = false,
+    wallpaperId = 'none',
+    wallpaperTone = 'balanced',
+    wallpaperCustomUrl = '',
+    onSelectWallpaper = null,
+    onSelectWallpaperTone = null,
+    onPickCustomWallpaper = null,
     isDarkTheme = true,
     layoutLabel = '',
     overviewLabel = '查看配额与概览',
@@ -510,8 +525,10 @@ export function renderMobileMoreMenu(container, opts = {}) {
     onToggleAlertProject = null,
     onToggleListStyle = null,
     onToggleNewChatTurboDefault = null,
+    onSelectTheme = null,
     onCycleTheme = null,
     onSelectPalette = null,
+    onToggleLiquidGlass = null,
     onCycleLayout = null,
     onOpenOverview = null,
     onRefreshAll = null,
@@ -544,9 +561,16 @@ export function renderMobileMoreMenu(container, opts = {}) {
     listStyleLabel || '',
     newChatTurboLabel || '',
     newChatTurboEnabled === null ? '' : newChatTurboEnabled ? 1 : 0,
+    themePref || '',
     themeLabel || '',
     paletteId || '',
     paletteLabel || '',
+    liquidGlassWanted === null ? '' : liquidGlassWanted ? 1 : 0,
+    liquidGlassEffective === null ? '' : liquidGlassEffective ? 1 : 0,
+    liquidGlassFallback ? 1 : 0,
+    wallpaperId || 'none',
+    wallpaperTone || 'balanced',
+    wallpaperCustomUrl ? wallpaperCustomUrl.length : 0,
     isDarkTheme ? 1 : 0,
     layoutLabel || '',
     overviewLabel || '',
@@ -708,14 +732,72 @@ export function renderMobileMoreMenu(container, opts = {}) {
   const turboOn = newChatTurboEnabled !== null ? Boolean(newChatTurboEnabled) : /开启/.test(newChatTurboLabel || '');
   const keepAliveOn = keepAliveEnabled !== null ? Boolean(keepAliveEnabled) : !/已关闭/.test(keepAliveLabel || '');
 
+  const mkThemeSegmentRow = () => {
+    const curMode = themePref === 'light' || themePref === 'dark' ? themePref : 'auto';
+    const options = [
+      { id: 'auto', label: '跟随系统' },
+      { id: 'light', label: '浅色' },
+      { id: 'dark', label: '深色' },
+    ];
+    return el(
+      'div',
+      { className: 'rc-more-seg-block' },
+      el('div', { className: 'rc-more-row-title', text: '主题' }),
+      el(
+        'div',
+        { className: 'rc-theme-seg', role: 'radiogroup', 'aria-label': '主题切换' },
+        ...options.map((opt) =>
+          el('button', {
+            type: 'button',
+            role: 'radio',
+            className: 'rc-theme-seg-btn',
+            'aria-checked': curMode === opt.id ? 'true' : 'false',
+            'data-theme-opt': opt.id,
+            text: opt.label,
+            onClick: (ev) => {
+              ev?.stopPropagation?.();
+              onSelectTheme?.(opt.id);
+            },
+          })
+        )
+      )
+    );
+  };
+
   const appearancePrimary = [
-    listStyleLabel && onToggleListStyle ? mkSelectRow(listStyleKv.label, listStyleKv.value, onToggleListStyle) : null,
-    themeLabel && onCycleTheme ? mkSelectRow(themeKv.label, themeKv.value, onCycleTheme) : null,
+    onSelectTheme
+      ? mkThemeSegmentRow()
+      : themeLabel && onCycleTheme
+        ? mkSelectRow(themeKv.label, themeKv.value, onCycleTheme)
+        : null,
     paletteLabel && onSelectPalette && Array.isArray(palettePresets) && palettePresets.length > 0
       ? mkSelectRow('配色主题', paletteLabel, () => navigateSection('palette'))
       : null,
+    listStyleLabel && onToggleListStyle ? mkSelectRow(listStyleKv.label, listStyleKv.value, onToggleListStyle) : null,
     layoutLabel && onCycleLayout ? mkSelectRow(layoutKv.label, layoutKv.value, onCycleLayout) : null,
   ].filter(Boolean);
+
+  const glassOnForSwitch = liquidGlassWanted !== null ? Boolean(liquidGlassWanted) : true;
+  const glassSummaryText =
+    liquidGlassWanted !== null
+      ? liquidGlassEffective === false && liquidGlassWanted
+        ? '液态玻璃 关'
+        : `液态玻璃 ${glassOnForSwitch ? '开' : '关'}`
+      : '';
+  const appearanceGlassCard =
+    onToggleLiquidGlass && liquidGlassWanted !== null
+      ? [
+          mkSwitchRow('液态玻璃', glassOnForSwitch, onToggleLiquidGlass, {
+            desc: '顶栏、底栏、输入区、卡片和弹窗使用半透明毛玻璃效果。',
+          }),
+          el('div', {
+            className: 'rc-more-card-note',
+            text: liquidGlassFallback
+              ? '当前设备不支持模糊或系统开启了“降低透明度”，已按关闭显示。'
+              : '设备不支持模糊效果，或系统开启了“降低透明度”时，会自动按关闭显示。',
+          }),
+        ]
+      : [];
 
   const paletteItems =
     onSelectPalette && Array.isArray(palettePresets) && palettePresets.length > 0
@@ -753,7 +835,30 @@ export function renderMobileMoreMenu(container, opts = {}) {
         })
       : [];
 
+  const wpLabel = getWallpaperSummaryLabel(wallpaperId);
+  const wpSub = wallpaperId && wallpaperId !== 'none' ? `${wpLabel} · ${getWallpaperToneLabel(wallpaperTone)}` : wpLabel;
+  const wallpaperGroups =
+    onSelectWallpaper
+      ? buildWallpaperPickerGroups({
+          wallpaperId,
+          wallpaperTone,
+          wallpaperCustomUrl,
+          onSelectWallpaper,
+          onSelectTone: onSelectWallpaperTone,
+          onPickCustomFile: onPickCustomWallpaper,
+        })
+      : [];
+
   const appearanceSecondary = [
+    onSelectWallpaper
+      ? mkDirRow({
+          id: 'wallpaper',
+          icon: 'appearance',
+          tone: 'teal',
+          title: '背景壁纸',
+          sub: wpSub,
+        })
+      : null,
     onToggleComposerFooterItem
       ? mkDirRow({
           id: 'composerFooter',
@@ -818,7 +923,8 @@ export function renderMobileMoreMenu(container, opts = {}) {
       : null,
   ].filter(Boolean);
 
-  const appearanceSub = [themeKv.value, paletteLabel, layoutKv.value].filter(Boolean).join(' · ') || '列表、外观与视图';
+  const appearanceSub =
+    [themeKv.value, paletteLabel, glassSummaryText || layoutKv.value].filter(Boolean).join(' · ') || '列表、外观与视图';
   const notificationSub = alertLabel
     ? alertOn
       ? projOn
@@ -830,14 +936,14 @@ export function renderMobileMoreMenu(container, opts = {}) {
   const nativeSub = nativeVersion ? `v${nativeVersion} · 后台监听 / 更新` : '保活、服务器与更新';
 
   const categories = [
-    appearancePrimary.length > 0 || appearanceSecondary.length > 0
+    appearancePrimary.length > 0 || appearanceGlassCard.length > 0 || appearanceSecondary.length > 0
       ? {
           id: 'appearance',
           icon: 'appearance',
           tone: 'accent',
           title: '显示与界面',
           sub: appearanceSub,
-          groups: [appearancePrimary, appearanceSecondary].filter((g) => g.length > 0),
+          groups: [appearancePrimary, appearanceGlassCard, appearanceSecondary].filter((g) => g.length > 0),
         }
       : null,
     notificationItems.length > 0
@@ -890,9 +996,17 @@ export function renderMobileMoreMenu(container, opts = {}) {
             groups: [paletteItems],
             hint: '每套配色均支持浅色、深色与跟随系统自动适配，不改变功能与布局。',
           }
-        : section
-          ? categories.find((c) => c.id === section) || null
-          : null;
+        : section === 'wallpaper' && wallpaperGroups.length > 0
+          ? {
+              id: 'wallpaper',
+              parentId: 'appearance',
+              title: '背景壁纸',
+              groups: wallpaperGroups,
+              hint: '支持默认流体光斑、10 张内置二次元壁纸或自定义相册图；切换后实时生效并自动校准文字对比度。',
+            }
+          : section
+            ? categories.find((c) => c.id === section) || null
+            : null;
 
   const sheet = el('div', {
     className: 'rc-more-sheet',

@@ -4,7 +4,7 @@
  * ~/.gemini/antigravity/anti-claude/user/{custom.js,custom.css,config.json}.
  */
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -413,7 +413,7 @@ export async function buildRemotePwa({ outDir = REMOTE_PWA_DIST, allowPrebuilt =
     entryPoints: [REMOTE_PWA_CSS],
     bundle: true,
     write: false,
-    minifyWhitespace: true,
+    minify: true,
     legalComments: 'none',
   });
   const cssOut = cssBundled.outputFiles?.[0]?.text || '';
@@ -489,6 +489,19 @@ export async function buildRemotePwa({ outDir = REMOTE_PWA_DIST, allowPrebuilt =
     const dst = path.join(outDir, iconFile);
     copyFileSync(src, dst);
     files[iconFile] = readFileSync(dst).byteLength;
+  }
+
+  const wpSrcDir = path.join(REMOTE_PWA_DIR, 'wallpapers');
+  if (existsSync(wpSrcDir)) {
+    const wpOutDir = path.join(outDir, 'wallpapers');
+    mkdirSync(wpOutDir, { recursive: true });
+    for (const name of readdirSync(wpSrcDir)) {
+      if (!/\.(?:jpe?g|webp|png)$/i.test(name)) continue;
+      const src = path.join(wpSrcDir, name);
+      const dst = path.join(wpOutDir, name);
+      copyFileSync(src, dst);
+      files[`wallpapers/${name}`] = readFileSync(dst).byteLength;
+    }
   }
 
   return {

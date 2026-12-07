@@ -1005,7 +1005,7 @@ button.rc-footer-pill:disabled {
 /* Docked Step Plan Bar (update_steps) */
 .rc-step-plan-bar {
   border: 1px solid var(--rc-border);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--rc-surface);
   overflow: hidden;
 }
@@ -1086,6 +1086,9 @@ button.rc-footer-pill:disabled {
 .rc-step-plan-count {
   font-size: 11px;
   padding: 1px 7px;
+  background: var(--rc-accent-soft);
+  color: var(--rc-accent);
+  border-color: transparent;
 }
 
 .rc-step-plan-chevron {

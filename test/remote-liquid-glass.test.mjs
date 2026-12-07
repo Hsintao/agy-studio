@@ -1,0 +1,764 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { JSDOM } from 'jsdom';
+import {
+  STORAGE_KEYS,
+  applyLiquidGlassPref,
+  createMoreMenuController,
+  readInitialAppearancePrefs,
+} from '../remote/pwa/src/mobile-enhancements.mjs';
+import { renderMobileMoreMenu } from '../remote/pwa/src/studio-panel.mjs';
+import { renderFilterChipsView, renderSidebarListView } from '../remote/pwa/src/sidebar-view.mjs';
+import {
+  computeRemoteInboxBadgeCount,
+  dismissRemoteInboxItem,
+  renderDecisionInboxView,
+  restoreRemoteInboxDismissals,
+} from '../remote/pwa/src/inbox-view.mjs';
+import {
+  BUILTIN_WALLPAPERS,
+  applyWallpaperPrefs,
+  readInitialWallpaperPrefs,
+  sanitizeCustomWallpaperUrl,
+  writeWallpaperPrefs,
+} from '../remote/pwa/src/wallpaper.mjs';
+import { resolveStaticFile } from '../remote/gateway/transport.mjs';
+
+test('liquid glass preference defaults to on, persists under ui.liquidGlass, and degrades on reduced transparency or missing CSS.supports', () => {
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevCSS = globalThis.CSS;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+
+  let reducedTransparency = false;
+  let supportsBlur = true;
+  dom.window.matchMedia = (q) => ({
+    matches: q.includes('prefers-reduced-transparency') ? reducedTransparency : q.includes('prefers-color-scheme: dark'),
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  globalThis.CSS = {
+    supports: () => supportsBlur,
+  };
+
+  try {
+    assert.equal(STORAGE_KEYS.liquidGlass, 'ui.liquidGlass');
+    const init = readInitialAppearancePrefs();
+    assert.equal(init.liquidGlassPref, true);
+
+    const onRes = applyLiquidGlassPref(true);
+    assert.equal(onRes.wanted, true);
+    assert.equal(onRes.on, true);
+    assert.equal(dom.window.document.documentElement.getAttribute('data-glass'), 'on');
+
+    const offRes = applyLiquidGlassPref(false);
+    assert.equal(offRes.wanted, false);
+    assert.equal(offRes.on, false);
+    assert.equal(dom.window.document.documentElement.getAttribute('data-glass'), 'off');
+
+    // Reduced transparency forces data-glass="off" while preserving wanted=true
+    reducedTransparency = true;
+    const redRes = applyLiquidGlassPref(true);
+    assert.equal(redRes.wanted, true);
+    assert.equal(redRes.on, false);
+    assert.equal(dom.window.document.documentElement.getAttribute('data-glass'), 'off');
+
+    // Unsupported backdrop-filter also forces data-glass="off"
+    reducedTransparency = false;
+    supportsBlur = false;
+    const unsupRes = applyLiquidGlassPref(true);
+    assert.equal(unsupRes.wanted, true);
+    assert.equal(unsupRes.on, false);
+    assert.equal(dom.window.document.documentElement.getAttribute('data-glass'), 'off');
+  } finally {
+    dom.window.close();
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.CSS = prevCSS;
+  }
+});
+
+test('Settings UI renders 3-way theme segmented control, Liquid Glass card, fallback note, and main summary status', () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="menu" class="rc-more-menu rc-hidden"></div></body></html>', {
+    url: 'http://localhost/',
+  });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevCSS = globalThis.CSS;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  let reducedTransparency = false;
+  dom.window.matchMedia = (q) => ({
+    matches: q.includes('prefers-reduced-transparency') ? reducedTransparency : q.includes('prefers-color-scheme: dark'),
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  globalThis.CSS = { supports: () => true };
+
+  try {
+    const menuEl = dom.window.document.getElementById('menu');
+    const state = {
+      moreMenuOpen: true,
+      wsStatus: 'connected',
+      wsRttMs: 35,
+      hostAttached: true,
+      source: 'cdp',
+      identity: { deviceName: 'Android Mobile', role: 'steer' },
+      globalPreset: 3,
+      themePref: 'dark',
+      palettePref: 'default',
+      liquidGlassPref: true,
+      layoutPref: 'auto',
+      sidebarGroupBy: 'auto',
+      newChatTurboDefault: true,
+    };
+    const stored = {};
+    const ctl = createMoreMenuController({
+      state,
+      getMenuEl: () => menuEl,
+      getWsClient: () => null,
+      renderMenu: renderMobileMoreMenu,
+      formatPresetBadge: () => ({ label: 'TURBO (3)' }),
+      layoutButtonLabel: () => '视图: 自动',
+      themeButtonLabel: (m) => (m === 'dark' ? '外观: 深色' : m === 'light' ? '外观: 浅色' : '外观: 跟随系统'),
+      writeThemePref: (v) => {
+        stored.theme = v;
+      },
+      writePalettePref: (v) => {
+        stored.palette = v;
+      },
+      writeLiquidGlassPref: (v) => {
+        stored.glass = v ? 'on' : 'off';
+      },
+      getLayoutMode: () => 'mobile',
+      alertManager: { getAlertLabel: () => '提醒: 开启', isEnabled: () => true },
+      setActionNotice: () => {},
+      writeLayoutPref: () => {},
+      applyLayoutAttrs: () => {},
+      renderSidebarList: () => {},
+      renderStudioPanels: () => {},
+      refreshAllData: () => {},
+      handleUnpairDevice: () => {},
+    });
+
+    // Root settings page shows "液态玻璃 开" in 显示与界面 subtitle
+    ctl.render();
+    const appearanceDir = menuEl.querySelector('[data-more-section="appearance"]');
+    assert.ok(appearanceDir);
+    assert.match(appearanceDir.textContent, /深色.*默认经典.*液态玻璃 开/);
+
+    // Navigate into 显示与界面
+    appearanceDir.click();
+    const segBtns = Array.from(menuEl.querySelectorAll('.rc-theme-seg-btn'));
+    assert.equal(segBtns.length, 3);
+    assert.equal(menuEl.querySelector('.rc-theme-seg-btn[data-theme-opt="dark"]')?.getAttribute('aria-checked'), 'true');
+
+    // Switch theme to light via 3-way segmented control
+    menuEl.querySelector('.rc-theme-seg-btn[data-theme-opt="light"]').click();
+    assert.equal(state.themePref, 'light');
+    assert.equal(stored.theme, 'light');
+    assert.equal(dom.window.document.documentElement.getAttribute('data-theme'), 'light');
+
+    // Toggle Liquid Glass switch off -> updates storage & data-glass immediately
+    const glassSwitch = Array.from(menuEl.querySelectorAll('button[role="switch"]')).find((b) =>
+      b.textContent.includes('液态玻璃')
+    );
+    assert.ok(glassSwitch);
+    assert.equal(glassSwitch.getAttribute('aria-checked'), 'true');
+    glassSwitch.click();
+    assert.equal(state.liquidGlassPref, false);
+    assert.equal(stored.glass, 'off');
+    assert.equal(dom.window.document.documentElement.getAttribute('data-glass'), 'off');
+
+    // Re-enable under reduced transparency -> shows fallback explanation
+    reducedTransparency = true;
+    Array.from(menuEl.querySelectorAll('button[role="switch"]'))
+      .find((b) => b.textContent.includes('液态玻璃'))
+      .click();
+    assert.equal(state.liquidGlassPref, true);
+    assert.equal(dom.window.document.documentElement.getAttribute('data-glass'), 'off');
+    assert.match(menuEl.querySelector('.rc-more-card-note')?.textContent || '', /已按关闭显示/);
+  } finally {
+    dom.window.close();
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.CSS = prevCSS;
+  }
+});
+
+test('liquid-glass.css enforces performance constraint (no backdrop-filter on scrolling project groups), readable nested popovers, unblocked modal glass, and wrapping inline code without horizontal overflow', () => {
+  const css = fs.readFileSync(path.resolve('remote/pwa/src/styles/liquid-glass.css'), 'utf8');
+  const timelineCss = fs.readFileSync(path.resolve('remote/pwa/src/styles/timeline.css'), 'utf8');
+  const mobileCss = fs.readFileSync(path.resolve('remote/pwa/src/styles/mobile-polish.css'), 'utf8');
+  assert.match(css, /\.rc-proj-group\{[^}]*backdrop-filter:none/);
+  assert.match(css, /\.rc-md-code[^}]*overflow-wrap:anywhere/);
+  assert.doesNotMatch(css, /\.rc-md-code[^}]*white-space:nowrap/);
+  assert.match(timelineCss, /\.rc-timeline\s*\{[^}]*overflow-x:\s*hidden;/);
+  assert.doesNotMatch(mobileCss, /\.rc-more-menu\s*\{[^}]*backdrop-filter:/);
+  assert.match(mobileCss, /\.rc-more-group\s*\{[^}]*flex-shrink:\s*0/);
+  assert.match(mobileCss, /\.rc-more-body\s*\{[^}]*min-height:\s*0/);
+  assert.match(css, /:is\(\.rc-more-sheet,\.rc-modal-card\)\{background:linear-gradient\(150deg,var\(--g-m\)\)/);
+  assert.match(css, /:root\[data-glass="on"\]\[data-theme="dark"\]/);
+  assert.match(css, /:root\[data-glass="on"\] \[data-layout-mode="mobile"\]\[data-mobile-view="list"\] \.rc-mobile-nav\{position:fixed/);
+  assert.match(css, /:is\(\.rc-attach-popover,\.rc-model-popover,\.rc-ctx-popover\)\{background:var\(--g-pop\)/);
+  assert.doesNotMatch(css, /\.rc-attach-popover[^}]*backdrop-filter:/);
+});
+
+test('renderSidebarListView preserves sidebarList.scrollTop when expanding/collapsing a project group', () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="list" class="rc-scroll-list"></div></body></html>', {
+    url: 'http://localhost/',
+  });
+  const prevDoc = globalThis.document;
+  globalThis.document = dom.window.document;
+  try {
+    const listEl = dom.window.document.getElementById('list');
+    // Simulate Chromium/WebView clamping scrollTop to 0 when children are replaced
+    const origReplace = listEl.replaceChildren.bind(listEl);
+    listEl.replaceChildren = (...nodes) => {
+      listEl.scrollTop = 0;
+      return origReplace(...nodes);
+    };
+
+    const state = {
+      mobileTab: 'chats',
+      filter: 'all',
+      searchQuery: '',
+      sidebarGroupBy: 'project',
+      selectedProjectId: '',
+      collapsedProjects: new Set(['p-beta']),
+      expandedProjectGroups: new Set(),
+      projects: [
+        { id: 'p-alpha', name: 'alpha' },
+        { id: 'p-beta', name: 'beta' },
+      ],
+      conversations: [
+        { id: '11111111-1111-4111-8111-111111111111', title: 'Alpha Chat', status: 'IDLE', projectId: 'p-alpha', lastModifiedTime: '2026-12-07T06:00:00Z', waitingSteps: [] },
+        { id: '22222222-2222-4222-8222-222222222222', title: 'Beta Chat', status: 'IDLE', projectId: 'p-beta', lastModifiedTime: '2026-12-07T05:00:00Z', waitingSteps: [] },
+      ],
+    };
+
+    const render = () =>
+      renderSidebarListView({
+        state,
+        refs: { sidebarList: listEl },
+        resolvedLayoutMode: 'mobile',
+        onSelectConversation: () => {},
+        onToggleCollapseProject: (key) => {
+          if (state.collapsedProjects.has(key)) state.collapsedProjects.delete(key);
+          else state.collapsedProjects.add(key);
+          render();
+        },
+      });
+
+    render();
+    assert.equal(listEl.querySelectorAll('.rc-convo-item').length, 1);
+
+    // User scrolls down and clicks collapsed "beta" project header to expand
+    listEl.scrollTop = 480;
+    const heads = listEl.querySelectorAll('.rc-proj-group-head');
+    heads[1].click();
+
+    assert.equal(listEl.querySelectorAll('.rc-convo-item').length, 2, 'beta project should now be expanded');
+    assert.equal(listEl.scrollTop, 480, 'scrollTop must stay preserved after expanding project group');
+  } finally {
+    dom.window.close();
+    globalThis.document = prevDoc;
+  }
+});
+
+test('mobile project filter uses custom Liquid Glass picker sheet instead of native white <select>', () => {
+  const dom = new JSDOM(
+    '<!doctype html><html data-glass="on" data-theme="dark"><body><div id="f"></div><div id="g"></div><div id="p"></div></body></html>',
+    { url: 'http://localhost/' }
+  );
+  const prevDoc = globalThis.document;
+  globalThis.document = dom.window.document;
+  try {
+    const refs = {
+      filterRow: dom.window.document.getElementById('f'),
+      groupRow: dom.window.document.getElementById('g'),
+      projFilterRow: dom.window.document.getElementById('p'),
+      navApprovalsBadge: dom.window.document.createElement('span'),
+    };
+    const state = {
+      filter: 'all',
+      sidebarGroupBy: 'auto',
+      includeSubagents: false,
+      selectedProjectId: '',
+      conversations: [
+        { id: '11111111-1111-4111-8111-111111111111', title: 'A', status: 'IDLE', projectId: 'p-1', waitingSteps: [] },
+        { id: '22222222-2222-4222-8222-222222222222', title: 'B', status: 'IDLE', projectId: 'p-2', waitingSteps: [] },
+      ],
+      studioOverview: {
+        projects: [
+          { id: 'p-1', name: 'gemini-test' },
+          { id: 'p-2', name: 'shenmo-port' },
+        ],
+        worktreeByCid: {},
+      },
+    };
+    let picked = null;
+    renderFilterChipsView({
+      state,
+      refs,
+      resolvedLayoutMode: 'mobile',
+      onSelectProject: (val) => {
+        picked = val;
+      },
+    });
+    assert.equal(refs.projFilterRow.querySelector('select'), null, 'mobile must not render native <select>');
+    const trigger = refs.projFilterRow.querySelector('button.rc-sidebar-proj-select');
+    assert.ok(trigger);
+    assert.match(trigger.textContent, /项目：全部项目/);
+
+    trigger.click();
+    const overlay = dom.window.document.body.querySelector('[data-proj-picker="true"].rc-more-menu');
+    assert.ok(overlay, 'clicking trigger should open glass .rc-more-menu picker');
+    assert.ok(overlay.querySelector('.rc-more-sheet'), 'picker should reuse .rc-more-sheet Liquid Glass surface');
+    const opts = overlay.querySelectorAll('.rc-more-item[role="option"]');
+    assert.equal(opts.length, 3);
+    assert.equal(opts[0].getAttribute('aria-selected'), 'true');
+
+    opts[1].click();
+    assert.equal(picked, 'p-1');
+    assert.equal(dom.window.document.body.querySelector('[data-proj-picker="true"]'), null, 'selecting closes picker');
+  } finally {
+    dom.window.close();
+    globalThis.document = prevDoc;
+  }
+});
+
+test('sidebar conversation dot shows spinning ring for active chat, calm hollow ring for background-only, green unread dot, and gray read dot', () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="list" class="rc-scroll-list"></div></body></html>', {
+    url: 'http://localhost/',
+  });
+  const prevDoc = globalThis.document;
+  globalThis.document = dom.window.document;
+  try {
+    const listEl = dom.window.document.getElementById('list');
+    const state = {
+      mobileTab: 'chats',
+      filter: 'all',
+      searchQuery: '',
+      sidebarGroupBy: 'recent',
+      selectedProjectId: '',
+      conversations: [
+        { id: '11111111-1111-4111-8111-111111111111', title: 'Running Chat', status: 'RUNNING', lastModifiedTime: '2026-12-07T06:05:00Z', waitingSteps: [] },
+        { id: '22222222-2222-4222-8222-222222222222', title: 'Bg Task Read', status: 'IDLE', backgroundRunning: true, lastModifiedTime: '2026-12-07T06:04:00Z', waitingSteps: [] },
+        { id: '55555555-5555-4555-8555-555555555555', title: 'Bg Task Unread', status: 'IDLE', backgroundRunning: true, lastModifiedTime: '2026-12-07T06:03:00Z', waitingSteps: [] },
+        { id: '33333333-3333-4333-8333-333333333333', title: 'Unread Idle Chat', status: 'IDLE', lastModifiedTime: '2026-12-07T06:02:00Z', waitingSteps: [] },
+        { id: '44444444-4444-4444-8444-444444444444', title: 'Read Idle Chat', status: 'IDLE', lastModifiedTime: '2026-12-07T06:01:00Z', waitingSteps: [] },
+      ],
+    };
+    renderSidebarListView({
+      state,
+      refs: { sidebarList: listEl },
+      resolvedLayoutMode: 'mobile',
+      unreadIds: new Set(['33333333-3333-4333-8333-333333333333', '55555555-5555-4555-8555-555555555555']),
+      onSelectConversation: () => {},
+    });
+    const dots = Array.from(listEl.querySelectorAll('.rc-convo-dot'));
+    assert.equal(dots.length, 5);
+    // 1. Foreground running -> spinning ring
+    assert.equal(dots[0].getAttribute('data-tone'), 'info');
+    assert.equal(dots[0].getAttribute('data-running'), 'true');
+    assert.equal(dots[0].getAttribute('data-bg'), 'false');
+    // 2. Background-only (read) -> calm hollow breathing ring (NOT spinning)
+    assert.equal(dots[1].getAttribute('data-tone'), 'info');
+    assert.equal(dots[1].getAttribute('data-running'), 'false');
+    assert.equal(dots[1].getAttribute('data-bg'), 'true');
+    // 3. Background-only + unread -> green core inside blue ring (NOT spinning)
+    assert.equal(dots[2].getAttribute('data-tone'), 'ok');
+    assert.equal(dots[2].getAttribute('data-running'), 'false');
+    assert.equal(dots[2].getAttribute('data-bg'), 'true');
+    assert.equal(dots[2].getAttribute('data-unread'), 'true');
+    // 4. Idle + unread -> green (ok)
+    assert.equal(dots[3].getAttribute('data-tone'), 'ok');
+    assert.equal(dots[3].getAttribute('data-running'), 'false');
+    assert.equal(dots[3].getAttribute('data-bg'), 'false');
+    assert.equal(dots[3].getAttribute('data-unread'), 'true');
+    // 5. Idle + read -> gray (neutral)
+    assert.equal(dots[4].getAttribute('data-tone'), 'neutral');
+    assert.equal(dots[4].getAttribute('data-running'), 'false');
+    assert.equal(dots[4].getAttribute('data-bg'), 'false');
+    assert.equal(dots[4].getAttribute('data-unread'), 'false');
+  } finally {
+    dom.window.close();
+    globalThis.document = prevDoc;
+  }
+});
+
+test('project and pinned headers display running (N 进行) and unread badges without crowding with session count', () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="filter"></div><div id="group"></div><div id="proj"></div><span id="badge"></span><div id="list" class="rc-scroll-list"></div></body></html>', {
+    url: 'http://localhost/',
+  });
+  const prevDoc = globalThis.document;
+  globalThis.document = dom.window.document;
+  try {
+    const listEl = dom.window.document.getElementById('list');
+    const state = {
+      mobileTab: 'chats',
+      filter: 'all',
+      searchQuery: '',
+      sidebarGroupBy: 'project',
+      selectedProjectId: '',
+      collapsedProjects: new Set(['p-alpha', 'p-beta']),
+      expandedProjectGroups: new Set(),
+      studioOverview: {
+        projects: [
+          { id: 'p-alpha', name: 'gemini-test' },
+          { id: 'p-beta', name: 'shenmo-port' },
+        ],
+        worktreeByCid: {},
+      },
+      projects: [
+        { id: 'p-alpha', name: 'gemini-test' },
+        { id: 'p-beta', name: 'shenmo-port' },
+      ],
+      conversations: [
+        { id: '11111111-1111-4111-8111-111111111111', title: 'Pinned Unread', status: 'IDLE', pinned: true, projectId: 'p-alpha', lastModifiedTime: '2026-12-07T06:06:00Z', waitingSteps: [] },
+        { id: '11111111-1111-4111-8111-111111111112', title: 'Pinned Running', status: 'RUNNING', pinned: true, projectId: 'p-alpha', lastModifiedTime: '2026-12-07T06:05:30Z', waitingSteps: [] },
+        { id: '22222222-2222-4222-8222-222222222222', title: 'A1 Running', status: 'RUNNING', projectId: 'p-alpha', lastModifiedTime: '2026-12-07T06:05:00Z', waitingSteps: [] },
+        { id: '22222222-2222-4222-8222-222222222223', title: 'A2 Running 2', status: 'RUNNING', projectId: 'p-alpha', lastModifiedTime: '2026-12-07T06:04:30Z', waitingSteps: [] },
+        { id: '33333333-3333-4333-8333-333333333333', title: 'A3 Unread', status: 'IDLE', projectId: 'p-alpha', lastModifiedTime: '2026-12-07T06:04:00Z', waitingSteps: [] },
+        { id: '33333333-3333-4333-8333-333333333334', title: 'A4 Waiting Approval', status: 'WAITING', projectId: 'p-alpha', lastModifiedTime: '2026-12-07T06:03:30Z', waitingSteps: [{ stepIndex: 5 }] },
+        { id: '33333333-3333-4333-8333-333333333335', title: 'A5 Bg Only Read', status: 'IDLE', backgroundRunning: true, projectId: 'p-alpha', lastModifiedTime: '2026-12-07T06:03:00Z', waitingSteps: [] },
+        { id: '44444444-4444-4444-8444-444444444444', title: 'B1 Idle Read', status: 'IDLE', projectId: 'p-beta', lastModifiedTime: '2026-12-07T06:02:00Z', waitingSteps: [] },
+      ],
+    };
+    const unreadSet = new Set(['11111111-1111-4111-8111-111111111111', '33333333-3333-4333-8333-333333333333']);
+    renderSidebarListView({
+      state,
+      refs: { sidebarList: listEl },
+      resolvedLayoutMode: 'mobile',
+      unreadIds: unreadSet,
+      onSelectConversation: () => {},
+    });
+
+    const pinnedHead = listEl.querySelector('.rc-pinned-head');
+    assert.equal(pinnedHead.querySelector('.rc-proj-group-count'), null, 'pinned header should not show numeric session count');
+    assert.equal(pinnedHead.querySelector('.rc-proj-unread-badge'), null, 'expanded pinned header delegates unread badge to pinned row');
+    const pinnedRows = Array.from(listEl.querySelectorAll('.rc-pinned-items .rc-convo-item'));
+    assert.equal(pinnedRows[0]?.querySelector('.rc-proj-unread-badge')?.textContent, '未读');
+    assert.equal(pinnedRows[1]?.querySelector('.rc-proj-unread-badge'), null);
+
+    // Collapsed pinned header shows 未读 (without number) and running badge when collapsed
+    state.pinnedCollapsed = true;
+    renderSidebarListView({
+      state,
+      refs: { sidebarList: listEl },
+      resolvedLayoutMode: 'mobile',
+      unreadIds: unreadSet,
+      onSelectConversation: () => {},
+    });
+    assert.equal(listEl.querySelector('.rc-pinned-head .rc-proj-running-badge')?.textContent, '1 进行');
+    assert.equal(listEl.querySelector('.rc-pinned-head .rc-proj-unread-badge')?.textContent, '未读');
+    assert.equal(listEl.querySelector('.rc-pinned-head .rc-proj-group-count'), null);
+    state.pinnedCollapsed = false;
+
+    const groups = Array.from(listEl.querySelectorAll('.rc-proj-group'));
+    assert.equal(groups.length, 2);
+    // gemini-test: 2 foreground running (bg-only and waiting-approval excluded), 2 unread (1 unread + 1 waiting), no session count
+    assert.equal(groups[0].getAttribute('data-has-running'), 'true');
+    assert.equal(groups[0].getAttribute('data-has-unread'), 'true');
+    assert.equal(groups[0].querySelector('.rc-proj-running-badge')?.textContent, '2 进行');
+    assert.ok(groups[0].querySelector('.rc-proj-running-badge .rc-proj-run-dot'));
+    assert.equal(groups[0].querySelector('.rc-proj-unread-badge')?.textContent, '2 未读');
+    assert.equal(groups[0].querySelector('.rc-proj-group-count'), null);
+    // shenmo-port: 0 running, 0 unread -> clean header with no badges or session count
+    assert.equal(groups[1].getAttribute('data-has-running'), 'false');
+    assert.equal(groups[1].getAttribute('data-has-unread'), 'false');
+    assert.equal(groups[1].querySelector('.rc-proj-running-badge'), null);
+    assert.equal(groups[1].querySelector('.rc-proj-unread-badge'), null);
+    assert.equal(groups[1].querySelector('.rc-proj-group-count'), null);
+
+    // Mobile project picker sheet in recent mode should also display N 进行 + N 未读
+    state.sidebarGroupBy = 'recent';
+    const filterRefs = {
+      filterRow: dom.window.document.getElementById('filter'),
+      groupRow: dom.window.document.getElementById('group'),
+      projFilterRow: dom.window.document.getElementById('proj'),
+      navApprovalsBadge: dom.window.document.getElementById('badge'),
+    };
+    renderFilterChipsView({
+      state,
+      refs: filterRefs,
+      resolvedLayoutMode: 'mobile',
+      unreadIds: unreadSet,
+      onSelectProject: () => {},
+    });
+    filterRefs.projFilterRow.querySelector('button.rc-sidebar-proj-select').click();
+    const pickerOpts = Array.from(dom.window.document.body.querySelectorAll('[data-proj-picker="true"] .rc-more-item[role="option"]'));
+    // Option 1 is gemini-test (includes pinned + regular: 3 running, 3 unread)
+    assert.equal(pickerOpts[1].querySelector('.rc-proj-running-badge')?.textContent, '3 进行');
+    assert.equal(pickerOpts[1].querySelector('.rc-proj-unread-badge')?.textContent, '3 未读');
+    // Option 2 is shenmo-port (0 running, 0 unread)
+    assert.equal(pickerOpts[2].querySelector('.rc-proj-running-badge'), null);
+    assert.equal(pickerOpts[2].querySelector('.rc-proj-unread-badge'), null);
+  } finally {
+    dom.window.close();
+    globalThis.document = prevDoc;
+  }
+});
+
+test('adaptive wallpaper manager persists preferences, sanitizes custom data URLs, renders 10 built-in wallpapers in Settings, and serves static JPGs', () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="menu" class="rc-more-menu rc-hidden"></div></body></html>', {
+    url: 'http://localhost/',
+  });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevLs = globalThis.localStorage;
+  const prevCSS = globalThis.CSS;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.localStorage = dom.window.localStorage;
+  globalThis.CSS = { supports: () => true };
+  dom.window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+
+  try {
+    assert.equal(BUILTIN_WALLPAPERS.length, 10);
+    assert.equal(sanitizeCustomWallpaperUrl('javascript:alert(1)'), '');
+    assert.equal(sanitizeCustomWallpaperUrl('data:image/svg+xml;base64,PHN2Zz4='), '');
+    const safeImg = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+    assert.equal(sanitizeCustomWallpaperUrl(safeImg), safeImg);
+
+    const init = readInitialWallpaperPrefs();
+    assert.equal(init.wallpaperId, 'none');
+    assert.equal(init.wallpaperTone, 'balanced');
+
+    const offRes = applyWallpaperPrefs({ id: 'none', tone: 'balanced' });
+    assert.equal(offRes.active, false);
+    assert.equal(dom.window.document.documentElement.getAttribute('data-wallpaper'), 'off');
+    assert.equal(dom.window.document.getElementById('rc-wp-layer'), null);
+
+    const onRes = applyWallpaperPrefs({ id: 'wp-03', tone: 'soft' });
+    assert.equal(onRes.active, true);
+    assert.equal(dom.window.document.documentElement.getAttribute('data-wallpaper'), 'on');
+    assert.equal(dom.window.document.documentElement.getAttribute('data-wp-tone'), 'soft');
+    assert.equal(dom.window.document.querySelector('#rc-wp-layer .rc-wp-img')?.getAttribute('src'), '/wallpapers/wp-03.jpg');
+
+    assert.equal(writeWallpaperPrefs({ id: 'wp-03', tone: 'soft' }), true);
+    const reloaded = readInitialWallpaperPrefs();
+    assert.equal(reloaded.wallpaperId, 'wp-03');
+    assert.equal(reloaded.wallpaperTone, 'soft');
+
+    // Settings UI: 显示与界面 -> 背景壁纸
+    const menuEl = dom.window.document.getElementById('menu');
+    const state = {
+      moreMenuOpen: true,
+      wsStatus: 'connected',
+      hostAttached: true,
+      identity: { deviceName: 'Android', role: 'steer' },
+      globalPreset: 3,
+      themePref: 'dark',
+      palettePref: 'default',
+      liquidGlassPref: true,
+      wallpaperId: 'none',
+      wallpaperTone: 'balanced',
+      wallpaperCustomUrl: '',
+      layoutPref: 'auto',
+      sidebarGroupBy: 'auto',
+    };
+    const ctl = createMoreMenuController({
+      state,
+      getMenuEl: () => menuEl,
+      renderMenu: renderMobileMoreMenu,
+      formatPresetBadge: () => ({ label: 'TURBO' }),
+      layoutButtonLabel: () => '视图: 自动',
+      themeButtonLabel: () => '外观: 深色',
+      writeThemePref: () => {},
+      writePalettePref: () => {},
+      writeLiquidGlassPref: () => {},
+      onSelectWallpaper: (id) => {
+        state.wallpaperId = applyWallpaperPrefs({ id, tone: state.wallpaperTone, customUrl: state.wallpaperCustomUrl }).id;
+      },
+      onSelectWallpaperTone: (tone) => {
+        state.wallpaperTone = applyWallpaperPrefs({ id: state.wallpaperId, tone, customUrl: state.wallpaperCustomUrl }).tone;
+      },
+      onPickCustomWallpaper: () => {},
+      getLayoutMode: () => 'mobile',
+      alertManager: { getAlertLabel: () => '提醒: 开启', isEnabled: () => true },
+      setActionNotice: () => {},
+      writeLayoutPref: () => {},
+      applyLayoutAttrs: () => {},
+      renderSidebarList: () => {},
+      renderStudioPanels: () => {},
+      refreshAllData: () => {},
+      handleUnpairDevice: () => {},
+    });
+
+    ctl.render();
+    menuEl.querySelector('[data-more-section="appearance"]').click();
+    const wpDir = menuEl.querySelector('[data-more-section="wallpaper"]');
+    assert.ok(wpDir, 'expected 背景壁纸 entry under 显示与界面');
+    wpDir.click();
+
+    const tiles = menuEl.querySelectorAll('.rc-wp-tile');
+    assert.equal(tiles.length, 12, 'expected default + upload + 10 built-in anime wallpapers');
+    menuEl.querySelector('.rc-wp-tile[data-wp-id="wp-01"]').click();
+    assert.equal(state.wallpaperId, 'wp-01');
+    assert.equal(dom.window.document.querySelector('#rc-wp-layer .rc-wp-img')?.getAttribute('src'), '/wallpapers/wp-01.jpg');
+
+    menuEl.querySelector('.rc-theme-seg-btn[data-wp-tone-opt="vivid"]').click();
+    assert.equal(state.wallpaperTone, 'vivid');
+    assert.equal(dom.window.document.documentElement.getAttribute('data-wp-tone'), 'vivid');
+
+    // Static gateway resolution for built wallpaper asset
+    const resolved = resolveStaticFile('/wallpapers/wp-01.jpg', path.resolve('remote/pwa/dist'));
+    assert.equal(resolved.ok, true);
+    assert.equal(resolved.contentType, 'image/jpeg');
+  } finally {
+    dom.window.close();
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.localStorage = prevLs;
+    globalThis.CSS = prevCSS;
+  }
+});
+
+test('renderFilterChipsView preserves bottom-nav inbox badge from state.inboxData instead of clobbering it to 0', () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="f"></div><div id="g"></div><div id="p"></div><span id="b" class="rc-nav-badge rc-hidden">0</span></body></html>', {
+    url: 'http://localhost/',
+  });
+  const prevDoc = globalThis.document;
+  globalThis.document = dom.window.document;
+  try {
+    const badge = dom.window.document.getElementById('b');
+    renderFilterChipsView({
+      state: {
+        filter: 'all',
+        sidebarGroupBy: 'project',
+        includeSubagents: false,
+        selectedProjectId: '',
+        conversations: [
+          { id: '11111111-1111-4111-8111-111111111111', title: 'Chat', status: 'IDLE', waitingSteps: [] },
+        ],
+        inboxData: { ok: true, counts: { total: 1 } },
+      },
+      refs: {
+        filterRow: dom.window.document.getElementById('f'),
+        groupRow: dom.window.document.getElementById('g'),
+        projFilterRow: dom.window.document.getElementById('p'),
+        navApprovalsBadge: badge,
+      },
+      resolvedLayoutMode: 'mobile',
+    });
+    assert.equal(badge.textContent, '1');
+    assert.equal(badge.classList.contains('rc-hidden'), false);
+  } finally {
+    dom.window.close();
+    globalThis.document = prevDoc;
+  }
+});
+
+test('Remote inbox supports persistent dismiss & restore for non-blocking items, protects blocking items, updates badge, and resurfaces on new commits', () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="host"></div></body></html>', {
+    url: 'http://localhost/',
+  });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevLs = globalThis.localStorage;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.localStorage = dom.window.localStorage;
+  try {
+    const host = dom.window.document.getElementById('host');
+    const landableItem = {
+      schema: 1,
+      id: 'landable:030df61a4257673e',
+      kind: 'landable',
+      priority: 50,
+      cid: '',
+      parentCid: '',
+      title: 'port/T-0145 → port/main',
+      project: 'shenmo-port',
+      branch: 'port/T-0145',
+      summary: '5 ahead · 15 files (+1507/-316) · no_tests',
+      receiptSummary: { headShortSha: 'db42f49', ahead: 5, dirtyCount: 0, added: 1507, deleted: 316, verificationState: 'no_tests' },
+      updatedAt: 1795727721000,
+      actions: [{ id: 'receipt', label: 'Receipt' }],
+      meta: { projectId: 'proj-1' },
+    };
+    const blockingItem = {
+      schema: 1,
+      id: 'approval:chat-1:abcd',
+      kind: 'approval',
+      priority: 90,
+      cid: '11111111-1111-4111-8111-111111111111',
+      parentCid: '',
+      title: 'Pending Command',
+      summary: 'npm test',
+      updatedAt: 1796638000000,
+      actions: [{ id: 'jump', label: 'Open' }],
+      meta: {},
+    };
+    const inboxData = {
+      ok: true,
+      counts: { total: 2, blocking: 1, landable: 1, swarm_alert: 0, review: 0 },
+      items: [blockingItem, landableItem],
+    };
+
+    // Blocking item cannot be dismissed
+    assert.equal(dismissRemoteInboxItem(blockingItem), false);
+    assert.equal(computeRemoteInboxBadgeCount(inboxData, 0), 2);
+
+    let renderAgain = null;
+    renderAgain = (data = inboxData) =>
+      renderDecisionInboxView({
+        containerEl: host,
+        inboxData: data,
+        activeFilter: 'all',
+        isOverlay: false,
+        onDismissItem: (it) => {
+          dismissRemoteInboxItem(it);
+          renderAgain(data);
+        },
+        onRestoreDismissed: () => {
+          restoreRemoteInboxDismissals();
+          renderAgain(data);
+        },
+      });
+    renderAgain();
+
+    // Only non-blocking landable card renders a dismiss button
+    const cards = Array.from(host.querySelectorAll('.rc-inbox-card'));
+    assert.equal(cards.length, 2);
+    assert.equal(cards[0].querySelector('[data-rc-inbox-action="dismiss"]'), null, 'blocking card must not expose dismiss');
+    const dismissBtn = cards[1].querySelector('[data-rc-inbox-action="dismiss"]');
+    assert.ok(dismissBtn, 'unbound landable card must expose dismiss button');
+
+    // Click dismiss -> card disappears, badge drops from 2 to 1, restore bar appears
+    dismissBtn.click();
+    assert.equal(host.querySelectorAll('.rc-inbox-card').length, 1);
+    assert.equal(computeRemoteInboxBadgeCount(inboxData, 0), 1);
+    assert.ok(host.querySelector('.rc-inbox-dismissed-bar'), 'restore bar should appear for dismissed items');
+    assert.match(host.querySelector('.rc-inbox-dismissed-bar').textContent, /已隐藏 1 条已移除项/);
+
+    // When landable is the only item, badge drops all the way to 0
+    const landableOnly = { ok: true, counts: { total: 1, landable: 1 }, items: [landableItem] };
+    assert.equal(computeRemoteInboxBadgeCount(landableOnly, 0), 0);
+
+    // If branch gets a new commit (fingerprint changes), item automatically resurfaces
+    const updatedLandable = {
+      ...landableItem,
+      receiptSummary: { ...landableItem.receiptSummary, headShortSha: '9999aaa', ahead: 6 },
+      updatedAt: 1796639999000,
+    };
+    assert.equal(computeRemoteInboxBadgeCount({ ok: true, counts: { total: 1 }, items: [updatedLandable] }, 0), 1);
+
+    // Clicking restore brings the dismissed item back immediately
+    host.querySelector('[data-rc-inbox-action="restore"]').click();
+    assert.equal(host.querySelectorAll('.rc-inbox-card').length, 2);
+    assert.equal(host.querySelector('.rc-inbox-dismissed-bar'), null);
+    assert.equal(computeRemoteInboxBadgeCount(inboxData, 0), 2);
+  } finally {
+    dom.window.close();
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.localStorage = prevLs;
+  }
+});

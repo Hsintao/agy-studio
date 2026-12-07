@@ -4,6 +4,7 @@
  */
 import {
   appendNodes,
+  buildTimelineLoadingSkeleton,
   clearNode,
   copyTextWithFeedback,
   el,
@@ -1772,7 +1773,7 @@ export function renderDetailTimeline({
   clearNode(refs.timeline);
 
   if (state.snapshotLoading && !snap) {
-    refs.timeline.appendChild(el('div', { className: 'rc-empty', text: '正在加载会话快照…' }));
+    refs.timeline.appendChild(buildTimelineLoadingSkeleton());
     return;
   }
 
@@ -1797,13 +1798,18 @@ export function renderDetailTimeline({
       el(
         'div',
         { className: 'rc-load-older-wrap' },
-        el('button', {
-          type: 'button',
-          className: 'rc-btn is-sm rc-load-older-btn',
-          disabled: Boolean(loadingOlder),
-          text: loadingOlder ? '正在加载更早消息…' : `加载更早消息（步骤 #${snap.nextBeforeIdx} 之前）`,
-          onClick: () => onLoadOlder(cid, snap.nextBeforeIdx),
-        })
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'rc-btn is-sm rc-load-older-btn',
+            'data-loading': loadingOlder ? 'true' : 'false',
+            disabled: Boolean(loadingOlder),
+            onClick: () => onLoadOlder(cid, snap.nextBeforeIdx),
+          },
+          loadingOlder ? el('span', { className: 'rc-mini-spinner', 'aria-hidden': 'true' }) : null,
+          el('span', { text: loadingOlder ? '正在加载更早消息…' : `加载更早消息（步骤 #${snap.nextBeforeIdx} 之前）` })
+        )
       )
     );
   }

@@ -18,7 +18,12 @@ import {
   loadDeviceIdentity,
 } from './crypto-store.mjs';
 import { renderOverviewPanel } from './overview-panel.mjs';
-import { computeRemoteInboxBadgeCount, renderDecisionInboxView } from './inbox-view.mjs';
+import {
+  computeRemoteInboxBadgeCount,
+  dismissRemoteInboxItem,
+  renderDecisionInboxView,
+  restoreRemoteInboxDismissals,
+} from './inbox-view.mjs';
 import { createPairViewController } from './pair-view.mjs';
 import {
   renderFilterChipsView,
@@ -32,8 +37,16 @@ import {
   renderResumeBanner,
 } from './studio-panel.mjs';
 import {
+  applyWallpaperPrefs,
+  compressCustomWallpaperFile,
+  getWallpaperSummaryLabel,
+  getWallpaperToneLabel,
+  readInitialWallpaperPrefs,
+  writeWallpaperPrefs,
+} from './wallpaper.mjs';
+import {
   STORAGE_KEYS,
-  applyNativeThemeSync, applyThemePref, normalizePaletteId, readInitialAppearancePrefs,
+  applyLiquidGlassPref, applyNativeThemeSync, applyThemePref, bindLiquidGlassMediaListener, normalizePaletteId, readInitialAppearancePrefs,
   bindNativeAndroidBridge,
   bindViewportHeightSync,
   createAlertManager,
@@ -85,7 +98,13 @@ import { createIdempotencyKey } from './ws-client.mjs';
 const storedLayoutPref = readStoredPref(STORAGE_KEYS.layoutPref, 'auto');
 const initialLayoutPref =
   storedLayoutPref === 'desktop' || storedLayoutPref === 'mobile' ? storedLayoutPref : 'auto';
-const { themePref: initialThemePref, palettePref: initialPalettePref } = readInitialAppearancePrefs();
+const { themePref: initialThemePref, palettePref: initialPalettePref, liquidGlassPref: initialLiquidGlassPref } =
+  readInitialAppearancePrefs();
+const {
+  wallpaperId: initialWallpaperId,
+  wallpaperTone: initialWallpaperTone,
+  wallpaperCustomUrl: initialWallpaperCustomUrl,
+} = readInitialWallpaperPrefs();
 const storedGroupBy = readStoredPref(STORAGE_KEYS.sidebarGroupBy, 'auto');
 const storedOverviewCol = readStoredPref(STORAGE_KEYS.overviewCollapsed, '');
 
@@ -119,6 +138,10 @@ const state = {
   layoutPref: initialLayoutPref, // auto | desktop | mobile
   themePref: initialThemePref, // auto | light | dark
   palettePref: initialPalettePref,
+  liquidGlassPref: initialLiquidGlassPref,
+  wallpaperId: initialWallpaperId,
+  wallpaperTone: initialWallpaperTone,
+  wallpaperCustomUrl: initialWallpaperCustomUrl,
   sidebarCollapsed: readStoredPref(STORAGE_KEYS.sidebarCollapsed, 'false') === 'true',
   overviewCollapsed:
     storedOverviewCol === 'true' || storedOverviewCol === 'false'
@@ -302,6 +325,7 @@ function ensureGlobalUiListeners() {
       const nextMode = getResolvedLayoutMode();
       applyLayoutAttrs();
       if (state.identity && prevMode && prevMode !== nextMode) {
+        renderFilterChips();
         renderSidebarList();
         renderDecisionInbox();
       }
@@ -466,6 +490,43 @@ const moreMenuCtrl = createMoreMenuController({
   themeButtonLabel,
   writeThemePref: (v) => writeStoredPref(STORAGE_KEYS.themePref, v),
   writePalettePref: (v) => writeStoredPref(STORAGE_KEYS.palettePref, normalizePaletteId(v)),
+  writeLiquidGlassPref: (v) => writeStoredPref(STORAGE_KEYS.liquidGlass, v ? 'on' : 'off'),
+  onSelectWallpaper: (nextId) => {
+    const applied = applyWallpaperPrefs({
+      id: nextId,
+      tone: state.wallpaperTone,
+      customUrl: state.wallpaperCustomUrl,
+    });
+    state.wallpaperId = applied.id;
+    writeWallpaperPrefs({ id: applied.id });
+    setActionNotice(`背景壁纸已切换：${getWallpaperSummaryLabel(applied.id)}`);
+  },
+  onSelectWallpaperTone: (nextTone) => {
+    const applied = applyWallpaperPrefs({
+      id: state.wallpaperId,
+      tone: nextTone,
+      customUrl: state.wallpaperCustomUrl,
+    });
+    state.wallpaperTone = applied.tone;
+    writeWallpaperPrefs({ tone: applied.tone });
+    setActionNotice(`背景通透度已切换：${getWallpaperToneLabel(applied.tone)}`);
+  },
+  onPickCustomWallpaper: async (file) => {
+    try {
+      const dataUrl = await compressCustomWallpaperFile(file);
+      const saved = writeWallpaperPrefs({ id: 'custom', customUrl: dataUrl });
+      if (!saved) {
+        setActionNotice('图片体积过大，浏览器本地空间不足，请换一张较小的图片');
+        return;
+      }
+      state.wallpaperCustomUrl = dataUrl;
+      const applied = applyWallpaperPrefs({ id: 'custom', tone: state.wallpaperTone, customUrl: dataUrl });
+      state.wallpaperId = applied.id;
+      setActionNotice('已更换为自定义背景壁纸');
+    } catch (err) {
+      setActionNotice(err?.message || '自定义壁纸读取失败');
+    }
+  },
   getLayoutMode: getResolvedLayoutMode,
   onToggleDesktopOverview: () => {
     state.overviewCollapsed = !state.overviewCollapsed;
@@ -1143,6 +1204,8 @@ function renderFilterChips() {
   renderFilterChipsView({
     state,
     refs: ensureWorkspaceShell(),
+    resolvedLayoutMode: getResolvedLayoutMode(),
+    unreadIds: new Set(alertManager.getUnreadIds()),
     onSelectFilter: (id) => {
       state.filter = id;
       renderFilterChips();
@@ -1170,6 +1233,26 @@ function renderFilterChips() {
       renderSidebarList();
     },
   });
+}
+
+function handleDismissInboxItem(item) {
+  if (!dismissRemoteInboxItem(item)) return;
+  setActionNotice('已从收件箱移除（仅隐藏展示，不影响本机文件）');
+  renderDecisionInbox();
+  renderFilterChips();
+  if (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals') {
+    renderSidebarList();
+  }
+}
+
+function handleRestoreInboxDismissals() {
+  restoreRemoteInboxDismissals();
+  setActionNotice('已恢复被移除的收件箱条目');
+  renderDecisionInbox();
+  renderFilterChips();
+  if (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals') {
+    renderSidebarList();
+  }
 }
 
 function renderDecisionInbox() {
@@ -1225,6 +1308,8 @@ function renderDecisionInbox() {
         onRefresh: () => refreshDecisionInbox({ force: true }),
         onJumpToConversation: jumpHandler,
         onOpenReceipt: receiptHandler,
+        onDismissItem: handleDismissInboxItem,
+        onRestoreDismissed: handleRestoreInboxDismissals,
         onClose: () => {
           state.inboxOpen = false;
           renderDecisionInbox();
@@ -1300,6 +1385,8 @@ function renderSidebarList() {
       onOpenReceipt: (cid) => {
         if (cid && UUID_RE.test(cid)) viewerCtrl.openReceipt(cid);
       },
+      onDismissItem: handleDismissInboxItem,
+      onRestoreDismissed: handleRestoreInboxDismissals,
     });
     return;
   }
@@ -1307,6 +1394,7 @@ function renderSidebarList() {
     state,
     refs,
     resolvedLayoutMode: mode,
+    unreadIds: new Set(alertManager.getUnreadIds()),
     onSelectConversation: (cid, opts) => tapSession.selectConversation(cid, opts),
     onToggleCollapsePinned: () => {
       state.pinnedCollapsed = !state.pinnedCollapsed;
@@ -1402,6 +1490,16 @@ const tapSession = createTapSessionController({
 
 async function boot() {
   applyThemePref(state.themePref, state.palettePref);
+  applyLiquidGlassPref(state.liquidGlassPref);
+  applyWallpaperPrefs({
+    id: state.wallpaperId,
+    tone: state.wallpaperTone,
+    customUrl: state.wallpaperCustomUrl,
+  });
+  bindLiquidGlassMediaListener(() => {
+    applyLiquidGlassPref(state.liquidGlassPref);
+    if (state.identity && state.moreMenuOpen) renderMoreMenu();
+  });
   bindViewportHeightSync();
   bindNativeAndroidBridge({
     state,
@@ -1418,7 +1516,10 @@ async function boot() {
     onNativeResume: () => {
       tapSession.getWsClient()?.handleNativeResume?.();
       if (state.selectedId && (getResolvedLayoutMode() === 'desktop' || state.mobileView === 'detail')) {
-        if (alertManager.markRead(state.selectedId) && state.identity) renderTopStatus();
+        if (alertManager.markRead(state.selectedId) && state.identity) {
+          renderTopStatus();
+          renderSidebarList();
+        }
       }
       if (state.selectedId && state.wsStatus === 'connected') tapSession.scheduleSelectedSnapshotRefresh();
     },
