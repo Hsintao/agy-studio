@@ -384,8 +384,8 @@ test('sidebar conversation dot shows spinning ring for active chat, calm hollow 
   }
 });
 
-test('project and pinned headers display explicit session count (N 会话) plus eye-catching unread badge (N 未读) when unread exists', () => {
-  const dom = new JSDOM('<!doctype html><html><body><div id="list" class="rc-scroll-list"></div></body></html>', {
+test('project and pinned headers display running (N 进行), unread (N 未读), and session count (N 会话) badges cleanly', () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="filter"></div><div id="group"></div><div id="proj"></div><span id="badge"></span><div id="list" class="rc-scroll-list"></div></body></html>', {
     url: 'http://localhost/',
   });
   const prevDoc = globalThis.document;
@@ -400,39 +400,82 @@ test('project and pinned headers display explicit session count (N 会话) plus 
       selectedProjectId: '',
       collapsedProjects: new Set(['p-alpha', 'p-beta']),
       expandedProjectGroups: new Set(),
+      studioOverview: {
+        projects: [
+          { id: 'p-alpha', name: 'gemini-test' },
+          { id: 'p-beta', name: 'shenmo-port' },
+        ],
+        worktreeByCid: {},
+      },
       projects: [
         { id: 'p-alpha', name: 'gemini-test' },
         { id: 'p-beta', name: 'shenmo-port' },
       ],
       conversations: [
-        { id: '11111111-1111-4111-8111-111111111111', title: 'Pinned Unread', status: 'IDLE', pinned: true, projectId: 'p-alpha', lastModifiedTime: '2026-12-07T06:05:00Z', waitingSteps: [] },
-        { id: '22222222-2222-4222-8222-222222222222', title: 'A1', status: 'IDLE', projectId: 'p-alpha', lastModifiedTime: '2026-12-07T06:04:00Z', waitingSteps: [] },
-        { id: '33333333-3333-4333-8333-333333333333', title: 'A2', status: 'IDLE', projectId: 'p-alpha', lastModifiedTime: '2026-12-07T06:03:00Z', waitingSteps: [] },
-        { id: '44444444-4444-4444-8444-444444444444', title: 'B1', status: 'IDLE', projectId: 'p-beta', lastModifiedTime: '2026-12-07T06:02:00Z', waitingSteps: [] },
+        { id: '11111111-1111-4111-8111-111111111111', title: 'Pinned Unread', status: 'IDLE', pinned: true, projectId: 'p-alpha', lastModifiedTime: '2026-12-07T06:06:00Z', waitingSteps: [] },
+        { id: '11111111-1111-4111-8111-111111111112', title: 'Pinned Running', status: 'RUNNING', pinned: true, projectId: 'p-alpha', lastModifiedTime: '2026-12-07T06:05:30Z', waitingSteps: [] },
+        { id: '22222222-2222-4222-8222-222222222222', title: 'A1 Running', status: 'RUNNING', projectId: 'p-alpha', lastModifiedTime: '2026-12-07T06:05:00Z', waitingSteps: [] },
+        { id: '22222222-2222-4222-8222-222222222223', title: 'A2 Running 2', status: 'RUNNING', projectId: 'p-alpha', lastModifiedTime: '2026-12-07T06:04:30Z', waitingSteps: [] },
+        { id: '33333333-3333-4333-8333-333333333333', title: 'A3 Unread', status: 'IDLE', projectId: 'p-alpha', lastModifiedTime: '2026-12-07T06:04:00Z', waitingSteps: [] },
+        { id: '33333333-3333-4333-8333-333333333334', title: 'A4 Waiting Approval', status: 'WAITING', projectId: 'p-alpha', lastModifiedTime: '2026-12-07T06:03:30Z', waitingSteps: [{ stepIndex: 5 }] },
+        { id: '33333333-3333-4333-8333-333333333335', title: 'A5 Bg Only Read', status: 'IDLE', backgroundRunning: true, projectId: 'p-alpha', lastModifiedTime: '2026-12-07T06:03:00Z', waitingSteps: [] },
+        { id: '44444444-4444-4444-8444-444444444444', title: 'B1 Idle Read', status: 'IDLE', projectId: 'p-beta', lastModifiedTime: '2026-12-07T06:02:00Z', waitingSteps: [] },
       ],
     };
+    const unreadSet = new Set(['11111111-1111-4111-8111-111111111111', '33333333-3333-4333-8333-333333333333']);
     renderSidebarListView({
       state,
       refs: { sidebarList: listEl },
       resolvedLayoutMode: 'mobile',
-      unreadIds: new Set(['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', '33333333-3333-4333-8333-333333333333']),
+      unreadIds: unreadSet,
       onSelectConversation: () => {},
     });
 
     const pinnedHead = listEl.querySelector('.rc-pinned-head');
+    assert.equal(pinnedHead.querySelector('.rc-proj-running-badge')?.textContent, '1 进行');
+    assert.ok(pinnedHead.querySelector('.rc-proj-running-badge .rc-proj-run-dot'), 'running badge should include spinner dot');
     assert.equal(pinnedHead.querySelector('.rc-proj-unread-badge')?.textContent, '1 未读');
-    assert.equal(pinnedHead.querySelector('.rc-proj-group-count')?.textContent, '1 会话');
+    assert.equal(pinnedHead.querySelector('.rc-proj-group-count')?.textContent, '2 会话');
 
     const groups = Array.from(listEl.querySelectorAll('.rc-proj-group'));
     assert.equal(groups.length, 2);
-    // gemini-test: 2 unread + 2 会话
+    // gemini-test: 2 foreground running (bg-only and waiting-approval excluded), 2 unread (1 unread + 1 waiting), 5 total
+    assert.equal(groups[0].getAttribute('data-has-running'), 'true');
     assert.equal(groups[0].getAttribute('data-has-unread'), 'true');
+    assert.equal(groups[0].querySelector('.rc-proj-running-badge')?.textContent, '2 进行');
+    assert.ok(groups[0].querySelector('.rc-proj-running-badge .rc-proj-run-dot'));
     assert.equal(groups[0].querySelector('.rc-proj-unread-badge')?.textContent, '2 未读');
-    assert.equal(groups[0].querySelector('.rc-proj-group-count')?.textContent, '2 会话');
-    // shenmo-port: 0 unread -> only 1 会话, no unread badge
+    assert.equal(groups[0].querySelector('.rc-proj-group-count')?.textContent, '5 会话');
+    // shenmo-port: 0 running, 0 unread -> only 1 会话
+    assert.equal(groups[1].getAttribute('data-has-running'), 'false');
     assert.equal(groups[1].getAttribute('data-has-unread'), 'false');
+    assert.equal(groups[1].querySelector('.rc-proj-running-badge'), null);
     assert.equal(groups[1].querySelector('.rc-proj-unread-badge'), null);
     assert.equal(groups[1].querySelector('.rc-proj-group-count')?.textContent, '1 会话');
+
+    // Mobile project picker sheet in recent mode should also display N 进行 + N 未读
+    state.sidebarGroupBy = 'recent';
+    const filterRefs = {
+      filterRow: dom.window.document.getElementById('filter'),
+      groupRow: dom.window.document.getElementById('group'),
+      projFilterRow: dom.window.document.getElementById('proj'),
+      navApprovalsBadge: dom.window.document.getElementById('badge'),
+    };
+    renderFilterChipsView({
+      state,
+      refs: filterRefs,
+      resolvedLayoutMode: 'mobile',
+      unreadIds: unreadSet,
+      onSelectProject: () => {},
+    });
+    filterRefs.projFilterRow.querySelector('button.rc-sidebar-proj-select').click();
+    const pickerOpts = Array.from(dom.window.document.body.querySelectorAll('[data-proj-picker="true"] .rc-more-item[role="option"]'));
+    // Option 1 is gemini-test (includes pinned + regular: 3 running, 3 unread)
+    assert.equal(pickerOpts[1].querySelector('.rc-proj-running-badge')?.textContent, '3 进行');
+    assert.equal(pickerOpts[1].querySelector('.rc-proj-unread-badge')?.textContent, '3 未读');
+    // Option 2 is shenmo-port (0 running, 0 unread)
+    assert.equal(pickerOpts[2].querySelector('.rc-proj-running-badge'), null);
+    assert.equal(pickerOpts[2].querySelector('.rc-proj-unread-badge'), null);
   } finally {
     dom.window.close();
     globalThis.document = prevDoc;

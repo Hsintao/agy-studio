@@ -245,12 +245,35 @@ function isConversationUnread(state, c, unreadSet) {
   return Boolean(unreadSet?.has?.(c.id));
 }
 
+function isConversationRunning(state, c) {
+  if (!c || !c.id) return false;
+  return getEffectiveWaitingCount(state, c) === 0 && isRunningStatus(c.status);
+}
+
 function countUnreadItems(state, items, unreadSet) {
   let n = 0;
   for (const c of items) {
     if (isConversationUnread(state, c, unreadSet)) n += 1;
   }
   return n;
+}
+
+function countRunningItems(state, items) {
+  let n = 0;
+  for (const c of items) {
+    if (isConversationRunning(state, c)) n += 1;
+  }
+  return n;
+}
+
+function buildRunningBadge(count) {
+  if (!count || count <= 0) return null;
+  return el(
+    'span',
+    { className: 'rc-proj-running-badge', title: `${count} 个进行中会话` },
+    el('span', { className: 'rc-proj-run-dot', 'aria-hidden': 'true' }),
+    el('span', { text: `${count} 进行` })
+  );
 }
 
 function openProjectPickerSheet({ doc, title = '选择项目', items = [], selectedValue = '', onSelect }) {
@@ -292,9 +315,11 @@ function openProjectPickerSheet({ doc, title = '选择项目', items = [], selec
         ),
         active
           ? el('span', { className: 'rc-more-role-pill', text: '✓ 已选' })
-          : item.unreadCount > 0
-            ? el('span', { className: 'rc-proj-unread-badge', text: `${item.unreadCount} 未读` })
-            : null
+          : null,
+        !active ? buildRunningBadge(item.runningCount) : null,
+        !active && item.unreadCount > 0
+          ? el('span', { className: 'rc-proj-unread-badge', text: `${item.unreadCount} 未读` })
+          : null
       )
     );
   }
@@ -445,16 +470,21 @@ export function renderFilterChipsView({
       const unreadSet = toUnreadSet(unreadIds, state);
       const countByProj = new Map();
       const unreadByProj = new Map();
+      const runningByProj = new Map();
       let totalCount = 0;
       let totalUnread = 0;
+      let totalRunning = 0;
       for (const c of state.conversations) {
         if (!state.includeSubagents && c.parentConversationId) continue;
         totalCount += 1;
+        const running = isConversationRunning(state, c);
         const unread = isConversationUnread(state, c, unreadSet);
+        if (running) totalRunning += 1;
         if (unread) totalUnread += 1;
         const info = resolveConversationProjectInfo(state, c);
         if (info.projectId) {
           countByProj.set(info.projectId, (countByProj.get(info.projectId) || 0) + 1);
+          if (running) runningByProj.set(info.projectId, (runningByProj.get(info.projectId) || 0) + 1);
           if (unread) unreadByProj.set(info.projectId, (unreadByProj.get(info.projectId) || 0) + 1);
         }
       }
@@ -464,10 +494,16 @@ export function renderFilterChipsView({
           ? `项目：${activeProj.name || 'Project'} (${countByProj.get(activeProj.id) || 0})`
           : '项目：全部项目';
         const pickerItems = [
-          { value: '', label: '全部项目', sub: `共 ${totalCount} 条会话`, unreadCount: totalUnread },
+          { value: '', label: '全部项目', sub: `共 ${totalCount} 条会话`, runningCount: totalRunning, unreadCount: totalUnread },
           ...projects.map((p) => {
             const n = countByProj.get(p.id) || 0;
-            return { value: p.id, label: p.name || 'Project', sub: `${n} 条会话`, unreadCount: unreadByProj.get(p.id) || 0 };
+            return {
+              value: p.id,
+              label: p.name || 'Project',
+              sub: `${n} 条会话`,
+              runningCount: runningByProj.get(p.id) || 0,
+              unreadCount: unreadByProj.get(p.id) || 0,
+            };
           }),
         ];
         refs.projFilterRow.appendChild(
@@ -612,10 +648,16 @@ export function renderSidebarListView({
 
     if (pinnedItems.length > 0) {
       const isPinnedCollapsed = Boolean(state.pinnedCollapsed) && !String(state.searchQuery || '').trim();
+      const pinnedRunning = countRunningItems(state, pinnedItems);
       const pinnedUnread = countUnreadItems(state, pinnedItems, unreadSet);
       const pinnedSec = el(
         'div',
-        { className: 'rc-pinned-section', 'data-collapsed': isPinnedCollapsed ? 'true' : 'false' },
+        {
+          className: 'rc-pinned-section',
+          'data-collapsed': isPinnedCollapsed ? 'true' : 'false',
+          'data-has-running': pinnedRunning > 0 ? 'true' : 'false',
+          'data-has-unread': pinnedUnread > 0 ? 'true' : 'false',
+        },
         el(
           'button',
           {
@@ -625,6 +667,7 @@ export function renderSidebarListView({
             onClick: () => onToggleCollapsePinned?.(),
           },
           el('span', { className: 'rc-pinned-head-label', text: '置顶对话' }),
+          buildRunningBadge(pinnedRunning),
           pinnedUnread > 0 ? el('span', { className: 'rc-proj-unread-badge', text: `${pinnedUnread} 未读` }) : null,
           el('span', { className: 'rc-proj-group-count', text: `${pinnedItems.length} 会话` }),
           el('span', { className: 'rc-proj-chevron', text: isPinnedCollapsed ? '▸' : '▾' })
@@ -659,18 +702,16 @@ export function renderSidebarListView({
           name: p.name || 'Project',
           project: p,
           items: [],
-          hasRunning: false,
         });
       }
 
       for (const c of regularItems) {
         const info = resolveConversationProjectInfo(state, c);
         if (!groups.has(info.key)) {
-          groups.set(info.key, { ...info, items: [], hasRunning: false });
+          groups.set(info.key, { ...info, items: [] });
         }
         const g = groups.get(info.key);
         g.items.push(c);
-        if (isRunningStatus(c.status)) g.hasRunning = true;
       }
 
       const rawVisibleGroups = Array.from(groups.values()).filter((g) => (hasFilter ? g.items.length > 0 : true));
@@ -760,12 +801,14 @@ export function renderSidebarListView({
           );
         }
 
+        const grpRunning = countRunningItems(state, grp.items);
         const grpUnread = countUnreadItems(state, grp.items, unreadSet);
         const sectionEl = el(
           'div',
           {
             className: 'rc-proj-group',
             'data-collapsed': isCollapsed ? 'true' : 'false',
+            'data-has-running': grpRunning > 0 ? 'true' : 'false',
             'data-has-unread': grpUnread > 0 ? 'true' : 'false',
           },
           el(
@@ -785,13 +828,13 @@ export function renderSidebarListView({
             },
             createSvgIcon('folder', { size: 14, className: 'rc-svg-icon rc-proj-folder-icon' }),
             el('span', { className: 'rc-proj-group-name', text: grp.name }),
+            buildRunningBadge(grpRunning),
             grpUnread > 0
               ? el('span', { className: 'rc-proj-unread-badge', title: `${grpUnread} 条未读`, text: `${grpUnread} 未读` })
               : null,
             grp.items.length > 0
               ? el('span', { className: 'rc-proj-group-count', title: `共 ${grp.items.length} 个会话`, text: `${grp.items.length} 会话` })
               : null,
-            grp.hasRunning ? el('span', { className: 'rc-proj-run-dot', title: '包含运行中会话' }) : null,
             actionChildren.length > 0 ? el('div', { className: 'rc-proj-group-actions' }, ...actionChildren) : null
           )
         );
