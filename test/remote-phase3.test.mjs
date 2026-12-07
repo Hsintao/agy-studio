@@ -282,8 +282,8 @@ test('Phase 3 desktop Settings UI: L1 card, L2 Remote Control view, QR SVG, XSS 
 
     dom.window.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'getRemoteControlStatus') return mockStatus;
-      if (action === 'createRemotePairing') {
+      if (action === 'remote.status.get' || action === 'getRemoteControlStatus') return mockStatus;
+      if (action === 'remote.pairing.create' || action === 'createRemotePairing') {
         return {
           ok: true,
           code: 'AABBCCDDEEFF0011',
@@ -294,18 +294,18 @@ test('Phase 3 desktop Settings UI: L1 card, L2 Remote Control view, QR SVG, XSS 
           localUrl: 'http://127.0.0.1:18791/#pair=AABBCCDDEEFF0011',
         };
       }
-      if (action === 'saveRemoteControlConfig') {
+      if (action === 'remote.config.save' || action === 'saveRemoteControlConfig') {
         mockStatus = {
           ...mockStatus,
           config: { ...mockStatus.config, ...payload },
         };
         return { ...mockStatus, saved: true };
       }
-      if (action === 'revokeRemoteDevice') {
+      if (action === 'remote.device.revoke' || action === 'revokeRemoteDevice') {
         mockStatus = { ...mockStatus, devices: [], activeDeviceCount: 0, revokedDeviceCount: 1 };
         return mockStatus;
       }
-      if (action === 'runRemoteDiagnostics') {
+      if (action === 'remote.diagnostics.run' || action === 'runRemoteDiagnostics') {
         return { ok: true, items: [], binaries: { cloudflared: true, tailscale: false } };
       }
       return { ok: false };
@@ -360,7 +360,7 @@ test('Phase 3 desktop Settings UI: L1 card, L2 Remote Control view, QR SVG, XSS 
       flashToast: (zh, en, tone = 'ok') => toasts.push({ zh, en, tone }),
     });
     assert.equal(handledPair, true);
-    assert.equal(rpcCalls.at(-1).action, 'createRemotePairing');
+    assert.ok(rpcCalls.at(-1).action === 'remote.pairing.create' || rpcCalls.at(-1).action === 'createRemotePairing');
     assert.equal(root.querySelector('.agy-ms-remote-qr-box svg') !== null, true, 'should render local QR SVG inside box');
     assert.ok(root.textContent.includes('AABBCCDDEEFF0011'));
 
@@ -383,7 +383,7 @@ test('Phase 3 desktop Settings UI: L1 card, L2 Remote Control view, QR SVG, XSS 
       flashToast: (zh, en, tone = 'ok') => toasts.push({ zh, en, tone }),
     });
     assert.equal(handledRev, true);
-    assert.deepEqual(rpcCalls.at(-1), { action: 'revokeRemoteDevice', payload: { deviceId: 'd-xss' } });
+    assert.deepEqual(rpcCalls.at(-1), { action: 'remote.device.revoke', payload: { deviceId: 'd-xss' } });
     assert.equal(root.querySelectorAll('.agy-ms-remote-dev-row').length, 0);
   } finally {
     if (prevWin) Object.defineProperty(globalThis, 'window', prevWin);

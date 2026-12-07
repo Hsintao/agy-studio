@@ -1109,7 +1109,7 @@ test('projects workspace: 3-level Claude Projects flow (grid -> detail page with
     scheduledTasks: []
   };
   h.window.__agProjectCall = async (action, payload) => {
-    if (action === 'listContexts') {
+    if (action === 'project.context.list' || action === 'listContexts') {
       return {
         ok: true,
         contexts: {
@@ -1123,7 +1123,7 @@ test('projects workspace: 3-level Claude Projects flow (grid -> detail page with
         }
       };
     }
-    if (action === 'readContext') {
+    if (action === 'project.context.read' || action === 'readContext') {
       return {
         ok: true,
         dirPath: payload.dirPath,
@@ -1132,10 +1132,10 @@ test('projects workspace: 3-level Claude Projects flow (grid -> detail page with
         lastModifiedMs: Date.now()
       };
     }
-    if (action === 'pickFolder') {
+    if (action === 'host.folder.pick' || action === 'pickFolder') {
       return { ok: true, canceled: false, folderPath: '/Volumes/GM7/CivilLaw/Guide', name: 'Guide' };
     }
-    if (action === 'saveContext') {
+    if (action === 'project.context.save' || action === 'saveContext') {
       savedPayload = payload;
       mockState.instructions = payload.instructions;
       mockState.extraFolders = payload.extraFolders || [];
@@ -1147,7 +1147,7 @@ test('projects workspace: 3-level Claude Projects flow (grid -> detail page with
         lastModifiedMs: Date.now()
       };
     }
-    if (action === 'saveScheduledTask') {
+    if (action === 'project.task.save' || action === 'saveScheduledTask') {
       savedScheduledPayload = payload;
       const t = { ...payload.task, id: 'ac-daily-briefing-1', sidecarId: payload.task.frequency !== 'manual' ? 'ac-daily-briefing-1' : '', syncedSidecar: payload.task.frequency !== 'manual' };
       mockState.scheduledTasks = [t];
@@ -1511,13 +1511,18 @@ test('customizations layout enhancement: mounts category tabs, frames skills lis
   const rpcCalls = [];
   h.window.__agProjectCall = async (action, payload) => {
     rpcCalls.push({ action, payload });
-    if (action === 'createLocalSkill') {
+    if (action === 'host.skill.create' || action === 'createLocalSkill') {
       return { ok: true, folderName: 'lint-check', dirPath: '/Users/demo/.gemini/config/skills/lint-check' };
     }
-    if (action === 'createLocalAgent') {
+    if (action === 'host.agent.create' || action === 'createLocalAgent') {
       return { ok: true, name: 'code-reviewer', filePath: '/Users/demo/.gemini/config/agents/code-reviewer.md' };
     }
-    if (action === 'openSkillsDir' || action === 'openAgentsDir') return { ok: true };
+    if (
+      action === 'host.skills.open' ||
+      action === 'openSkillsDir' ||
+      action === 'host.agents.open' ||
+      action === 'openAgentsDir'
+    ) return { ok: true };
     return { ok: false };
   };
 
@@ -1571,7 +1576,7 @@ test('customizations layout enhancement: mounts category tabs, frames skills lis
   await h.microtasks();
   await h.microtasks();
   assert.ok(
-    rpcCalls.some((c) => c.action === 'createLocalSkill' && c.payload.name === 'lint-check'),
+    rpcCalls.some((c) => (c.action === 'host.skill.create' || c.action === 'createLocalSkill') && c.payload.name === 'lint-check'),
     'invokes createLocalSkill RPC'
   );
   assert.match(h.doc.getElementById('ag-claude-project-modal').textContent, /lint-check/);
@@ -1598,7 +1603,7 @@ test('customizations layout enhancement: mounts category tabs, frames skills lis
   agentModal2.querySelector('[data-ag-agent-save]').click();
   await h.microtasks();
   await h.microtasks();
-  const agentCall = rpcCalls.find((c) => c.action === 'createLocalAgent');
+  const agentCall = rpcCalls.find((c) => c.action === 'host.agent.create' || c.action === 'createLocalAgent');
   assert.ok(agentCall, 'invokes createLocalAgent RPC');
   assert.equal(agentCall.payload.name, 'code-reviewer');
   assert.deepEqual(Array.from(agentCall.payload.tools), ['read_file', 'edit_file', 'write_file', 'search_web']);
@@ -1687,7 +1692,12 @@ test('project <-> conversation relationship: sidebar project pills, filter chips
   const rpcCalls = [];
   h.window.__agProjectCall = async (action, payload) => {
     rpcCalls.push({ action, payload });
-    if (action === 'readContext' || action === 'listContexts') {
+    if (
+      action === 'project.context.read' ||
+      action === 'readContext' ||
+      action === 'project.context.list' ||
+      action === 'listContexts'
+    ) {
       return {
         ok: true,
         gitBranch: 'main',
@@ -1700,7 +1710,7 @@ test('project <-> conversation relationship: sidebar project pills, filter chips
         },
       };
     }
-    if (action === 'readProjectWorkspaceStatus') {
+    if (action === 'project.workspace.read' || action === 'readProjectWorkspaceStatus') {
       return { ok: true, isGit: true, branch: 'main', commits: [], dirtyFiles: [], changedFiles: 0, added: 0, deleted: 0 };
     }
     return { ok: true };

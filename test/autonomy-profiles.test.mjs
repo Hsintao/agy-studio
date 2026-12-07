@@ -758,7 +758,7 @@ test('Anti-flicker & click-loss regressions: zero MagaKernel flush loop, persist
     const rpcCalls = [];
     window.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'getOpusGateStatus') {
+      if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
         return {
           ok: true,
           quotaState: {
@@ -768,9 +768,9 @@ test('Anti-flicker & click-loss regressions: zero MagaKernel flush loop, persist
           proposal: null,
         };
       }
-      if (action === 'getAutoCompactStatus') return { ok: true, request: null };
-      if (action === 'getAnchorsStatus') return { ok: true, compactionCount: 0 };
-      if (action === 'getResumeState') return { ok: true, interrupted: false };
+      if (action === 'compact.status.get' || action === 'getAutoCompactStatus') return { ok: true, request: null };
+      if (action === 'anchors.status.get' || action === 'getAnchorsStatus') return { ok: true, compactionCount: 0 };
+      if (action === 'conversation.resumeState.get' || action === 'getResumeState') return { ok: true, interrupted: false };
       return { ok: true };
     };
 
@@ -848,7 +848,7 @@ test('Anti-flicker & click-loss regressions: zero MagaKernel flush loop, persist
       resetBtn.click();
       assert.equal(studioPrefs.get().opusGateMode, 'semi');
       assert.ok(
-        rpcCalls.some((c) => c.action === 'syncOpusGatePlugin'),
+        rpcCalls.some((c) => c.action === 'opus.plugin.sync' || c.action === 'syncOpusGatePlugin'),
         'reset-profile in popover must sync activated managed plugins'
       );
 
@@ -1153,7 +1153,7 @@ test('createVerifyLandSignalRuntime settles on busy->idle, enforces fleetVerifyM
         stateChanges += 1;
       },
       callProject: async (action) => {
-        if (action === 'getConvWorktreeMap') {
+        if (action === 'git.worktreeBindings.get' || action === 'getConvWorktreeMap') {
           return {
             ok: true,
             entries: {
@@ -1161,7 +1161,7 @@ test('createVerifyLandSignalRuntime settles on busy->idle, enforces fleetVerifyM
             },
           };
         }
-        if (action === 'getTopbarVerifyLandStatus') {
+        if (action === 'git.landingStatus.get' || action === 'getTopbarVerifyLandStatus') {
           return statusPayload;
         }
         return { ok: false };
@@ -1242,7 +1242,7 @@ test('createVerifyLandSignalRuntime discards stale in-flight refresh after inval
     const vl = createVerifyLandSignalRuntime({
       studioPrefs,
       callProject: async (action) => {
-        if (action === 'getConvWorktreeMap') {
+        if (action === 'git.worktreeBindings.get' || action === 'getConvWorktreeMap') {
           return {
             ok: true,
             entries: worktreeLinked
@@ -1250,7 +1250,7 @@ test('createVerifyLandSignalRuntime discards stale in-flight refresh after inval
               : {},
           };
         }
-        if (action === 'getTopbarVerifyLandStatus') {
+        if (action === 'git.landingStatus.get' || action === 'getTopbarVerifyLandStatus') {
           statusCalls += 1;
           if (statusCalls === 1) {
             await new Promise((resolve) => {

@@ -2,6 +2,7 @@
  * Composer Context Ring, Plan Usage Quota Popover & Metrics Pill wrapper.
  */
 import { createCompactController } from './compact-controller.mjs';
+import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
 
 export function createMetricsQuotaModule(rt) {
   const { FEAT, L, state: rtState, frame, later, cancelLater, escapeHtml, hooks } = rt;
@@ -86,7 +87,7 @@ export function createMetricsQuotaModule(rt) {
   let selectedQuotaGroupIdx = -1;
   let lastSyncedQuotaStateSig = '';
   function syncQuotaStateToDaemon(groups, tierName) {
-    if (!Array.isArray(groups) || groups.length === 0 || typeof window.__agProjectCall !== 'function') return;
+    if (!Array.isArray(groups) || groups.length === 0 || !desktopRpc.isAvailable()) return;
     const readRem = (b) =>
       b?.remaining?.case === 'remainingFraction' && typeof b.remaining.value === 'number'
         ? b.remaining.value
@@ -112,11 +113,10 @@ export function createMetricsQuotaModule(rt) {
     const sig = `${tierName || ''}|${claude.fiveHourRemainingPct}|${claude.weeklyRemainingPct}|${gemini.fiveHourRemainingPct}|${gemini.weeklyRemainingPct}`;
     if (sig === lastSyncedQuotaStateSig) return;
     lastSyncedQuotaStateSig = sig;
-    window.__agProjectCall(
-      'saveQuotaState',
+    desktopRpc.opus.quota.save(
       { updatedAt: Date.now(), tierName: tierName || '', claude, gemini },
-      3000
-    ).catch(() => {});
+      { timeoutMs: 3000 }
+    );
   }
   function persistQuotaSnapshot() {
     if (!Array.isArray(rtState.cachedQuotaGroups) || rtState.cachedQuotaGroups.length === 0) return;

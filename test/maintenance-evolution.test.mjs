@@ -921,14 +921,14 @@ test('overview-digest renderer batch archive: active chat exclusion, all-fail co
       },
     };
     dom.window.__agProjectCall = async (act, payload) => {
-      if (act === 'getMaintenanceDigest') return digestState;
-      if (act === 'archiveStaleConversations' && payload?.dryRun === true) {
+      if (act === 'maintenance.digest.get' || act === 'getMaintenanceDigest') return digestState;
+      if ((act === 'maintenance.conversations.archive' || act === 'archiveStaleConversations') && payload?.dryRun === true) {
         seenExcludeCids.push(payload.excludeCids);
         // Intentionally leak cid-active in dryRun candidates to verify renderer-side guard too
         return { ok: true, dryRun: true, candidates: ['cid-active', 'cid-fail-1'], archived: [], skipped: [] };
       }
-      if (act === 'archiveStaleConversations') return { ok: false, reason: 'needs_window' };
-      if (act === 'refreshMaintenanceDigest') return { ok: false };
+      if (act === 'maintenance.conversations.archive' || act === 'archiveStaleConversations') return { ok: false, reason: 'needs_window' };
+      if (act === 'maintenance.digest.refresh' || act === 'refreshMaintenanceDigest') return { ok: false };
       return { ok: false };
     };
 
@@ -969,12 +969,12 @@ test('overview-digest renderer batch archive: active chat exclusion, all-fail co
       ],
     };
     dom.window.__agProjectCall = async (act, payload) => {
-      if (act === 'getMaintenanceDigest') return digestState;
-      if (act === 'archiveStaleConversations' && payload?.dryRun === true) {
+      if (act === 'maintenance.digest.get' || act === 'getMaintenanceDigest') return digestState;
+      if ((act === 'maintenance.conversations.archive' || act === 'archiveStaleConversations') && payload?.dryRun === true) {
         return { ok: true, dryRun: true, candidates: payload.cids, archived: [], skipped: [] };
       }
-      if (act === 'archiveStaleConversations') return { ok: false, reason: 'needs_window' };
-      if (act === 'refreshMaintenanceDigest') return { ok: false };
+      if (act === 'maintenance.conversations.archive' || act === 'archiveStaleConversations') return { ok: false, reason: 'needs_window' };
+      if (act === 'maintenance.digest.refresh' || act === 'refreshMaintenanceDigest') return { ok: false };
       return { ok: false };
     };
     dom.window.__agClaudeUxBridge.archiveConversation = async (cid) => {

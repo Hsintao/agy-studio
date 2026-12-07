@@ -19,6 +19,7 @@ import {
   L,
   readLiveSummaryFromStore,
 } from '../core/env.mjs';
+import { desktopRpc } from '../shared/rpc-client.mjs';
 
 const ABNORMAL_TERM_REASONS = new Set([1, 2, 3, 6, 11]);
 
@@ -410,7 +411,7 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
   }
 
   function fetchResumeState(cid, { force = false, supersede = false, liveIdle = false, retryLeft = 0, retryOnClean = false } = {}) {
-    if (!cid || disposed || typeof window.__agProjectCall !== 'function') return;
+    if (!cid || disposed || !desktopRpc.isAvailable()) return;
     const now = Date.now();
     const prev = getStateForCid(cid);
     if (!force && prev && (prev.inFlight || now - prev.ts < 3500)) return;
@@ -441,7 +442,8 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
 
     let resolvedRes = null;
     const rpcPayload = liveIdle ? { cascadeId: cid, liveIdle: true } : { cascadeId: cid };
-    Promise.resolve(window.__agProjectCall('getResumeState', rpcPayload, 3000))
+    desktopRpc.conversation.resumeState
+      .get(rpcPayload)
       .then((res) => {
         const cur = getStateForCid(cid);
         if (disposed || !cur || cur.reqGen !== myGen) return;
@@ -450,7 +452,6 @@ export function createResumeBannerRuntime({ studioPrefs, onStateChange } = {}) {
           setBoundedState(cid, { ...cur, data: res, ts: Date.now() });
         }
       })
-      .catch(() => {})
       .finally(() => {
         const cur = getStateForCid(cid);
         if (!cur || cur.reqGen !== myGen) return;

@@ -1,6 +1,8 @@
 /**
  * Claude-Style Customizations Page Polish (category tabs, framed cards, + Add Skill importer).
  */
+import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
+
 export function createCustomizationsModule(rt) {
   const { FEAT, L, FILE_MANAGER_ZH, FILE_MANAGER_EN, state: rtState, escapeHtml, hooks } = rt;
   const ensureSharedModalEscBound = (...args) => hooks.ensureSharedModalEscBound?.(...args);
@@ -187,8 +189,8 @@ export function createCustomizationsModule(rt) {
     });
     rtState.projectsModalEl.querySelectorAll('[data-ag-skill-open-dir]').forEach((b) => {
       b.addEventListener('click', () => {
-        if (typeof window.__agProjectCall === 'function') {
-          window.__agProjectCall('openSkillsDir', {}, 5000);
+        if (desktopRpc.isAvailable()) {
+          desktopRpc.host.skills.open();
         }
       });
     });
@@ -196,8 +198,8 @@ export function createCustomizationsModule(rt) {
     if (revealBtn) {
       revealBtn.addEventListener('click', () => {
         const p = revealBtn.getAttribute('data-ag-skill-reveal');
-        if (p && typeof window.__agProjectCall === 'function') {
-          window.__agProjectCall('revealFile', { targetPath: p }, 5000);
+        if (p && desktopRpc.isAvailable()) {
+          desktopRpc.host.file.reveal({ targetPath: p }, { timeoutMs: 5000 });
         }
       });
     }
@@ -241,7 +243,7 @@ export function createCustomizationsModule(rt) {
       saveBtn.addEventListener('click', async () => {
         const modalRef = rtState.projectsModalState;
         if (!modalRef || modalRef.saving) return;
-        if (typeof window.__agProjectCall !== 'function') {
+        if (!desktopRpc.isAvailable()) {
           modalRef.error = L('本地写入桥接不可用，请重启 Anti-Claude 守护进程', 'Local write bridge unavailable');
           renderAddSkillModal();
           return;
@@ -250,14 +252,13 @@ export function createCustomizationsModule(rt) {
         modalRef.error = '';
         modalRef.successMsg = '';
         renderAddSkillModal();
-        const res = await window.__agProjectCall(
-          'createLocalSkill',
+        const res = await desktopRpc.host.skill.create(
           {
             name: modalRef.name,
             description: modalRef.description,
             instructions: modalRef.instructions
           },
-          15000
+          { timeoutMs: 15000 }
         );
         if (rtState.disposed || rtState.projectsModalState !== modalRef) return;
         modalRef.saving = false;
@@ -285,7 +286,7 @@ export function createCustomizationsModule(rt) {
       importBtn.addEventListener('click', async () => {
         const modalRef = rtState.projectsModalState;
         if (!modalRef || modalRef.saving) return;
-        if (typeof window.__agProjectCall !== 'function') {
+        if (!desktopRpc.isAvailable()) {
           modalRef.error = L('本地写入桥接不可用', 'Local write bridge unavailable');
           renderAddSkillModal();
           return;
@@ -294,7 +295,7 @@ export function createCustomizationsModule(rt) {
         modalRef.error = '';
         modalRef.successMsg = '';
         renderAddSkillModal();
-        const res = await window.__agProjectCall('importLocalSkill', {}, 120000);
+        const res = await desktopRpc.host.skill.import();
         if (rtState.disposed || rtState.projectsModalState !== modalRef) return;
         modalRef.saving = false;
         if (res && res.ok && res.canceled) {
@@ -489,8 +490,8 @@ export function createCustomizationsModule(rt) {
     });
     rtState.projectsModalEl.querySelectorAll('[data-ag-agent-open-dir]').forEach((b) => {
       b.addEventListener('click', () => {
-        if (typeof window.__agProjectCall === 'function') {
-          window.__agProjectCall('openAgentsDir', {}, 5000);
+        if (desktopRpc.isAvailable()) {
+          desktopRpc.host.agents.open();
         }
       });
     });
@@ -498,8 +499,8 @@ export function createCustomizationsModule(rt) {
     if (revealBtn) {
       revealBtn.addEventListener('click', () => {
         const p = revealBtn.getAttribute('data-ag-agent-reveal');
-        if (p && typeof window.__agProjectCall === 'function') {
-          window.__agProjectCall('revealFile', { targetPath: p }, 5000);
+        if (p && desktopRpc.isAvailable()) {
+          desktopRpc.host.file.reveal({ targetPath: p }, { timeoutMs: 5000 });
         }
       });
     }
@@ -572,7 +573,7 @@ export function createCustomizationsModule(rt) {
       saveBtn.addEventListener('click', async () => {
         const modalRef = rtState.projectsModalState;
         if (!modalRef || modalRef.saving) return;
-        if (typeof window.__agProjectCall !== 'function') {
+        if (!desktopRpc.isAvailable()) {
           modalRef.error = L('本地写入桥接不可用，请重启 Anti-Claude 守护进程', 'Local write bridge unavailable');
           renderAddAgentModal();
           return;
@@ -581,8 +582,7 @@ export function createCustomizationsModule(rt) {
         modalRef.error = '';
         modalRef.successMsg = '';
         renderAddAgentModal();
-        const res = await window.__agProjectCall(
-          'createLocalAgent',
+        const res = await desktopRpc.host.agent.create(
           {
             name: modalRef.name,
             description: modalRef.description,
@@ -590,7 +590,7 @@ export function createCustomizationsModule(rt) {
             tools: modalRef.tools,
             systemPrompt: modalRef.systemPrompt
           },
-          15000
+          { timeoutMs: 15000 }
         );
         if (rtState.disposed || rtState.projectsModalState !== modalRef) return;
         modalRef.saving = false;
@@ -623,7 +623,7 @@ export function createCustomizationsModule(rt) {
       importBtn.addEventListener('click', async () => {
         const modalRef = rtState.projectsModalState;
         if (!modalRef || modalRef.saving) return;
-        if (typeof window.__agProjectCall !== 'function') {
+        if (!desktopRpc.isAvailable()) {
           modalRef.error = L('本地写入桥接不可用', 'Local write bridge unavailable');
           renderAddAgentModal();
           return;
@@ -632,7 +632,7 @@ export function createCustomizationsModule(rt) {
         modalRef.error = '';
         modalRef.successMsg = '';
         renderAddAgentModal();
-        const res = await window.__agProjectCall('importLocalAgent', {}, 120000);
+        const res = await desktopRpc.host.agent.import();
         if (rtState.disposed || rtState.projectsModalState !== modalRef) return;
         modalRef.saving = false;
         if (res && res.ok && res.canceled) {
@@ -797,8 +797,8 @@ export function createCustomizationsModule(rt) {
           }
           actWrap.querySelector('#ag-cust-open-skills-dir-btn')?.addEventListener('click', (e) => {
             e.stopPropagation();
-            if (typeof window.__agProjectCall === 'function') {
-              window.__agProjectCall('openSkillsDir', {}, 5000);
+            if (desktopRpc.isAvailable()) {
+              desktopRpc.host.skills.open();
             }
           });
           actWrap.querySelector('#ag-cust-add-skill-btn')?.addEventListener('click', (e) => {
@@ -833,8 +833,8 @@ export function createCustomizationsModule(rt) {
           hdrRow.appendChild(actWrap);
           actWrap.querySelector('#ag-cust-open-agents-dir-btn')?.addEventListener('click', (e) => {
             e.stopPropagation();
-            if (typeof window.__agProjectCall === 'function') {
-              window.__agProjectCall('openAgentsDir', {}, 5000);
+            if (desktopRpc.isAvailable()) {
+              desktopRpc.host.agents.open();
             }
           });
           actWrap.querySelector('#ag-cust-add-agent-btn')?.addEventListener('click', (e) => {

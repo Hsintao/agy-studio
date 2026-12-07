@@ -199,6 +199,7 @@ export function renderL2Models(p, catalog, { studioPrefs, state, L, renderCapsul
     L,
     'studio',
     [
+      ['modelEffortPicker', '优化模型胶囊', 'Enhanced Model Capsule', '用分家族模型胶囊与思考强度条替代原生底部选择器', 'Replaces the native bottom model picker with the grouped capsule and effort bar', p.modelEffortPicker !== false],
       ['showEffortBar', '显示思考强度条 (Effort Bar)', 'Show Effort Slider Bar', '打开模型菜单时显示顶部连续思考强度滑块与 Orchestrator 开关', 'Displays the interactive effort slider & Orchestrator toggle', p.showEffortBar],
       ['showModelDots', '显示模型品牌色点', 'Show Model Accent Dots', '在底栏胶囊与菜单行前显示模型品牌识别圆点', 'Shows brand-colored accent dot beside model names', p.showModelDots],
       ['hideModelTags', '隐藏角标标签 (New / Leaving Soon)', 'Hide Model Badges', '精简模型菜单中的辅助营销/下线角标', 'Hides New / Leaving Soon tag pills in model menu', p.hideModelTags],
@@ -217,10 +218,14 @@ export function renderL2Models(p, catalog, { studioPrefs, state, L, renderCapsul
     renderOptGroup('effortTicks', L('已到达档位刻度点', 'Reached Tier Marks'), mapLocalizedOptions(L, [['highlight', '亮白显示', 'Bright'], ['dim', '全部同色', 'Dim'], ['hidden', '隐藏', 'Hidden']]), p.effortTicks, 3, false, doc),
   ];
 
+  const orch3dStyle =
+    p.orchestrator3dStyle === 'chamber' || p.orchestrator3dStyle === 'orbital'
+      ? p.orchestrator3dStyle
+      : 'helix';
   const orchTabNodes = [
     renderOptGroup('orchestratorMode', L('动效模式', 'Effect Mode'), mapLocalizedOptions(L, [['follow', '跟随主题', 'Follow theme'], ['dock', '指挥舱', 'Command dock'], ['custom3d', '指定样式', 'Custom']]), p.orchestratorMode, 3, false, doc),
     p.orchestratorMode === 'custom3d'
-      ? renderOptGroup('orchestrator3dStyle', L('指定样式', 'Custom Style'), mapLocalizedOptions(L, [['chamber', '磁约束腔', 'Chamber'], ['helix', '螺旋星流', 'Helix'], ['orbital', '双核星轨', 'Orbital'], ['c-matrix', '曲面点阵', 'Matrix 3D'], ['c-louver', '动态光栅', 'Louver'], ['c-spark', '✦ 星花轨', '✦ Spark'], ...SHARED_3D_TAIL]), p.orchestrator3dStyle, 3, false, doc)
+      ? renderOptGroup('orchestrator3dStyle', L('指定样式', 'Custom Style'), mapLocalizedOptions(L, [['chamber', '磁约束腔', 'Chamber'], ['helix', '螺旋星流', 'Helix'], ['orbital', '双核星轨', 'Orbital']]), orch3dStyle, 3, false, doc)
       : null,
     renderOptGroup('orchestratorIcon', L('Orchestrator 图标', 'Orchestrator Icon'), mapLocalizedOptions(L, [['prism', '棱镜分流', 'Prism'], ['gravity', '引力核心', 'Gravity'], ['semicircle', '扇形声部', 'Fan'], ['none', '无', 'None']]), p.orchestratorIcon, 2, true, doc),
   ];

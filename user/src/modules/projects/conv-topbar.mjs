@@ -8,6 +8,7 @@
  * - Git branch / remote badge (click opens Finder or remote repository URL)
  * - `+ New chat` button scoped directly to the active Project
  */
+import { desktopRpc } from '../../../../studio/shared/rpc-client.mjs';
 
 const BAR_ID = 'agy-conv-project-bar';
 const MENU_ID = 'agy-conv-project-menu';
@@ -338,9 +339,10 @@ export function createConvProjectTopbar(ctx) {
 
   function maybeWarmProjectContext(dirPath) {
     if (!dirPath || warmedDirs.has(dirPath) || pState.projectsContextMap[dirPath]) return;
-    if (typeof window.__agProjectCall !== 'function') return;
+    if (!desktopRpc.isAvailable()) return;
     warmedDirs.add(dirPath);
-    Promise.resolve(window.__agProjectCall('readContext', { dirPath }, 6000))
+    desktopRpc.project.context
+      .read({ dirPath }, { timeoutMs: 6000 })
       .then((res) => {
         if (rtState.disposed) return;
         if (!res || !res.ok) {
@@ -350,15 +352,12 @@ export function createConvProjectTopbar(ctx) {
         pState.projectsContextMap[dirPath] = res;
         lastSig = '';
         sync();
-      })
-      .catch(() => {
-        warmedDirs.delete(dirPath);
       });
   }
 
   function maybeWarmGovernanceStatus(dirPath) {
     if (!dirPath || warmedGovDirs.has(dirPath) || pState.pdWorkflowPolicyByProj?.[dirPath]) return;
-    if (typeof fetchProjectWorkspaceStatus !== 'function' || typeof window.__agProjectCall !== 'function') return;
+    if (typeof fetchProjectWorkspaceStatus !== 'function' || !desktopRpc.isAvailable()) return;
     warmedGovDirs.add(dirPath);
     Promise.resolve(fetchProjectWorkspaceStatus(dirPath))
       .then((res) => {
@@ -486,14 +485,15 @@ export function createConvProjectTopbar(ctx) {
       const ctxData = project.dirPath ? pState.projectsContextMap[project.dirPath] : null;
       const wsData = project.dirPath ? pState.projectsWorkspaceStatusMap[project.dirPath] : null;
       const remoteUrl = (wsData && wsData.remoteUrl) || (ctxData && ctxData.remoteUrl) || project.remoteUrl || '';
-      if (!project.dirPath && remoteUrl && typeof window.__agProjectCall === 'function') {
-        Promise.resolve(window.__agProjectCall('openExternalUrl', { url: remoteUrl }, 5000)).catch(() => {});
-      } else if (project.dirPath && typeof window.__agProjectCall === 'function') {
+      if (!project.dirPath && remoteUrl && desktopRpc.isAvailable()) {
+        desktopRpc.host.url.open({ url: remoteUrl });
+      } else if (project.dirPath && desktopRpc.isAvailable()) {
         const wtDisplay = worktreeUi ? worktreeUi.resolveConvWorktreeDisplay(project.dirPath, curCid) : null;
         const targetDir = (wtDisplay && wtDisplay.worktreePath) || project.dirPath;
-        Promise.resolve(
-          window.__agProjectCall('revealFile', { targetPath: targetDir, dirPath: project.dirPath, openFolder: true }, 5000)
-        ).catch(() => {});
+        desktopRpc.host.file.reveal(
+          { targetPath: targetDir, dirPath: project.dirPath, openFolder: true },
+          { timeoutMs: 5000 }
+        );
       }
     }
   }

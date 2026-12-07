@@ -173,7 +173,7 @@ test('usage tier classification & logarithmic bar spread differentiate 366k / 36
 
   await withDomGlobals(dom, async () => {
     dom.window.__agProjectCall = async (action) => {
-      if (action === 'getUsageStats') {
+      if (action === 'studio.usage.get' || action === 'getUsageStats') {
         return {
           ok: true,
           byProject: {
@@ -780,7 +780,7 @@ test('built user/custom.js enforces sidebar 4/8 cap with native Pinned preservat
       },
     };
     window.__agProjectCall = async (action) => {
-      if (action === 'listContexts') {
+      if (action === 'project.context.list' || action === 'listContexts') {
         return {
           ok: true,
           contexts: {
