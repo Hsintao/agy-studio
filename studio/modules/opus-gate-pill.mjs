@@ -26,13 +26,21 @@ export const REVIEWER_META = Object.freeze({
     pool: 'gemini',
     poolLabel: 'Gemini',
   }),
+  codex: Object.freeze({
+    key: 'codex',
+    modelId: 'codex-cli',
+    shortLabel: 'Codex',
+    pool: 'codex',
+    poolLabel: 'Codex',
+  }),
 });
 
 export function normalizeReviewerModel(raw, fallback = 'opus') {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
   if (s === 'carbon') return 'carbon';
+  if (s === 'codex') return 'codex';
   if (s === 'opus') return 'opus';
-  return fallback === 'carbon' ? 'carbon' : 'opus';
+  return fallback === 'carbon' ? 'carbon' : fallback === 'codex' ? 'codex' : 'opus';
 }
 
 export function createOpusGatePillRuntime({
@@ -273,15 +281,16 @@ export function createOpusGatePillRuntime({
       const ch = raw[i];
       if (!ch || !ch.id || ch.running !== true || ch.killed) continue;
       const rawName = String(ch.agentName || ch.title || '').trim();
-      if (!/(?:^|[\s@_-])(?:opus|carbon|review)(?:[\s_-]|$)/i.test(rawName)) continue;
+      if (!/(?:^|[\s@_-])(?:opus|carbon|codex|review)(?:[\s_-]|$)/i.test(rawName)) continue;
       const hint = `${rawName} ${ch.modelName || ''} ${ch.model || ''}`;
       let model = getDefaultReviewerModel();
       if (/carbon|gemini/i.test(hint)) model = 'carbon';
+      else if (/codex/i.test(hint)) model = 'codex';
       else if (/opus|claude/i.test(hint)) model = 'opus';
       const calls = Number(ch.calls || 0);
       const outTok = Number(ch.outTok || 0);
       const linkedOpen = Boolean(typeof isSubagentOpen === 'function' && isSubagentOpen(ch.id));
-      const tipParts = [rawName || (model === 'carbon' ? 'review-carbon' : 'review-opus')];
+      const tipParts = [rawName || (model === 'carbon' ? 'review-carbon' : model === 'codex' ? 'codex_review' : 'review-opus')];
       if (calls > 0) tipParts.push(L(`${calls} 次调用`, `${calls} calls`));
       if (outTok > 0) {
         const tokText = fmtCompactTok(outTok);
@@ -351,6 +360,9 @@ export function createOpusGatePillRuntime({
   ) {
     const key = normalizeReviewerModel(modelKey, 'opus');
     const spec = REVIEWER_META[key];
+    if (key === 'codex') {
+      return { spec, fiveHourPct: null, weeklyPct: null, quotaBlocked: false, quotaText: 'Codex CLI' };
+    }
     const prefs = studioPrefs?.get?.() || {};
     const min5h = Number(prefs.opusGateMinQuota5hPct ?? 20);
     const minWeekly = Number(prefs.opusGateMinQuotaWeeklyPct ?? 15);

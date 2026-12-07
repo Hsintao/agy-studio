@@ -9,8 +9,13 @@ import {
   TIER_ORDER,
   esc,
 } from './constants.mjs';
+import { resolveActiveWorkspacePath } from '../../core/env.mjs';
 import { getAutonomyIconSvgHtml } from '../../shared/autonomy-icons.mjs';
-import { resolveAutonomyProfileState } from '../../shared/prefs-schema.mjs';
+import {
+  isSameRepoAllowlistPath,
+  normalizeRepoAllowlistPath,
+  resolveAutonomyProfileState,
+} from '../../shared/prefs-schema.mjs';
 import { getRemoteL1Summary } from './remote-view.mjs';
 import { renderUpdateCard } from './update-view.mjs';
 
@@ -147,7 +152,8 @@ export function renderAutonomyProfileSection(p, { state, L }) {
     p.opusGateMode === 'auto' ? L('自动', 'Auto') : p.opusGateMode === 'off' ? L('关', 'Off') : L('半自动', 'Semi');
   const acModeLbl =
     p.autoCompactMode === 'auto' ? L('自动', 'Auto') : p.autoCompactMode === 'off' ? L('关', 'Off') : L('半自动', 'Semi');
-  const modelLbl = p.opusGateModel === 'carbon' ? 'Carbon High' : 'Opus High';
+  const modelLbl =
+    p.opusGateModel === 'carbon' ? 'Carbon High' : p.opusGateModel === 'codex' ? 'Codex' : 'Opus High';
   const acMin = Math.max(1, Math.round((p.autoCompactMinWaitSec ?? 300) / 60));
   const advSummary = `${L('审查', 'Review')}: ${opusModeLbl} · ${L('压缩', 'Compact')}: ${acModeLbl} · ${L('锁与换窗', 'Locks')}: ${
     p.anchorsMode === 'off' ? L('关', 'Off') : L('开', 'On')
@@ -175,14 +181,15 @@ export function renderAutonomyProfileSection(p, { state, L }) {
           [
             ['carbon', 'Carbon High'],
             ['opus', 'Opus High'],
+            ['codex', 'Codex'],
           ],
-          p.opusGateModel === 'carbon' ? 'carbon' : 'opus'
+          p.opusGateModel === 'carbon' ? 'carbon' : p.opusGateModel === 'codex' ? 'codex' : 'opus'
         )}
         ${renderDrillRow(
           'models-opus-gate',
           L('审查配额熔断与触发节点', 'Review Quota Floors & Checkpoints'),
           L('配置 5h/周配额熔断水位、单会话上限与 plan/risk/debug/stop 节点', 'Fine-tune 5h/weekly quota floors, session cap & checkpoint triggers'),
-          `${modelLbl} · 5h≥${p.opusGateMinQuota5hPct ?? 20}%`
+          p.opusGateModel === 'codex' ? 'Codex · External CLI' : `${modelLbl} · 5h≥${p.opusGateMinQuota5hPct ?? 20}%`
         )}
         ${renderSegRow(
           'autoCompactMode',
@@ -635,10 +642,32 @@ export function renderL3HiddenModels(p, catalog, { L }) {
       </div>`;
 }
 
-export function renderL3OpusGate(p, { L }) {
+export function renderL3OpusGate(p, { L, activeRepoPath } = {}) {
   const cp = p.opusGateCheckpoints || { plan: true, risk: true, debug: true, stop: true };
-  const selectedModel = p.opusGateModel === 'carbon' ? 'carbon' : 'opus';
-  const poolName = selectedModel === 'carbon' ? 'Gemini' : 'Claude';
+  const selectedModel = p.opusGateModel === 'carbon' ? 'carbon' : p.opusGateModel === 'codex' ? 'codex' : 'opus';
+  const poolName = selectedModel === 'carbon' ? 'Gemini' : selectedModel === 'codex' ? 'Codex CLI' : 'Claude';
+  const relayRepos = Array.isArray(p.codexRelayAllowedRepos) ? p.codexRelayAllowedRepos : [];
+  const currentRepo = normalizeRepoAllowlistPath(
+    typeof activeRepoPath === 'string' ? activeRepoPath : resolveActiveWorkspacePath()
+  );
+  const isCurrentAllowed = Boolean(currentRepo && relayRepos.some((repo) => isSameRepoAllowlistPath(repo, currentRepo)));
+  const relaySummary = relayRepos.length
+    ? relayRepos
+        .map(
+          (repo) =>
+            `<code>${esc(repo)}</code> <button type="button" class="agy-ms-link-btn" data-ms-codex-remove-repo="${esc(repo)}" aria-label="${esc(L(`移除 ${repo}`, `Remove ${repo}`))}">×</button>`
+        )
+        .join(' · ')
+    : esc(L('未配置（使用官方 OpenAI 时无需配置）', 'None configured (not required for official OpenAI endpoints)'));
+  const relayControlHtml = currentRepo
+    ? `<div class="agy-ms-input-row">
+        <button type="button" class="agy-ms-btn${isCurrentAllowed ? ' is-danger' : ''}" data-ms-action="codex-toggle-current-repo" data-ms-repo="${esc(currentRepo)}">${esc(isCurrentAllowed ? L('移除当前仓库', 'Remove Current Repo') : L('授权当前仓库', 'Allow Current Repo'))}</button>
+        <span class="agy-ms-row-desc">${esc(currentRepo)}</span>
+      </div>`
+    : `<div class="agy-ms-input-row">
+        <input type="text" class="agy-ms-input" data-ms-codex-repo-input="1" spellcheck="false" placeholder="${esc(L('输入仓库绝对路径，如 /path/to/repo', 'Absolute repo path, e.g. /path/to/repo'))}" />
+        <button type="button" class="agy-ms-btn" data-ms-action="codex-add-repo">${esc(L('添加', 'Add'))}</button>
+      </div>`;
   return `
       <div class="agy-ms-sec-hdr">${esc(L('协同策略', 'Orchestration Policy'))}</div>
       <div class="agy-ms-card">
@@ -658,13 +687,32 @@ export function renderL3OpusGate(p, { L }) {
           'opusGateModel',
           'studio',
           L('审查模型 (锁定 High)', 'Review Model (High)'),
-          L('选择关键节点把关模型（固定 High 思考档位）；配额熔断自动跟随所选模型的配额池', 'Choose checkpoint reviewer (locked to High effort); quota breaker follows its pool'),
+          L('选择关键节点把关模型（Carbon / Opus 固定 High 并受配额熔断；Codex 调用外部 Codex CLI 只读审查）', 'Choose checkpoint reviewer (Carbon / Opus use High + quota breaker; Codex dispatches read-only external Codex CLI)'),
           [
             ['carbon', 'Carbon High'],
             ['opus', 'Opus High'],
+            ['codex', 'Codex'],
           ],
           selectedModel
         )}
+      </div>
+
+      <div class="agy-ms-sec-hdr">${esc(L('Codex CLI 只读插件 (Opt-in)', 'Codex CLI Review Plugin (Opt-in)'))}</div>
+      <div class="agy-ms-card">
+        ${renderSwitchRow(
+          'codexPluginEnabled',
+          'studio',
+          L('启用 maga-codex 只读审查插件', 'Enable maga-codex Review Plugin'),
+          L('默认关闭（Opt-in）。启用后注册只读 MCP 工具 codex_review，复用本机 ~/.codex/ 登录态，绝不复制 auth.json', 'Off by default (opt-in). Syncs read-only codex_review MCP tool reusing local ~/.codex/ auth without copying secrets'),
+          Boolean(p.codexPluginEnabled)
+        )}
+        <div class="agy-ms-row is-stack">
+          <div class="agy-ms-row-text">
+            <div class="agy-ms-row-title">${esc(L('第三方中转站授权仓库白名单 (codexRelayAllowedRepos)', 'Third-Party Relay Repo Allowlist (codexRelayAllowedRepos)'))}</div>
+            <div class="agy-ms-row-desc">${relaySummary}</div>
+          </div>
+          ${relayControlHtml}
+        </div>
       </div>
 
       <div class="agy-ms-sec-hdr">${esc(L('关键把关节点', 'Checkpoint Triggers'))}</div>
@@ -677,6 +725,11 @@ export function renderL3OpusGate(p, { L }) {
 
       <div class="agy-ms-sec-hdr">${esc(L('配额熔断与限流', 'Quota Circuit Breaker'))}</div>
       <div class="agy-ms-card">
+        ${
+          selectedModel === 'codex'
+            ? `<div class="agy-ms-row"><div class="agy-ms-row-desc">${esc(L('当前已选择 Codex：外部 Codex CLI 池独立计费，不消耗 Claude / Gemini 配额（以下水位仅在切回 Carbon / Opus 时生效）。', 'Codex selected: runs on your external Codex CLI pool with 0 Claude / Gemini quota cost (floors below apply only to Carbon / Opus).'))}</div></div>`
+            : ''
+        }
         ${renderSegRow(
           'opusGateMinQuota5hPct',
           'studio-num',

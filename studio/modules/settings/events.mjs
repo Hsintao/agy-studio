@@ -1,6 +1,8 @@
 /**
  * Delegated DOM Click & Change Event Wiring for MAGA Unified Settings Root.
  */
+import { resolveActiveWorkspacePath } from '../../core/env.mjs';
+import { isSameRepoAllowlistPath, normalizeRepoAllowlistPath } from '../../shared/prefs-schema.mjs';
 import { PREVIEW_SAMPLE_GROUPS, buildDefaultPreviewSelectionMap } from './constants.mjs';
 import { handleRemoteSettingsClick, loadRemoteControlStatusIfNeeded } from './remote-events.mjs';
 import {
@@ -242,6 +244,41 @@ export function bindSettingsRootEvents(root, {
           const ok = await Promise.resolve(fn()).catch(() => false);
           if (!ok) flashToast('当前会话暂不可压缩', 'Cannot compact right now', 'error');
         }
+      } else if (act === 'codex-toggle-current-repo') {
+        const targetRepo = normalizeRepoAllowlistPath(
+          actionBtn.getAttribute('data-ms-repo') || resolveActiveWorkspacePath()
+        );
+        if (!targetRepo || targetRepo === '/' || /^[A-Za-z]:[\\/]?$/.test(targetRepo)) {
+          flashToast('未检测到有效工作区路径', 'No valid workspace repo detected', 'error');
+          return;
+        }
+        const curList = Array.isArray(studioPrefs.get().codexRelayAllowedRepos)
+          ? studioPrefs.get().codexRelayAllowedRepos
+          : [];
+        const exists = curList.some((r) => isSameRepoAllowlistPath(r, targetRepo));
+        const nextList = exists
+          ? curList.filter((r) => !isSameRepoAllowlistPath(r, targetRepo))
+          : [...curList, targetRepo];
+        studioPrefs.patch({ codexRelayAllowedRepos: nextList });
+        flashToast(
+          exists ? '✓ 已从白名单移除当前仓库' : '✓ 已将当前仓库加入白名单',
+          exists ? '✓ Removed current repo from allowlist' : '✓ Added current repo to allowlist'
+        );
+      } else if (act === 'codex-add-repo') {
+        const input = root.querySelector('[data-ms-codex-repo-input]');
+        const targetRepo = normalizeRepoAllowlistPath(input?.value || '');
+        if (!targetRepo || targetRepo === '/' || /^[A-Za-z]:[\\/]?$/.test(targetRepo)) {
+          flashToast('请输入有效的仓库目录路径', 'Enter a valid repository path', 'error');
+          return;
+        }
+        const curList = Array.isArray(studioPrefs.get().codexRelayAllowedRepos)
+          ? studioPrefs.get().codexRelayAllowedRepos
+          : [];
+        if (!curList.some((r) => isSameRepoAllowlistPath(r, targetRepo))) {
+          studioPrefs.patch({ codexRelayAllowedRepos: [...curList, targetRepo] });
+        }
+        if (input) input.value = '';
+        flashToast('✓ 已添加到白名单', '✓ Added to allowlist');
       } else if (act === 'ai-sugg-save' && typeof window.__agProjectCall === 'function') {
         const { apiKey, model, baseUrl } = readAiSuggestionsInputs(root);
         const res = await window.__agProjectCall('saveProjectSuggestionsConfig', { apiKey, model, baseUrl }, 5000).catch(() => null);
@@ -293,6 +330,19 @@ export function bindSettingsRootEvents(root, {
         }
         renderActiveHost(true);
       }
+      return;
+    }
+
+    const rmCodexRepoBtn = target.closest('[data-ms-codex-remove-repo]');
+    if (rmCodexRepoBtn) {
+      const targetRepo = rmCodexRepoBtn.getAttribute('data-ms-codex-remove-repo') || '';
+      const curList = Array.isArray(studioPrefs.get().codexRelayAllowedRepos)
+        ? studioPrefs.get().codexRelayAllowedRepos
+        : [];
+      studioPrefs.patch({
+        codexRelayAllowedRepos: curList.filter((r) => !isSameRepoAllowlistPath(r, targetRepo)),
+      });
+      flashToast('✓ 已从白名单移除', '✓ Removed from allowlist');
       return;
     }
 
@@ -454,6 +504,13 @@ export function bindSettingsRootEvents(root, {
         hiddenModels: Array.from(set),
       });
       flashToast('✓ 已保存', '✓ Saved');
+    }
+  });
+
+  root.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target?.matches?.('[data-ms-codex-repo-input]')) {
+      e.preventDefault();
+      root.querySelector('[data-ms-action="codex-add-repo"]')?.click();
     }
   });
 
