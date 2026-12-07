@@ -9,7 +9,7 @@
 import { markOwn, setAttr, setLeafText } from '../core/dom.mjs';
 import { getActiveRouteCid, isZhUi } from '../core/env.mjs';
 import { DRAWER_ID, NAV_WRAP_ID, PANEL_ID, ROOT_ID, SVG_BACK, SVG_CLOSE, SVG_GEAR, TRIGGER_ID, buildDefaultPreviewSelectionMap, computeSettingsDrawerTopInset, esc } from './settings/constants.mjs';
-import { bindSettingsRootEvents, loadAiSuggestionsConfigIfNeeded, loadGitWorkflowStatusIfNeeded, loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded, stopUpdateStatusPolling } from './settings/events.mjs';
+import { bindSettingsRootEvents, loadAiSuggestionsConfigIfNeeded, loadCodexStatusIfNeeded, loadGitWorkflowStatusIfNeeded, loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded, stopUpdateStatusPolling } from './settings/events.mjs';
 import { createFxPreviewController } from './settings/preview.mjs';
 import { renderL2Remote } from './settings/remote-view.mjs';
 import {
@@ -46,7 +46,7 @@ export function createStudioSettingsRuntime({
     fxPreviewSelectedByModel: buildDefaultPreviewSelectionMap(studioPrefs?.get?.()?.defaultTierByFamily),
     fxPreviewOrchOn: true,
     aiSuggestionsCfg: null, aiSuggestionsLoading: false, aiSuggestionsTestStatus: null,
-    gitWorkflowStatus: null, gitWorkflowLoading: false,
+    gitWorkflowStatus: null, gitWorkflowLoading: false, codexStatus: null, codexLoading: false,
     remoteStatus: null, remoteLoading: false, remotePairing: null,
     remoteDiagnostics: null, remoteDraft: null, remotePairRole: 'observe', remotePairTtl: 120,
   };
@@ -287,6 +287,7 @@ export function createStudioSettingsRuntime({
     loadGitWorkflowStatusIfNeeded(state, cur.view, () => renderActiveHost(true));
     loadRemoteControlStatusIfNeeded(state, cur.view, () => renderActiveHost(true));
     loadStudioVersionInfoIfNeeded(state, cur.view, () => renderActiveHost(true));
+    loadCodexStatusIfNeeded(state, cur.view, () => renderActiveHost(true));
     const meta = getViewMeta(cur.view, L);
     const viewCtx = {
       studioPrefs,

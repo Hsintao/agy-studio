@@ -642,7 +642,51 @@ export function renderL3HiddenModels(p, catalog, { L }) {
       </div>`;
 }
 
-export function renderL3OpusGate(p, { L, activeRepoPath } = {}) {
+function renderCodexStatusRow(state, L) {
+  const cs = state?.codexStatus || null;
+  const loading = Boolean(state?.codexLoading);
+  let badgeTone = 'muted';
+  let badgeText = loading ? L('检测中…', 'Probing…') : L('待检测', 'Not probed');
+  let summaryLine = loading
+    ? L('正在检测 Codex CLI、传输通道与配额…', 'Probing Codex CLI, transport & quota…')
+    : L('点击刷新查看 CLI 版本、传输模式与近 7 天统计', 'Click Refresh to inspect CLI version, transport & 7d stats');
+
+  if (cs) {
+    badgeTone = cs.codexAvailable ? (cs.isThirdPartyRelay ? 'warn' : 'ok') : 'err';
+    const prov = cs.provider || cs.transport?.providerId || '';
+    const modeLbl = cs.isThirdPartyRelay ? 'Relay' : 'Direct';
+    badgeText = prov ? `${prov} · ${modeLbl}` : modeLbl;
+    const cliPart = cs.codexAvailable ? (cs.codexVersion || 'codex') : L('未检测到 codex CLI', 'codex CLI unavailable');
+    const oq = cs.officialQuota;
+    const tel = cs.telemetry || {};
+    const runs7d = Number(tel.totalRuns || 0);
+    const usd7d = Number(tel.last7dEstimatedUsd || 0).toFixed(2);
+    const telPart = L(`7d 本地用量: ${runs7d} 次 · 约 $${usd7d}`, `7d local: ${runs7d} runs · ~$${usd7d}`);
+    if (oq?.available) {
+      const p5 = oq.primary && Number.isFinite(oq.primary.remainingPct) ? `${Math.round(oq.primary.remainingPct)}%` : '—';
+      const p7 = oq.secondary && Number.isFinite(oq.secondary.remainingPct) ? `${Math.round(oq.secondary.remainingPct)}%` : '—';
+      const plan = oq.planType ? ` (${oq.planType})` : '';
+      const quotaPart = L(`官方配额${plan}: 5h 剩 ${p5} · 7d 剩 ${p7}`, `Official${plan}: 5h ${p5} · 7d ${p7} left`);
+      summaryLine = `${cliPart} · ${quotaPart}`;
+    } else {
+      summaryLine = `${cliPart} · ${telPart}`;
+    }
+  }
+
+  return `
+      <div class="agy-ms-row" data-ms-codex-status="1">
+        <div class="agy-ms-row-text">
+          <div class="agy-ms-row-title">${esc(L('Codex CLI 状态与配额', 'Codex CLI Status & Quota'))}</div>
+          <div class="agy-ms-row-desc">${esc(summaryLine)}</div>
+        </div>
+        <span class="agy-ms-remote-dev-actions">
+          <span class="agy-ms-remote-pill" data-tone="${esc(badgeTone)}"><span class="agy-ms-remote-dot"></span>${esc(badgeText)}</span>
+          <button type="button" class="agy-ms-btn" data-ms-codex-refresh="1"${loading ? ' disabled' : ''}>${esc(loading ? L('刷新中', 'Checking') : L('刷新', 'Refresh'))}</button>
+        </span>
+      </div>`;
+}
+
+export function renderL3OpusGate(p, { state, L, activeRepoPath } = {}) {
   const cp = p.opusGateCheckpoints || { plan: true, risk: true, debug: true, stop: true };
   const selectedModel = p.opusGateModel === 'carbon' ? 'carbon' : p.opusGateModel === 'codex' ? 'codex' : 'opus';
   const poolName = selectedModel === 'carbon' ? 'Gemini' : selectedModel === 'codex' ? 'Codex CLI' : 'Claude';
@@ -697,7 +741,7 @@ export function renderL3OpusGate(p, { L, activeRepoPath } = {}) {
         )}
       </div>
 
-      <div class="agy-ms-sec-hdr">${esc(L('Codex CLI 只读插件 (Opt-in)', 'Codex CLI Review Plugin (Opt-in)'))}</div>
+      <div class="agy-ms-sec-hdr">${esc(L('Codex CLI 插件 (Opt-in)', 'Codex CLI Plugin (Opt-in)'))}</div>
       <div class="agy-ms-card">
         ${renderSwitchRow(
           'codexPluginEnabled',
@@ -706,6 +750,14 @@ export function renderL3OpusGate(p, { L, activeRepoPath } = {}) {
           L('默认关闭（Opt-in）。启用后注册只读 MCP 工具 codex_review，复用本机 ~/.codex/ 登录态，绝不复制 auth.json', 'Off by default (opt-in). Syncs read-only codex_review MCP tool reusing local ~/.codex/ auth without copying secrets'),
           Boolean(p.codexPluginEnabled)
         )}
+        ${renderSwitchRow(
+          'codexExecEnabled',
+          'studio',
+          L('启用 codex_exec 工作树隔离执行 (Phase 2)', 'Enable codex_exec Worktree Execution (Phase 2)'),
+          L('默认关闭。需同时开启上方插件；仅在独立 Git worktree 非受保护分支内以 --sandbox workspace-write 执行并自动做范围审计', 'Off by default. Requires plugin enabled; runs only inside linked non-protected Git worktrees under --sandbox workspace-write with diff scope audit'),
+          Boolean(p.codexExecEnabled)
+        )}
+        ${renderCodexStatusRow(state, L)}
         <div class="agy-ms-row is-stack">
           <div class="agy-ms-row-text">
             <div class="agy-ms-row-title">${esc(L('第三方中转站授权仓库白名单 (codexRelayAllowedRepos)', 'Third-Party Relay Repo Allowlist (codexRelayAllowedRepos)'))}</div>

@@ -75,8 +75,9 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   opusGateMinQuotaWeeklyPct: 15,
   opusGateMaxAutoPerSession: 2,
   opusGateCheckpoints: { plan: true, risk: true, debug: true, stop: true },
-  // Optional Codex CLI Review Plugin
+  // Optional Codex CLI Plugin (Review & Phase 2 Worktree Exec)
   codexPluginEnabled: false,
+  codexExecEnabled: false,
   codexRelayAllowedRepos: [],
   // Auto-Compact
   autoCompactMode: 'semi',
@@ -403,6 +404,7 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     opusGateMaxAutoPerSession: clampInt(src.opusGateMaxAutoPerSession, 1, 5, def.opusGateMaxAutoPerSession),
     opusGateCheckpoints: sanitizeOpusCheckpoints(src.opusGateCheckpoints, def),
     codexPluginEnabled: boolOr('codexPluginEnabled', Boolean(def.codexPluginEnabled)),
+    codexExecEnabled: boolOr('codexExecEnabled', Boolean(def.codexExecEnabled)),
     codexRelayAllowedRepos: sanitizeCodexRelayAllowedRepos(src.codexRelayAllowedRepos, def.codexRelayAllowedRepos),
     autoCompactMode,
     autoCompactThresholdPct: clampInt(src.autoCompactThresholdPct, 25, 85, def.autoCompactThresholdPct),

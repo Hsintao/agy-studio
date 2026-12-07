@@ -12,6 +12,22 @@ const OFFICIAL_OPENAI_HOSTS = new Set(['api.openai.com', 'chatgpt.com']);
 const ALLOWED_PROVIDER_FIELDS = new Set(['base_url', 'wire_api', 'name']);
 const ALLOWED_TOP_FIELDS = new Set(['model', 'model_provider', 'model_reasoning_effort', 'profile', 'openai_base_url', 'base_url']);
 const ALLOWED_PROFILE_FIELDS = new Set(['model', 'model_provider', 'model_reasoning_effort']);
+const PROTECTED_WORKFLOW_MODES = new Set(['worktree-only', 'protect-main']);
+
+export const PROTECTED_BRANCH_RE = /^(?:main|master|release\/.+)$/i;
+export const PROTECTED_PATH_PATTERNS = Object.freeze([
+  /(?:^|\/)\.git(?:\/|$)/i,
+  /(?:^|\/)\.githooks(?:\/|$)/i,
+  /(?:^|\/)\.agents(?:\/|$)/i,
+  /(?:^|\/)AGENTS\.md$/i,
+  /(?:^|\/)GEMINI\.md$/i,
+]);
+
+export function isProtectedPath(relPath) {
+  const norm = String(relPath || '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+  if (!norm) return false;
+  return PROTECTED_PATH_PATTERNS.some((re) => re.test(norm));
+}
 
 function stripTomlComment(line) {
   let quote = '';
@@ -63,10 +79,7 @@ function splitTomlDottedPath(raw) {
 function parseTomlStringValue(raw) {
   const s = String(raw || '').trim();
   if (!s || s.startsWith('"""') || s.startsWith("'''")) return null;
-  if (s.startsWith("'")) {
-    const end = s.indexOf("'", 1);
-    return end === -1 ? null : s.slice(1, end);
-  }
+  if (s.startsWith("'")) { const end = s.indexOf("'", 1); return end === -1 ? null : s.slice(1, end); }
   if (s.startsWith('"')) {
     let out = '';
     for (let i = 1; i < s.length; i += 1) {
@@ -86,32 +99,19 @@ function parseTomlStringValue(raw) {
 
 function splitTopLevelCommas(inner) {
   const items = [];
-  let cur = '';
-  let quote = '';
-  let escaped = false;
-  let depth = 0;
+  let cur = '', quote = '', escaped = false, depth = 0;
   for (let i = 0; i < inner.length; i += 1) {
     const ch = inner[i];
     if (quote === '"') {
       cur += ch;
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') quote = '';
+      if (escaped) escaped = false; else if (ch === '\\') escaped = true; else if (ch === '"') quote = '';
       continue;
     }
-    if (quote === "'") {
-      cur += ch;
-      if (ch === "'") quote = '';
-      continue;
-    }
+    if (quote === "'") { cur += ch; if (ch === "'") quote = ''; continue; }
     if (ch === '"' || ch === "'") quote = ch;
     else if (ch === '{' || ch === '[') depth += 1;
     else if (ch === '}' || ch === ']') depth = Math.max(0, depth - 1);
-    else if (ch === ',' && depth === 0) {
-      if (cur.trim()) items.push(cur.trim());
-      cur = '';
-      continue;
-    }
+    else if (ch === ',' && depth === 0) { if (cur.trim()) items.push(cur.trim()); cur = ''; continue; }
     cur += ch;
   }
   if (cur.trim()) items.push(cur.trim());
@@ -139,21 +139,11 @@ function parseTomlSectionHeader(trimmed) {
 }
 
 function countBracketDelta(str) {
-  let quote = '';
-  let escaped = false;
-  let delta = 0;
+  let quote = '', escaped = false, delta = 0;
   for (let i = 0; i < str.length; i += 1) {
     const ch = str[i];
-    if (quote === '"') {
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') quote = '';
-      continue;
-    }
-    if (quote === "'") {
-      if (ch === "'") quote = '';
-      continue;
-    }
+    if (quote === '"') { if (escaped) escaped = false; else if (ch === '\\') escaped = true; else if (ch === '"') quote = ''; continue; }
+    if (quote === "'") { if (ch === "'") quote = ''; continue; }
     if (ch === '"' || ch === "'") quote = ch;
     else if (ch === '[' || ch === '{') delta += 1;
     else if (ch === ']' || ch === '}') delta -= 1;
@@ -165,33 +155,19 @@ function assignParsedEntry(result, pathParts, rawVal) {
   if (pathParts.length === 0) return;
   const inlineObj = rawVal.startsWith('{') && rawVal.endsWith('}') ? parseTomlInlineTable(rawVal) : null;
   const strVal = inlineObj ? null : parseTomlStringValue(rawVal);
-
   if (pathParts.length === 1 && strVal !== null && ALLOWED_TOP_FIELDS.has(pathParts[0])) {
     result[pathParts[0]] = strVal;
     return;
   }
-  if (pathParts[0] === 'model_providers' && pathParts[1]) {
-    const pid = pathParts[1];
-    if (!result.model_providers[pid]) result.model_providers[pid] = {};
-    if (pathParts.length === 2 && inlineObj) {
-      for (const [k, v] of Object.entries(inlineObj)) {
-        if (ALLOWED_PROVIDER_FIELDS.has(k)) result.model_providers[pid][k] = v;
-      }
-    } else if (pathParts.length === 3 && strVal !== null && ALLOWED_PROVIDER_FIELDS.has(pathParts[2])) {
-      result.model_providers[pid][pathParts[2]] = strVal;
-    }
-    return;
-  }
-  if (pathParts[0] === 'profiles' && pathParts[1]) {
-    const profId = pathParts[1];
-    if (!result.profiles[profId]) result.profiles[profId] = {};
-    if (pathParts.length === 2 && inlineObj) {
-      for (const [k, v] of Object.entries(inlineObj)) {
-        if (ALLOWED_PROFILE_FIELDS.has(k)) result.profiles[profId][k] = v;
-      }
-    } else if (pathParts.length === 3 && strVal !== null && ALLOWED_PROFILE_FIELDS.has(pathParts[2])) {
-      result.profiles[profId][pathParts[2]] = strVal;
-    }
+  const bucketName = pathParts[0] === 'model_providers' ? 'model_providers' : pathParts[0] === 'profiles' ? 'profiles' : null;
+  const allowedFields = bucketName === 'model_providers' ? ALLOWED_PROVIDER_FIELDS : ALLOWED_PROFILE_FIELDS;
+  if (!bucketName || !pathParts[1]) return;
+  const key = pathParts[1];
+  if (!result[bucketName][key]) result[bucketName][key] = {};
+  if (pathParts.length === 2 && inlineObj) {
+    for (const [k, v] of Object.entries(inlineObj)) if (allowedFields.has(k)) result[bucketName][key][k] = v;
+  } else if (pathParts.length === 3 && strVal !== null && allowedFields.has(pathParts[2])) {
+    result[bucketName][key][pathParts[2]] = strVal;
   }
 }
 
@@ -200,44 +176,22 @@ function assignParsedEntry(result, pathParts, rawVal) {
  * Supports section headers, dotted keys, and single/multi-line inline tables.
  */
 export function parseCodexConfigToml(tomlText) {
-  const result = {
-    model: null,
-    model_provider: null,
-    model_reasoning_effort: null,
-    profile: null,
-    openai_base_url: null,
-    base_url: null,
-    model_providers: {},
-    profiles: {},
-  };
+  const result = { model: null, model_provider: null, model_reasoning_effort: null, profile: null, openai_base_url: null, base_url: null, model_providers: {}, profiles: {} };
   if (typeof tomlText !== 'string' || !tomlText.trim()) return result;
 
   const lines = tomlText.replace(/^\uFEFF/, '').split(/\r?\n/);
-  let sectionPrefix = [];
-  let inOtherSection = false;
-  let multilineDepth = 0;
-  let pendingTableParts = null;
-  let pendingTableBuf = '';
+  let sectionPrefix = [], inOtherSection = false, multilineDepth = 0, pendingTableParts = null, pendingTableBuf = '';
 
   for (const rawLine of lines) {
     const clean = stripTomlComment(rawLine).trim();
     if (!clean) continue;
-
     if (pendingTableParts) {
       pendingTableBuf += ` ${clean}`;
       multilineDepth = Math.max(0, multilineDepth + countBracketDelta(clean));
-      if (multilineDepth === 0) {
-        assignParsedEntry(result, pendingTableParts, pendingTableBuf.trim());
-        pendingTableParts = null;
-        pendingTableBuf = '';
-      }
+      if (multilineDepth === 0) { assignParsedEntry(result, pendingTableParts, pendingTableBuf.trim()); pendingTableParts = null; pendingTableBuf = ''; }
       continue;
     }
-    if (multilineDepth > 0) {
-      multilineDepth = Math.max(0, multilineDepth + countBracketDelta(clean));
-      continue;
-    }
-
+    if (multilineDepth > 0) { multilineDepth = Math.max(0, multilineDepth + countBracketDelta(clean)); continue; }
     const header = parseTomlSectionHeader(clean);
     if (header) {
       inOtherSection = false;
@@ -246,34 +200,23 @@ export function parseCodexConfigToml(tomlText) {
         if (header.parts.length === 2) {
           const bucket = header.parts[0] === 'model_providers' ? result.model_providers : result.profiles;
           if (!bucket[header.parts[1]]) bucket[header.parts[1]] = {};
-        } else if (header.parts.length > 2) {
-          inOtherSection = true;
-        }
-      } else {
-        sectionPrefix = [];
-        inOtherSection = true;
-      }
+        } else if (header.parts.length > 2) inOtherSection = true;
+      } else { sectionPrefix = []; inOtherSection = true; }
       continue;
     }
     if (inOtherSection) continue;
-
     const eqIdx = clean.indexOf('=');
     if (eqIdx <= 0) continue;
     const keyParts = splitTomlDottedPath(clean.slice(0, eqIdx).trim());
     const fullParts = sectionPrefix.length > 0 ? [...sectionPrefix, ...keyParts] : keyParts;
     const rawVal = clean.slice(eqIdx + 1).trim();
-
     if ((rawVal.startsWith('[') || rawVal.startsWith('{')) && countBracketDelta(rawVal) > 0) {
       multilineDepth = countBracketDelta(rawVal);
-      if (rawVal.startsWith('{')) {
-        pendingTableParts = fullParts;
-        pendingTableBuf = rawVal;
-      }
+      if (rawVal.startsWith('{')) { pendingTableParts = fullParts; pendingTableBuf = rawVal; }
       continue;
     }
     assignParsedEntry(result, fullParts, rawVal);
   }
-
   if (result.profile && result.profiles[result.profile]) {
     const prof = result.profiles[result.profile];
     if (prof.model) result.model = prof.model;
@@ -363,7 +306,7 @@ function expandHomePrefix(rawPath, homeDir, pathMod) {
 }
 
 function canonicalizePath(rawPath, opts = {}) {
-  const fsMod = opts.fsMod || fs;
+  const fsMod = opts.fsMod || opts.fsImpl || fs;
   const { homeDir, pathMod } = resolvePolicyPaths(opts);
   const expanded = expandHomePrefix(rawPath, homeDir, pathMod);
   if (!expanded) return '';
@@ -373,6 +316,27 @@ function canonicalizePath(rawPath, opts = {}) {
     if (typeof fsMod.realpathSync === 'function') return fsMod.realpathSync(resolved);
   } catch {}
   return resolved;
+}
+
+export function canonicalizeMaybeMissingPath(candidateAbs, fsMod = fs, pathMod = path) {
+  const realFn = fsMod.realpathSync?.native || fsMod.realpathSync || null;
+  if (!realFn) return candidateAbs;
+  try {
+    return realFn(candidateAbs);
+  } catch {
+    const suffix = [];
+    let cur = candidateAbs;
+    while (true) {
+      if (typeof fsMod.lstatSync === 'function') {
+        try { if (fsMod.lstatSync(cur).isSymbolicLink()) return null; } catch {}
+      }
+      const parent = pathMod.dirname(cur);
+      if (parent === cur) return candidateAbs;
+      suffix.push(pathMod.basename(cur));
+      cur = parent;
+      try { return pathMod.join(realFn(cur), ...suffix.reverse()); } catch {}
+    }
+  }
 }
 
 function isDriveOrFsRoot(canonicalPath, platform) {
@@ -451,45 +415,19 @@ export function evaluateRepoAccess(targetCwd, opts = {}) {
   const transport = classifyCodexTransport(config, opts);
 
   if (typeof targetCwd !== 'string' || !targetCwd.trim()) {
-    return {
-      allowed: false,
-      code: 'invalid_cwd',
-      reason: 'Target working directory (cwd) is required.',
-      cwd: '',
-      gitRoot: null,
-      transport,
-      matchedAllowlistEntry: null,
-    };
+    return { allowed: false, code: 'invalid_cwd', reason: 'Target working directory (cwd) is required.', cwd: '', gitRoot: null, transport, matchedAllowlistEntry: null };
   }
 
   const canonicalCwd = canonicalizePath(targetCwd, opts);
   let isDir = false;
-  try {
-    isDir = Boolean(canonicalCwd && fsMod.statSync(canonicalCwd).isDirectory());
-  } catch {}
+  try { isDir = Boolean(canonicalCwd && fsMod.statSync(canonicalCwd).isDirectory()); } catch {}
   if (!isDir) {
-    return {
-      allowed: false,
-      code: 'invalid_cwd',
-      reason: `Target directory does not exist or is not a directory: ${targetCwd}`,
-      cwd: canonicalCwd || targetCwd,
-      gitRoot: null,
-      transport,
-      matchedAllowlistEntry: null,
-    };
+    return { allowed: false, code: 'invalid_cwd', reason: `Target directory does not exist or is not a directory: ${targetCwd}`, cwd: canonicalCwd || targetCwd, gitRoot: null, transport, matchedAllowlistEntry: null };
   }
 
   const gitRoot = detectGitRoot(canonicalCwd, opts);
   if (!transport.isThirdPartyRelay) {
-    return {
-      allowed: true,
-      code: 'allowed_official_openai',
-      reason: 'Official OpenAI direct transport; repository allowlist not required.',
-      cwd: canonicalCwd,
-      gitRoot,
-      transport,
-      matchedAllowlistEntry: null,
-    };
+    return { allowed: true, code: 'allowed_official_openai', reason: 'Official OpenAI direct transport; repository allowlist not required.', cwd: canonicalCwd, gitRoot, transport, matchedAllowlistEntry: null };
   }
 
   const allowlist = loadAllowedRepos(opts);
@@ -497,15 +435,7 @@ export function evaluateRepoAccess(targetCwd, opts = {}) {
   const gitRootAllowed = !gitRoot || allowlist.some((entry) => isPathWithin(gitRoot, entry, platform));
 
   if (cwdMatch && gitRootAllowed) {
-    return {
-      allowed: true,
-      code: 'allowed_relay_allowlisted',
-      reason: `Repository allowlisted for third-party relay (${transport.providerId}: ${transport.baseUrl || 'custom provider'}).`,
-      cwd: canonicalCwd,
-      gitRoot,
-      transport,
-      matchedAllowlistEntry: cwdMatch,
-    };
+    return { allowed: true, code: 'allowed_relay_allowlisted', reason: `Repository allowlisted for third-party relay (${transport.providerId}: ${transport.baseUrl || 'custom provider'}).`, cwd: canonicalCwd, gitRoot, transport, matchedAllowlistEntry: cwdMatch };
   }
 
   const repoDisplay = gitRoot || canonicalCwd;
@@ -517,11 +447,111 @@ export function evaluateRepoAccess(targetCwd, opts = {}) {
       `is treated as a non-OpenAI relay, and '${repoDisplay}' is not explicitly allowlisted (unlisted repos and ~/Research/** are never auto-allowed). ` +
       `To permit this repository, add '${repoDisplay}' to codexRelayAllowedRepos in AGY Studio Settings (studio-prefs.json) ` +
       `or set AGY_CODEX_ALLOWED_REPOS, or switch ~/.codex/config.toml to the official OpenAI direct endpoint.`,
-    cwd: canonicalCwd,
-    gitRoot,
-    transport,
-    matchedAllowlistEntry: null,
+    cwd: canonicalCwd, gitRoot, transport, matchedAllowlistEntry: null,
   };
+}
+
+function readJsonSafe(filePath, fsMod) {
+  try { return fsMod.existsSync(filePath) ? JSON.parse(fsMod.readFileSync(filePath, 'utf8')) : null; } catch { return null; }
+}
+
+/** Fail-closed opt-in gate for Codex write execution (`codex_exec` / `codex_resume`). */
+export function isCodexExecEnabled({ env = process.env, stateDir, homeDir, platform, fsImpl = fs, fsMod } = {}) {
+  const fsUse = fsImpl || fsMod || fs;
+  const resolved = resolvePolicyPaths({ env, stateDir, homeDir, platform });
+  const prefs = readJsonSafe(resolved.pathMod.join(resolved.stateDir, 'studio-prefs.json'), fsUse);
+  if (prefs?.codexExecEnabled === true) return { enabled: true, source: 'prefs' };
+  if (String(env?.AGY_CODEX_EXEC_ENABLED || '').trim() === '1') return { enabled: true, source: 'env' };
+  return { enabled: false, source: 'default' };
+}
+
+/** Enforce linked-worktree and branch isolation before any Codex write execution. */
+export function evaluateWorktreeIsolation({ cwd, allowNonWorktree = false, execFileSyncFn = execFileSync, fsImpl = fs, fsMod, env = process.env, stateDir, homeDir, platform } = {}) {
+  const fsUse = fsImpl || fsMod || fs;
+  const policyOpts = { env, stateDir, homeDir, platform, fsMod: fsUse };
+  const { pathMod, stateDir: resolvedStateDir, platform: plat } = resolvePolicyPaths(policyOpts);
+  const fail = (code, reason, extra = {}) => ({ allowed: false, code, reason, worktreeRoot: null, branch: null, isLinkedWorktree: false, isProtectedRepo: false, ...extra });
+
+  if (typeof cwd !== 'string' || !cwd.trim()) return fail('not_a_git_repo', 'Working directory (cwd) is required.');
+  const canonicalCwd = canonicalizePath(cwd, policyOpts);
+  let isDir = false;
+  try { isDir = Boolean(canonicalCwd && fsUse.statSync(canonicalCwd).isDirectory()); } catch {}
+  if (!isDir) return fail('not_a_git_repo', `Target directory does not exist or is not a Git repository: ${cwd}`);
+
+  const gitOpts = { encoding: 'utf8', timeout: 3000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] };
+  let revLines = [];
+  try {
+    const out = execFileSyncFn('git', ['-C', canonicalCwd, 'rev-parse', '--is-inside-work-tree', '--show-toplevel', '--git-dir', '--git-common-dir'], gitOpts);
+    revLines = String(out || '').trim().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  } catch {
+    return fail('not_a_git_repo', `Target directory is not inside a Git work tree: ${canonicalCwd}`);
+  }
+  if (revLines[0] !== 'true' || revLines.length < 4) return fail('not_a_git_repo', `Target directory is not inside a Git work tree: ${canonicalCwd}`);
+
+  const worktreeRoot = canonicalizePath(revLines[1], policyOpts);
+  const gitDir = canonicalizePath(pathMod.resolve(canonicalCwd, revLines[2]), policyOpts);
+  const gitCommonDir = canonicalizePath(pathMod.resolve(canonicalCwd, revLines[3]), policyOpts);
+  const isLinkedWorktree = plat === 'win32' ? gitDir.toLowerCase() !== gitCommonDir.toLowerCase() : gitDir !== gitCommonDir;
+
+  const commonParent = pathMod.basename(gitCommonDir) === '.git' ? pathMod.dirname(gitCommonDir) : '';
+  const hasHooksGuard = fsUse.existsSync(pathMod.join(worktreeRoot, '.githooks', 'guard-main-branch.mjs')) ||
+    Boolean(commonParent && fsUse.existsSync(pathMod.join(commonParent, '.githooks', 'guard-main-branch.mjs')));
+  const repoPrefs = readJsonSafe(pathMod.join(worktreeRoot, 'studio-prefs.json'), fsUse);
+  const statePrefs = readJsonSafe(pathMod.join(resolvedStateDir, 'studio-prefs.json'), fsUse);
+  const isProtectedRepo = Boolean(hasHooksGuard || PROTECTED_WORKFLOW_MODES.has(repoPrefs?.gitWorkflowMode) || PROTECTED_WORKFLOW_MODES.has(statePrefs?.gitWorkflowMode));
+
+  let branch = null;
+  try {
+    const sym = execFileSyncFn('git', ['-C', canonicalCwd, 'symbolic-ref', '--short', '-q', 'HEAD'], gitOpts);
+    branch = String(sym || '').trim() || null;
+  } catch {}
+
+  if (!branch) return fail('detached_head_blocked', 'Detached HEAD is blocked for Codex write execution; check out a named feature branch in a linked worktree.', { worktreeRoot, branch: null, isLinkedWorktree, isProtectedRepo });
+  if (PROTECTED_BRANCH_RE.test(branch)) return fail('protected_branch_blocked', `Protected branch '${branch}' is blocked for Codex write execution; use a feature branch in a linked worktree.`, { worktreeRoot, branch, isLinkedWorktree, isProtectedRepo });
+
+  if (!isLinkedWorktree) {
+    if (allowNonWorktree !== true || isProtectedRepo) {
+      return fail('worktree_required', isProtectedRepo ? 'Repository enforces protected workflow; create and target a linked Git worktree.' : 'Codex write execution requires a linked Git worktree (pass allow_non_worktree: true only for unprotected feature branches).', { worktreeRoot, branch, isLinkedWorktree: false, isProtectedRepo });
+    }
+    return { allowed: true, code: 'allowed_primary_feature_branch', mode: 'primary_feature_branch', reason: `Allowed on unprotected primary feature branch '${branch}'.`, worktreeRoot, branch, isLinkedWorktree: false, isProtectedRepo: false };
+  }
+  return { allowed: true, code: 'allowed_linked_worktree', mode: 'linked_worktree', reason: `Allowed in linked worktree on branch '${branch}'.`, worktreeRoot, branch, isLinkedWorktree: true, isProtectedRepo };
+}
+
+/** Validate declared owned_files (including not-yet-created paths) inside canonical worktreeRoot. */
+export function validateOwnedFiles(worktreeRoot, ownedFiles, { fsImpl = fs, fsMod, platform = process.platform } = {}) {
+  if (ownedFiles === undefined || ownedFiles === null) return { ok: true, normalized: [], rejected: [] };
+  if (!Array.isArray(ownedFiles)) return { ok: false, normalized: [], rejected: [{ path: String(ownedFiles), reason: 'invalid_type' }] };
+  const fsUse = fsImpl || fsMod || fs;
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  const canonicalRoot = canonicalizeMaybeMissingPath(pathMod.resolve(String(worktreeRoot || '')), fsUse, pathMod);
+  if (!canonicalRoot || isDriveOrFsRoot(canonicalRoot, platform)) {
+    return { ok: false, normalized: [], rejected: [{ path: String(worktreeRoot || ''), reason: 'invalid_worktree_root' }] };
+  }
+
+  const normalized = [];
+  const rejected = [];
+  const seen = new Set();
+  for (const rawEntry of ownedFiles.slice(0, 128)) {
+    if (typeof rawEntry !== 'string') { rejected.push({ path: String(rawEntry), reason: 'invalid_entry' }); continue; }
+    const trimmed = rawEntry.trim();
+    if (!trimmed || trimmed.includes('\0') || trimmed.split(/[\\/]/).includes('..')) {
+      rejected.push({ path: rawEntry, reason: 'path_traversal_or_empty' });
+      continue;
+    }
+    const isDirPrefix = /[\\/]$/.test(trimmed);
+    const resolvedInput = pathMod.resolve(canonicalRoot, trimmed);
+    const canonicalTarget = canonicalizeMaybeMissingPath(resolvedInput, fsUse, pathMod);
+    if (!canonicalTarget || !isPathWithin(canonicalTarget, canonicalRoot, platform)) {
+      rejected.push({ path: rawEntry, reason: 'outside_worktree' });
+      continue;
+    }
+    const rel = pathMod.relative(canonicalRoot, canonicalTarget);
+    let posixRel = rel ? rel.split(pathMod.sep).join('/') : '.';
+    if (isDirPrefix && posixRel !== '.' && !posixRel.endsWith('/')) posixRel += '/';
+    if (!seen.has(posixRel)) { seen.add(posixRel); normalized.push(posixRel); }
+  }
+  return { ok: rejected.length === 0, normalized, rejected };
 }
 
 export function redactMaskedOutput(text) {

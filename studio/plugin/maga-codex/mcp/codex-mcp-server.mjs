@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import {
   classifyCodexTransport,
   evaluateRepoAccess,
+  evaluateWorktreeIsolation,
+  isCodexExecEnabled,
   probeCodexAuthStatus,
   readCodexConfig,
 } from './lib/codex-policy.mjs';
@@ -21,8 +23,16 @@ import {
   reapStaleRecordedPids,
   runCodexReview,
 } from './lib/codex-runner.mjs';
+import { runCodexExec, runCodexResume } from './lib/codex-exec.mjs';
+import { probeOfficialCodexQuota, summarizeCodexTelemetry } from './lib/codex-quota.mjs';
 
 const DEFAULT_PROTOCOL_VERSION = '2025-03-26';
+
+function pickFields(obj, keys) {
+  const out = {};
+  for (const k of keys) if (Object.prototype.hasOwnProperty.call(obj, k) && obj[k] !== undefined) out[k] = obj[k];
+  return out;
+}
 
 export const MCP_TOOLS = Object.freeze([
   {
@@ -55,21 +65,105 @@ export const MCP_TOOLS = Object.freeze([
     },
   },
   {
+    name: 'codex_exec',
+    description:
+      'Run an opt-in worktree-isolated Codex write session (--sandbox workspace-write) with explicit owned_files fence, pre/post git delta audit, and strict schema output.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['cwd', 'prompt', 'owned_files'],
+      properties: {
+        cwd: { type: 'string', description: 'Linked Git worktree directory path.' },
+        prompt: { type: 'string', description: 'Clear implementation spec and verification instructions (no secrets).' },
+        owned_files: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Worktree-relative file paths or directory prefixes Codex may edit or create.',
+        },
+        model: { type: 'string', description: 'Optional Codex model override.' },
+        reasoning_effort: {
+          type: 'string',
+          enum: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+          description: 'Optional reasoning effort override.',
+        },
+        timeout_sec: {
+          type: 'number',
+          description: 'Optional wall-clock timeout in seconds (clamped 5..1800, default 900).',
+        },
+        allow_non_worktree: {
+          type: 'boolean',
+          description: 'Allow unprotected primary feature branch when true (never overrides protected repos/branches).',
+        },
+        ephemeral: {
+          type: 'boolean',
+          description: 'Pass --ephemeral (default false so session_id can be resumed).',
+        },
+      },
+    },
+  },
+  {
+    name: 'codex_resume',
+    description:
+      'Resume an earlier worktree-isolated Codex write session by session_id under workspace-write config and owned_files audit.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['cwd', 'session_id', 'prompt'],
+      properties: {
+        cwd: { type: 'string', description: 'Linked Git worktree directory path.' },
+        session_id: { type: 'string', description: 'Thread/session identifier returned by an earlier codex_exec run.' },
+        prompt: { type: 'string', description: 'Follow-up instructions (no secrets).' },
+        owned_files: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Worktree-relative file paths or directory prefixes permitted for this turn.',
+        },
+        model: { type: 'string', description: 'Optional Codex model override.' },
+        reasoning_effort: {
+          type: 'string',
+          enum: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+          description: 'Optional reasoning effort override.',
+        },
+        timeout_sec: {
+          type: 'number',
+          description: 'Optional wall-clock timeout in seconds (clamped 5..1800, default 900).',
+        },
+        allow_non_worktree: {
+          type: 'boolean',
+          description: 'Allow unprotected primary feature branch when true.',
+        },
+      },
+    },
+  },
+  {
     name: 'codex_status',
     description:
-      'Inspect local Codex CLI binary, auth configuration boolean, active provider/relay transport, active jobs, and optional repository allowlist verdict.',
+      'Inspect local Codex CLI binary, auth configuration boolean, active provider/relay transport, exec opt-in, active jobs, telemetry, and optional repo/worktree verdict.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        cwd: { type: 'string', description: 'Optional target repository path to evaluate against relay policy.' },
+        cwd: { type: 'string', description: 'Optional target repository/worktree path to evaluate against relay and worktree policy.' },
+      },
+    },
+  },
+  {
+    name: 'codex_quota',
+    description:
+      'Probe official ChatGPT Codex rate limits via app-server (short-circuits on third-party relays) and summarize local Codex telemetry/cost.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        window_days: { type: 'number', description: 'Telemetry window in days (default 7).' },
+        probe_official: { type: 'boolean', description: 'Whether to query app-server for official quota (default true; skipped on relays).' },
       },
     },
   },
   {
     name: 'codex_cancel',
     description:
-      'Cancel a specific running codex_review job by job_id or cancel all active jobs ("all"), terminating entire process trees.',
+      'Cancel a specific running codex_review/codex_exec/codex_resume job by job_id or cancel all active jobs ("all"), terminating entire process trees.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -100,13 +194,30 @@ function makeToolResultPayload(obj, isError = false) {
 export async function handleToolCall(name, rawArgs = {}, runtimeOpts = {}) {
   const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {};
   const runnerFn = runtimeOpts.runCodexReviewFn || runCodexReview;
+  const execFn = runtimeOpts.runCodexExecFn || runCodexExec;
+  const resumeFn = runtimeOpts.runCodexResumeFn || runCodexResume;
+  const probeQuotaFn = runtimeOpts.probeOfficialCodexQuotaFn || probeOfficialCodexQuota;
+  const summarizeTelemetryFn = runtimeOpts.summarizeCodexTelemetryFn || summarizeCodexTelemetry;
   const cancelJobFn = runtimeOpts.cancelJobFn || cancelJob;
   const killAllFn = runtimeOpts.killAllActiveJobsFn || killAllActiveJobs;
   const listJobsFn = runtimeOpts.listActiveJobsFn || listActiveJobs;
   const registry = runtimeOpts.jobRegistry || defaultActiveJobs;
 
   if (name === 'codex_review') {
-    const res = await runnerFn(args, runtimeOpts);
+    const cleanArgs = pickFields(args, ['cwd', 'prompt', 'files', 'model', 'reasoning_effort', 'timeout_sec']);
+    const res = await runnerFn(cleanArgs, runtimeOpts);
+    return makeToolResultPayload(res, !res?.ok);
+  }
+
+  if (name === 'codex_exec') {
+    const cleanArgs = pickFields(args, ['cwd', 'prompt', 'owned_files', 'model', 'reasoning_effort', 'timeout_sec', 'allow_non_worktree', 'ephemeral']);
+    const res = await execFn(cleanArgs, runtimeOpts);
+    return makeToolResultPayload(res, !res?.ok);
+  }
+
+  if (name === 'codex_resume') {
+    const cleanArgs = pickFields(args, ['cwd', 'session_id', 'prompt', 'owned_files', 'model', 'reasoning_effort', 'timeout_sec', 'allow_non_worktree']);
+    const res = await resumeFn(cleanArgs, runtimeOpts);
     return makeToolResultPayload(res, !res?.ok);
   }
 
@@ -115,6 +226,8 @@ export async function handleToolCall(name, rawArgs = {}, runtimeOpts = {}) {
     const { exists, configPath, config } = readCodexConfig(runtimeOpts);
     const transport = classifyCodexTransport(config, runtimeOpts);
     const auth = probeCodexAuthStatus(runtimeOpts);
+    const execEnabled = isCodexExecEnabled(runtimeOpts);
+    const telemetry = summarizeTelemetryFn(runtimeOpts);
     const activeJobs = listJobsFn(registry, runtimeOpts.now || Date.now);
     const status = {
       ok: true,
@@ -131,12 +244,25 @@ export async function handleToolCall(name, rawArgs = {}, runtimeOpts = {}) {
         reasoning_effort: config.model_reasoning_effort || null,
       },
       transport,
+      exec_enabled: execEnabled,
+      telemetry,
       active_jobs: activeJobs,
     };
     if (typeof args.cwd === 'string' && args.cwd.trim()) {
       status.repo_access = evaluateRepoAccess(args.cwd, runtimeOpts);
+      status.worktree_isolation = evaluateWorktreeIsolation({ ...runtimeOpts, cwd: args.cwd });
     }
     return makeToolResultPayload(status, false);
+  }
+
+  if (name === 'codex_quota') {
+    const { config } = readCodexConfig(runtimeOpts);
+    const transport = classifyCodexTransport(config, runtimeOpts);
+    const officialQuota = args.probe_official === false
+      ? { available: false, reason: 'probe_skipped', accountType: null, planType: null, primary: null, secondary: null, credits: null }
+      : await probeQuotaFn({ ...runtimeOpts, transport });
+    const telemetry = summarizeTelemetryFn({ ...runtimeOpts, windowDays: args.window_days });
+    return makeToolResultPayload({ ok: true, transport, official_quota: officialQuota, telemetry }, false);
   }
 
   if (name === 'codex_cancel') {

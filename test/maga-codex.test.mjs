@@ -101,7 +101,10 @@ test('Static invariants: plugin layout, AGENTS.md < 600B, I5 zero external impor
   assert.equal(MAX_CONCURRENT_JOBS, 2);
 
   const mcpCfg = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'mcp_config.json'), 'utf8'));
-  assert.deepEqual(Object.keys(mcpCfg.mcpServers['maga-codex'].tools).sort(), ['codex_cancel', 'codex_review', 'codex_status']);
+  assert.deepEqual(
+    Object.keys(mcpCfg.mcpServers['maga-codex'].tools).sort(),
+    ['codex_cancel', 'codex_exec', 'codex_quota', 'codex_resume', 'codex_review', 'codex_status'],
+  );
   assert.equal(mcpCfg.mcpServers['maga-codex'].tools.codex_review.background, 'always');
 
   const ruleText = fs.readFileSync(path.join(PLUGIN_DIR, 'rules', 'AGENTS.md'), 'utf8');
@@ -487,5 +490,8 @@ test('codex-mcp-server: real stdio subprocess smoke + stderr auth redaction', as
   assert.equal(exitCode, 0, `stderr: ${stderr}`);
   const lines = stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l));
   assert.equal(lines.length, 2);
-  assert.deepEqual(lines[1].result.tools.map((t) => t.name), ['codex_review', 'codex_status', 'codex_cancel']);
+  assert.deepEqual(
+    lines[1].result.tools.map((t) => t.name),
+    ['codex_review', 'codex_exec', 'codex_resume', 'codex_status', 'codex_quota', 'codex_cancel'],
+  );
 });

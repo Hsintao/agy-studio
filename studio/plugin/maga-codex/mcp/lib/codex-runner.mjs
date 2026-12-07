@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  canonicalizeMaybeMissingPath,
   evaluateRepoAccess,
   isPathWithin,
   readCodexConfig,
@@ -25,11 +26,11 @@ export const DEFAULT_MODEL = 'gpt-6.2-sol';
 export const DEFAULT_REASONING_EFFORT = 'high';
 export const MAX_CONCURRENT_JOBS = 2;
 
-const MODEL_ID_RE = /^[A-Za-z0-9][\w.:-]{0,127}$/;
-const PROVIDER_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+export const MODEL_ID_RE = /^[A-Za-z0-9][\w.:-]{0,127}$/;
+export const PROVIDER_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const VALID_VERDICTS = new Set(['APPROVE', 'REVISE', 'HOLD']);
 const VALID_SEVERITIES = new Set(['P0', 'P1', 'P2']);
-const VALID_EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh']);
+export const VALID_EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh']);
 const ROOT_KEYS = new Set(['verdict', 'summary', 'findings', 'commands_run']);
 const FINDING_KEYS = new Set(['severity', 'line_range', 'title', 'failure_scenario', 'minimal_fix']);
 
@@ -37,35 +38,25 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 export const DEFAULT_REVIEW_SCHEMA_PATH = path.join(__dirname, 'review-schema.json');
 export const defaultActiveJobs = new Map();
+export const ACTIVE_JOBS = defaultActiveJobs;
 
 const isPlainObject = (val) => Boolean(val) && typeof val === 'object' && !Array.isArray(val);
-const sanitizeEffortToken = (val, fallback) => String(val || '').replace(/[\r\n"'`\\]/g, '').trim().toLowerCase() || fallback;
+export const sanitizeEffortToken = (val, fallback = DEFAULT_REASONING_EFFORT) =>
+  String(val || '').replace(/[\r\n"'`\\]/g, '').trim().toLowerCase() || fallback;
+
+export function validateModelId(rawModel, fallback = DEFAULT_MODEL) {
+  const candidate = rawModel !== undefined && rawModel !== null && rawModel !== '' ? rawModel : fallback;
+  if (typeof candidate !== 'string' || !MODEL_ID_RE.test(candidate.trim())) {
+    return { ok: false, error: 'invalid_model', model: String(candidate) };
+  }
+  return { ok: true, model: candidate.trim() };
+}
 
 export function resolveEffectiveTimeoutMs(timeoutSec, opts = {}) {
   if (Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0) return Math.max(10, Math.round(opts.timeoutMs));
   const sec = Number(timeoutSec);
   if (!Number.isFinite(sec) || sec <= 0) return DEFAULT_TIMEOUT_MS;
   return Math.max(MIN_TIMEOUT_MS, Math.min(MAX_TIMEOUT_MS, Math.round(sec * 1000)));
-}
-
-function canonicalizeMaybeMissingPath(candidateAbs, fsMod, pathMod) {
-  const realFn = fsMod.realpathSync?.native || fsMod.realpathSync || null;
-  if (!realFn) return candidateAbs;
-  try {
-    return realFn(candidateAbs);
-  } catch {
-    const suffix = [];
-    let cur = candidateAbs;
-    while (true) {
-      const parent = pathMod.dirname(cur);
-      if (parent === cur) return candidateAbs;
-      suffix.push(pathMod.basename(cur));
-      cur = parent;
-      try {
-        return pathMod.join(realFn(cur), ...suffix.reverse());
-      } catch {}
-    }
-  }
 }
 
 export function validateFocusFiles(files, cwd, opts = {}) {
@@ -75,6 +66,7 @@ export function validateFocusFiles(files, cwd, opts = {}) {
   const platform = opts.platform || process.platform;
   const pathMod = platform === 'win32' ? path.win32 : path.posix;
   const canonicalCwd = canonicalizeMaybeMissingPath(pathMod.resolve(cwd), fsMod, pathMod);
+  if (!canonicalCwd) return { ok: false, error: 'file_outside_cwd', path: String(cwd) };
   const normalized = [];
 
   for (const rawEntry of files.slice(0, 64)) {
@@ -82,7 +74,7 @@ export function validateFocusFiles(files, cwd, opts = {}) {
     const trimmed = rawEntry.trim();
     if (!trimmed) continue;
     const canonicalFile = canonicalizeMaybeMissingPath(pathMod.resolve(canonicalCwd, trimmed), fsMod, pathMod);
-    if (!isPathWithin(canonicalFile, canonicalCwd, platform)) return { ok: false, error: 'file_outside_cwd', path: rawEntry };
+    if (!canonicalFile || !isPathWithin(canonicalFile, canonicalCwd, platform)) return { ok: false, error: 'file_outside_cwd', path: rawEntry };
     const rel = pathMod.relative(canonicalCwd, canonicalFile);
     normalized.push(rel ? rel.split(pathMod.sep).join('/') : '.');
   }
@@ -169,6 +161,61 @@ function extractUsageFromEvent(ev) {
   if (![input, cached, output, reasoning].some((n) => Number.isFinite(n) && n > 0)) return null;
   const clamp0 = (n) => (Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0);
   return { input_tokens: clamp0(input), cached_input_tokens: clamp0(cached), output_tokens: clamp0(output), reasoning_output_tokens: clamp0(reasoning) };
+}
+
+export function createJsonlAccumulator() {
+  return { thread_id: null, usage: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0 }, _lastAnyUsage: null, _turnUsageCount: 0, _seenCmds: new Set(), commands_run: [] };
+}
+
+export function consumeJsonlEvent(rawLineOrObj, acc) {
+  let ev = rawLineOrObj;
+  if (typeof rawLineOrObj === 'string') {
+    const trimmed = rawLineOrObj.trim();
+    if (!trimmed) return;
+    try { ev = JSON.parse(trimmed); } catch { return; }
+  }
+  if (!ev || typeof ev !== 'object') return;
+  if (!acc.thread_id && typeof ev.thread_id === 'string' && ev.thread_id.trim()) acc.thread_id = ev.thread_id.trim();
+  if (!acc.thread_id && typeof ev.thread?.id === 'string' && ev.thread.id.trim()) acc.thread_id = ev.thread.id.trim();
+  const u = extractUsageFromEvent(ev);
+  if (u) {
+    acc._lastAnyUsage = u;
+    if (ev.type === 'turn.completed') {
+      acc._turnUsageCount += 1;
+      acc.usage.input_tokens += u.input_tokens;
+      acc.usage.cached_input_tokens += u.cached_input_tokens;
+      acc.usage.output_tokens += u.output_tokens;
+      acc.usage.reasoning_output_tokens += u.reasoning_output_tokens;
+    }
+  }
+  const item = ev.item;
+  if (item && typeof item === 'object' && item.type !== 'reasoning' && item.type !== 'thinking') {
+    const isCmdItem = item.type === 'command_execution' || item.type === 'exec_command' || item.type === 'shell_command';
+    if (isCmdItem && ev.type === 'item.completed') {
+      const rawCmd = Array.isArray(item.command) ? item.command.join(' ') : typeof item.command === 'string' ? item.command : typeof item.cmd === 'string' ? item.cmd : '';
+      const clean = redactMaskedOutput(rawCmd);
+      if (clean && !acc._seenCmds.has(clean) && acc.commands_run.length < 128) { acc._seenCmds.add(clean); acc.commands_run.push(clean); }
+    }
+  }
+  if (ev.type === 'exec_command_end' && ev.command) {
+    const rawCmd = Array.isArray(ev.command) ? ev.command.join(' ') : String(ev.command);
+    const clean = redactMaskedOutput(rawCmd);
+    if (clean && !acc._seenCmds.has(clean) && acc.commands_run.length < 128) { acc._seenCmds.add(clean); acc.commands_run.push(clean); }
+  }
+}
+
+export function finalizeJsonlAccumulator(acc) {
+  const usage = { ...acc.usage };
+  if (acc._turnUsageCount === 0 && acc._lastAnyUsage) Object.assign(usage, acc._lastAnyUsage);
+  return { thread_id: acc.thread_id, usage, commands_run: [...acc.commands_run] };
+}
+
+/** Parse Codex `--json` JSONL events without ever retaining CoT/reasoning traces. */
+export function parseJsonlEvents(input) {
+  const acc = createJsonlAccumulator();
+  const lines = Array.isArray(input) ? input : typeof input === 'string' ? input.split(/\r?\n/) : [];
+  for (const line of lines) consumeJsonlEvent(line, acc);
+  return finalizeJsonlAccumulator(acc);
 }
 
 export function resolveCodexExecutable(codexBin = 'codex', opts = {}) {
@@ -315,7 +362,7 @@ function readPidLedger(ledgerPath, fsMod) {
 }
 
 function mutatePidLedger(opts, mutator) {
-  const fsMod = opts.fsMod || fs;
+  const fsMod = opts.fsMod || opts.fsImpl || fs;
   const { stateDir, ledgerPath } = getPidLedgerPath(opts);
   const entries = readPidLedger(ledgerPath, fsMod);
   mutator(entries);
@@ -330,6 +377,16 @@ function mutatePidLedger(opts, mutator) {
       fsMod.writeFileSync(ledgerPath, body, 'utf8');
     }
   } catch {}
+}
+
+export function recordActivePid(jobId, entry, opts = {}) {
+  if (!jobId || !Number.isInteger(entry?.pid) || entry.pid <= 0) return;
+  mutatePidLedger(opts, (entries) => { entries[jobId] = { jobId, ...entry }; });
+}
+
+export function removeActivePid(jobId, opts = {}) {
+  if (!jobId) return;
+  mutatePidLedger(opts, (entries) => { delete entries[jobId]; });
 }
 
 const REAP_STALE_WINDOW_MS = MAX_TIMEOUT_MS + 5 * 60_000;
@@ -420,7 +477,7 @@ export function listActiveJobs(registry = defaultActiveJobs, nowFn = Date.now) {
   }));
 }
 
-function triggerJobKill(job, opts = {}) {
+export function triggerJobKill(job, opts = {}) {
   if (!job.killPromise) {
     job.killPromise = killProcessTree(job.pid, {
       platform: job.platform || opts.platform || process.platform,
@@ -460,8 +517,8 @@ function readAndValidateOutputFile(outPath, fsMod) {
   }
 }
 
-function appendTelemetryReceipt(entry, opts = {}) {
-  const fsMod = opts.fsMod || fs;
+export function appendTelemetryReceipt(entry, opts = {}) {
+  const fsMod = opts.fsMod || opts.fsImpl || fs;
   const { stateDir, pathMod } = resolvePolicyPaths(opts);
   try {
     fsMod.mkdirSync(stateDir, { recursive: true });
@@ -491,11 +548,11 @@ export async function runCodexReview(params = {}, opts = {}) {
   if (!filesCheck.ok) return { ok: false, error: filesCheck.error, path: filesCheck.path, message: `Focus file resolves outside cwd: ${filesCheck.path}` };
 
   const { config } = readCodexConfig(opts);
-  const rawModel = params.model !== undefined && params.model !== null && params.model !== '' ? params.model : config.model || DEFAULT_MODEL;
-  if (typeof rawModel !== 'string' || !MODEL_ID_RE.test(rawModel.trim())) {
-    return { ok: false, error: 'invalid_model_id', model: String(rawModel), message: `Invalid Codex model identifier: ${String(rawModel)}` };
+  const modelCheck = validateModelId(params.model, config.model || DEFAULT_MODEL);
+  if (!modelCheck.ok) {
+    return { ok: false, error: 'invalid_model_id', model: modelCheck.model, message: `Invalid Codex model identifier: ${modelCheck.model}` };
   }
-  const model = rawModel.trim();
+  const model = modelCheck.model;
 
   if (registry.size >= maxConcurrent) {
     return { ok: false, error: 'codex_concurrency_limit', message: `Maximum concurrent Codex reviews reached (${registry.size}/${maxConcurrent}).`, active_jobs: registry.size, max_concurrent_jobs: maxConcurrent };
@@ -519,9 +576,7 @@ export async function runCodexReview(params = {}, opts = {}) {
   const spawnSpec = !opts.spawnFn || opts.resolveSpawnSpec ? resolveCodexSpawnSpec(codexBin, rawArgs, opts) : { command: codexBin, args: rawArgs, spawnOptsPatch: {} };
   const childEnv = opts.codexHome ? { ...env, CODEX_HOME: opts.codexHome } : { ...env };
 
-  const usage = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0 };
-  let lastAnyUsage = null;
-  let turnUsageCount = 0;
+  const jsonlAcc = createJsonlAccumulator();
   let stdoutLineBuf = '';
   let stderrBuf = '';
   let spawnError = null;
@@ -530,30 +585,9 @@ export async function runCodexReview(params = {}, opts = {}) {
   const job = { jobId, pid: null, cwd: access.cwd, model, startedAt, status: 'running', cancelReason: null, killPromise: null, child: null, platform, killFn, spawnFn, killGraceMs: opts.killGraceMs, onAfterKill: null };
   registry.set(jobId, job);
 
-  const consumeJsonlLine = (line) => {
-    const trimmed = line.trim();
-    if (!trimmed) return;
-    try {
-      const ev = JSON.parse(trimmed);
-      const u = extractUsageFromEvent(ev);
-      if (u) {
-        lastAnyUsage = u;
-        if (ev?.type === 'turn.completed') {
-          turnUsageCount += 1;
-          usage.input_tokens += u.input_tokens;
-          usage.cached_input_tokens += u.cached_input_tokens;
-          usage.output_tokens += u.output_tokens;
-          usage.reasoning_output_tokens += u.reasoning_output_tokens;
-        }
-      }
-    } catch {}
-  };
-
   try {
     const exitInfo = await new Promise((resolve) => {
-      let settled = false;
-      let timeoutHandle = null;
-      let postKillTimer = null;
+      let settled = false, timeoutHandle = null, postKillTimer = null;
       const done = (info) => {
         if (settled) return;
         settled = true;
@@ -564,41 +598,24 @@ export async function runCodexReview(params = {}, opts = {}) {
       let child;
       try {
         child = spawnFn(spawnSpec.command, spawnSpec.args, { cwd: access.cwd, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'], detached: platform !== 'win32', windowsHide: true, ...spawnSpec.spawnOptsPatch });
-      } catch (err) {
-        spawnError = err;
-        return done({ code: null, signal: null });
-      }
+      } catch (err) { spawnError = err; return done({ code: null, signal: null }); }
       job.child = child;
       job.pid = Number.isInteger(child?.pid) ? child.pid : null;
-      if (job.pid) {
-        mutatePidLedger(opts, (entries) => {
-          entries[jobId] = { jobId, pid: job.pid, pgid: job.pid, serverPid: opts.serverPid ?? process.pid, startedAt, platform };
-        });
-      }
+      if (job.pid) recordActivePid(jobId, { pid: job.pid, pgid: job.pid, serverPid: opts.serverPid ?? process.pid, startedAt, platform }, opts);
       job.onAfterKill = () => {
         if (settled || postKillTimer) return;
-        postKillTimer = setTimeout(() => {
-          try { child?.stdout?.destroy?.(); } catch {}
-          try { child?.stderr?.destroy?.(); } catch {}
-          done({ code: null, signal: 'SIGKILL' });
-        }, 15);
+        postKillTimer = setTimeout(() => { try { child?.stdout?.destroy?.(); } catch {} try { child?.stderr?.destroy?.(); } catch {} done({ code: null, signal: 'SIGKILL' }); }, 15);
       };
-      if (child.stdin) {
-        child.stdin.on?.('error', () => {});
-        try { child.stdin.end?.(fullPrompt, 'utf8'); } catch {}
-      }
+      if (child.stdin) { child.stdin.on?.('error', () => {}); try { child.stdin.end?.(fullPrompt, 'utf8'); } catch {} }
       child.stdout?.on?.('data', (chunk) => {
         stdoutLineBuf += String(chunk);
         const parts = stdoutLineBuf.split(/\r?\n/);
         stdoutLineBuf = parts.pop() || '';
-        for (const p of parts) consumeJsonlLine(p);
+        for (const p of parts) consumeJsonlEvent(p, jsonlAcc);
       });
       child.stderr?.on?.('data', (chunk) => { if (stderrBuf.length < 4096) stderrBuf += String(chunk).slice(0, 4096 - stderrBuf.length); });
       child.once?.('error', (err) => { spawnError = err; done({ code: null, signal: null }); });
-      child.once?.('close', (code, signal) => {
-        if (stdoutLineBuf) { consumeJsonlLine(stdoutLineBuf); stdoutLineBuf = ''; }
-        done({ code, signal });
-      });
+      child.once?.('close', (code, signal) => { if (stdoutLineBuf) { consumeJsonlEvent(stdoutLineBuf, jsonlAcc); stdoutLineBuf = ''; } done({ code, signal }); });
       timeoutHandle = setTimeout(() => {
         timedOut = true;
         job.cancelReason = job.cancelReason || 'timeout';
@@ -607,7 +624,7 @@ export async function runCodexReview(params = {}, opts = {}) {
       }, timeoutMs);
     });
 
-    if (turnUsageCount === 0 && lastAnyUsage) Object.assign(usage, lastAnyUsage);
+    const { usage } = finalizeJsonlAccumulator(jsonlAcc);
     const wallMs = Math.max(0, nowFn() - startedAt);
     const estimatedCostUsd = estimateCodexCostUsd(model, usage);
     const gitStat = collectGitStat(access.cwd, opts);
@@ -626,25 +643,15 @@ export async function runCodexReview(params = {}, opts = {}) {
     }
 
     appendTelemetryReceipt({
-      ts: new Date(nowFn()).toISOString(),
-      job_id: jobId,
-      ok: result.ok,
-      error: result.ok ? null : result.error,
-      cwd: access.cwd,
-      model,
-      reasoning_effort: effort,
-      provider_id: access.transport.providerId,
-      is_third_party_relay: access.transport.isThirdPartyRelay,
-      verdict: result.ok ? result.verdict : null,
-      findings_count: result.ok ? result.findings.length : 0,
-      wall_ms: result.wall_ms,
-      usage: result.usage,
-      estimated_cost_usd: result.estimated_cost_usd,
+      ts: new Date(nowFn()).toISOString(), kind: 'review', job_id: jobId, ok: result.ok, error: result.ok ? null : result.error,
+      cwd: access.cwd, model, reasoning_effort: effort, provider_id: access.transport.providerId,
+      is_third_party_relay: access.transport.isThirdPartyRelay, verdict: result.ok ? result.verdict : null,
+      findings_count: result.ok ? result.findings.length : 0, wall_ms: result.wall_ms, usage: result.usage, estimated_cost_usd: result.estimated_cost_usd,
     }, opts);
     return result;
   } finally {
     registry.delete(jobId);
-    mutatePidLedger(opts, (entries) => { delete entries[jobId]; });
+    removeActivePid(jobId, opts);
     try { fsMod.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   }
 }

@@ -45,7 +45,7 @@ const { evaluateHookEvent, evaluatePreflight } = await import(
 );
 const { buildOpusHandoffBrief, getOpusGateStatus } = await import('../studio/daemon/opus-gate-service.mjs');
 const { createStudioPrefsRuntime } = await import('../studio/modules/studio-prefs.mjs');
-const { bindSettingsRootEvents } = await import('../studio/modules/settings/events.mjs');
+const { bindSettingsRootEvents, loadCodexStatusIfNeeded } = await import('../studio/modules/settings/events.mjs');
 const { renderL1, renderL3OpusGate } = await import('../studio/modules/settings/views.mjs');
 const { REVIEWER_META, createOpusGatePillRuntime, normalizeReviewerModel } = await import(
   '../studio/modules/opus-gate-pill.mjs'
@@ -177,8 +177,11 @@ test('syncCodexPlugin installs, pins mcp_config.json, never copies auth secrets,
     fs.writeFileSync(path.join(dirs.codexHome, 'auth.json'), JSON.stringify({ OPENAI_API_KEY: fakeAuthVal }));
 
     assert.equal(CODEX_PLUGIN_NAME, 'maga-codex');
+    assert.equal(CODEX_PLUGIN_FILES.length, 12);
     assert.ok(CODEX_ACTIONS.has('syncCodexPlugin'));
     assert.ok(CODEX_ACTIONS.has('getCodexStatus'));
+    assert.ok(CODEX_ACTIONS.has('codex.status'));
+    assert.ok(CODEX_ACTIONS.has('codex.quota'));
     assert.equal(isCodexPluginInstalled({ pluginsDir: dirs.pluginsDir }), false);
 
     const syncRes = await handleCodexRpc(
@@ -197,6 +200,9 @@ test('syncCodexPlugin installs, pins mcp_config.json, never copies auth secrets,
     assert.equal(isCodexPluginInstalled({ pluginsDir: dirs.pluginsDir }), true);
 
     const targetDir = path.join(dirs.pluginsDir, 'maga-codex');
+    for (const rel of CODEX_PLUGIN_FILES) {
+      assert.equal(fs.existsSync(path.join(targetDir, rel)), true, `missing synced file ${rel}`);
+    }
     assert.equal(fs.existsSync(path.join(targetDir, 'auth.json')), false);
     const mcpText = fs.readFileSync(path.join(targetDir, 'mcp_config.json'), 'utf8');
     assert.equal(mcpText.includes(['sk', 'secret-do-not-copy'].join('-')), false);
@@ -236,10 +242,17 @@ test('probeLocalCodexStatus fails soft without codex CLI and parses config.toml 
     assert.equal(missingCli.ok, true);
     assert.equal(missingCli.codexAvailable, false);
     assert.equal(missingCli.pluginInstalled, false);
+    assert.equal(missingCli.execEnabled, false);
+    assert.equal(missingCli.telemetry?.ok, true);
     assert.equal(missingCli.configPresent, false);
     assert.equal(missingCli.isThirdPartyRelay, false);
     assert.equal(JSON.stringify(missingCli).includes('super-secret-jwt'), false);
 
+    fs.writeFileSync(
+      dirs.studioPrefsFile,
+      JSON.stringify({ ...DEFAULT_STUDIO_PREFS, codexPluginEnabled: true, codexExecEnabled: true }),
+      'utf8'
+    );
     fs.writeFileSync(
       path.join(dirs.codexHome, 'config.toml'),
       [
@@ -256,10 +269,14 @@ test('probeLocalCodexStatus fails soft without codex CLI and parses config.toml 
       {
         pluginsDir: dirs.pluginsDir,
         codexHome: dirs.codexHome,
+        stateDir: dirs.stateDir,
+        studioPrefsFile: dirs.studioPrefsFile,
         execFileSyncFn: () => 'codex-cli 0.25.0\n',
       }
     );
     assert.equal(relayRes.ok, true);
+    assert.equal(relayRes.pluginEnabled, true);
+    assert.equal(relayRes.execEnabled, true);
     assert.equal(relayRes.codexAvailable, true);
     assert.equal(relayRes.codexVersion, 'codex-cli 0.25.0');
     assert.equal(relayRes.configPresent, true);
@@ -276,10 +293,86 @@ test('probeLocalCodexStatus fails soft without codex CLI and parses config.toml 
     const officialRes = probeLocalCodexStatus({
       pluginsDir: dirs.pluginsDir,
       codexHome: dirs.codexHome,
+      stateDir: dirs.stateDir,
+      studioPrefsFile: dirs.studioPrefsFile,
       execFileSyncFn: () => 'codex-cli 0.25.0\n',
     });
     assert.equal(officialRes.provider, 'openai');
     assert.equal(officialRes.isThirdPartyRelay, false);
+    assert.equal(officialRes.execEnabled, true);
+  } finally {
+    dirs.cleanup();
+  }
+});
+
+test('codex.status({ includeQuota: true }) and codex.quota enforce 30s cache, forceRefresh bypass, and fail-soft fallback', async () => {
+  const dirs = makeTempWorkspace('codex-quota-rpc-');
+  try {
+    fs.writeFileSync(
+      dirs.studioPrefsFile,
+      JSON.stringify({ ...DEFAULT_STUDIO_PREFS, codexPluginEnabled: true, codexExecEnabled: true }),
+      'utf8'
+    );
+    fs.writeFileSync(path.join(dirs.codexHome, 'config.toml'), 'model_provider = "openai"\n', 'utf8');
+
+    let probeCalls = 0;
+    const probeQuotaFn = async () => {
+      probeCalls += 1;
+      return {
+        available: true,
+        reason: null,
+        accountType: 'chatgpt',
+        planType: 'plus',
+        primary: { usedPercent: 18, remainingPct: 82, windowDurationMins: 300, resetsAt: 2000 },
+        secondary: { usedPercent: 25, remainingPct: 75, windowDurationMins: 10080, resetsAt: 9000 },
+        credits: null,
+      };
+    };
+
+    const rpcOpts = {
+      pluginsDir: dirs.pluginsDir,
+      codexHome: dirs.codexHome,
+      stateDir: dirs.stateDir,
+      studioPrefsFile: dirs.studioPrefsFile,
+      execFileSyncFn: () => 'codex-cli 0.26.0\n',
+      probeQuotaFn,
+      nowMs: 1_000_000,
+    };
+
+    const first = await handleCodexRpc('codex.status', { includeQuota: true }, rpcOpts);
+    assert.equal(first.ok, true);
+    assert.equal(first.execEnabled, true);
+    assert.equal(first.pluginEnabled, true);
+    assert.equal(first.officialQuota?.available, true);
+    assert.equal(first.officialQuota?.primary?.remainingPct, 82);
+    assert.equal(first.telemetry?.ok, true);
+    assert.equal(probeCalls, 1);
+
+    const cached = await handleCodexRpc('codex.quota', {}, { ...rpcOpts, nowMs: 1_010_000 });
+    assert.equal(cached.ok, true);
+    assert.equal(cached.available, true);
+    assert.equal(cached.execEnabled, true);
+    assert.equal(cached.pluginEnabled, true);
+    assert.equal(cached.officialQuota?.secondary?.remainingPct, 75);
+    assert.equal(probeCalls, 1, '30s cache should avoid duplicate quota probes');
+
+    const refreshed = await handleCodexRpc('codex.quota', { forceRefresh: true }, { ...rpcOpts, nowMs: 1_010_000 });
+    assert.equal(refreshed.ok, true);
+    assert.equal(probeCalls, 2, 'forceRefresh should bypass 30s cache');
+
+    const failed = await handleCodexRpc(
+      'codex.quota',
+      { forceRefresh: true },
+      {
+        ...rpcOpts,
+        probeQuotaFn: async () => {
+          throw new Error('boom');
+        },
+      }
+    );
+    assert.equal(failed.ok, true);
+    assert.equal(failed.available, false);
+    assert.equal(failed.officialQuota?.reason, 'probe_failed');
   } finally {
     dirs.cleanup();
   }
@@ -287,6 +380,7 @@ test('probeLocalCodexStatus fails soft without codex CLI and parses config.toml 
 
 test('prefs-schema, install-manifest, INSTALL.md, and remote studio-bridge handle codex fields hermetically', () => {
   assert.equal(DEFAULT_STUDIO_PREFS.codexPluginEnabled, false);
+  assert.equal(DEFAULT_STUDIO_PREFS.codexExecEnabled, false);
   assert.deepEqual(DEFAULT_STUDIO_PREFS.codexRelayAllowedRepos, []);
   assert.equal(DEFAULT_STUDIO_PREFS.opusGateModel, 'opus');
 
@@ -294,16 +388,19 @@ test('prefs-schema, install-manifest, INSTALL.md, and remote studio-bridge handl
   rawRepos.unshift('/tmp/repo-0', '', 123, '   ', 'C:\\Work\\Proj\\');
   const sanitized = sanitizeStudioPrefs({
     codexPluginEnabled: true,
+    codexExecEnabled: true,
     codexRelayAllowedRepos: rawRepos,
     opusGateModel: 'codex',
   });
   assert.equal(sanitized.codexPluginEnabled, true);
+  assert.equal(sanitized.codexExecEnabled, true);
   assert.equal(sanitized.opusGateModel, 'codex');
   assert.equal(sanitized.codexRelayAllowedRepos.length, 32);
   assert.equal(sanitized.codexRelayAllowedRepos[0], '/tmp/repo-0');
   assert.equal(sanitized.codexRelayAllowedRepos[1], 'C:\\Work\\Proj');
 
-  assert.equal(sanitizeStudioPrefs({ codexPluginEnabled: 'yes', opusGateModel: 'bogus' }).codexPluginEnabled, false);
+  assert.equal(sanitizeStudioPrefs({ codexPluginEnabled: 'yes', codexExecEnabled: 'yes', opusGateModel: 'bogus' }).codexPluginEnabled, false);
+  assert.equal(sanitizeStudioPrefs({ codexExecEnabled: 'yes' }).codexExecEnabled, false);
   assert.equal(sanitizeStudioPrefs({ opusGateModel: 'bogus' }).opusGateModel, 'opus');
 
   assert.equal(MANAGED_PLUGINS_DEFAULT.includes('maga-codex'), false);
@@ -319,11 +416,12 @@ test('prefs-schema, install-manifest, INSTALL.md, and remote studio-bridge handl
   try {
     fs.writeFileSync(
       dirs.studioPrefsFile,
-      JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex', codexPluginEnabled: true })
+      JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex', codexPluginEnabled: true, codexExecEnabled: true })
     );
     const remotePrefs = readRemoteStudioPrefs({ studioPrefsFile: dirs.studioPrefsFile });
     assert.equal(remotePrefs.opusGateModel, 'codex');
     assert.equal(remotePrefs.codexPluginEnabled, true);
+    assert.equal(remotePrefs.codexExecEnabled, true);
     assert.equal('codexRelayAllowedRepos' in remotePrefs, false);
   } finally {
     dirs.cleanup();
@@ -492,13 +590,60 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
       ...DEFAULT_STUDIO_PREFS,
       opusGateModel: 'codex',
       codexPluginEnabled: true,
+      codexExecEnabled: true,
       codexRelayAllowedRepos: ['/Users/alice/repo-a'],
     },
-    { L: (zh, en) => `${zh}|${en}` }
+    {
+      state: {
+        codexStatus: {
+          ok: true,
+          codexAvailable: true,
+          codexVersion: 'codex-cli 0.26.0<script>',
+          provider: 'openai',
+          isThirdPartyRelay: false,
+          officialQuota: {
+            available: true,
+            planType: 'plus',
+            primary: { remainingPct: 84 },
+            secondary: { remainingPct: 62 },
+          },
+          telemetry: { totalRuns: 3, last7dEstimatedUsd: 0.42 },
+        },
+      },
+      L: (zh, en) => en,
+    }
   );
   assert.match(l3Html, /data-ms-seg-val="codex"/);
   assert.match(l3Html, /data-ms-key="codexPluginEnabled"/);
+  assert.match(l3Html, /data-ms-key="codexExecEnabled"/);
+  assert.match(l3Html, /Codex CLI Plugin \(Opt-in\)/);
+  assert.match(l3Html, /data-ms-codex-refresh="1"/);
+  assert.match(l3Html, /84%/);
+  assert.match(l3Html, /62%/);
+  assert.match(l3Html, /openai · Direct/);
+  assert.equal(l3Html.includes('<script>'), false);
   assert.match(l3Html, /\/Users\/alice\/repo-a/);
+
+  const l3RelayTelHtml = renderL3OpusGate(
+    { ...DEFAULT_STUDIO_PREFS, codexPluginEnabled: true },
+    {
+      state: {
+        codexStatus: {
+          ok: true,
+          codexAvailable: true,
+          codexVersion: 'codex-cli 0.26.0',
+          provider: 'crs',
+          isThirdPartyRelay: true,
+          officialQuota: { available: false, reason: 'third_party_relay' },
+          telemetry: { totalRuns: 5, last7dEstimatedUsd: 1.25 },
+        },
+      },
+      L: (zh, en) => en,
+    }
+  );
+  assert.match(l3RelayTelHtml, /crs · Relay/);
+  assert.match(l3RelayTelHtml, /5 runs/);
+  assert.match(l3RelayTelHtml, /\$1\.25/);
 
   const l1Html = renderL1(
     { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' },
@@ -599,6 +744,37 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
       assert.equal(studioPrefs.get().codexPluginEnabled, false);
       assert.ok(rpcCalls.some((c) => c.action === 'syncCodexPlugin' && c.payload.remove === true));
 
+      rpcCalls.length = 0;
+      renderSettings('/tmp/active-ws');
+      settingsRoot.querySelector('[data-ms-kind="studio"][data-ms-key="codexExecEnabled"]').click();
+      await tick();
+      assert.equal(studioPrefs.get().codexExecEnabled, true);
+      assert.equal(rpcCalls.some((c) => c.action === 'syncCodexPlugin'), false);
+
+      dom.window.__agProjectCall = async (action, payload) => {
+        rpcCalls.push({ action, payload });
+        if (action === 'codex.status') {
+          return {
+            ok: true,
+            codexAvailable: true,
+            codexVersion: 'codex-cli 0.26.0',
+            provider: 'openai',
+            isThirdPartyRelay: false,
+            officialQuota: { available: false },
+            telemetry: { totalRuns: 2, last7dEstimatedUsd: 0.15 },
+          };
+        }
+        return { ok: true };
+      };
+      rpcCalls.length = 0;
+      loadCodexStatusIfNeeded(state, 'models-opus-gate', () => renderSettings('/tmp/active-ws'));
+      await tick();
+      assert.equal(state.codexStatus?.ok, true);
+      assert.ok(rpcCalls.some((c) => c.action === 'codex.status' && c.payload.includeQuota === true && c.payload.forceRefresh === false));
+      settingsRoot.querySelector('[data-ms-codex-refresh]').click();
+      await tick();
+      assert.ok(rpcCalls.some((c) => c.action === 'codex.status' && c.payload.includeQuota === true && c.payload.forceRefresh === true));
+
       renderSettings('/tmp/active-ws');
       const toggleRepoBtn = settingsRoot.querySelector('[data-ms-action="codex-toggle-current-repo"]');
       assert.ok(toggleRepoBtn);
@@ -656,6 +832,7 @@ test('Size ceilings and CSS :has() invariants hold across modified modules', () 
   assert.ok(countLines('studio/modules/autonomy-pill.mjs') < 1960, 'autonomy-pill.mjs must stay < 1960 lines');
   assert.ok(countLines('studio/plugin/maga-opus-gate/hooks/gate-check.mjs') < 1500, 'gate-check.mjs must stay < 1500 lines');
   assert.ok(countLines('studio/daemon/codex-service.mjs') < 250, 'codex-service.mjs must stay < 250 lines');
+  assert.ok(countLines('studio/modules/studio-settings.mjs') < 550, 'studio-settings.mjs must stay < 550 lines');
   const css = fs.readFileSync(path.join(REPO, 'studio/styles/autonomy-pill.css'), 'utf8');
   assert.equal(css.includes(':has('), false, 'autonomy-pill.css must contain zero :has() rules');
 });
