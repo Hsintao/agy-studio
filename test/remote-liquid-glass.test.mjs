@@ -193,6 +193,8 @@ test('liquid-glass.css enforces performance constraint (no backdrop-filter on sc
   assert.doesNotMatch(css, /\.rc-md-code[^}]*white-space:nowrap/);
   assert.match(timelineCss, /\.rc-timeline\s*\{[^}]*overflow-x:\s*hidden;/);
   assert.doesNotMatch(mobileCss, /\.rc-more-menu\s*\{[^}]*backdrop-filter:/);
+  assert.match(mobileCss, /\.rc-more-group\s*\{[^}]*flex-shrink:\s*0/);
+  assert.match(mobileCss, /\.rc-more-body\s*\{[^}]*min-height:\s*0/);
   assert.match(css, /:is\(\.rc-more-sheet,\.rc-modal-card\)\{background:linear-gradient\(150deg,var\(--g-m\)\)/);
   assert.match(css, /:root\[data-glass="on"\]\[data-theme="dark"\]/);
   assert.match(css, /:root\[data-glass="on"\] \[data-layout-mode="mobile"\]\[data-mobile-view="list"\] \.rc-mobile-nav\{position:fixed/);

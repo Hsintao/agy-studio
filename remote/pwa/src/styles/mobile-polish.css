@@ -328,11 +328,18 @@
 }
 
 .rc-more-body {
+  flex: 1 1 auto;
+  min-height: 0;
   padding: 0 14px 4px;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.rc-more-body > * {
+  flex-shrink: 0;
 }
 
 /* Status Hero Card */
@@ -416,6 +423,7 @@
 
 /* Inset Grouped Settings Card */
 .rc-more-group {
+  flex-shrink: 0;
   border-radius: 14px;
   background: var(--rc-surface);
   border: 1px solid var(--rc-border);
