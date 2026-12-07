@@ -1086,8 +1086,14 @@ test('visual theme packs, appearance tuning sliders (blur/radius/surfaceAlpha), 
     assert.match(css, /\.rc-proj-group-head\{background:transparent;-webkit-backdrop-filter:none;backdrop-filter:none\}/);
     assert.match(css, /\.rc-tune-pv-card\{[^}]*--rc-card-r/);
     assert.match(css, /\.rc-chip\[aria-pressed=true\]\{background:linear-gradient\(/);
-    assert.match(css, /:is\(\.rc-projects-sec-label>span,\.rc-pinned-head-label,\.rc-sec-action-btn\)/);
+    assert.match(css, /:is\(\.rc-projects-sec-label>span,\.rc-pinned-head-label,\.rc-sec-action-btn,\.rc-inbox-inline \.rc-inbox-title\)/);
+    assert.match(css, /\[data-glass="on"\] :is\([^)]*\.rc-ov-card,\.rc-inbox-card\)\{background:var\(--g-ls\)/);
+    assert.match(css, /:is\(\.rc-overview-body,\.rc-inbox-inline \.rc-inbox-list\)\{gap:max\(4px,var\(--rc-proj-gap/);
     assert.match(css, /\.rc-mobile-nav-btn\[aria-pressed=true\]/);
+    const inboxCss = fs.readFileSync(path.join(process.cwd(), 'remote/pwa/src/styles/inbox-view.css'), 'utf8');
+    const composerCss = fs.readFileSync(path.join(process.cwd(), 'remote/pwa/src/styles/composer-controls.css'), 'utf8');
+    assert.match(inboxCss, /\.rc-inbox-card\s*\{[^}]*--rc-card-r/);
+    assert.match(composerCss, /\.rc-ov-card\s*\{[^}]*--rc-card-r/);
   } finally {
     dom.window.close();
     globalThis.window = prevWin;
