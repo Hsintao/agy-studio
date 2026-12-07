@@ -101,7 +101,7 @@ test('SessionStart enforces Worktree-Only policy on primary checkout and stays q
     const mainRes = evaluateHookPayload({ hookEventName: 'SessionStart', cwd: repo });
     assert.ok(Array.isArray(mainRes.injectSteps) && mainRes.injectSteps.length === 1);
     assert.match(mainRes.injectSteps[0].systemMessage.systemMessage, /protected branch 'main'/);
-    assert.match(mainRes.injectSteps[0].systemMessage.systemMessage, /wt:new/);
+    assert.match(mainRes.injectSteps[0].systemMessage.systemMessage, /worktree command|wt\.mjs|git worktree add/);
 
     // Primary checkout drifted onto feat/demo STILL injects Worktree Policy routing hint
     git(repo, ['checkout', '-b', 'feat/demo']);

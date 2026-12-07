@@ -22,6 +22,7 @@ import {
 } from './ws-codec.mjs';
 
 import { createWsRpcRouter, isWsWriteMethod, ROLE_RANK } from './ws-router.mjs';
+import { READ_METHODS } from './ws-rpc-specs.mjs';
 
 const DEFAULT_MAX_CONCURRENT_READS = 16;
 
