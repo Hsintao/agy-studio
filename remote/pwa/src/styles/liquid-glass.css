@@ -27,8 +27,8 @@ html,body{max-width:100%;overflow-x:hidden}
 @media (prefers-color-scheme:dark){:root[data-glass="on"]:not([data-theme="light"]){--g-bg:linear-gradient(135deg,#ffffff1c,#ffffff0a);--g-bd:#ffffff26;--g-in:#ffffff2e;--g-sh:#000000bd;--g-ls:#ffffff0f;--g-lbd:#ffffff1a;--g-pop:#1a1921f5;--g-m:#201e2adb,#121119cc;--g-o1:.3;--g-o2:.24;--g-o3:.2}}
 [data-glass="on"] :is(body,.rc-app){background:radial-gradient(360px 300px at 10% 6%,rgba(240,122,82,var(--g-o1)),transparent 62%),radial-gradient(340px 300px at 100% 38%,rgba(110,92,255,var(--g-o2)),transparent 62%),radial-gradient(380px 320px at 12% 92%,rgba(45,190,160,var(--g-o3)),transparent 62%),var(--rc-bg);background-attachment:fixed}
 [data-glass="on"] [data-layout-mode="mobile"] :is(.rc-sidebar,.rc-detail,.rc-timeline,.rc-overview,.rc-bottom-dock){background:transparent}
-[data-glass="on"] [data-layout-mode="mobile"] :is(.rc-topbar,.rc-detail-head,.rc-search,.rc-sidebar-proj-select,.rc-chip:not([aria-pressed="true"]),.rc-pinned-items .rc-convo-item,.rc-detail-head .rc-btn,.rc-live-tasks-panel,.rc-step-plan-bar,.rc-composer-card,.rc-mobile-nav),[data-glass="on"] :is(.rc-more-sheet,.rc-modal-card){background:var(--g-bg);-webkit-backdrop-filter:blur(26px) saturate(170%);backdrop-filter:blur(26px) saturate(170%);border:1px solid var(--g-bd);box-shadow:inset 0 1px 0 var(--g-in),0 14px 36px -12px var(--g-sh)}
-[data-glass="on"] :is(.rc-more-sheet,.rc-modal-card){background:linear-gradient(150deg,var(--g-m))}
+[data-glass="on"] [data-layout-mode="mobile"] :is(.rc-topbar,.rc-detail-head,.rc-search,.rc-sidebar-proj-select,.rc-chip:not([aria-pressed="true"]),.rc-pinned-items .rc-convo-item,.rc-detail-head .rc-btn,.rc-live-tasks-panel,.rc-step-plan-bar,.rc-composer-card,.rc-mobile-nav),[data-glass="on"] :is(.rc-more-sheet,.rc-modal-card,.rc-convo-sheet,.rc-inbox-modal){background:var(--g-bg);-webkit-backdrop-filter:blur(26px) saturate(170%);backdrop-filter:blur(26px) saturate(170%);border:1px solid var(--g-bd);box-shadow:inset 0 1px 0 var(--g-in),0 14px 36px -12px var(--g-sh)}
+[data-glass="on"] :is(.rc-convo-sheet,.rc-inbox-modal),[data-glass="on"] :is(.rc-more-sheet,.rc-modal-card){background:linear-gradient(150deg,var(--g-m))}
 [data-glass="on"] :is(.rc-attach-popover,.rc-model-popover,.rc-ctx-popover){background:var(--g-pop);border:1px solid var(--g-bd);box-shadow:inset 0 1px 0 var(--g-in),0 16px 40px -8px var(--g-sh)}
 [data-glass="on"] [data-layout-mode="mobile"] :is(.rc-topbar,.rc-detail-head){border-width:0 0 1px}
 :root[data-glass="on"] [data-layout-mode="mobile"][data-mobile-view="list"] .rc-mobile-nav{position:fixed;left:12px;right:12px;bottom:calc(10px + var(--rc-inset-bottom,env(safe-area-inset-bottom,0)));height:60px;padding:0 8px;border-radius:24px;align-items:center;z-index:40}
@@ -37,7 +37,14 @@ html,body{max-width:100%;overflow-x:hidden}
 [data-glass="on"] [data-layout-mode="mobile"] .rc-proj-group{background:var(--g-ls);border-color:var(--g-lbd);-webkit-backdrop-filter:none;backdrop-filter:none}
 [data-glass="on"] [data-layout-mode="mobile"] .rc-proj-group[data-has-unread="true"]{border-color:#10b98166}
 [data-glass="on"] [data-layout-mode="mobile"] .rc-proj-group[data-has-running="true"]{border-color:#3b82f673}
-[data-glass="on"] .rc-more-group{background:var(--g-ls);border-color:var(--g-lbd)}
+[data-glass="on"] :is(.rc-more-group,.rc-convo-sheet-list,.rc-convo-sheet .rc-rename-input){background:var(--g-ls);border-color:var(--g-lbd)}
+[data-glass="on"] .rc-convo-sheet-backdrop{background:#00000059}
+[data-glass="on"] .rc-convo-sheet-list{border:1px solid var(--g-lbd);border-radius:16px;gap:0;overflow:hidden}
+[data-glass="on"] .rc-convo-sheet-item{border-radius:0;padding:10px 14px}
+[data-glass="on"] .rc-convo-sheet-item+.rc-convo-sheet-item{border-top:1px solid var(--rc-border)}
+[data-glass="on"] .rc-convo-sheet-item:active:not(:disabled){background:var(--rc-hover)}
+[data-glass="on"] [data-layout-mode=mobile] .rc-convo-sheet-backdrop{padding:12px}
+[data-glass="on"] [data-layout-mode=mobile] .rc-convo-sheet{border-radius:26px;border-bottom:1px solid var(--g-bd);padding:16px;margin-bottom:calc(8px + var(--rc-inset-bottom,env(safe-area-inset-bottom,0)))}
 .rc-wp-layer{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden}
 .rc-wp-img,.rc-wp-thumb{width:100%;height:100%;object-fit:cover;object-position:center 22%;display:block}
 .rc-wp-scrim{position:absolute;inset:0;background:linear-gradient(180deg,rgba(var(--wp-rgb),.82),rgba(var(--wp-rgb),.58) 44%,rgba(var(--wp-rgb),.88));opacity:var(--wp-op,.82);transition:opacity .12s}

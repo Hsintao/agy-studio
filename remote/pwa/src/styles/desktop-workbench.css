@@ -113,9 +113,6 @@
     --rc-user-bubble: #262625;
     --rc-user-bubble-border: #ffffff1c;
     --rc-user-meta: #ffffff8f;
-    --rc-assistant-bubble: transparent;
-    --rc-assistant-bubble-border: transparent;
-    --rc-assistant-shadow: none;
     --rc-border: #ffffff14;
     --rc-fg: #ffffffe0;
     --rc-muted: #ffffff8f;
@@ -136,9 +133,6 @@
   --rc-user-bubble: #262625;
   --rc-user-bubble-border: #ffffff1c;
   --rc-user-meta: #ffffff8f;
-  --rc-assistant-bubble: transparent;
-  --rc-assistant-bubble-border: transparent;
-  --rc-assistant-shadow: none;
   --rc-border: #ffffff14;
   --rc-fg: #ffffffe0;
   --rc-muted: #ffffff8f;
@@ -184,9 +178,6 @@
     --rc-user-bubble: #2c2722;
     --rc-user-bubble-border: #f5ebdc1c;
     --rc-user-meta: #ebe2d699;
-    --rc-assistant-bubble: transparent;
-    --rc-assistant-bubble-border: transparent;
-    --rc-assistant-shadow: none;
     --rc-border: #f5ebdc17;
     --rc-fg: #f5efe6e6;
     --rc-muted: #ebe2d699;
@@ -207,9 +198,6 @@
   --rc-user-bubble: #2c2722;
   --rc-user-bubble-border: #f5ebdc1c;
   --rc-user-meta: #ebe2d699;
-  --rc-assistant-bubble: transparent;
-  --rc-assistant-bubble-border: transparent;
-  --rc-assistant-shadow: none;
   --rc-border: #f5ebdc17;
   --rc-fg: #f5efe6e6;
   --rc-muted: #ebe2d699;
@@ -255,9 +243,6 @@
     --rc-user-bubble: #1d2738;
     --rc-user-bubble-border: #c4d6f01c;
     --rc-user-meta: #bacae09e;
-    --rc-assistant-bubble: transparent;
-    --rc-assistant-bubble-border: transparent;
-    --rc-assistant-shadow: none;
     --rc-border: #c4d6f017;
     --rc-fg: #e2eaf6e6;
     --rc-muted: #bacae09e;
@@ -278,9 +263,6 @@
   --rc-user-bubble: #1d2738;
   --rc-user-bubble-border: #c4d6f01c;
   --rc-user-meta: #bacae09e;
-  --rc-assistant-bubble: transparent;
-  --rc-assistant-bubble-border: transparent;
-  --rc-assistant-shadow: none;
   --rc-border: #c4d6f017;
   --rc-fg: #e2eaf6e6;
   --rc-muted: #bacae09e;
@@ -326,9 +308,6 @@
     --rc-user-bubble: #212e27;
     --rc-user-bubble-border: #cde4d61c;
     --rc-user-meta: #c2d4c89c;
-    --rc-assistant-bubble: transparent;
-    --rc-assistant-bubble-border: transparent;
-    --rc-assistant-shadow: none;
     --rc-border: #cde4d617;
     --rc-fg: #e5efe8e6;
     --rc-muted: #c2d4c89c;
@@ -349,9 +328,6 @@
   --rc-user-bubble: #212e27;
   --rc-user-bubble-border: #cde4d61c;
   --rc-user-meta: #c2d4c89c;
-  --rc-assistant-bubble: transparent;
-  --rc-assistant-bubble-border: transparent;
-  --rc-assistant-shadow: none;
   --rc-border: #cde4d617;
   --rc-fg: #e5efe8e6;
   --rc-muted: #c2d4c89c;
@@ -397,9 +373,6 @@
     --rc-user-bubble: #262335;
     --rc-user-bubble-border: #dad2f81c;
     --rc-user-meta: #cac4e09e;
-    --rc-assistant-bubble: transparent;
-    --rc-assistant-bubble-border: transparent;
-    --rc-assistant-shadow: none;
     --rc-border: #dad2f817;
     --rc-fg: #ece9f6e6;
     --rc-muted: #cac4e09e;
@@ -420,9 +393,6 @@
   --rc-user-bubble: #262335;
   --rc-user-bubble-border: #dad2f81c;
   --rc-user-meta: #cac4e09e;
-  --rc-assistant-bubble: transparent;
-  --rc-assistant-bubble-border: transparent;
-  --rc-assistant-shadow: none;
   --rc-border: #dad2f817;
   --rc-fg: #ece9f6e6;
   --rc-muted: #cac4e09e;
@@ -468,9 +438,6 @@
     --rc-user-bubble: #292722;
     --rc-user-bubble-border: #f2eee01c;
     --rc-user-meta: #dad6ca99;
-    --rc-assistant-bubble: transparent;
-    --rc-assistant-bubble-border: transparent;
-    --rc-assistant-shadow: none;
     --rc-border: #f2eee017;
     --rc-fg: #f2f0eae3;
     --rc-muted: #dad6ca99;
@@ -491,9 +458,6 @@
   --rc-user-bubble: #292722;
   --rc-user-bubble-border: #f2eee01c;
   --rc-user-meta: #dad6ca99;
-  --rc-assistant-bubble: transparent;
-  --rc-assistant-bubble-border: transparent;
-  --rc-assistant-shadow: none;
   --rc-border: #f2eee017;
   --rc-fg: #f2f0eae3;
   --rc-muted: #dad6ca99;
@@ -503,6 +467,8 @@
   --rc-code-bg: #161614;
   --rc-shadow: 0 16px 40px #00000094;
 }
+:root[data-theme="dark"][data-palette]{--rc-assistant-bubble:transparent;--rc-assistant-bubble-border:transparent;--rc-assistant-shadow:none}
+@media (prefers-color-scheme:dark){:root[data-palette]:not([data-theme="light"]){--rc-assistant-bubble:transparent;--rc-assistant-bubble-border:transparent;--rc-assistant-shadow:none}}
 
 /* Palette swatch indicators inside Settings → 配色主题 */
 .rc-palette-swatches {
@@ -1027,18 +993,18 @@
 }
 
 /* Denoised Desktop Topbar */
-.rc-app[data-layout-mode="desktop"] .rc-topbar {
+[data-layout-mode="desktop"] .rc-topbar {
   min-height: 44px;
   padding: max(5px, var(--rc-inset-top, env(safe-area-inset-top, 0px))) 14px 5px;
   background: var(--rc-sidebar-bg);
   border-bottom: 1px solid var(--rc-border);
 }
 
-.rc-app[data-layout-mode="desktop"] .rc-topbar-left {
+[data-layout-mode=desktop] .rc-topbar-left {
   gap: 8px;
 }
 
-.rc-app[data-layout-mode="desktop"] .rc-topbar-right {
+[data-layout-mode=desktop] .rc-topbar-right {
   gap: 6px;
 }
 
@@ -1072,18 +1038,16 @@
   box-shadow: 0 1px 2px #0000000a;
 }
 
-.rc-app[data-layout-mode="desktop"] .rc-topbar-device,
-.rc-app[data-layout-mode="desktop"] .rc-topbar-layout,
-.rc-app[data-layout-mode="desktop"] .rc-topbar-unpair {
+[data-layout-mode=desktop] :is(.rc-topbar-device,.rc-topbar-layout,.rc-topbar-unpair) {
   display: none !important;
 }
 
-.rc-app[data-layout-mode="desktop"] .rc-topbar-preset[data-safe="true"],
-.rc-app[data-layout-mode="desktop"] .rc-topbar-host[data-connected="true"] {
+[data-layout-mode=desktop] .rc-topbar-preset[data-safe="true"],
+[data-layout-mode=desktop] .rc-topbar-host[data-connected="true"] {
   display: none;
 }
 
-.rc-app[data-layout-mode="desktop"] .rc-topbar-host {
+[data-layout-mode=desktop] .rc-topbar-host {
   font-size: 11px;
   padding: 2px 7px;
 }
@@ -1109,29 +1073,22 @@
   padding-bottom: 10px;
 }
 
-[data-layout-mode=desktop] .rc-more-grabber {
-  display: none;
-}
-
-[data-layout-mode=desktop] .rc-more-root-head,
-[data-layout-mode=desktop] .rc-more-subhead {
+[data-layout-mode=desktop] :is(.rc-more-root-head,.rc-more-subhead) {
   padding-top: 10px;
 }
 
 /* Narrow-screen / Android safety net when user manually forces Desktop view on a phone */
 @media (max-width: 720px) {
-  .rc-app[data-layout-mode="desktop"] .rc-topbar {
+  [data-layout-mode="desktop"] .rc-topbar {
     padding: max(8px, var(--rc-inset-top, env(safe-area-inset-top, 0px))) 10px 8px;
     min-height: 48px;
   }
 
-  .rc-app[data-layout-mode="desktop"] .rc-topbar-title,
-  .rc-app[data-layout-mode="desktop"] .rc-topbar-host,
-  .rc-app[data-layout-mode="desktop"] .rc-topbar-preset {
+  [data-layout-mode=desktop] :is(.rc-topbar-title,.rc-topbar-host,.rc-topbar-preset) {
     display: none !important;
   }
 
-  .rc-app[data-layout-mode="desktop"] .rc-topbar-layout {
+  [data-layout-mode=desktop] .rc-topbar-layout {
     display: inline-flex !important;
   }
 
@@ -1296,14 +1253,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.rc-proj-group-count {
-  font-size: 10.5px;
-  font-weight: 500;
-  color: var(--rc-muted);
-  font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
 }
 
 .rc-proj-group-actions {
