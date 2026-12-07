@@ -1639,7 +1639,7 @@
 [data-layout-mode=mobile] .rc-proj-group {
   background: var(--rc-surface);
   border: 1px solid var(--rc-border);
-  border-radius: 18px;
+  border-radius: var(--rc-card-r, 18px);
   box-shadow: 0 2px 12px #0f0e130a;
   overflow: hidden;
   margin-bottom: var(--rc-proj-gap, 6px);

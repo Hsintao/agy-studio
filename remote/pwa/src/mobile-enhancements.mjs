@@ -1638,9 +1638,13 @@ export function createMoreMenuController({
   writeThemePref = null,
   writePalettePref = null,
   writeLiquidGlassPref = null,
+  onApplyThemePack = null,
   onSelectWallpaper = null,
   onSelectWallpaperTone = null,
   onSelectWallpaperOpacity = null,
+  onSelectWallpaperBlur = null,
+  onSelectCardRadius = null,
+  onSelectSurfaceAlpha = null,
   onPickCustomWallpaper = null,
   onSelectProjectGap = null,
   getLayoutMode = null,
@@ -1724,8 +1728,19 @@ export function createMoreMenuController({
       wallpaperId: state.wallpaperId || 'none',
       wallpaperTone: state.wallpaperTone || 'balanced',
       wallpaperOpacity: Number.isFinite(Number(state.wallpaperOpacity)) ? Number(state.wallpaperOpacity) : 82,
+      wallpaperBlurPx: Number.isFinite(Number(state.wallpaperBlurPx)) ? Number(state.wallpaperBlurPx) : 0,
+      cardRadiusPx: Number.isFinite(Number(state.cardRadiusPx)) ? Number(state.cardRadiusPx) : 18,
+      surfaceAlpha: Number.isFinite(Number(state.surfaceAlpha)) ? Number(state.surfaceAlpha) : 76,
       wallpaperCustomUrl: state.wallpaperCustomUrl || '',
       projectGapPx: Number.isFinite(Number(state.projectGapPx)) ? Number(state.projectGapPx) : 6,
+      onApplyThemePack:
+        typeof onApplyThemePack === 'function'
+          ? (packId) => {
+              onApplyThemePack(packId);
+              if (nativeMode) syncNativeAppTheme(state.themePref || 'auto', normalizePaletteId(state.palettePref));
+              render();
+            }
+          : null,
       onSelectWallpaper:
         typeof onSelectWallpaper === 'function'
           ? (id) => {
@@ -1744,6 +1759,27 @@ export function createMoreMenuController({
         typeof onSelectWallpaperOpacity === 'function'
           ? (opacity, opts) => {
               onSelectWallpaperOpacity(opacity, opts);
+              if (opts?.commit) render();
+            }
+          : null,
+      onSelectWallpaperBlur:
+        typeof onSelectWallpaperBlur === 'function'
+          ? (blur, opts) => {
+              onSelectWallpaperBlur(blur, opts);
+              if (opts?.commit) render();
+            }
+          : null,
+      onSelectCardRadius:
+        typeof onSelectCardRadius === 'function'
+          ? (radius, opts) => {
+              onSelectCardRadius(radius, opts);
+              if (opts?.commit) render();
+            }
+          : null,
+      onSelectSurfaceAlpha:
+        typeof onSelectSurfaceAlpha === 'function'
+          ? (alpha, opts) => {
+              onSelectSurfaceAlpha(alpha, opts);
               if (opts?.commit) render();
             }
           : null,

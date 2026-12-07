@@ -8,9 +8,22 @@ export const WALLPAPER_STORAGE_KEYS = Object.freeze({
   id: 'ui.wallpaper',
   tone: 'ui.wallpaperTone',
   opacity: 'ui.wallpaperOpacity',
+  blur: 'ui.wallpaperBlur',
+  radius: 'ui.cardRadius',
+  surfaceAlpha: 'ui.surfaceAlpha',
   custom: 'ui.wallpaperCustom',
   projectGap: 'ui.projectGap',
 });
+
+export const VISUAL_THEME_PACKS = Object.freeze([
+  { id: 'classic', name: '经典默认', desc: '原生液态玻璃', mode: 'auto', theme: 'auto', palette: 'default', wallpaper: 'none', opacity: 82, blur: 0, radius: 18, surfaceAlpha: 76 },
+  { id: 'azure-breeze', name: '澄澈海风', desc: '浅色 · 青蓝雾感', mode: 'light', theme: 'light', palette: 'slate-cobalt', wallpaper: 'wp-04', opacity: 56, blur: 3, radius: 20, surfaceAlpha: 72 },
+  { id: 'morning-moss', name: '晨光花房', desc: '浅色 · 松烟护眼', mode: 'light', theme: 'light', palette: 'moss-studio', wallpaper: 'wp-07', opacity: 60, blur: 4, radius: 20, surfaceAlpha: 74 },
+  { id: 'sakura-warm', name: '樱雨黄昏', desc: '浅色 · 暖陶柔焦', mode: 'light', theme: 'light', palette: 'claude-warm', wallpaper: 'wp-02', opacity: 62, blur: 4, radius: 20, surfaceAlpha: 74 },
+  { id: 'cozy-amber', name: '静谧书屋', desc: '深色 · 琥珀暖灯', mode: 'dark', theme: 'dark', palette: 'graphite-amber', wallpaper: 'wp-03', opacity: 76, blur: 0, radius: 18, surfaceAlpha: 74 },
+  { id: 'cyber-iris', name: '星夜霓虹', desc: '深色 · 星岚赛博', mode: 'dark', theme: 'dark', palette: 'nebula-iris', wallpaper: 'wp-01', opacity: 74, blur: 0, radius: 18, surfaceAlpha: 72 },
+  { id: 'starlight-mono', name: '银河列车', desc: '深色 · 极简深空', mode: 'dark', theme: 'dark', palette: 'monochrome', wallpaper: 'wp-09', opacity: 78, blur: 0, radius: 18, surfaceAlpha: 76 },
+]);
 
 export const BUILTIN_WALLPAPERS = Object.freeze([
   { id: 'wp-01', name: '星夜霓虹', src: '/wallpapers/wp-01.jpg', mode: 'dark' },
@@ -32,6 +45,15 @@ export const WALLPAPER_TONES = Object.freeze([
 ]);
 
 export const DEFAULT_PROJECT_GAP_PX = 6;
+export const DEFAULT_WALLPAPER_BLUR_PX = 0;
+export const MIN_WALLPAPER_BLUR_PX = 0;
+export const MAX_WALLPAPER_BLUR_PX = 16;
+export const DEFAULT_CARD_RADIUS_PX = 18;
+export const MIN_CARD_RADIUS_PX = 10;
+export const MAX_CARD_RADIUS_PX = 26;
+export const DEFAULT_SURFACE_ALPHA = 76;
+export const MIN_SURFACE_ALPHA = 45;
+export const MAX_SURFACE_ALPHA = 95;
 export const MIN_WALLPAPER_OPACITY = 20;
 export const MAX_WALLPAPER_OPACITY = 100;
 
@@ -39,6 +61,42 @@ const SAFE_DATA_IMG_RE = /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/
 const VALID_TONES = new Set(WALLPAPER_TONES.map((t) => t.id));
 const TONE_TO_OPACITY = new Map(WALLPAPER_TONES.map((t) => [t.id, t.opacity]));
 const BUILTIN_BY_ID = new Map(BUILTIN_WALLPAPERS.map((w) => [w.id, w]));
+const THEME_PACK_BY_ID = new Map(VISUAL_THEME_PACKS.map((p) => [p.id, p]));
+
+export function getVisualThemePack(id) {
+  return THEME_PACK_BY_ID.get(String(id || '').trim()) || null;
+}
+
+export function matchVisualThemePack({ themePref = 'auto', palettePref = 'default', wallpaperId = 'none' } = {}) {
+  const wp = String(wallpaperId || 'none');
+  const pal = String(palettePref || 'default');
+  const th = String(themePref || 'auto');
+  for (const pack of VISUAL_THEME_PACKS) {
+    if (pack.wallpaper !== wp || pack.palette !== pal) continue;
+    if (pack.id === 'classic' || pack.theme === th) return pack.id;
+  }
+  return '';
+}
+
+function clampInt(val, min, max, fallback) {
+  const n = Number(val);
+  if (Number.isFinite(n) && val !== '' && val !== null && val !== undefined) {
+    return Math.max(min, Math.min(max, Math.round(n)));
+  }
+  return fallback;
+}
+
+export function normalizeWallpaperBlurPx(val) {
+  return clampInt(val, MIN_WALLPAPER_BLUR_PX, MAX_WALLPAPER_BLUR_PX, DEFAULT_WALLPAPER_BLUR_PX);
+}
+
+export function normalizeCardRadiusPx(val) {
+  return clampInt(val, MIN_CARD_RADIUS_PX, MAX_CARD_RADIUS_PX, DEFAULT_CARD_RADIUS_PX);
+}
+
+export function normalizeSurfaceAlpha(val) {
+  return clampInt(val, MIN_SURFACE_ALPHA, MAX_SURFACE_ALPHA, DEFAULT_SURFACE_ALPHA);
+}
 
 function safeReadLs(key, fallback = '') {
   try {
@@ -85,6 +143,55 @@ export function normalizeProjectGapPx(gap) {
     return Math.max(0, Math.min(20, Math.round(n)));
   }
   return DEFAULT_PROJECT_GAP_PX;
+}
+
+export function readInitialAppearanceTuning() {
+  const rawGap = safeReadLs(WALLPAPER_STORAGE_KEYS.projectGap, '');
+  const rawBlur = safeReadLs(WALLPAPER_STORAGE_KEYS.blur, '');
+  const rawRadius = safeReadLs(WALLPAPER_STORAGE_KEYS.radius, '');
+  const rawAlpha = safeReadLs(WALLPAPER_STORAGE_KEYS.surfaceAlpha, '');
+  return {
+    projectGapPx: normalizeProjectGapPx(rawGap === '' ? DEFAULT_PROJECT_GAP_PX : Number(rawGap)),
+    wallpaperBlurPx: normalizeWallpaperBlurPx(rawBlur === '' ? DEFAULT_WALLPAPER_BLUR_PX : Number(rawBlur)),
+    cardRadiusPx: normalizeCardRadiusPx(rawRadius === '' ? DEFAULT_CARD_RADIUS_PX : Number(rawRadius)),
+    surfaceAlpha: normalizeSurfaceAlpha(rawAlpha === '' ? DEFAULT_SURFACE_ALPHA : Number(rawAlpha)),
+  };
+}
+
+export function writeAppearanceTuning({ wallpaperBlurPx, cardRadiusPx, surfaceAlpha, projectGapPx } = {}) {
+  if (wallpaperBlurPx !== undefined) safeWriteLs(WALLPAPER_STORAGE_KEYS.blur, String(normalizeWallpaperBlurPx(wallpaperBlurPx)));
+  if (cardRadiusPx !== undefined) safeWriteLs(WALLPAPER_STORAGE_KEYS.radius, String(normalizeCardRadiusPx(cardRadiusPx)));
+  if (surfaceAlpha !== undefined) safeWriteLs(WALLPAPER_STORAGE_KEYS.surfaceAlpha, String(normalizeSurfaceAlpha(surfaceAlpha)));
+  if (projectGapPx !== undefined) safeWriteLs(WALLPAPER_STORAGE_KEYS.projectGap, String(normalizeProjectGapPx(projectGapPx)));
+}
+
+export function applyAppearanceTuning({ wallpaperBlurPx, cardRadiusPx, surfaceAlpha, projectGapPx } = {}) {
+  const out = {};
+  const style = typeof document !== 'undefined' ? document.documentElement?.style : null;
+  if (wallpaperBlurPx !== undefined) {
+    const b = normalizeWallpaperBlurPx(wallpaperBlurPx);
+    out.wallpaperBlurPx = b;
+    if (style) {
+      style.setProperty('--wp-blur', `${b}px`);
+      style.setProperty('--wp-scale', b > 0 ? '1.07' : '1');
+    }
+  }
+  if (cardRadiusPx !== undefined) {
+    const r = normalizeCardRadiusPx(cardRadiusPx);
+    out.cardRadiusPx = r;
+    if (style) style.setProperty('--rc-card-r', `${r}px`);
+  }
+  if (surfaceAlpha !== undefined) {
+    const a = normalizeSurfaceAlpha(surfaceAlpha);
+    out.surfaceAlpha = a;
+    if (style) style.setProperty('--rc-glass-a', String(a / 100));
+  }
+  if (projectGapPx !== undefined) {
+    const g = normalizeProjectGapPx(projectGapPx);
+    out.projectGapPx = g;
+    if (style) style.setProperty('--rc-proj-gap', `${g}px`);
+  }
+  return out;
 }
 
 export function readInitialProjectGap() {
@@ -274,10 +381,12 @@ export function buildWallpaperPickerGroups({
   wallpaperId = 'none',
   wallpaperTone = 'balanced',
   wallpaperOpacity = undefined,
+  wallpaperBlurPx = DEFAULT_WALLPAPER_BLUR_PX,
   wallpaperCustomUrl = '',
   onSelectWallpaper = null,
   onSelectTone = null,
   onSelectOpacity = null,
+  onSelectBlur = null,
   onPickCustomFile = null,
 } = {}) {
   const normId = normalizeWallpaperId(wallpaperId, wallpaperCustomUrl);
@@ -286,70 +395,90 @@ export function buildWallpaperPickerGroups({
   const customSafe = sanitizeCustomWallpaperUrl(wallpaperCustomUrl);
   const groups = [];
 
-  if (onSelectTone || onSelectOpacity) {
-    const segBtns = WALLPAPER_TONES.map((t) =>
-      el('button', {
-        type: 'button',
-        className: 'rc-theme-seg-btn',
-        role: 'radio',
-        'aria-checked': matchedTone === t.id ? 'true' : 'false',
-        'data-wp-tone-opt': t.id,
-        text: t.label,
-        onClick: (ev) => {
+  if (onSelectTone || onSelectOpacity || onSelectBlur) {
+    const tuningItems = [];
+    if (onSelectTone || onSelectOpacity) {
+      const segBtns = WALLPAPER_TONES.map((t) =>
+        el('button', {
+          type: 'button',
+          className: 'rc-theme-seg-btn',
+          role: 'radio',
+          'aria-checked': matchedTone === t.id ? 'true' : 'false',
+          'data-wp-tone-opt': t.id,
+          text: t.label,
+          onClick: (ev) => {
+            ev?.stopPropagation?.();
+            if (onSelectTone) onSelectTone(t.id);
+            else onSelectOpacity?.(t.opacity, { commit: true });
+          },
+        })
+      );
+
+      const valPill = el('span', { className: 'rc-range-val', text: `${normOp}%` });
+      const slider = el('input', {
+        type: 'range',
+        className: 'rc-range',
+        min: String(MIN_WALLPAPER_OPACITY),
+        max: String(MAX_WALLPAPER_OPACITY),
+        step: '1',
+        value: String(normOp),
+        'aria-label': '背景遮罩浓度',
+        onInput: (ev) => {
           ev?.stopPropagation?.();
-          if (onSelectTone) onSelectTone(t.id);
-          else onSelectOpacity?.(t.opacity, { commit: true });
+          const nextOp = normalizeWallpaperOpacity(ev?.target?.value);
+          const hit = matchWallpaperToneForOpacity(nextOp);
+          valPill.textContent = `${nextOp}%`;
+          for (const btn of segBtns) {
+            btn.setAttribute('aria-checked', btn.getAttribute('data-wp-tone-opt') === hit ? 'true' : 'false');
+          }
+          onSelectOpacity?.(nextOp, { commit: false });
         },
+        onChange: (ev) => {
+          ev?.stopPropagation?.();
+          const nextOp = normalizeWallpaperOpacity(ev?.target?.value);
+          onSelectOpacity?.(nextOp, { commit: true });
+        },
+      });
+
+      tuningItems.push(
+        el(
+          'div',
+          { className: 'rc-more-seg-block' },
+          el('div', { className: 'rc-range-head' }, el('span', { className: 'rc-more-row-title', text: '背景遮罩浓度' }), valPill),
+          el('div', { className: 'rc-theme-seg', role: 'radiogroup', 'aria-label': '背景通透度预设' }, ...segBtns),
+          el(
+            'div',
+            { className: 'rc-range-row' },
+            el('span', { className: 'rc-range-end', text: '更清透' }),
+            slider,
+            el('span', { className: 'rc-range-end', text: '更护眼' })
+          )
+        )
+      );
+    }
+    if (onSelectBlur) {
+      tuningItems.push(
+        buildRangeSliderBlock({
+          title: '背景模糊度 (Blur)',
+          ariaLabel: '背景模糊度',
+          min: MIN_WALLPAPER_BLUR_PX,
+          max: MAX_WALLPAPER_BLUR_PX,
+          value: normalizeWallpaperBlurPx(wallpaperBlurPx),
+          unit: 'px',
+          lowLabel: '清晰',
+          highLabel: '柔焦',
+          normalize: normalizeWallpaperBlurPx,
+          onSelect: onSelectBlur,
+        })
+      );
+    }
+    tuningItems.push(
+      el('div', {
+        className: 'rc-more-card-note',
+        text: '模糊与遮罩仅作用于底层壁纸，确保前景文字与代码 100% 锐利清晰；浅色下建议开启 3–6px 柔焦。',
       })
     );
-
-    const valPill = el('span', { className: 'rc-range-val', text: `${normOp}%` });
-    const slider = el('input', {
-      type: 'range',
-      className: 'rc-range',
-      min: String(MIN_WALLPAPER_OPACITY),
-      max: String(MAX_WALLPAPER_OPACITY),
-      step: '1',
-      value: String(normOp),
-      'aria-label': '背景遮罩浓度',
-      onInput: (ev) => {
-        ev?.stopPropagation?.();
-        const nextOp = normalizeWallpaperOpacity(ev?.target?.value);
-        const hit = matchWallpaperToneForOpacity(nextOp);
-        valPill.textContent = `${nextOp}%`;
-        for (const btn of segBtns) {
-          btn.setAttribute('aria-checked', btn.getAttribute('data-wp-tone-opt') === hit ? 'true' : 'false');
-        }
-        onSelectOpacity?.(nextOp, { commit: false });
-      },
-      onChange: (ev) => {
-        ev?.stopPropagation?.();
-        const nextOp = normalizeWallpaperOpacity(ev?.target?.value);
-        onSelectOpacity?.(nextOp, { commit: true });
-      },
-    });
-
-    const toneBlock = el(
-      'div',
-      { className: 'rc-more-seg-block' },
-      el('div', { className: 'rc-range-head' }, el('span', { className: 'rc-more-row-title', text: '背景通透度与护眼遮罩' }), valPill),
-      el('div', { className: 'rc-theme-seg', role: 'radiogroup', 'aria-label': '背景通透度预设' }, ...segBtns),
-      el(
-        'div',
-        { className: 'rc-range-row' },
-        el('span', { className: 'rc-range-end', text: '更清透' }),
-        slider,
-        el('span', { className: 'rc-range-end', text: '更护眼' })
-      )
-    );
-    const toneNote = el('div', {
-      className: 'rc-more-card-note',
-      text:
-        normId === 'none'
-          ? '选择任意壁纸后生效；拖动滑块可精细调节遮罩浓度，上方三档对应滑块中的三个快捷点。'
-          : '拖动滑块可实时无级调节遮罩浓度（自定义位置时上方三档自动取消选中）。',
-    });
-    groups.push([toneBlock, toneNote]);
+    groups.push(tuningItems);
   }
 
   const fileInput = onPickCustomFile
@@ -436,40 +565,159 @@ export function buildWallpaperPickerGroups({
   return groups;
 }
 
-export function buildProjectGapSliderBlock({ projectGapPx = DEFAULT_PROJECT_GAP_PX, onSelectProjectGap = null } = {}) {
-  if (!onSelectProjectGap) return null;
-  const cur = normalizeProjectGapPx(projectGapPx);
-  const valPill = el('span', { className: 'rc-range-val', text: `${cur}px` });
+function buildRangeSliderBlock({
+  title,
+  ariaLabel,
+  min,
+  max,
+  value,
+  unit = '',
+  lowLabel = '',
+  highLabel = '',
+  normalize,
+  onSelect,
+}) {
+  if (!onSelect) return null;
+  const cur = normalize(value);
+  const valPill = el('span', { className: 'rc-range-val', text: `${cur}${unit}` });
   const slider = el('input', {
     type: 'range',
     className: 'rc-range',
-    min: '0',
-    max: '20',
+    min: String(min),
+    max: String(max),
     step: '1',
     value: String(cur),
-    'aria-label': '项目卡片间距',
+    'aria-label': ariaLabel || title,
     onInput: (ev) => {
       ev?.stopPropagation?.();
-      const next = normalizeProjectGapPx(ev?.target?.value);
-      valPill.textContent = `${next}px`;
-      onSelectProjectGap(next, { commit: false });
+      const next = normalize(ev?.target?.value);
+      valPill.textContent = `${next}${unit}`;
+      onSelect(next, { commit: false });
     },
     onChange: (ev) => {
       ev?.stopPropagation?.();
-      const next = normalizeProjectGapPx(ev?.target?.value);
-      onSelectProjectGap(next, { commit: true });
+      const next = normalize(ev?.target?.value);
+      onSelect(next, { commit: true });
     },
   });
   return el(
     'div',
     { className: 'rc-more-seg-block' },
-    el('div', { className: 'rc-range-head' }, el('span', { className: 'rc-more-row-title', text: '主页项目间距' }), valPill),
+    el('div', { className: 'rc-range-head' }, el('span', { className: 'rc-more-row-title', text: title }), valPill),
     el(
       'div',
       { className: 'rc-range-row' },
-      el('span', { className: 'rc-range-end', text: '紧凑' }),
+      el('span', { className: 'rc-range-end', text: lowLabel }),
       slider,
-      el('span', { className: 'rc-range-end', text: '宽松' })
+      el('span', { className: 'rc-range-end', text: highLabel })
     )
   );
+}
+
+export function buildThemePackStrip({ activePackId = '', onApplyThemePack = null } = {}) {
+  if (!onApplyThemePack) return null;
+  const cards = VISUAL_THEME_PACKS.map((pack) => {
+    const active = activePackId === pack.id;
+    const wpSrc = pack.wallpaper && pack.wallpaper !== 'none' ? BUILTIN_BY_ID.get(pack.wallpaper)?.src || '' : '';
+    const modeTag = pack.mode === 'light' ? '浅' : pack.mode === 'dark' ? '深' : '默认';
+    return el(
+      'button',
+      {
+        type: 'button',
+        className: `rc-tp-card${pack.id === 'classic' ? ' is-classic' : ''}`,
+        'data-theme-pack': pack.id,
+        'aria-pressed': active ? 'true' : 'false',
+        onClick: (ev) => {
+          ev?.stopPropagation?.();
+          onApplyThemePack(pack.id);
+        },
+      },
+      wpSrc
+        ? el('img', { className: 'rc-tp-bg', src: wpSrc, alt: pack.name, loading: 'lazy' })
+        : el('span', { className: 'rc-tp-classic-orb', 'aria-hidden': 'true' }),
+      el('span', { className: 'rc-tp-scrim', 'data-mode': pack.mode, 'aria-hidden': 'true' }),
+      el('span', { className: 'rc-wp-mode-tag', text: modeTag }),
+      active ? el('span', { className: 'rc-wp-check', text: '✓', 'aria-hidden': 'true' }) : null,
+      el(
+        'span',
+        { className: 'rc-tp-meta' },
+        el('span', { className: 'rc-tp-name', text: pack.name }),
+        el('span', { className: 'rc-tp-desc', text: pack.desc })
+      )
+    );
+  });
+  return el(
+    'div',
+    { className: 'rc-more-seg-block' },
+    el(
+      'div',
+      { className: 'rc-range-head' },
+      el('span', { className: 'rc-more-row-title', text: '一键视觉主题' }),
+      el('span', { className: 'rc-range-end', text: '联动外观·配色·壁纸' })
+    ),
+    el('div', { className: 'rc-tp-strip' }, ...cards)
+  );
+}
+
+export function buildAppearanceTuningBlocks({
+  cardRadiusPx = DEFAULT_CARD_RADIUS_PX,
+  surfaceAlpha = DEFAULT_SURFACE_ALPHA,
+  projectGapPx = DEFAULT_PROJECT_GAP_PX,
+  onSelectCardRadius = null,
+  onSelectSurfaceAlpha = null,
+  onSelectProjectGap = null,
+} = {}) {
+  return [
+    buildRangeSliderBlock({
+      title: '卡片圆角',
+      ariaLabel: '卡片圆角',
+      min: MIN_CARD_RADIUS_PX,
+      max: MAX_CARD_RADIUS_PX,
+      value: cardRadiusPx,
+      unit: 'px',
+      lowLabel: '利落',
+      highLabel: '圆润',
+      normalize: normalizeCardRadiusPx,
+      onSelect: onSelectCardRadius,
+    }),
+    buildRangeSliderBlock({
+      title: '卡片通透度',
+      ariaLabel: '卡片通透度',
+      min: MIN_SURFACE_ALPHA,
+      max: MAX_SURFACE_ALPHA,
+      value: surfaceAlpha,
+      unit: '%',
+      lowLabel: '通透',
+      highLabel: '磨砂',
+      normalize: normalizeSurfaceAlpha,
+      onSelect: onSelectSurfaceAlpha,
+    }),
+    buildRangeSliderBlock({
+      title: '主页项目间距',
+      ariaLabel: '项目卡片间距',
+      min: 0,
+      max: 20,
+      value: projectGapPx,
+      unit: 'px',
+      lowLabel: '紧凑',
+      highLabel: '宽松',
+      normalize: normalizeProjectGapPx,
+      onSelect: onSelectProjectGap,
+    }),
+  ].filter(Boolean);
+}
+
+export function buildProjectGapSliderBlock({ projectGapPx = DEFAULT_PROJECT_GAP_PX, onSelectProjectGap = null } = {}) {
+  return buildRangeSliderBlock({
+    title: '主页项目间距',
+    ariaLabel: '项目卡片间距',
+    min: 0,
+    max: 20,
+    value: projectGapPx,
+    unit: 'px',
+    lowLabel: '紧凑',
+    highLabel: '宽松',
+    normalize: normalizeProjectGapPx,
+    onSelect: onSelectProjectGap,
+  });
 }

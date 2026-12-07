@@ -5,10 +5,12 @@
  */
 import { appendNodes, clearNode, el } from './ui-helpers.mjs';
 import {
-  buildProjectGapSliderBlock,
+  buildAppearanceTuningBlocks,
+  buildThemePackStrip,
   buildWallpaperPickerGroups,
   getWallpaperSummaryLabel,
   getWallpaperToneLabel,
+  matchVisualThemePack,
 } from './wallpaper.mjs';
 
 export function formatCompactTokens(n) {
@@ -503,11 +505,18 @@ export function renderMobileMoreMenu(container, opts = {}) {
     wallpaperId = 'none',
     wallpaperTone = 'balanced',
     wallpaperOpacity = 82,
+    wallpaperBlurPx = 0,
+    cardRadiusPx = 18,
+    surfaceAlpha = 76,
     wallpaperCustomUrl = '',
     projectGapPx = 6,
+    onApplyThemePack = null,
     onSelectWallpaper = null,
     onSelectWallpaperTone = null,
     onSelectWallpaperOpacity = null,
+    onSelectWallpaperBlur = null,
+    onSelectCardRadius = null,
+    onSelectSurfaceAlpha = null,
     onPickCustomWallpaper = null,
     onSelectProjectGap = null,
     isDarkTheme = true,
@@ -576,6 +585,9 @@ export function renderMobileMoreMenu(container, opts = {}) {
     wallpaperId || 'none',
     wallpaperTone || 'balanced',
     Number.isFinite(Number(wallpaperOpacity)) ? Number(wallpaperOpacity) : 82,
+    Number.isFinite(Number(wallpaperBlurPx)) ? Number(wallpaperBlurPx) : 0,
+    Number.isFinite(Number(cardRadiusPx)) ? Number(cardRadiusPx) : 18,
+    Number.isFinite(Number(surfaceAlpha)) ? Number(surfaceAlpha) : 76,
     wallpaperCustomUrl ? wallpaperCustomUrl.length : 0,
     Number.isFinite(Number(projectGapPx)) ? Number(projectGapPx) : 6,
     isDarkTheme ? 1 : 0,
@@ -844,22 +856,33 @@ export function renderMobileMoreMenu(container, opts = {}) {
 
   const wpLabel = getWallpaperSummaryLabel(wallpaperId);
   const wpSub = wallpaperId && wallpaperId !== 'none' ? `${wpLabel} · ${getWallpaperToneLabel(wallpaperTone, wallpaperOpacity)}` : wpLabel;
+  const activePackId = matchVisualThemePack({ themePref, palettePref: paletteId, wallpaperId });
+  const themePackBlock = buildThemePackStrip({ activePackId, onApplyThemePack });
+  const appearanceThemePackGroup = themePackBlock ? [themePackBlock] : [];
   const wallpaperGroups =
     onSelectWallpaper
       ? buildWallpaperPickerGroups({
           wallpaperId,
           wallpaperTone,
           wallpaperOpacity,
+          wallpaperBlurPx,
           wallpaperCustomUrl,
           onSelectWallpaper,
           onSelectTone: onSelectWallpaperTone,
           onSelectOpacity: onSelectWallpaperOpacity,
+          onSelectBlur: onSelectWallpaperBlur,
           onPickCustomFile: onPickCustomWallpaper,
         })
       : [];
 
-  const projectGapBlock = buildProjectGapSliderBlock({ projectGapPx, onSelectProjectGap });
-  const appearanceSpacingGroup = projectGapBlock ? [projectGapBlock] : [];
+  const appearanceTuningGroup = buildAppearanceTuningBlocks({
+    cardRadiusPx,
+    surfaceAlpha,
+    projectGapPx,
+    onSelectCardRadius,
+    onSelectSurfaceAlpha,
+    onSelectProjectGap,
+  });
 
   const appearanceSecondary = [
     onSelectWallpaper
@@ -948,14 +971,14 @@ export function renderMobileMoreMenu(container, opts = {}) {
   const nativeSub = nativeVersion ? `v${nativeVersion} · 后台监听 / 更新` : '保活、服务器与更新';
 
   const categories = [
-    appearancePrimary.length > 0 || appearanceGlassCard.length > 0 || appearanceSecondary.length > 0
+    appearanceThemePackGroup.length > 0 || appearancePrimary.length > 0 || appearanceGlassCard.length > 0 || appearanceSecondary.length > 0
       ? {
           id: 'appearance',
           icon: 'appearance',
           tone: 'accent',
           title: '显示与界面',
           sub: appearanceSub,
-          groups: [appearancePrimary, appearanceGlassCard, appearanceSpacingGroup, appearanceSecondary].filter((g) => g.length > 0),
+          groups: [appearanceThemePackGroup, appearancePrimary, appearanceGlassCard, appearanceTuningGroup, appearanceSecondary].filter((g) => g.length > 0),
         }
       : null,
     notificationItems.length > 0

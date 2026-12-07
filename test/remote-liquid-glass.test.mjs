@@ -19,11 +19,17 @@ import {
 } from '../remote/pwa/src/inbox-view.mjs';
 import {
   BUILTIN_WALLPAPERS,
+  VISUAL_THEME_PACKS,
+  applyAppearanceTuning,
   applyProjectGapPref,
   applyWallpaperPrefs,
+  getVisualThemePack,
+  matchVisualThemePack,
+  readInitialAppearanceTuning,
   readInitialProjectGap,
   readInitialWallpaperPrefs,
   sanitizeCustomWallpaperUrl,
+  writeAppearanceTuning,
   writeProjectGap,
   writeWallpaperPrefs,
 } from '../remote/pwa/src/wallpaper.mjs';
@@ -452,6 +458,10 @@ test('project and pinned headers display running (N 进行) and unread badges wi
     const pinnedRows = Array.from(listEl.querySelectorAll('.rc-pinned-items .rc-convo-item'));
     assert.equal(pinnedRows[0]?.querySelector('.rc-proj-unread-badge')?.textContent, '未读');
     assert.equal(pinnedRows[1]?.querySelector('.rc-proj-unread-badge'), null);
+    assert.ok(pinnedRows[0]?.querySelector('.rc-pinned-lead .rc-pinned-ico'), 'pinned row renders left pin icon tile');
+    assert.ok(pinnedRows[0]?.querySelector('.rc-pinned-lead .rc-convo-dot'), 'pinned row docks status dot on icon tile');
+    assert.equal(pinnedRows[0]?.querySelector('.rc-convo-top .rc-proj-unread-badge'), null, 'pinned badges stay off top title row');
+    assert.ok(pinnedRows[0]?.querySelector('.rc-convo-meta .rc-pinned-badges .rc-proj-unread-badge'), 'pinned badges align on meta row');
 
     // Collapsed pinned header shows 未读 (without number) and running badge when collapsed
     state.pinnedCollapsed = true;
@@ -827,5 +837,186 @@ test('Remote inbox supports persistent dismiss & restore for non-blocking items,
     globalThis.window = prevWin;
     globalThis.document = prevDoc;
     globalThis.localStorage = prevLs;
+  }
+});
+
+test('visual theme packs, appearance tuning sliders (blur/radius/surfaceAlpha), and light-mode wallpaper glass CSS', () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="menu" class="rc-more-menu rc-hidden"></div></body></html>', {
+    url: 'http://localhost/',
+  });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevLs = globalThis.localStorage;
+  const prevCSS = globalThis.CSS;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.localStorage = dom.window.localStorage;
+  globalThis.CSS = { supports: () => true };
+  dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+
+  try {
+    // 1. Curated visual theme packs (classic + 3 light + 3 dark)
+    assert.equal(VISUAL_THEME_PACKS.length, 7);
+    const azure = getVisualThemePack('azure-breeze');
+    assert.ok(azure, 'azure-breeze light theme pack must exist');
+    assert.equal(azure.theme, 'light');
+    assert.equal(azure.palette, 'slate-cobalt');
+    assert.equal(azure.wallpaper, 'wp-04');
+    assert.ok(azure.blur >= 3, 'light theme pack should include soft background blur');
+    assert.equal(
+      matchVisualThemePack({ themePref: 'light', palettePref: 'slate-cobalt', wallpaperId: 'wp-04' }),
+      'azure-breeze'
+    );
+    assert.equal(
+      matchVisualThemePack({ themePref: 'dark', palettePref: 'slate-cobalt', wallpaperId: 'wp-04' }),
+      ''
+    );
+
+    // 2. CSSOM variables & localStorage persistence for blur, card radius, and glass surface alpha
+    const defaults = readInitialAppearanceTuning();
+    assert.deepEqual(defaults, { projectGapPx: 6, wallpaperBlurPx: 0, cardRadiusPx: 18, surfaceAlpha: 76 });
+
+    const applied = applyAppearanceTuning({ wallpaperBlurPx: 6, cardRadiusPx: 22, surfaceAlpha: 68, projectGapPx: 10 });
+    assert.deepEqual(applied, { wallpaperBlurPx: 6, cardRadiusPx: 22, surfaceAlpha: 68, projectGapPx: 10 });
+    const rootStyle = dom.window.document.documentElement.style;
+    assert.equal(rootStyle.getPropertyValue('--wp-blur'), '6px');
+    assert.equal(rootStyle.getPropertyValue('--wp-scale'), '1.07');
+    assert.equal(rootStyle.getPropertyValue('--rc-card-r'), '22px');
+    assert.equal(rootStyle.getPropertyValue('--rc-glass-a'), '0.68');
+    assert.equal(rootStyle.getPropertyValue('--rc-proj-gap'), '10px');
+
+    applyAppearanceTuning({ wallpaperBlurPx: 0 });
+    assert.equal(rootStyle.getPropertyValue('--wp-blur'), '0px');
+    assert.equal(rootStyle.getPropertyValue('--wp-scale'), '1');
+
+    writeAppearanceTuning({ wallpaperBlurPx: 5, cardRadiusPx: 24, surfaceAlpha: 64, projectGapPx: 12 });
+    assert.deepEqual(readInitialAppearanceTuning(), {
+      projectGapPx: 12,
+      wallpaperBlurPx: 5,
+      cardRadiusPx: 24,
+      surfaceAlpha: 64,
+    });
+
+    // 3. Settings UI renders Theme Pack strip, Radius/Alpha/Gap sliders, and Wallpaper Blur slider
+    const menuEl = dom.window.document.getElementById('menu');
+    const state = {
+      moreMenuOpen: true,
+      wsStatus: 'connected',
+      hostAttached: true,
+      identity: { deviceName: 'Android', role: 'steer' },
+      globalPreset: 3,
+      themePref: 'light',
+      palettePref: 'default',
+      liquidGlassPref: true,
+      wallpaperId: 'none',
+      wallpaperTone: 'balanced',
+      wallpaperOpacity: 82,
+      wallpaperBlurPx: 0,
+      cardRadiusPx: 18,
+      surfaceAlpha: 76,
+      wallpaperCustomUrl: '',
+      projectGapPx: 6,
+      layoutPref: 'auto',
+      sidebarGroupBy: 'auto',
+    };
+    const appliedPacks = [];
+    const ctl = createMoreMenuController({
+      state,
+      getMenuEl: () => menuEl,
+      renderMenu: renderMobileMoreMenu,
+      formatPresetBadge: () => ({ label: 'TURBO' }),
+      layoutButtonLabel: () => '视图: 自动',
+      themeButtonLabel: () => '外观: 浅色',
+      writeThemePref: () => {},
+      writePalettePref: () => {},
+      writeLiquidGlassPref: () => {},
+      onApplyThemePack: (packId) => {
+        appliedPacks.push(packId);
+        const pack = getVisualThemePack(packId);
+        if (!pack) return;
+        state.themePref = pack.theme;
+        state.palettePref = pack.palette;
+        state.wallpaperId = pack.wallpaper;
+        state.wallpaperOpacity = pack.opacity;
+        state.wallpaperBlurPx = pack.blur;
+        state.cardRadiusPx = pack.radius;
+        state.surfaceAlpha = pack.surfaceAlpha;
+        applyAppearanceTuning({ wallpaperBlurPx: pack.blur, cardRadiusPx: pack.radius, surfaceAlpha: pack.surfaceAlpha });
+      },
+      onSelectWallpaper: (id) => {
+        state.wallpaperId = id;
+      },
+      onSelectWallpaperTone: () => {},
+      onSelectWallpaperOpacity: (op) => {
+        state.wallpaperOpacity = op;
+      },
+      onSelectWallpaperBlur: (b) => {
+        state.wallpaperBlurPx = applyAppearanceTuning({ wallpaperBlurPx: b }).wallpaperBlurPx;
+      },
+      onSelectCardRadius: (r) => {
+        state.cardRadiusPx = applyAppearanceTuning({ cardRadiusPx: r }).cardRadiusPx;
+      },
+      onSelectSurfaceAlpha: (a) => {
+        state.surfaceAlpha = applyAppearanceTuning({ surfaceAlpha: a }).surfaceAlpha;
+      },
+      onSelectProjectGap: (g) => {
+        state.projectGapPx = applyAppearanceTuning({ projectGapPx: g }).projectGapPx;
+      },
+      onPickCustomWallpaper: () => {},
+      getLayoutMode: () => 'mobile',
+      alertManager: { getAlertLabel: () => '提醒: 开启', isEnabled: () => true },
+      setActionNotice: () => {},
+      writeLayoutPref: () => {},
+      applyLayoutAttrs: () => {},
+      renderSidebarList: () => {},
+      renderStudioPanels: () => {},
+      refreshAllData: () => {},
+      handleUnpairDevice: () => {},
+    });
+    ctl.render();
+
+    // Open 显示与界面 subpage
+    menuEl.querySelector('[data-more-section="appearance"]').click();
+    const packCards = Array.from(menuEl.querySelectorAll('.rc-tp-card'));
+    assert.equal(packCards.length, 7, 'appearance subpage must show all 7 visual theme packs');
+    const azureCard = menuEl.querySelector('.rc-tp-card[data-theme-pack="azure-breeze"]');
+    assert.ok(azureCard);
+    azureCard.click();
+    assert.deepEqual(appliedPacks, ['azure-breeze']);
+    assert.equal(menuEl.querySelector('.rc-tp-card[data-theme-pack="azure-breeze"]')?.getAttribute('aria-pressed'), 'true');
+    assert.equal(rootStyle.getPropertyValue('--wp-blur'), '3px');
+    assert.equal(rootStyle.getPropertyValue('--rc-card-r'), '20px');
+    assert.equal(rootStyle.getPropertyValue('--rc-glass-a'), '0.72');
+
+    // Verify 卡片圆角, 卡片通透度, 主页项目间距 sliders exist on 显示与界面
+    const radiusSlider = menuEl.querySelector('input[type="range"][aria-label="卡片圆角"]');
+    const alphaSlider = menuEl.querySelector('input[type="range"][aria-label="卡片通透度"]');
+    const gapSlider = menuEl.querySelector('input[type="range"][aria-label="项目卡片间距"]');
+    assert.ok(radiusSlider, 'card radius slider must render');
+    assert.ok(alphaSlider, 'card surface opacity slider must render');
+    assert.ok(gapSlider, 'project gap slider must render');
+
+    // Navigate into 背景壁纸 subpage and verify 背景模糊度 slider
+    const wpEntry = menuEl.querySelector('[data-more-section="wallpaper"]');
+    assert.ok(wpEntry, 'wallpaper subpage entry must exist');
+    wpEntry.click();
+    const blurSlider = menuEl.querySelector('input[type="range"][aria-label="背景模糊度"]');
+    assert.ok(blurSlider, 'wallpaper blur slider must render on wallpaper subpage');
+    assert.equal(blurSlider.value, '3');
+
+    // 4. Verify redesigned Light-Mode wallpaper glass CSS hooks exist in liquid-glass.css
+    const css = fs.readFileSync(path.join(process.cwd(), 'remote/pwa/src/styles/liquid-glass.css'), 'utf8');
+    assert.match(css, /\.rc-wp-img\{filter:blur\(var\(--wp-blur,0px\)\);transform:scale\(var\(--wp-scale,1\)\)/);
+    assert.match(css, /:root\[data-wallpaper=on\]\{[^}]*--rc-glass-a/);
+    assert.match(css, /\.rc-proj-group-head\{background:transparent\}/);
+    assert.match(css, /\.rc-chip\[aria-pressed=true\]\{background:linear-gradient\(/);
+    assert.match(css, /:is\(\.rc-projects-sec-label>span,\.rc-pinned-head-label,\.rc-sec-action-btn\)/);
+    assert.match(css, /\.rc-mobile-nav-btn\[aria-pressed=true\]/);
+  } finally {
+    dom.window.close();
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.localStorage = prevLs;
+    globalThis.CSS = prevCSS;
   }
 });
