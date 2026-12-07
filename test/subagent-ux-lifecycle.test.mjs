@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -498,4 +498,14 @@ test('MagaKernel routes subagent-tab-conversation mutations to subagent+stream, 
       kernel.dispose();
     }
   );
+});
+
+test('overview-panel.css aligns native collapsible sections (Artifacts, Subagents, Background tasks) with .ag-ov-card headers without :has()', () => {
+  const css = readFileSync(path.join(process.cwd(), 'studio/styles/overview-panel.css'), 'utf8');
+  assert.equal(css.includes(':has('), false, 'overview-panel.css must contain zero :has() selectors');
+  assert.match(css, /:is\(\[data-ag-ov-native-artifact="1"\], \[data-ag-ov-native-tail="1"\]:not\(:empty\)\) > button\[aria-expanded\]:first-child \{/);
+  assert.match(css, /> button\[aria-expanded\]:first-child > svg \{\s*order: -1 !important;/);
+  assert.match(css, /> button\[aria-expanded\]:first-child > span:nth-of-type\(2\) \{\s*order: 1 !important;\s*margin-left: auto !important;/);
+  assert.match(css, /> button\[aria-expanded="true"\] \+ div \{\s*border-top: 1px solid var\(--ag-ov-border\) !important;/);
+  assert.match(css, /> button\[aria-expanded\]:not\(:first-child\) \{/);
 });

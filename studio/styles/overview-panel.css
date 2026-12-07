@@ -166,11 +166,12 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-pan
 
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] [data-ag-ov-native-artifact="1"] {
   order: 1 !important;
-  margin: 0 8px 6px !important;
-  padding: 4px 6px !important;
+  margin: 0 8px 8px !important;
+  padding: 0 !important;
   border: 1px solid var(--ag-ov-border) !important;
   border-radius: 10px !important;
   background-color: var(--ag-ov-card) !important;
+  overflow: hidden !important;
   box-sizing: border-box !important;
 }
 
@@ -179,7 +180,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-pan
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 2px 8px 6px;
+  padding: 2px 8px 8px;
   color: var(--ag-ov-fg);
   font-size: 12px;
   line-height: 1.45;
@@ -193,12 +194,86 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-pan
 
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] [data-ag-ov-native-tail="1"]:not(:empty) {
   order: 3 !important;
-  margin: 0 8px 6px !important;
-  padding: 6px 8px !important;
+  margin: 0 8px 8px !important;
+  padding: 0 !important;
   border: 1px solid var(--ag-ov-border) !important;
   border-radius: 10px !important;
   background-color: var(--ag-ov-card) !important;
+  overflow: hidden !important;
   box-sizing: border-box !important;
+}
+
+/* Align native collapsible Overview sections (Artifacts, Subagents, Background tasks)
+   with Studio's .ag-ov-card header geometry: left chevron, 12px semibold title, right badge. */
+[data-testid="overview-panel"][data-ag-ov-enhanced="1"] :is([data-ag-ov-native-artifact="1"], [data-ag-ov-native-tail="1"]:not(:empty)) > button[aria-expanded]:first-child {
+  display: flex !important;
+  align-items: center !important;
+  gap: 5px !important;
+  width: 100% !important;
+  padding: 7px 10px !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  font-family: var(--font-sans) !important;
+}
+
+[data-testid="overview-panel"][data-ag-ov-enhanced="1"] :is([data-ag-ov-native-artifact="1"], [data-ag-ov-native-tail="1"]:not(:empty)) > button[aria-expanded]:first-child > svg {
+  order: -1 !important;
+  width: 14px !important;
+  height: 14px !important;
+  opacity: 1 !important;
+  color: var(--ag-ov-muted) !important;
+  flex-shrink: 0 !important;
+}
+
+[data-testid="overview-panel"][data-ag-ov-enhanced="1"] :is([data-ag-ov-native-artifact="1"], [data-ag-ov-native-tail="1"]:not(:empty)) > button[aria-expanded]:first-child > span:first-of-type {
+  order: 0 !important;
+  min-width: 0 !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  line-height: 1.45 !important;
+  color: var(--ag-ov-fg) !important;
+  opacity: 1 !important;
+}
+
+[data-testid="overview-panel"][data-ag-ov-enhanced="1"] :is([data-ag-ov-native-artifact="1"], [data-ag-ov-native-tail="1"]:not(:empty)) > button[aria-expanded]:first-child > span:nth-of-type(2) {
+  order: 1 !important;
+  margin-left: auto !important;
+  flex-shrink: 0 !important;
+  opacity: 1 !important;
+  background-color: var(--ag-ov-subtle) !important;
+  color: var(--ag-ov-muted) !important;
+  border-radius: 999px !important;
+  padding: 1px 6px !important;
+  min-width: 18px !important;
+  text-align: center !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  line-height: 1.35 !important;
+  font-variant-numeric: tabular-nums !important;
+}
+
+[data-testid="overview-panel"][data-ag-ov-enhanced="1"] :is([data-ag-ov-native-artifact="1"], [data-ag-ov-native-tail="1"]:not(:empty)) > button[aria-expanded="true"] + div {
+  border-top: 1px solid var(--ag-ov-border) !important;
+  padding: 4px 6px 5px !important;
+  gap: 2px !important;
+  font-size: 12px !important;
+}
+
+[data-testid="overview-panel"][data-ag-ov-enhanced="1"] :is([data-ag-ov-native-artifact="1"], [data-ag-ov-native-tail="1"]:not(:empty)) > button[aria-expanded]:not(:first-child) {
+  display: flex !important;
+  width: 100% !important;
+  min-height: 26px !important;
+  padding: 3px 10px 6px !important;
+  font-size: 11.5px !important;
+  line-height: 1.4 !important;
+  color: var(--ag-ov-muted) !important;
+}
+
+[data-testid="overview-panel"][data-ag-ov-enhanced="1"] :is([data-ag-ov-native-artifact="1"], [data-ag-ov-native-tail="1"]:not(:empty)) > button[aria-expanded]:not(:first-child):hover {
+  color: var(--ag-ov-fg) !important;
 }
 
 #ag-claude-ov-sections .ag-ov-card {
