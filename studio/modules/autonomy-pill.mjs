@@ -91,11 +91,9 @@ export function resolveAutonomyPillViewModel(input = {}) {
   const customSuffix = isCustom ? (isZh ? ' · 自定义覆盖' : ' · Custom overrides') : '';
 
   if (activeReview) {
-    const revModel = activeReview.model === 'carbon' ? 'carbon' : 'opus';
-    const label =
-      revModel === 'carbon'
-        ? tr('Carbon 审查中', 'Carbon Reviewing')
-        : tr('Opus 审查中', 'Opus Reviewing');
+    const revModel = normalizeReviewerModel(activeReview.model, 'opus');
+    const short = revModel === 'carbon' ? 'Carbon' : revModel === 'codex' ? 'Codex' : 'Opus';
+    const label = tr(`${short} 审查中`, `${short} Reviewing`);
     return {
       cid,
       state: 'reviewing',
@@ -105,7 +103,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
       icon: '✦',
       iconKind: 'reviewing',
       label,
-      tightLabel: revModel === 'carbon' ? 'Carbon' : 'Opus',
+      tightLabel: short,
       badgeText: '',
       tip: activeReview.tip || label,
       canDismiss: false,
@@ -456,6 +454,8 @@ export function createAutonomyPillRuntime({
     const isLight = isLightTheme();
     if (model === 'carbon' && typeof mt.paintGeminiSlider === 'function') {
       mt.paintGeminiSlider(ctx, pal, prefs.geminiTheme || 'physical', w, h, fxFlow, fxClock, 0.78, { isLight });
+    } else if (model === 'codex' && typeof mt.paintCodexSlider === 'function') {
+      mt.paintCodexSlider(ctx, w, h, fxFlow, fxClock, 0.78);
     } else if (typeof mt.paintClaudeSlider === 'function') {
       mt.paintClaudeSlider(ctx, pal, prefs.claudeTheme || 'matrix', w, h, fxFlow, fxClock, 0.76, { isLight });
     }
@@ -711,7 +711,7 @@ export function createAutonomyPillRuntime({
     }
 
     const modelKey = btn.getAttribute('data-agy-auto-model');
-    if (modelKey === 'carbon' || modelKey === 'opus') {
+    if (modelKey === 'carbon' || modelKey === 'opus' || modelKey === 'codex') {
       studioPrefs?.patch?.({ opusGateModel: modelKey });
       renderMenuContents({ force: true });
       return;
@@ -954,10 +954,10 @@ export function createAutonomyPillRuntime({
     const quotaChipEl = makeEl('span', 'agy-am-quota', '');
     quotaChipEl.hidden = true;
     revHdr.append(revLblEl, quotaChipEl);
-    const revGrid = makeEl('div', 'agy-am-seg is-2');
+    const revGrid = makeEl('div', 'agy-am-seg is-3');
     revGrid.setAttribute('role', 'group');
     const modelBtns = {};
-    for (const key of ['carbon', 'opus']) {
+    for (const key of ['carbon', 'opus', 'codex']) {
       const btn = makeEl('button', 'agy-am-seg-btn', REVIEWER_META[key].shortLabel);
       btn.type = 'button';
       btn.setAttribute('data-agy-auto-model', key);
@@ -1172,10 +1172,8 @@ export function createAutonomyPillRuntime({
     // 2a. Active Review Subagent
     if (review?.activeReview) {
       const card = makeEl('div', 'agy-am-card is-reviewing');
-      const revTitle =
-        review.activeReview.model === 'carbon'
-          ? tr('✦ Carbon High 审查进行中', '✦ Carbon High Reviewing')
-          : tr('✦ Opus High 审查进行中', '✦ Opus High Reviewing');
+      const activeMeta = REVIEWER_META[normalizeReviewerModel(review.activeReview.model, 'opus')];
+      const revTitle = tr(`✦ ${activeMeta.shortLabel} 审查进行中`, `✦ ${activeMeta.shortLabel} Reviewing`);
       card.append(
         makeEl('div', 'agy-am-card-title', revTitle),
         makeEl('div', 'agy-am-card-desc', review.activeReview.tip || '')
@@ -1498,7 +1496,7 @@ export function createAutonomyPillRuntime({
       setLeafText(parts.quotaChipEl, '');
     }
     setAttr(parts.revGrid, 'aria-label', tr('审查模型', 'Review Model'));
-    for (const key of ['carbon', 'opus']) {
+    for (const key of ['carbon', 'opus', 'codex']) {
       const btn = parts.modelBtns[key];
       const active = selectedModel === key;
       btn.classList.toggle('is-active', active);

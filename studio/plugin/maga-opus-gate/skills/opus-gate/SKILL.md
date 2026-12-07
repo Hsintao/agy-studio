@@ -12,6 +12,7 @@ Run a lean, high-signal checkpoint review inside an existing session by explicit
 ### Fast-Path: Explicit User Request
 - If the user explicitly asks for a review or checkpoint, **skip Step 0 Preflight AND skip `swarm{action: "models"}` quota threshold gating**.
 - Launch `claude-opus-5-5-high` (worker `review-opus`) if the user asked for Opus, `gemini-4-carbon-high` (worker `review-carbon`) if the user asked for Carbon, or the configured `opusGateModel` from Step 2. Only fall back or notify if the runtime returns an actual quota exhaustion or model error.
+- **Codex CLI Reviewer (`opusGateModel === 'codex'`)**: When `opusGateModel === 'codex'`, Step 0 returns `reviewerModel: "codex"` / `dispatchTool: "codex_review"`, or the user explicitly asks for a Codex review, invoke the read-only `codex_review` MCP tool from `maga-codex` directly instead of `swarm`. If `codex_review` fails (binary missing, relay repo not allowlisted, timeout, or schema error), treat the gate as **not passed** and fall back to `review-carbon` or `review-opus` — never silently approve.
 
 0. **Step 0: Preflight Gate (Required for Model-Initiated Semantic Checkpoints)**:
    - Run this preflight check **before** calling `swarm` whenever you initiate a Review Gate via semantic self-judgment. (Skip Step 0 on explicit user requests OR `[MAGA Review Gate]` / `[MAGA Opus Gate]` `PreToolUse` plan-gate / `Stop` auto-continue hooks.)

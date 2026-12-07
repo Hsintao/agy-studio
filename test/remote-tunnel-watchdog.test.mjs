@@ -540,3 +540,346 @@ test('remote-bridge initializes and tears down tunnelWatchdog cleanly', async (t
   await bridgeMod.shutdownRemoteBridge();
   assert.equal(st.tunnelWatchdog, null);
 });
+
+test('normalizeMetricsAddr preserves explicit port 80 while rejecting portless and SSRF inputs', async (t) => {
+  const { launchAgentsDir } = makeFakeRemoteDir(t);
+
+  assert.equal(wdMod.normalizeMetricsAddr('127.0.0.1:80'), '127.0.0.1:80');
+  assert.equal(wdMod.normalizeMetricsAddr(':80'), '127.0.0.1:80');
+  assert.equal(wdMod.normalizeMetricsAddr('localhost:80'), 'localhost:80');
+  assert.equal(wdMod.normalizeMetricsAddr('[::1]:80'), '[::1]:80');
+  assert.equal(wdMod.normalizeMetricsAddr('http://127.0.0.1:80'), '127.0.0.1:80');
+  assert.equal(wdMod.normalizeMetricsAddr('http://127.0.0.1:80/'), '127.0.0.1:80');
+  assert.equal(wdMod.normalizeMetricsAddr('http://[::1]:80'), '[::1]:80');
+  assert.equal(wdMod.normalizeMetricsAddr('0.0.0.0:80'), null);
+  assert.equal(wdMod.normalizeMetricsAddr('0.0.0.0:80', { allowAnyBindToLoopback: true }), '127.0.0.1:80');
+  assert.equal(wdMod.normalizeMetricsAddr('[::]:80', { allowAnyBindToLoopback: true }), '127.0.0.1:80');
+  assert.equal(wdMod.normalizeMetricsAddr('http://0.0.0.0:80', { allowAnyBindToLoopback: true }), '127.0.0.1:80');
+
+  for (const bad of [
+    '127.0.0.1',
+    'localhost',
+    '[::1]',
+    'http://127.0.0.1',
+    'http://127.0.0.1/',
+    'http://[::1]',
+    'https://127.0.0.1:80',
+    'evil.example.com:80',
+    'http://127.0.0.1:80/ready',
+    'http://user:pass@127.0.0.1:80',
+    '127.0.0.1:80@evil.com',
+    'http://127.0.0.1:80?',
+  ]) {
+    assert.equal(wdMod.normalizeMetricsAddr(bad), null, `expected null for ${bad}`);
+  }
+
+  let requestedUrl = null;
+  const probe80 = await wdMod.probeCloudflaredReady({
+    metricsAddr: 'http://127.0.0.1:80',
+    fetchFn: async (url) => {
+      requestedUrl = url;
+      return { ok: true, status: 200, json: async () => ({ status: 200, readyConnections: 2 }) };
+    },
+  });
+  assert.equal(probe80.ok, true);
+  assert.equal(requestedUrl, 'http://127.0.0.1:80/ready');
+
+  fs.writeFileSync(path.join(launchAgentsDir, 'com.agy.tunnel.plist'), makePlist({
+    label: 'com.agy.tunnel',
+    args: ['cloudflared', 'tunnel', '--metrics', ':80', 'run', '18791'],
+  }));
+  const svc = wdMod.discoverCloudflaredService({ platform: 'darwin', launchAgentsDir, env: {} });
+  assert.equal(svc.metricsAddr, '127.0.0.1:80');
+});
+
+test('defaultExecRestart polls sc.exe query until STOPPED and fails closed on stop errors or timeouts', async (t) => {
+  const winService = { kind: 'win-service', serviceName: 'CloudflaredAgy', protocol: 'auto', edgeIpVersion: 'auto', metricsAddr: '127.0.0.1:20241' };
+
+  // 1. Polls STOP_PENDING -> STOPPED, then starts
+  const calls1 = [];
+  const sleeps1 = [];
+  let queryStep = 0;
+  const res1 = await wdMod.defaultExecRestart({
+    service: winService,
+    platform: 'win32',
+    winStopTimeoutMs: 2000,
+    winStopPollMs: 100,
+    sleepFn: async (ms) => { sleeps1.push(ms); },
+    execFileFn: async (bin, args) => {
+      calls1.push([bin, ...args]);
+      if (args[0] === 'stop') return { ok: true, stdout: 'STATE : 3  STOP_PENDING', stderr: '', error: null };
+      if (args[0] === 'query') {
+        queryStep += 1;
+        return queryStep < 3
+          ? { ok: true, stdout: 'STATE : 3  STOP_PENDING', stderr: '', error: null }
+          : { ok: true, stdout: 'STATE : 1  STOPPED', stderr: '', error: null };
+      }
+      return { ok: true, stdout: 'STATE : 2  START_PENDING', stderr: '', error: null };
+    },
+  });
+  assert.equal(res1.ok, true);
+  assert.deepEqual(calls1, [
+    ['sc.exe', 'stop', 'CloudflaredAgy'],
+    ['sc.exe', 'query', 'CloudflaredAgy'],
+    ['sc.exe', 'query', 'CloudflaredAgy'],
+    ['sc.exe', 'query', 'CloudflaredAgy'],
+    ['sc.exe', 'start', 'CloudflaredAgy'],
+  ]);
+  assert.deepEqual(sleeps1, [100, 100]);
+
+  // 2. Service already stopped (1062 / not started) proceeds straight to start without polling
+  const calls2 = [];
+  const res2 = await wdMod.defaultExecRestart({
+    service: winService,
+    platform: 'win32',
+    sleepFn: async () => { throw new Error('must_not_sleep'); },
+    execFileFn: async (bin, args) => {
+      calls2.push([bin, ...args]);
+      if (args[0] === 'stop') {
+        return { ok: false, stdout: '', stderr: '[SC] ControlService FAILED 1062:\n\nThe service has not been started.', code: 1062, error: 'Command failed' };
+      }
+      return { ok: true, stdout: 'STATE : 2  START_PENDING', stderr: '', error: null };
+    },
+  });
+  assert.equal(res2.ok, true);
+  assert.deepEqual(calls2, [
+    ['sc.exe', 'stop', 'CloudflaredAgy'],
+    ['sc.exe', 'start', 'CloudflaredAgy'],
+  ]);
+
+  // 3. Real sc.exe stop error aborts without calling start
+  const calls3 = [];
+  const res3 = await wdMod.defaultExecRestart({
+    service: winService,
+    platform: 'win32',
+    execFileFn: async (bin, args) => {
+      calls3.push([bin, ...args]);
+      return { ok: false, stdout: '', stderr: 'Access is denied.', error: 'Command failed: access denied' };
+    },
+  });
+  assert.equal(res3.ok, false);
+  assert.deepEqual(calls3, [['sc.exe', 'stop', 'CloudflaredAgy']]);
+
+  // 4. Timeout while stuck in STOP_PENDING never calls start, propagates error via watchdog
+  const { remoteDir } = makeFakeRemoteDir(t);
+  let curNow = 5_000_000;
+  const calls4 = [];
+  const wd = wdMod.createTunnelWatchdog({
+    remoteDir,
+    platform: 'win32',
+    env: { AGY_CLOUDFLARED_SERVICE: 'CloudflaredAgy' },
+    now: () => curNow,
+    getLanIps: () => ['192.0.2.10'],
+    readyFailThreshold: 1,
+    winStopTimeoutMs: 500,
+    winStopPollMs: 250,
+    sleepFn: async (ms) => { curNow += ms; },
+    execFileFn: async (bin, args) => {
+      calls4.push([bin, ...args]);
+      if (args[0] === 'stop' || args[0] === 'query') return { ok: true, stdout: 'STATE : 3  STOP_PENDING', stderr: '', error: null };
+      return { ok: true, stdout: 'START_PENDING', stderr: '', error: null };
+    },
+    probeReady: async () => ({ ok: false, reachable: true, readyConnections: 0 }),
+    readConfig: () => ({ enabled: true, transport: 'cloudflare-access' }),
+  });
+  const snap4 = await wd.tick();
+  assert.equal(snap4.lastRestartOk, false);
+  assert.match(String(snap4.lastRestartError), /stop_timeout/);
+  assert.equal(calls4.some((c) => c[1] === 'start'), false, 'must never call sc.exe start when STOP_PENDING times out');
+});
+
+test('tunnel watchdog single-flight tick() coalesces concurrent calls and prevents double restarts', async (t) => {
+  const { remoteDir, launchAgentsDir } = makeFakeRemoteDir(t);
+  fs.writeFileSync(path.join(launchAgentsDir, 'com.agy.tunnel.plist'), makePlist({
+    label: 'com.agy.tunnel',
+    args: ['cloudflared', 'tunnel', '--protocol', 'http2', 'run', '18791'],
+  }));
+
+  let curNow = 10_000_000;
+  let probeCalls = 0;
+  let restartCalls = 0;
+  let releaseProbe;
+  const probeGate = new Promise((r) => { releaseProbe = r; });
+
+  const wd = wdMod.createTunnelWatchdog({
+    remoteDir,
+    platform: 'darwin',
+    launchAgentsDir,
+    now: () => curNow,
+    getLanIps: () => ['192.0.2.50'],
+    readyFailThreshold: 1,
+    probeReady: async () => {
+      probeCalls += 1;
+      await probeGate;
+      return { ok: false, reachable: true, readyConnections: 0 };
+    },
+    execRestart: async () => {
+      restartCalls += 1;
+      await new Promise((r) => setTimeout(r, 15));
+      return { ok: true };
+    },
+    readConfig: () => ({ enabled: true, transport: 'cloudflare-access' }),
+  });
+
+  const p1 = wd.tick();
+  const p2 = wd.tick();
+  const p3 = wd.tick();
+  assert.equal(p2, p1);
+  assert.equal(p3, p1);
+  releaseProbe();
+
+  const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+  assert.equal(probeCalls, 1);
+  assert.equal(restartCalls, 1);
+  assert.equal(r1.restartsLastHour, 1);
+  assert.deepEqual(r2, r1);
+  assert.deepEqual(r3, r1);
+
+  // Subsequent sequential tick runs normally once in-flight promise clears
+  curNow += 31_000;
+  const r4 = await wd.tick();
+  assert.equal(probeCalls, 2);
+  assert.equal(restartCalls, 1, 'cooldown still suppresses second restart');
+  assert.equal(r4.active, true);
+});
+
+test('tunnel watchdog rechecks stopped after async probeReady and runRestart without publishing active snapshot', async (t) => {
+  const { remoteDir, launchAgentsDir } = makeFakeRemoteDir(t);
+  fs.writeFileSync(path.join(launchAgentsDir, 'com.agy.tunnel.plist'), makePlist({
+    label: 'com.agy.tunnel',
+    args: ['cloudflared', 'tunnel', '--protocol', 'http2', 'run', '18791'],
+  }));
+
+  // Case A: stop() called while probeReady is awaiting
+  let releaseProbeA;
+  let restartCalledA = false;
+  const wdA = wdMod.createTunnelWatchdog({
+    remoteDir,
+    platform: 'darwin',
+    launchAgentsDir,
+    getLanIps: () => ['192.0.2.50'],
+    readyFailThreshold: 1,
+    probeReady: async () => {
+      await new Promise((r) => { releaseProbeA = r; });
+      return { ok: false, reachable: true, readyConnections: 0 };
+    },
+    execRestart: async () => {
+      restartCalledA = true;
+      return { ok: true };
+    },
+    readConfig: () => ({ enabled: true, transport: 'cloudflare-access' }),
+  });
+  const tickA = wdA.tick();
+  await new Promise((r) => setTimeout(r, 5));
+  wdA.stop();
+  releaseProbeA();
+  const resA = await tickA;
+  assert.deepEqual(resA, { active: false, state: 'stopped' });
+  assert.equal(restartCalledA, false);
+  assert.equal(wdA.getStatus().active, false);
+  assert.equal(wdA.getStatus().ready, false);
+  assert.equal(wdMod.readTunnelWatchdogStatus(remoteDir), null);
+
+  // Case B: stop() called while runRestart is awaiting after an earlier active tick persisted active:true
+  let curNow = 20_000_000;
+  let readyB = { ok: true, reachable: true, readyConnections: 4 };
+  let releaseRestartB;
+  const wdB = wdMod.createTunnelWatchdog({
+    remoteDir,
+    platform: 'darwin',
+    launchAgentsDir,
+    now: () => curNow,
+    getLanIps: () => ['192.0.2.50'],
+    readyFailThreshold: 1,
+    probeReady: async () => readyB,
+    execRestart: async () => {
+      await new Promise((r) => { releaseRestartB = r; });
+      return { ok: true };
+    },
+    readConfig: () => ({ enabled: true, transport: 'cloudflare-access' }),
+  });
+  const firstB = await wdB.tick();
+  assert.equal(firstB.active, true);
+  assert.equal(firstB.ready, true);
+  assert.equal(wdMod.readTunnelWatchdogStatus(remoteDir).active, true);
+
+  curNow += 31_000;
+  readyB = { ok: false, reachable: true, readyConnections: 0 };
+  const tickB = wdB.tick();
+  await new Promise((r) => setTimeout(r, 5));
+  wdB.stop();
+  releaseRestartB();
+  const resB = await tickB;
+  assert.deepEqual(resB, { active: false, state: 'stopped' });
+  assert.equal(wdB.getStatus().active, false);
+  assert.equal(wdB.getStatus().ready, false);
+  const diskAfterStop = wdMod.readTunnelWatchdogStatus(remoteDir);
+  assert.equal(diskAfterStop.active, false);
+  assert.equal(diskAfterStop.ready, false);
+});
+
+test('tunnel watchdog tracks st.active in getStatus(), clears stale disk active:true on inactive transition, and avoids redundant writes', async (t) => {
+  const { remoteDir, launchAgentsDir } = makeFakeRemoteDir(t);
+  fs.writeFileSync(path.join(launchAgentsDir, 'com.agy.tunnel.plist'), makePlist({
+    label: 'com.agy.tunnel',
+    args: ['cloudflared', 'tunnel', '--protocol', 'http2', 'run', '18791'],
+  }));
+
+  let curNow = 30_000_000;
+  let enabled = true;
+  const wd = wdMod.createTunnelWatchdog({
+    remoteDir,
+    platform: 'darwin',
+    launchAgentsDir,
+    now: () => curNow,
+    getLanIps: () => ['192.0.2.60'],
+    probeReady: async () => ({ ok: true, reachable: true, readyConnections: 4 }),
+    readConfig: () => ({ enabled, transport: 'cloudflare-access' }),
+  });
+
+  // Before first tick -> inactive
+  assert.equal(wd.getStatus().active, false);
+  assert.equal(wd.getStatus().ready, false);
+
+  // Active tick -> active: true, ready: true on memory and disk
+  const activeSnap = await wd.tick();
+  assert.equal(activeSnap.active, true);
+  assert.equal(activeSnap.ready, true);
+  assert.equal(wd.getStatus().active, true);
+  assert.equal(wdMod.readTunnelWatchdogStatus(remoteDir).active, true);
+
+  // Transition to disabled -> getStatus() & disk both become active: false, ready: false
+  enabled = false;
+  curNow += 1000;
+  const inactiveRes = await wd.tick();
+  assert.deepEqual(inactiveRes, { active: false, state: 'inactive' });
+  assert.equal(wd.getStatus().active, false);
+  assert.equal(wd.getStatus().ready, false);
+  const diskInactive = wdMod.readTunnelWatchdogStatus(remoteDir);
+  assert.equal(diskInactive.active, false);
+  assert.equal(diskInactive.ready, false);
+
+  // Subsequent idle ticks do NOT rewrite tunnel-watchdog.json
+  const statusFile = path.join(remoteDir, 'tunnel-watchdog.json');
+  const pastTime = new Date(1_700_000_000_000);
+  fs.utimesSync(statusFile, pastTime, pastTime);
+  await wd.tick();
+  await wd.tick();
+  assert.equal(Math.trunc(fs.statSync(statusFile).mtimeMs), pastTime.getTime(), 'idle ticks must not rewrite already-inactive snapshot');
+
+  // Fresh watchdog instance seeing stale active:true on disk clears it once on first inactive tick
+  gwConfigMod.writeJsonAtomic(statusFile, { active: true, ready: true, updatedAt: 123 }, { mode: 0o600, dirMode: 0o700 });
+  const wdFresh = wdMod.createTunnelWatchdog({
+    remoteDir,
+    platform: 'darwin',
+    launchAgentsDir,
+    now: () => curNow + 5000,
+    readConfig: () => ({ enabled: false, transport: 'cloudflare-access' }),
+  });
+  await wdFresh.tick();
+  assert.equal(wdMod.readTunnelWatchdogStatus(remoteDir).active, false);
+  assert.equal(wdMod.readTunnelWatchdogStatus(remoteDir).ready, false);
+  fs.utimesSync(statusFile, pastTime, pastTime);
+  await wdFresh.tick();
+  assert.equal(Math.trunc(fs.statSync(statusFile).mtimeMs), pastTime.getTime(), 'fresh watchdog must not rewrite disk on subsequent idle ticks');
+});

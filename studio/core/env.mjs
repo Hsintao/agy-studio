@@ -201,3 +201,41 @@ export function fmtDurationSec(sec) {
   }
   return `${sec.toFixed(1)}s`;
 }
+
+function decodeWorkspaceUri(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (!/^file:\/\//i.test(s)) return s;
+  try {
+    let p = decodeURIComponent(new URL(s).pathname);
+    if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
+    return p;
+  } catch {
+    return '';
+  }
+}
+
+export function resolveActiveWorkspacePath(cid = getActiveRouteCid()) {
+  if (typeof window === 'object' && window) {
+    try {
+      const ctx = window.__agClaudeUxBridge?.resolveActiveConversationContext?.(cid || '');
+      if (typeof ctx?.repoRoot === 'string' && ctx.repoRoot.trim()) {
+        return ctx.repoRoot.trim();
+      }
+    } catch {}
+  }
+  if (!cid) return '';
+  try {
+    const st = findLiveTrajectoryStore()?.getState?.();
+    const sum = st?.trajectorySummaries?.summaries?.[cid];
+    const wsList = (sum?.workspaces || []).concat(sum?.trajectoryMetadata?.workspaces || []);
+    for (const ws of wsList) {
+      const rawUri = ws?.workspaceFolderAbsoluteUri || ws?.uri || ws;
+      if (typeof rawUri === 'string' && rawUri.trim()) {
+        const decoded = decodeWorkspaceUri(rawUri);
+        if (decoded) return decoded;
+      }
+    }
+  } catch {}
+  return '';
+}

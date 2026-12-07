@@ -10,6 +10,8 @@ import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -72,7 +74,13 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     private lateinit var webView: WebView
     private lateinit var progressBar: ProgressBar
     private lateinit var errorOverlay: LinearLayout
+    private lateinit var errorCard: LinearLayout
+    private lateinit var errorSpinner: ProgressBar
+    private lateinit var errorTitleText: TextView
     private lateinit var errorDetailText: TextView
+    private lateinit var errorHostText: TextView
+    private lateinit var errorRetryBtn: Button
+    private lateinit var errorSwitchBtn: Button
 
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private var pendingCameraPhotoUri: Uri? = null
@@ -85,6 +93,13 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     private var pendingSharedMediaJson: String? = null
     private var pendingFocusCascadeId: String? = null
     private var pendingLaunchUrl: String? = null
+    private var autoRetryCountdown = 0
+    private var autoRetryAttempts = 0
+    private var autoRetryTitle = ""
+    private var autoRetryReason = ""
+    private var autoRetryRunnable: Runnable? = null
+    @Volatile
+    private var healthProbeInFlight = false
     private var lastInsetsJson: String? = null
     private var lastNetworkJson: String? = null
     private var lastNetworkOnline: Boolean = true
@@ -216,11 +231,36 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         val colors = currentSurfaceColors()
         val bgColor = colors.bgColorInt()
         val fgColor = colors.fgColorInt()
+        val accentColor = colors.accentColorInt()
+        val secondaryColor = runCatching { Color.parseColor(colors.textSecondary) }.getOrDefault(fgColor)
+        val density = resources.displayMetrics.density
+        val isDark = isNightMode()
+        val borderColor = if (isDark) Color.argb(38, 255, 255, 255) else Color.argb(28, 15, 14, 19)
+
         rootContainer.setBackgroundColor(bgColor)
         webView.setBackgroundColor(bgColor)
         errorOverlay.setBackgroundColor(bgColor)
-        errorDetailText.setTextColor(fgColor)
-        progressBar.progressTintList = ColorStateList.valueOf(colors.accentColorInt())
+        errorCard.background = GradientDrawable().apply {
+            cornerRadius = 24f * density
+            setColor(colors.swatchSurfaceInt())
+            setStroke((1 * density).toInt().coerceAtLeast(1), borderColor)
+        }
+        errorSpinner.indeterminateTintList = ColorStateList.valueOf(accentColor)
+        errorTitleText.setTextColor(fgColor)
+        errorDetailText.setTextColor(secondaryColor)
+        errorHostText.setTextColor(secondaryColor)
+        errorRetryBtn.background = GradientDrawable().apply {
+            cornerRadius = 14f * density
+            setColor(accentColor)
+        }
+        errorRetryBtn.setTextColor(Color.WHITE)
+        errorSwitchBtn.background = GradientDrawable().apply {
+            cornerRadius = 14f * density
+            setColor(if (isDark) Color.argb(24, 255, 255, 255) else Color.argb(14, 15, 14, 19))
+            setStroke((1 * density).toInt().coerceAtLeast(1), borderColor)
+        }
+        errorSwitchBtn.setTextColor(fgColor)
+        progressBar.progressTintList = ColorStateList.valueOf(accentColor)
     }
 
     private fun pushTapFixToWeb() {
@@ -303,21 +343,79 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
             visibility = View.GONE
         }
 
-        errorDetailText = TextView(this).apply {
-            text = "无法连接到 AGY Studio 远程服务"
-            textSize = 14f
-            setTextColor(fgColor)
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, (16 * density).toInt())
+        errorSpinner = ProgressBar(this).apply {
+            isIndeterminate = true
+            layoutParams = LinearLayout.LayoutParams((40 * density).toInt(), (40 * density).toInt()).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = (14 * density).toInt()
+            }
         }
 
-        val retryBtn = Button(this).apply {
-            text = "重新连接"
-            setOnClickListener { loadCurrentServer(clearCache = false) }
+        errorTitleText = TextView(this).apply {
+            text = "服务正在部署或重启中"
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, (8 * density).toInt())
         }
-        val switchServerBtn = Button(this).apply {
+
+        errorDetailText = TextView(this).apply {
+            text = "正在自动重连，无需退出 App…"
+            textSize = 13.5f
+            gravity = Gravity.CENTER
+            setLineSpacing(4 * density, 1f)
+            setPadding(0, 0, 0, (8 * density).toInt())
+        }
+
+        errorHostText = TextView(this).apply {
+            text = ""
+            textSize = 11.5f
+            gravity = Gravity.CENTER
+            maxLines = 1
+            setPadding(0, 0, 0, (18 * density).toInt())
+        }
+
+        errorRetryBtn = Button(this).apply {
+            text = "立即重试"
+            textSize = 14.5f
+            typeface = Typeface.DEFAULT_BOLD
+            isAllCaps = false
+            stateListAnimator = null
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (46 * density).toInt()
+            ).apply {
+                bottomMargin = (10 * density).toInt()
+            }
+            setOnClickListener { probeHealthAndReload(manual = true) }
+        }
+
+        errorSwitchBtn = Button(this).apply {
             text = "切换服务器地址"
+            textSize = 13.5f
+            isAllCaps = false
+            stateListAnimator = null
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (42 * density).toInt()
+            )
             setOnClickListener { openNativeSettingsDialog() }
+        }
+
+        errorCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            val cardPadH = (22 * density).toInt()
+            val cardPadV = (24 * density).toInt()
+            setPadding(cardPadH, cardPadV, cardPadH, cardPadV)
+            val maxCardWidth = minOf((resources.displayMetrics.widthPixels - (44 * density).toInt()).coerceAtLeast((260 * density).toInt()), (360 * density).toInt())
+            layoutParams = LinearLayout.LayoutParams(maxCardWidth, LinearLayout.LayoutParams.WRAP_CONTENT)
+            addView(errorSpinner)
+            addView(errorTitleText)
+            addView(errorDetailText)
+            addView(errorHostText)
+            addView(errorRetryBtn)
+            addView(errorSwitchBtn)
         }
 
         errorOverlay = LinearLayout(this).apply {
@@ -327,17 +425,18 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
             )
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding((28 * density).toInt(), (28 * density).toInt(), (28 * density).toInt(), (28 * density).toInt())
+            setPadding((22 * density).toInt(), (40 * density).toInt(), (22 * density).toInt(), (40 * density).toInt())
             setBackgroundColor(bgColor)
+            isClickable = true
+            isFocusable = true
             visibility = View.GONE
-            addView(errorDetailText)
-            addView(retryBtn)
-            addView(switchServerBtn)
+            addView(errorCard)
         }
 
         rootContainer.addView(webView)
         rootContainer.addView(progressBar)
         rootContainer.addView(errorOverlay)
+        applyThemeSurfaceColors()
         setContentView(rootContainer)
     }
 
@@ -531,7 +630,15 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                     webReady = false
                 }
                 pageLoadedOnce = true
+                val titleText = view?.title.orEmpty()
+                if (!mainFrameErrorShown && isTrustedServerOrigin(origin) && isGatewayErrorTitle(titleText)) {
+                    mainFrameErrorShown = true
+                    startAutoRetry("服务正在部署或重启中", "检测到网关暂时不可用，通常几秒内自动恢复")
+                    return
+                }
                 if (!mainFrameErrorShown) {
+                    autoRetryAttempts = 0
+                    cancelAutoRetry()
                     errorOverlay.visibility = View.GONE
                 }
                 CookieManager.getInstance().flush()
@@ -555,8 +662,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                 if (request?.isForMainFrame == true) {
                     mainFrameErrorShown = true
                     val desc = error?.description?.toString().orEmpty()
-                    errorDetailText.text = "连接失败：$desc\n(${ServerPrefs.getServerUrl(this@MainActivity)})\n网络恢复后将自动重连"
-                    errorOverlay.visibility = View.VISIBLE
+                    startAutoRetry("网络连接暂时中断", if (desc.isNotBlank()) "错误：$desc" else "等待网络恢复后自动重连")
                 }
             }
 
@@ -571,9 +677,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                     code in setOf(502, 503, 504, 520, 521, 522, 523, 524, 530)
                 ) {
                     mainFrameErrorShown = true
-                    errorDetailText.text =
-                        "网关或隧道暂时不可达 (HTTP $code)\n(${ServerPrefs.getServerUrl(this@MainActivity)})\n请稍候重试"
-                    errorOverlay.visibility = View.VISIBLE
+                    startAutoRetry("服务正在部署或重启中", "网关暂时不可用 (HTTP $code)，通常几秒内自动恢复")
                 }
             }
 
@@ -713,7 +817,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
             NativeWsWatcher.notifyNetworkAvailable()
         }
         if (online && errorOverlay.visibility == View.VISIBLE) {
-            loadCurrentServer(clearCache = false)
+            probeHealthAndReload(manual = false)
             return
         }
         if (pushToWeb && changed) {
@@ -902,9 +1006,127 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         }
     }
 
-    private fun loadCurrentServer(clearCache: Boolean) {
+    private fun isGatewayErrorTitle(title: String): Boolean {
+        val t = title.trim().lowercase()
+        if (t.isEmpty()) return false
+        return t.contains("502 bad gateway") ||
+            t.contains("503 service") ||
+            t.contains("504 gateway") ||
+            t.contains("bad gateway")
+    }
+
+    private fun cancelAutoRetry() {
+        autoRetryRunnable?.let { rootContainer.removeCallbacks(it) }
+        autoRetryRunnable = null
+        autoRetryCountdown = 0
+    }
+
+    private fun startAutoRetry(title: String, reason: String) {
+        autoRetryTitle = title
+        autoRetryReason = reason
+        errorTitleText.text = title
+        errorHostText.text = ServerPrefs.getServerUrl(this)
+        errorRetryBtn.isEnabled = true
+        errorOverlay.visibility = View.VISIBLE
+        scheduleAutoRetryCountdown()
+    }
+
+    private fun scheduleAutoRetryCountdown() {
+        cancelAutoRetry()
+        autoRetryCountdown = 3
+        val tick = object : Runnable {
+            override fun run() {
+                if (isFinishing || isDestroyed || !mainFrameErrorShown) {
+                    cancelAutoRetry()
+                    return
+                }
+                if (healthProbeInFlight) return
+                if (autoRetryCountdown <= 0) {
+                    probeHealthAndReload(manual = false)
+                    return
+                }
+                val suffix = if (autoRetryAttempts > 0) "（已重试 $autoRetryAttempts 次）" else ""
+                errorDetailText.text = "$autoRetryReason\n$autoRetryCountdown 秒后自动检测恢复$suffix"
+                autoRetryCountdown -= 1
+                rootContainer.postDelayed(this, 1000L)
+            }
+        }
+        autoRetryRunnable = tick
+        tick.run()
+    }
+
+    private fun probeHealthAndReload(manual: Boolean) {
+        if (isFinishing || isDestroyed || healthProbeInFlight) return
+        cancelAutoRetry()
+        healthProbeInFlight = true
+        autoRetryAttempts += 1
+        val attemptNum = autoRetryAttempts
+        val serverUrl = ServerPrefs.getServerUrl(this).trim().removeSuffix("/")
+        errorHostText.text = serverUrl
+        errorRetryBtn.isEnabled = false
+        errorDetailText.text = "$autoRetryReason\n正在检测服务状态（第 $attemptNum 次）…"
+        val ua = cachedUserAgent
+        val cookie = runCatching { CookieManager.getInstance().getCookie(serverUrl) }.getOrNull().orEmpty()
+
+        ioExecutor.execute {
+            var ready = false
+            var authRedirect = false
+            var lastCode = 0
+            try {
+                val conn = (URL("$serverUrl/api/health").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = false
+                    connectTimeout = 4_000
+                    readTimeout = 4_000
+                    useCaches = false
+                    setRequestProperty("Cache-Control", "no-store")
+                    if (ua.isNotBlank()) setRequestProperty("User-Agent", ua)
+                    if (cookie.isNotBlank()) setRequestProperty("Cookie", cookie)
+                }
+                try {
+                    lastCode = conn.responseCode
+                    val ct = conn.contentType.orEmpty().lowercase()
+                    ready = lastCode in 200..299 && !ct.contains("text/html")
+                    authRedirect = !ready && (
+                        lastCode in setOf(301, 302, 303, 307, 308) ||
+                            ((lastCode == 401 || lastCode == 403) && ct.contains("text/html"))
+                        )
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (_: Exception) {
+                lastCode = 0
+            }
+
+            runOnUiThread {
+                healthProbeInFlight = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                errorRetryBtn.isEnabled = true
+                if (ready) {
+                    errorDetailText.text = "服务已恢复，正在进入…"
+                    loadCurrentServer(clearCache = false, keepOverlayUntilLoaded = true)
+                } else if (authRedirect) {
+                    loadCurrentServer(clearCache = false, keepOverlayUntilLoaded = false)
+                } else {
+                    if (lastCode in setOf(502, 503, 504, 520, 521, 522, 523, 524, 530)) {
+                        autoRetryReason = "网关暂时不可用 (HTTP $lastCode)，通常几秒内自动恢复"
+                    } else if (manual) {
+                        autoRetryReason = "服务尚未恢复，继续等待自动重连"
+                    }
+                    mainFrameErrorShown = true
+                    errorOverlay.visibility = View.VISIBLE
+                    scheduleAutoRetryCountdown()
+                }
+            }
+        }
+    }
+
+    private fun loadCurrentServer(clearCache: Boolean, keepOverlayUntilLoaded: Boolean = false) {
+        cancelAutoRetry()
         mainFrameErrorShown = false
-        errorOverlay.visibility = View.GONE
+        if (!keepOverlayUntilLoaded) {
+            errorOverlay.visibility = View.GONE
+        }
         currentMainFrameOrigin = ""
         authRedirectActive = false
         webReady = false
@@ -966,6 +1188,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     }
 
     override fun onDestroy() {
+        cancelAutoRetry()
         KeepAliveService.onStoppedListener = null
         AppUpdater.onActivityDestroyed(this)
         unregisterNetworkMonitor()

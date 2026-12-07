@@ -355,10 +355,72 @@ async function handleConvoSnapshot(params = {}) {
     rawBefore !== undefined && rawBefore !== null && Number.isInteger(Number(rawBefore)) && Number(rawBefore) >= 0
       ? Number(rawBefore)
       : null;
+  const rawLimit = params?.limit;
+  const limit =
+    rawLimit !== undefined && rawLimit !== null && Number.isInteger(Number(rawLimit)) && Number(rawLimit) > 0
+      ? Math.max(20, Math.min(200, Number(rawLimit)))
+      : null;
+
+  // Fast path A: historical pagination (`beforeIdx !== null`) reads immutable steps directly from SQLite (~10ms vs full CDP deserialize).
+  if (beforeIdx !== null && beforeIdx > 0) {
+    const diskPage = readConversationSnapshotFromDisk(cascadeId, { beforeIdx, ...(limit ? { limit } : {}) });
+    if (
+      diskPage &&
+      diskPage.ok !== false &&
+      Array.isArray(diskPage.steps) &&
+      diskPage.steps.length > 0 &&
+      diskPage.steps[diskPage.steps.length - 1]?.idx === beforeIdx - 1
+    ) {
+      return diskPage;
+    }
+  }
 
   const primary = await resolvePrimaryHostEntry();
   if (primary) {
-    const tapOpts = beforeIdx !== null ? { beforeIdx } : {};
+    // Fast path B: conversations whose SQLite DB is already caught up with host summary `stepCount`
+    // (both idle/cold AND caught-up running turns without active text streaming or waiting approvals)
+    // can be served via SQLite tail query (~15ms) instead of full-trajectory CDP deserialization (~900ms+).
+    if (beforeIdx === null) {
+      const metaRes = await evalOnHost(
+        primary,
+        `window.__agRemoteTap && typeof window.__agRemoteTap.getSummaryMeta === 'function' ? window.__agRemoteTap.getSummaryMeta(${JSON.stringify(cascadeId)}) : null`,
+        1500
+      );
+      const meta = metaRes.ok && metaRes.value?.ok ? metaRes.value : null;
+      const canUseDiskFastPath =
+        meta &&
+        meta.status !== 'WAITING' &&
+        !meta.hasStreaming &&
+        (!Array.isArray(meta.waitingSteps) || meta.waitingSteps.length === 0) &&
+        Number(meta.stepCount || 0) > 0;
+      if (canUseDiskFastPath) {
+        const diskSnap = readConversationSnapshotFromDisk(cascadeId, limit ? { limit } : {});
+        if (
+          diskSnap &&
+          diskSnap.ok !== false &&
+          Array.isArray(diskSnap.steps) &&
+          diskSnap.steps.length > 0 &&
+          Number(diskSnap.totalSteps || 0) >= Number(meta.stepCount || 0)
+        ) {
+          const mergedStatus = String(meta.status || diskSnap.status || 'IDLE');
+          diskSnap.status = mergedStatus;
+          diskSnap.turnActive = Boolean(meta.turnActive);
+          diskSnap.backgroundRunning = Boolean(meta.backgroundRunning || diskSnap.backgroundRunning);
+          diskSnap.waitingSteps = [];
+          diskSnap.resumeState = getRemoteResumeState(cascadeId, {
+            liveBusy: /RUNNING|BUSY|CANCEL/i.test(mergedStatus),
+            liveWaiting: false,
+            ...(bridgeState?.conversationsDir ? { conversationsDir: bridgeState.conversationsDir } : {}),
+          });
+          return diskSnap;
+        }
+      }
+    }
+
+    const tapOpts = {
+      ...(beforeIdx !== null ? { beforeIdx } : {}),
+      ...(limit !== null ? { limit } : {}),
+    };
     const r = await evalOnHost(
       primary,
       `window.__agRemoteTap ? window.__agRemoteTap.getSnapshot(${JSON.stringify(cascadeId)}, ${JSON.stringify(tapOpts)}) : null`,
@@ -405,7 +467,7 @@ async function handleConvoSnapshot(params = {}) {
       return snap;
     }
   }
-  const disk = readConversationSnapshotFromDisk(cascadeId, { beforeIdx });
+  const disk = readConversationSnapshotFromDisk(cascadeId, { beforeIdx, ...(limit ? { limit } : {}) });
   if (disk.ok === false) {
     throw Object.assign(new Error(disk.error || 'snapshot_failed'), { code: disk.error || 'snapshot_failed' });
   }

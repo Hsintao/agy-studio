@@ -622,12 +622,16 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
         removeProposalFile(proposalsDir, cid);
         persistConvState(convFile, conv, touchLogFile, pluginDataDir);
         const fallbackNote = quotaPolicy.fallbackFrom ? ' [Quota Fallback: Opus -> Carbon High]' : '';
+        const dispatchInstr =
+          quotaPolicy.reviewerModel === 'codex'
+            ? `Invoke the read-only \`codex_review\` MCP tool from \`maga-codex\` (do NOT call \`swarm\`) to review this plan before implementing; if \`codex_review\` errors (missing binary, relay allowlist block, timeout, or invalid schema), treat the gate as failed and fall back to Carbon/Opus rather than approving.`
+            : `Load the \`opus-gate\` skill and invoke \`swarm\` with one read-only ${quotaPolicy.label} worker \`${quotaPolicy.workerName}\` (\`model: "${quotaPolicy.recommendedModelId}"\`) to review this plan before implementing. Omit fork.`;
         return {
           decision: 'deny',
           reason:
             `[MAGA Review Gate · plan] Complex plan detected before execution.${fallbackNote}` +
             (planFilePath ? ` Plan saved to: ${sanitizePathDisplay(planFilePath)}.` : '') +
-            ` Load the \`opus-gate\` skill and invoke \`swarm\` with one read-only ${quotaPolicy.label} worker \`${quotaPolicy.workerName}\` (\`model: "${quotaPolicy.recommendedModelId}"\`) to review this plan before implementing. Omit fork.` +
+            ` ${dispatchInstr}` +
             ` After applying review feedback (or to proceed without review), re-call \`exit_plan_mode\` — it will be allowed through.`,
         };
       }
@@ -844,6 +848,20 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
       return {};
     }
 
+    const mcpArgs = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
+    const mcpName = toolName === 'call_mcp_tool' ? String(mcpArgs.ToolName || mcpArgs.tool_name || mcpArgs.name || '').trim() : toolName;
+    if (mcpName === 'codex_review' || mcpName.endsWith('_codex_review')) {
+      if (!payload.error && opusReviewEnabled) {
+        conv.activeReviewWorker = '';
+        const effectiveGitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
+        const git = opts.gitSummary || (effectiveGitRoot ? inspectGitSummary(effectiveGitRoot, { includeBranchDiff: true }) : null);
+        if (git && !git.gitRoot && effectiveGitRoot) git.gitRoot = effectiveGitRoot;
+        const attr = git ? computeAttribution(conv, git, { injectedSummary: Boolean(opts.gitSummary) }) : null;
+        applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginDataDir, proposalsDir, cid, effectiveGitRoot, git, attr);
+      }
+      return {};
+    }
+
     if (FILE_EDIT_TOOLS.has(toolName)) {
       const args = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
       const rawFile = args.Path || args.path || args.TargetFile || args.AbsolutePath || '';
@@ -1042,12 +1060,14 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
         : '';
       const forkNote =
         kind === 'debug' ? ' You may use fork: "coordinator" if warm error context is needed.' : ' Omit fork to keep context compact.';
+      const dispatchText =
+        quotaPolicy.reviewerModel === 'codex'
+          ? `Invoke the read-only \`codex_review\` MCP tool from \`maga-codex\` (not \`swarm\`) and report Verdict (APPROVE/REVISE/HOLD) and P0/P1/P2 findings.`
+          : `Load the \`opus-gate\` skill and invoke \`swarm\` with one read-only ${quotaPolicy.label} worker \`${quotaPolicy.workerName}\` (\`model: "${quotaPolicy.recommendedModelId}"\`).${forkNote} ` +
+            `Instruct it to post \`@coordinator [done]\` with Verdict (APPROVE/REVISE/HOLD) and P0/P1/P2 findings.`;
       return {
         decision: 'continue',
-        reason:
-          `[MAGA Review Gate · ${kind}] ${safeReason}.${fallbackNote}${wtNote}${planNote}${riskNote} ` +
-          `Load the \`opus-gate\` skill and invoke \`swarm\` with one read-only ${quotaPolicy.label} worker \`${quotaPolicy.workerName}\` (\`model: "${quotaPolicy.recommendedModelId}"\`).${forkNote} ` +
-          `Instruct it to post \`@coordinator [done]\` with Verdict (APPROVE/REVISE/HOLD) and P0/P1/P2 findings.`,
+        reason: `[MAGA Review Gate · ${kind}] ${safeReason}.${fallbackNote}${wtNote}${planNote}${riskNote} ${dispatchText}`,
       };
     }
 
@@ -1159,6 +1179,10 @@ export function evaluatePreflight(params = {}, opts = {}) {
     quotaPool: quotaPolicy.quotaPool,
     recommendedTier: 'high',
     recommendedModelId,
+    dispatchTool: quotaPolicy.reviewerModel === 'codex' ? 'codex_review' : 'swarm',
+    ...(quotaPolicy.reviewerModel === 'codex'
+      ? { dispatchGuidance: 'Invoke the read-only codex_review MCP tool from maga-codex (do NOT call swarm).' }
+      : {}),
     fallbackAvailable: Boolean(quotaPolicy.fallbackAvailable),
     fallbackModel: quotaPolicy.fallbackModel || '',
     fallbackModelId: quotaPolicy.fallbackModelId || '',

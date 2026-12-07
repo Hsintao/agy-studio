@@ -822,6 +822,10 @@ export async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
       const { handleFleetRpc } = await import('../../studio/daemon/fleet-service.mjs');
       return { reqId, result: await handleFleetRpc(action, payload) };
     }
+    if (action === 'syncCodexPlugin' || action === 'getCodexStatus') {
+      const { handleCodexRpc } = await import('../../studio/daemon/codex-service.mjs');
+      return { reqId, result: await handleCodexRpc(action, payload) };
+    }
     if (
       action === 'getAutoCompactStatus' ||
       action === 'claimAutoCompactRequest' ||

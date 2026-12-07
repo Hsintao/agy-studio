@@ -106,6 +106,9 @@ const ICON_SHAPES = {
     ['path', { d: 'M2.25 5.75A1.5 1.5 0 0 1 3.75 4.25h1.5l1-1.5h3.5l1 1.5h1.5a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-8.5a1.5 1.5 0 0 1-1.5-1.5v-6z' }],
     ['circle', { cx: '8', cy: '8.75', r: '2.25' }],
   ],
+  back: [
+    ['polyline', { points: '10.25 3.25 5.25 8 10.25 12.75', 'stroke-width': '2.1' }],
+  ],
 };
 
 export function createSvgIcon(kind, { size = 15, className = 'rc-svg-icon' } = {}) {
@@ -425,6 +428,63 @@ export function reconcilePreservedOlderSteps(olderSteps, { nextMin = null, activ
     }
   }
   return out;
+}
+
+export function buildTimelineLoadingSkeleton(label = '正在加载会话') {
+  const mkBar = (cls) => el('span', { className: `rc-skel-bar ${cls}` });
+  return el(
+    'div',
+    {
+      className: 'rc-loading-shell',
+      role: 'status',
+      'aria-live': 'polite',
+      'aria-busy': 'true',
+    },
+    el(
+      'div',
+      { className: 'rc-loading-banner' },
+      el('span', { className: 'rc-loading-orbit', 'aria-hidden': 'true' }),
+      el('span', { className: 'rc-loading-label', text: label }),
+      el(
+        'span',
+        { className: 'rc-loading-dots', 'aria-hidden': 'true' },
+        el('span', { className: 'rc-loading-dot' }),
+        el('span', { className: 'rc-loading-dot' }),
+        el('span', { className: 'rc-loading-dot' })
+      )
+    ),
+    el(
+      'div',
+      { className: 'rc-loading-skeleton', 'aria-hidden': 'true' },
+      el(
+        'div',
+        { className: 'rc-skel-row is-user' },
+        el('div', { className: 'rc-skel-bubble' }, mkBar('is-w78'), mkBar('is-w46'))
+      ),
+      el(
+        'div',
+        { className: 'rc-skel-row is-assistant is-delay-1' },
+        el(
+          'div',
+          { className: 'rc-skel-card' },
+          el('div', { className: 'rc-skel-chip' }),
+          mkBar('is-w92'),
+          mkBar('is-w78'),
+          mkBar('is-w54')
+        )
+      ),
+      el(
+        'div',
+        { className: 'rc-skel-row is-user is-delay-2' },
+        el('div', { className: 'rc-skel-bubble is-compact' }, mkBar('is-w64'))
+      ),
+      el(
+        'div',
+        { className: 'rc-skel-row is-assistant is-delay-3' },
+        el('div', { className: 'rc-skel-card' }, mkBar('is-w84'), mkBar('is-w60'))
+      )
+    )
+  );
 }
 
 export function isSafeNonTurboPreset(preset) {

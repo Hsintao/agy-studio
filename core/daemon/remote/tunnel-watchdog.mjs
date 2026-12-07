@@ -53,14 +53,16 @@ function extractPlistTokens(xml) {
 
 export function normalizeMetricsAddr(raw, { allowAnyBindToLoopback = false } = {}) {
   let s = String(raw || '').trim();
-  if (!s) return null;
+  if (!s || /[?#\\@]/.test(s)) return null;
   if (/^https?:\/\//i.test(s)) {
     try {
       const u = new URL(s);
-      if (u.protocol !== 'http:' || (u.pathname !== '/' && u.pathname !== '') || u.search || u.hash) return null;
-      s = u.host;
+      if (u.protocol !== 'http:' || (u.pathname !== '/' && u.pathname !== '') || u.username || u.password || u.search || u.hash) return null;
+      s = s.replace(/^http:\/\//i, '');
     } catch { return null; }
   }
+  s = s.replace(/\/$/, '');
+  if (s.includes('/')) return null;
   if (s.startsWith(':')) s = `127.0.0.1${s}`;
   if (allowAnyBindToLoopback) s = s.replace(/^(?:0\.0\.0\.0|\[::\]):(\d+)$/, '127.0.0.1:$1');
   let u;
@@ -68,7 +70,8 @@ export function normalizeMetricsAddr(raw, { allowAnyBindToLoopback = false } = {
   const host = u.hostname.toLowerCase();
   if ((u.pathname !== '/' && u.pathname !== '') || u.username || u.password || u.search || u.hash) return null;
   if (host !== '127.0.0.1' && host !== 'localhost' && host !== '[::1]') return null;
-  const port = Number(u.port || 0);
+  const portMatch = /:(\d+)$/.exec(s);
+  const port = Number(u.port || portMatch?.[1] || 0);
   return Number.isInteger(port) && port >= 1 && port <= 65535 ? `${host}:${port}` : null;
 }
 
@@ -157,20 +160,76 @@ export function readTunnelWatchdogStatus(remoteDir = null) {
 function execFileAsync(bin, args, timeoutMs = 10_000) {
   return new Promise((resolve) => {
     execFile(bin, args, { encoding: 'utf8', timeout: timeoutMs, windowsHide: true }, (err, stdout, stderr) => {
-      resolve({ ok: !err, stdout: String(stdout || '').trim(), stderr: String(stderr || '').trim(), error: err ? (err.message || 'exec_failed') : null });
+      resolve({
+        ok: !err, stdout: String(stdout || '').trim(), stderr: String(stderr || '').trim(),
+        ...(err?.code !== undefined ? { code: err.code } : {}),
+        error: err ? (err.message || 'exec_failed') : null,
+      });
     });
   });
 }
 
-async function defaultExecRestart({ service, platform }) {
+function isWinServiceStopped(res) {
+  const out = String(res?.stdout || '');
+  return /\bSTOPPED\b/i.test(out) && !/\bSTOP_PENDING\b/i.test(out);
+}
+
+function isWinServiceNotStarted(res) {
+  if (res?.code === 1062) return true;
+  const text = `${res?.stdout || ''}\n${res?.stderr || ''}\n${res?.error || ''}`;
+  return /has not been started|\b1062\b|ERROR_SERVICE_NOT_ACTIVE|already stopped/i.test(text);
+}
+
+/**
+ * Default OS-specific cloudflared restart handler (launchctl on macOS, sc.exe stop-wait-start on Windows).
+ */
+export async function defaultExecRestart({
+  service,
+  platform = process.platform,
+  execFileFn = execFileAsync,
+  sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)),
+  winStopTimeoutMs = 10_000,
+  winStopPollMs = 250,
+  now = Date.now,
+} = {}) {
+  const runCmd = async (bin, args) => {
+    try {
+      const res = await execFileFn(bin, args);
+      return res && typeof res === 'object' ? res : { ok: false, stdout: '', stderr: '', error: 'exec_failed' };
+    } catch (err) {
+      return { ok: false, stdout: '', stderr: '', code: err?.code, error: String(err?.message || err || 'exec_failed') };
+    }
+  };
   if (platform === 'darwin' && service?.kind === 'launchd' && LABEL_RE.test(service.label || '')) {
     const uid = typeof process.getuid === 'function' ? process.getuid() : 501;
-    return execFileAsync('launchctl', ['kickstart', '-k', `gui/${uid}/${service.label}`]);
+    return runCmd('launchctl', ['kickstart', '-k', `gui/${uid}/${service.label}`]);
   }
   if (platform === 'win32' && service?.kind === 'win-service' && WIN_SERVICE_RE.test(service.serviceName || '')) {
-    await execFileAsync('sc.exe', ['stop', service.serviceName]);
-    await new Promise((r) => setTimeout(r, 500));
-    return execFileAsync('sc.exe', ['start', service.serviceName]);
+    const stopRes = await runCmd('sc.exe', ['stop', service.serviceName]);
+    const alreadyStopped = stopRes.ok ? isWinServiceStopped(stopRes) : isWinServiceNotStarted(stopRes);
+    if (!stopRes.ok && !alreadyStopped) {
+      return { ok: false, error: stopRes.error || stopRes.stderr || stopRes.stdout || 'sc_stop_failed' };
+    }
+    if (!alreadyStopped) {
+      const timeoutMs = Number.isFinite(Number(winStopTimeoutMs)) ? Math.max(0, Number(winStopTimeoutMs)) : 10_000;
+      const pollMs = Number.isFinite(Number(winStopPollMs)) && Number(winStopPollMs) > 0 ? Number(winStopPollMs) : 250;
+      const deadline = Number(now()) + timeoutMs;
+      let virtualElapsed = 0;
+      while (true) {
+        const queryRes = await runCmd('sc.exe', ['query', service.serviceName]);
+        if (!queryRes.ok) {
+          return { ok: false, error: queryRes.error || queryRes.stderr || queryRes.stdout || 'sc_query_failed' };
+        }
+        if (isWinServiceStopped(queryRes)) break;
+        if (Number(now()) >= deadline || virtualElapsed >= timeoutMs) {
+          return { ok: false, error: `win_service_stop_timeout:${service.serviceName}` };
+        }
+        const stepMs = Math.min(pollMs, Math.max(1, timeoutMs - virtualElapsed));
+        await sleepFn(stepMs);
+        virtualElapsed += stepMs;
+      }
+    }
+    return runCmd('sc.exe', ['start', service.serviceName]);
   }
   return { ok: false, error: 'no_restart_target' };
 }
@@ -185,7 +244,8 @@ export function createTunnelWatchdog({
   const statusFile = path.join(remoteDir, 'tunnel-watchdog.json');
 
   const st = {
-    stopped: false, lastTickAt: 0, lastProbeAt: 0, lastNonEmptyLanKey: null, lastLanIps: [],
+    stopped: false, active: false, persistedActive: null, inFlightPromise: null,
+    lastTickAt: 0, lastProbeAt: 0, lastNonEmptyLanKey: null, lastLanIps: [],
     pendingNetworkChangeAt: 0, wakeDetectedAt: 0, wakeSleepGapMs: 0, consecutiveReadyFailures: 0,
     lastProbe: null, lastRestartAt: 0, lastRestartReason: null, lastRestartOk: null,
     lastRestartError: null, restartHistory: [], cachedService: null, logger: opts.auditLogger || null,
@@ -193,21 +253,43 @@ export function createTunnelWatchdog({
 
   const readConfig = () => { try { return opts.readConfig ? opts.readConfig() : loadRemoteConfig({ remoteDir }); } catch { return null; } };
   const buildSnapshot = (ts) => ({
-    active: true, updatedAt: ts, service: st.cachedService,
-    ready: Boolean(st.lastProbe?.ok) && st.lastProbe?.readyConnections !== 0,
-    reachable: Boolean(st.lastProbe?.reachable), readyConnections: st.lastProbe?.readyConnections ?? null,
-    connectorId: st.lastProbe?.connectorId ?? null, probeError: st.lastProbe?.error ?? null,
-    lastProbeAt: st.lastProbeAt || null, consecutiveReadyFailures: st.consecutiveReadyFailures,
-    lanIps: st.lastLanIps, pendingNetworkChangeAt: st.pendingNetworkChangeAt || null,
-    wakeDetectedAt: st.wakeDetectedAt || null, lastRestartAt: st.lastRestartAt || null,
+    active: st.active, updatedAt: ts, service: st.cachedService,
+    ready: st.active && Boolean(st.lastProbe?.ok) && st.lastProbe?.readyConnections !== 0,
+    reachable: st.active && Boolean(st.lastProbe?.reachable),
+    readyConnections: st.active ? (st.lastProbe?.readyConnections ?? null) : null,
+    connectorId: st.active ? (st.lastProbe?.connectorId ?? null) : null,
+    probeError: st.active ? (st.lastProbe?.error ?? null) : null,
+    lastProbeAt: st.active ? (st.lastProbeAt || null) : null,
+    consecutiveReadyFailures: st.active ? st.consecutiveReadyFailures : 0,
+    lanIps: st.lastLanIps,
+    pendingNetworkChangeAt: st.active ? (st.pendingNetworkChangeAt || null) : null,
+    wakeDetectedAt: st.active ? (st.wakeDetectedAt || null) : null,
+    lastRestartAt: st.lastRestartAt || null,
     lastRestartReason: st.lastRestartReason, lastRestartOk: st.lastRestartOk,
-    lastRestartError: st.lastRestartError, restartsLastHour: st.restartHistory.filter((t) => ts - t < HOUR_MS).length,
+    lastRestartError: st.lastRestartError,
+    restartsLastHour: st.restartHistory.filter((t) => ts - t < HOUR_MS).length,
   });
+
+  function persistSnapshot(snap) {
+    try {
+      writeJsonAtomic(statusFile, snap, { mode: 0o600, dirMode: 0o700, platform });
+      st.persistedActive = Boolean(snap.active);
+      return true;
+    } catch { return false; }
+  }
 
   async function runRestart(service, reason, currentNow) {
     let res;
     try {
-      res = opts.execRestart ? await opts.execRestart({ service, reason, platform }) : await defaultExecRestart({ service, platform });
+      res = opts.execRestart
+        ? await opts.execRestart({ service, reason, platform })
+        : await defaultExecRestart({
+            service, platform, now,
+            ...(opts.execFileFn ? { execFileFn: opts.execFileFn } : {}),
+            ...(opts.sleepFn ? { sleepFn: opts.sleepFn } : {}),
+            ...(opts.winStopTimeoutMs !== undefined ? { winStopTimeoutMs: opts.winStopTimeoutMs } : {}),
+            ...(opts.winStopPollMs !== undefined ? { winStopPollMs: opts.winStopPollMs } : {}),
+          });
     } catch (err) { res = { ok: false, error: String(err?.message || err || 'restart_failed') }; }
     const ok = res === undefined ? true : Boolean(res?.ok ?? true);
     Object.assign(st, {
@@ -228,15 +310,28 @@ export function createTunnelWatchdog({
     opts.onEvent?.({ type: 'restart', reason, ok, at: currentNow, service });
   }
 
-  async function tick() {
+  async function runTick() {
     if (st.stopped) return { active: false, state: 'stopped' };
     const cfg = readConfig();
     if (!cfg?.enabled || cfg.transport !== 'cloudflare-access') {
-      Object.assign(st, { lastTickAt: 0, lastProbeAt: 0, lastNonEmptyLanKey: null, pendingNetworkChangeAt: 0, wakeDetectedAt: 0, wakeSleepGapMs: 0, consecutiveReadyFailures: 0, lastProbe: null });
+      const wasActive = st.active;
+      Object.assign(st, {
+        active: false, lastTickAt: 0, lastProbeAt: 0, lastNonEmptyLanKey: null, lastLanIps: [],
+        pendingNetworkChangeAt: 0, wakeDetectedAt: 0, wakeSleepGapMs: 0, consecutiveReadyFailures: 0, lastProbe: null,
+      });
+      let shouldPersist = wasActive || st.persistedActive === true;
+      if (!shouldPersist && st.persistedActive === null) {
+        const existing = readTunnelWatchdogStatus(remoteDir);
+        if (existing && existing.active !== false) shouldPersist = true;
+        else st.persistedActive = false;
+      }
+      if (shouldPersist) persistSnapshot(buildSnapshot(Number(now())));
       return { active: false, state: 'inactive' };
     }
+    const wasInactive = !st.active;
+    st.active = true;
     const currentNow = Number(now());
-    let dirty = st.lastProbeAt === 0;
+    let dirty = wasInactive || st.lastProbeAt === 0;
     if (st.lastTickAt > 0 && currentNow - st.lastTickAt > wakeGapMs) {
       st.wakeDetectedAt = currentNow;
       st.wakeSleepGapMs = currentNow - st.lastTickAt;
@@ -266,6 +361,7 @@ export function createTunnelWatchdog({
 
     if (intervalDue || networkDebounceDue || wakeGraceDue) {
       const raw = opts.probeReady ? await opts.probeReady({ metricsAddr: service.metricsAddr, service }) : await probeCloudflaredReady({ metricsAddr: service.metricsAddr });
+      if (st.stopped) return { active: false, state: 'stopped' };
       st.lastProbe = {
         ok: Boolean(raw?.ok) && raw?.readyConnections !== 0,
         reachable: raw?.reachable !== undefined ? Boolean(raw.reachable) : Boolean(raw?.ok),
@@ -294,14 +390,35 @@ export function createTunnelWatchdog({
         opts.onEvent?.({ type: 'restart_suppressed', reason: triggerReason, code: inCooldown ? 'cooldown' : 'max_restarts_per_hour', at: currentNow });
       } else {
         await runRestart(service, triggerReason, currentNow);
+        if (st.stopped) return { active: false, state: 'stopped' };
         dirty = true;
       }
     }
 
+    if (st.stopped) return { active: false, state: 'stopped' };
     const snap = buildSnapshot(currentNow);
-    if (dirty) { try { writeJsonAtomic(statusFile, snap, { mode: 0o600, dirMode: 0o700, platform }); } catch {} }
+    if (dirty) persistSnapshot(snap);
     return snap;
   }
 
-  return { tick, getStatus: () => buildSnapshot(Number(now())), stop: () => { st.stopped = true; } };
+  function tick() {
+    if (st.stopped) return Promise.resolve({ active: false, state: 'stopped' });
+    if (st.inFlightPromise) return st.inFlightPromise;
+    const p = runTick().finally(() => {
+      if (st.inFlightPromise === p) st.inFlightPromise = null;
+    });
+    st.inFlightPromise = p;
+    return p;
+  }
+
+  return {
+    tick,
+    getStatus: () => buildSnapshot(Number(now())),
+    stop: () => {
+      st.stopped = true;
+      const wasPersistedActive = st.persistedActive === true;
+      Object.assign(st, { active: false, lastProbe: null, lastLanIps: [] });
+      if (wasPersistedActive) persistSnapshot(buildSnapshot(Number(now())));
+    },
+  };
 }

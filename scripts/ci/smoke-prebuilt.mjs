@@ -24,6 +24,7 @@ const PLUGIN_DOCTOR_KEY = Object.freeze({
   'maga-anchors': 'anchorsPluginInstalled',
   'maga-fleet': 'fleetPluginInstalled',
   'maga-fast-io': 'fastIoPluginInstalled',
+  'maga-codex': 'codexPluginInstalled',
 });
 
 function resolvePwshBin() {

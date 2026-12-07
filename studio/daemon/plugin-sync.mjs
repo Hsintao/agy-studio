@@ -94,6 +94,35 @@ export function buildPinnedHooksJsonForPlugin(pluginName, rawText, nodeBin = pro
   return `${JSON.stringify(parsed, null, 2)}\n`;
 }
 
+export function buildPinnedMcpConfigJson(rawText, { nodeBin = process.execPath, pluginDir = '' } = {}) {
+  const parsed = JSON.parse(rawText);
+  const servers = parsed?.mcpServers;
+  const resolvedNode = nodeBin ? String(nodeBin) : '';
+  const resolvedPluginDir = pluginDir ? String(pluginDir) : '';
+  const expandRoot = (val) =>
+    typeof val === 'string' && resolvedPluginDir ? val.split('${PLUGIN_ROOT}').join(resolvedPluginDir) : val;
+
+  if (servers && typeof servers === 'object' && !Array.isArray(servers)) {
+    for (const srv of Object.values(servers)) {
+      if (!srv || typeof srv !== 'object' || Array.isArray(srv)) continue;
+      if (srv.command === 'node' && resolvedNode) {
+        srv.command = resolvedNode;
+      }
+      if (Array.isArray(srv.args)) {
+        srv.args = srv.args.map((arg) => expandRoot(arg));
+      }
+      if (srv.env && typeof srv.env === 'object' && !Array.isArray(srv.env)) {
+        for (const [k, v] of Object.entries(srv.env)) {
+          if (typeof v === 'string') {
+            srv.env[k] = expandRoot(v);
+          }
+        }
+      }
+    }
+  }
+  return `${JSON.stringify(parsed, null, 2)}\n`;
+}
+
 export function extractPluginHookNodeBin(pluginName, hooksObj) {
   const root = hooksObj?.[pluginName];
   let cmd = '';
@@ -194,6 +223,14 @@ export function syncManagedPlugin(
     if (rel === 'hooks.json') {
       try {
         body = buildPinnedHooksJsonForPlugin(pluginName, body, nodeBin);
+        pinned = Boolean(nodeBin && path.isAbsolute(nodeBin));
+      } catch (err) {
+        pinned = false;
+        pinError = String(err?.message || err).slice(0, 120);
+      }
+    } else if (rel === 'mcp_config.json') {
+      try {
+        body = buildPinnedMcpConfigJson(body, { nodeBin, pluginDir: targetDir });
         pinned = Boolean(nodeBin && path.isAbsolute(nodeBin));
       } catch (err) {
         pinned = false;

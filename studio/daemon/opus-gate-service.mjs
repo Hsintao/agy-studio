@@ -302,31 +302,38 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
   let proposal = rawProp;
   if (rawProp) {
     const primaryLive = evaluateLivePoolQuota(prefs, quotaState, prefs?.opusGateModel);
-    const carbonSelfBlocked =
-      Boolean(rawProp.carbonSelfBlocked) || isCarbonOrOpusSession(payload?.modelName || payload?.currentModel);
+    const isCodex = primaryLive.reviewerModel === 'codex';
+    const carbonSelfBlocked = isCodex
+      ? false
+      : Boolean(rawProp.carbonSelfBlocked) || isCarbonOrOpusSession(payload?.modelName || payload?.currentModel);
     const useFallback =
+      !isCodex &&
       !carbonSelfBlocked &&
       Boolean(prefs?.opusGateCarbonFallback) &&
       primaryLive.reviewerModel === 'opus' &&
       primaryLive.quotaBlocked &&
       !carbonLive.quotaBlocked;
     const live = useFallback ? carbonLive : primaryLive;
-    const hasLivePool = live.fiveHourPct !== null || live.weeklyPct !== null;
-    const pool5hPct =
-      live.fiveHourPct ??
-      (rawProp.quotaPool === live.quotaPool ? rawProp.pool5hPct : null) ??
-      (live.quotaPool === 'gemini' ? rawProp.gemini5hPct : rawProp.claude5hPct) ??
-      null;
-    const poolWeeklyPct =
-      live.weeklyPct ??
-      (rawProp.quotaPool === live.quotaPool ? rawProp.poolWeeklyPct : null) ??
-      (live.quotaPool === 'gemini' ? rawProp.geminiWeeklyPct : rawProp.claudeWeeklyPct) ??
-      null;
-    const quotaBlocked = hasLivePool
-      ? live.quotaBlocked
-      : rawProp.quotaPool === live.quotaPool
-        ? Boolean(rawProp.quotaBlocked)
-        : false;
+    const hasLivePool = !isCodex && (live.fiveHourPct !== null || live.weeklyPct !== null);
+    const pool5hPct = isCodex
+      ? null
+      : live.fiveHourPct ??
+        (rawProp.quotaPool === live.quotaPool ? rawProp.pool5hPct : null) ??
+        (live.quotaPool === 'gemini' ? rawProp.gemini5hPct : rawProp.claude5hPct) ??
+        null;
+    const poolWeeklyPct = isCodex
+      ? null
+      : live.weeklyPct ??
+        (rawProp.quotaPool === live.quotaPool ? rawProp.poolWeeklyPct : null) ??
+        (live.quotaPool === 'gemini' ? rawProp.geminiWeeklyPct : rawProp.claudeWeeklyPct) ??
+        null;
+    const quotaBlocked = isCodex
+      ? false
+      : hasLivePool
+        ? live.quotaBlocked
+        : rawProp.quotaPool === live.quotaPool
+          ? Boolean(rawProp.quotaBlocked)
+          : false;
     const fallbackAvailable =
       !carbonSelfBlocked && live.reviewerModel === 'opus' && quotaBlocked && !carbonLive.quotaBlocked;
     proposal = {
@@ -447,13 +454,23 @@ const REVIEWER_MODELS = Object.freeze({
     pool: 'gemini',
     poolLabel: 'Gemini',
   }),
+  codex: Object.freeze({
+    key: 'codex',
+    modelId: 'codex-cli',
+    workerName: 'codex_review',
+    label: 'Codex CLI (Read-Only)',
+    shortLabel: 'Codex',
+    pool: 'codex',
+    poolLabel: 'Codex',
+  }),
 });
 
 export function normalizeReviewerModel(raw, fallback = 'opus') {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
   if (s === 'carbon') return 'carbon';
+  if (s === 'codex') return 'codex';
   if (s === 'opus') return 'opus';
-  return fallback === 'carbon' ? 'carbon' : 'opus';
+  return fallback === 'carbon' ? 'carbon' : fallback === 'codex' ? 'codex' : 'opus';
 }
 
 export function resolveReviewerSpec(rawModel) {
@@ -466,6 +483,18 @@ function isCarbonOrOpusSession(modelName) {
 
 function evaluateLivePoolQuota(prefs, quotaState, reviewerKey) {
   const spec = resolveReviewerSpec(reviewerKey);
+  if (spec.key === 'codex') {
+    return {
+      reviewerModel: spec.key,
+      recommendedModelId: spec.modelId,
+      recommendedTier: 'high',
+      workerName: spec.workerName,
+      quotaPool: spec.pool,
+      fiveHourPct: null,
+      weeklyPct: null,
+      quotaBlocked: false,
+    };
+  }
   const poolObj = quotaState?.[spec.pool] || null;
   const fiveHourPct = poolObj?.fiveHourRemainingPct ?? null;
   const weeklyPct = poolObj?.weeklyRemainingPct ?? null;
@@ -514,7 +543,7 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   const kind = rawKind || prop?.kind || 'review';
   const defaultModel = normalizeReviewerModel(prefs?.opusGateModel, 'opus');
   const rawOverride = typeof payload?.model === 'string' ? payload.model.trim().toLowerCase() : '';
-  const hasExplicitOverride = rawOverride === 'carbon' || rawOverride === 'opus';
+  const hasExplicitOverride = rawOverride === 'carbon' || rawOverride === 'opus' || rawOverride === 'codex';
   const claudeBudget = checkOpusBudget(quotaState, {
     minWeeklyFloorPct: prefs?.opusGateMinQuotaWeeklyPct ?? 15,
   });
@@ -662,14 +691,24 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   }
   const scopeBlock = scopeLines.join('\n');
 
-  const swarmPrompt = [
-    `[MAGA Review Gate · ${sanitizeInlineText(kind, 32)}] Please load the \`opus-gate\` skill and delegate a compact, read-only ${spec.label} checkpoint review via \`swarm\` using worker \`${spec.workerName}\` with \`model: "${spec.modelId}"\`.`,
-    `- Only use \`fork: "coordinator"\` if \`${sanitizeInlineText(kind, 32)}\` is \`debug\` escalation; otherwise omit \`fork\` to keep context compact.`,
-    `- Instruct \`${spec.workerName}\` to inspect read-only using batched parallel reads/checks within **<= 3 turns**, keep output under **500 words**, verify directly against raw diff & test output (Escape Valve: read at most <= 2 extra files ONLY if claims contradict raw diff), and post \`@coordinator [done]\` with Verdict (\`APPROVE\` / \`REVISE\` / \`HOLD\`) and P0/P1/P2 findings (\`file:line\`).`,
-    '',
-    '### Gate Context',
-    scopeBlock,
-  ].join('\n');
+  const swarmPrompt =
+    spec.key === 'codex'
+      ? [
+          `[MAGA Review Gate · ${sanitizeInlineText(kind, 32)}] Please invoke the read-only \`codex_review\` MCP tool from \`maga-codex\` (NOT \`swarm\`) to perform a ${spec.label} checkpoint review.`,
+          `- Pass concise goal/diff context, keep the review strictly read-only, and verify findings directly against raw diff & test output.`,
+          `- Summarize the returned Verdict (\`APPROVE\` / \`REVISE\` / \`HOLD\`) and P0/P1/P2 findings (\`file:line\`).`,
+          '',
+          '### Gate Context',
+          scopeBlock,
+        ].join('\n')
+      : [
+          `[MAGA Review Gate · ${sanitizeInlineText(kind, 32)}] Please load the \`opus-gate\` skill and delegate a compact, read-only ${spec.label} checkpoint review via \`swarm\` using worker \`${spec.workerName}\` with \`model: "${spec.modelId}"\`.`,
+          `- Only use \`fork: "coordinator"\` if \`${sanitizeInlineText(kind, 32)}\` is \`debug\` escalation; otherwise omit \`fork\` to keep context compact.`,
+          `- Instruct \`${spec.workerName}\` to inspect read-only using batched parallel reads/checks within **<= 3 turns**, keep output under **500 words**, verify directly against raw diff & test output (Escape Valve: read at most <= 2 extra files ONLY if claims contradict raw diff), and post \`@coordinator [done]\` with Verdict (\`APPROVE\` / \`REVISE\` / \`HOLD\`) and P0/P1/P2 findings (\`file:line\`).`,
+          '',
+          '### Gate Context',
+          scopeBlock,
+        ].join('\n');
 
   return {
     ok: true,

@@ -18,7 +18,12 @@ import {
   loadDeviceIdentity,
 } from './crypto-store.mjs';
 import { renderOverviewPanel } from './overview-panel.mjs';
-import { computeRemoteInboxBadgeCount, renderDecisionInboxView } from './inbox-view.mjs';
+import {
+  computeRemoteInboxBadgeCount,
+  dismissRemoteInboxItem,
+  renderDecisionInboxView,
+  restoreRemoteInboxDismissals,
+} from './inbox-view.mjs';
 import { createPairViewController } from './pair-view.mjs';
 import {
   renderFilterChipsView,
@@ -32,8 +37,35 @@ import {
   renderResumeBanner,
 } from './studio-panel.mjs';
 import {
+  GLASS_LEVELS,
+  applyAppearanceTuning,
+  applyLiquidGlassLevel,
+  applyProjectGapPref,
+  applyWallpaperPrefs,
+  backfillCustomThemes,
+  compressCustomWallpaperFile,
+  deleteCustomTheme,
+  formatCustomThemeDesc,
+  getVisualThemePack,
+  getWallpaperSummaryLabel,
+  getWallpaperToneLabel,
+  normalizeLayoutPref,
+  normalizeListStyle,
+  readActiveCustomThemeId,
+  readCustomThemes,
+  readInitialAppearanceTuning,
+  readInitialWallpaperPrefs,
+  readLiquidGlassLevel,
+  saveCustomTheme,
+  writeActiveCustomThemeId,
+  writeAppearanceTuning,
+  writeLiquidGlassLevel,
+  writeProjectGap,
+  writeWallpaperPrefs,
+} from './wallpaper.mjs';
+import {
   STORAGE_KEYS,
-  applyNativeThemeSync, applyThemePref, normalizePaletteId, readInitialAppearancePrefs,
+  applyLiquidGlassPref, applyNativeThemeSync, applyThemePref, bindLiquidGlassMediaListener, normalizePaletteId, readInitialAppearancePrefs,
   bindNativeAndroidBridge,
   bindViewportHeightSync,
   createAlertManager,
@@ -49,6 +81,7 @@ import {
   readStoredPref,
   renderConnectionNoticeBar,
   renderSlashCommandBar,
+  saveComposerFooterVis,
   saveConversationDraft,
   saveNewChatTurboDefault,
   saveTurboConfirmedCid,
@@ -85,7 +118,22 @@ import { createIdempotencyKey } from './ws-client.mjs';
 const storedLayoutPref = readStoredPref(STORAGE_KEYS.layoutPref, 'auto');
 const initialLayoutPref =
   storedLayoutPref === 'desktop' || storedLayoutPref === 'mobile' ? storedLayoutPref : 'auto';
-const { themePref: initialThemePref, palettePref: initialPalettePref } = readInitialAppearancePrefs();
+const { themePref: initialThemePref, palettePref: initialPalettePref, liquidGlassPref: initialLiquidGlassPref } =
+  readInitialAppearancePrefs();
+const {
+  wallpaperId: initialWallpaperId,
+  wallpaperTone: initialWallpaperTone,
+  wallpaperOpacity: initialWallpaperOpacity,
+  wallpaperCustomUrl: initialWallpaperCustomUrl,
+} = readInitialWallpaperPrefs();
+const {
+  projectGapPx: initialProjectGapPx,
+  wallpaperBlurPx: initialWallpaperBlurPx,
+  cardRadiusPx: initialCardRadiusPx,
+  surfaceAlpha: initialSurfaceAlpha,
+} = readInitialAppearanceTuning();
+const initialCustomThemes = readCustomThemes();
+const initialActiveCustomThemeId = readActiveCustomThemeId(initialCustomThemes);
 const storedGroupBy = readStoredPref(STORAGE_KEYS.sidebarGroupBy, 'auto');
 const storedOverviewCol = readStoredPref(STORAGE_KEYS.overviewCollapsed, '');
 
@@ -119,6 +167,18 @@ const state = {
   layoutPref: initialLayoutPref, // auto | desktop | mobile
   themePref: initialThemePref, // auto | light | dark
   palettePref: initialPalettePref,
+  liquidGlassPref: initialLiquidGlassPref,
+  liquidGlassLevel: readLiquidGlassLevel(),
+  wallpaperId: initialWallpaperId,
+  wallpaperTone: initialWallpaperTone,
+  wallpaperOpacity: initialWallpaperOpacity,
+  wallpaperCustomUrl: initialWallpaperCustomUrl,
+  wallpaperBlurPx: initialWallpaperBlurPx,
+  cardRadiusPx: initialCardRadiusPx,
+  surfaceAlpha: initialSurfaceAlpha,
+  projectGapPx: initialProjectGapPx,
+  customThemes: initialCustomThemes,
+  activeCustomThemeId: initialActiveCustomThemeId,
   sidebarCollapsed: readStoredPref(STORAGE_KEYS.sidebarCollapsed, 'false') === 'true',
   overviewCollapsed:
     storedOverviewCol === 'true' || storedOverviewCol === 'false'
@@ -302,6 +362,7 @@ function ensureGlobalUiListeners() {
       const nextMode = getResolvedLayoutMode();
       applyLayoutAttrs();
       if (state.identity && prevMode && prevMode !== nextMode) {
+        renderFilterChips();
         renderSidebarList();
         renderDecisionInbox();
       }
@@ -372,8 +433,12 @@ function ensureGlobalUiListeners() {
     document.addEventListener('click', (ev) => {
       const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [];
       if (state.moreMenuOpen && workspaceRefs?.moreMenu) {
+        const targetDetached = Boolean(ev.target && ev.target.isConnected === false);
         const insideMenu =
-          path.includes(workspaceRefs.moreMenu) || workspaceRefs.moreMenu.contains(ev.target);
+          targetDetached ||
+          path.includes(workspaceRefs.moreMenu) ||
+          path.some((n) => n?.classList?.contains?.('rc-more-sheet')) ||
+          workspaceRefs.moreMenu.contains(ev.target);
         if (!insideMenu) {
           state.moreMenuOpen = false;
           renderMoreMenu();
@@ -456,6 +521,111 @@ async function handleUnpairDevice() {
   pairView.loadHealthForPairing();
 }
 
+function captureCurrentThemeSnapshot(extra = {}) {
+  return {
+    theme: state.themePref,
+    palette: state.palettePref,
+    listStyle: state.sidebarGroupBy,
+    layout: state.layoutPref,
+    glass: state.liquidGlassPref,
+    glassLevel: state.liquidGlassLevel,
+    wallpaper: state.wallpaperId,
+    customUrl: state.wallpaperId === 'custom' ? state.wallpaperCustomUrl : '',
+    opacity: state.wallpaperOpacity,
+    blur: state.wallpaperBlurPx,
+    radius: state.cardRadiusPx,
+    surfaceAlpha: state.surfaceAlpha,
+    projectGap: state.projectGapPx,
+    composerFooter: { ...(state.composerFooterVis || { context: true, speed: true, quota: true }) },
+    ...extra,
+  };
+}
+
+function ensureCustomThemesBackfilled() {
+  const res = backfillCustomThemes(captureCurrentThemeSnapshot());
+  if (!res.changed) return false;
+  state.customThemes = res.list;
+  if (state.activeCustomThemeId && !res.list.some((t) => t.id === state.activeCustomThemeId)) {
+    state.activeCustomThemeId = '';
+    writeActiveCustomThemeId('');
+  }
+  return true;
+}
+
+function syncActiveCustomTheme() {
+  ensureCustomThemesBackfilled();
+  if (!state.activeCustomThemeId) return null;
+  const cur = (state.customThemes || []).find((t) => t.id === state.activeCustomThemeId);
+  if (!cur) {
+    state.activeCustomThemeId = '';
+    writeActiveCustomThemeId('');
+    return null;
+  }
+  const res = saveCustomTheme(captureCurrentThemeSnapshot({ id: cur.id, name: cur.name }), state.customThemes);
+  if (!res.ok) return null;
+  state.customThemes = res.list;
+  const descEl = workspaceRefs?.moreMenu?.querySelector?.(`.rc-tp-card[data-custom-theme="${cur.id}"] .rc-tp-desc`);
+  if (descEl) descEl.textContent = formatCustomThemeDesc(res.theme);
+  return res;
+}
+
+function applyThemeSpec(pack, isCustom = false) {
+  if (!pack) return;
+  state.activeCustomThemeId = isCustom ? pack.id : '';
+  writeActiveCustomThemeId(state.activeCustomThemeId);
+  state.themePref = pack.theme;
+  state.palettePref = normalizePaletteId(pack.palette);
+  writeStoredPref(STORAGE_KEYS.themePref, state.themePref);
+  writeStoredPref(STORAGE_KEYS.palettePref, state.palettePref);
+  applyThemePref(state.themePref, state.palettePref);
+  if (isCustom || (pack.wallpaper !== 'none' && !state.liquidGlassPref)) {
+    const nextGlass = isCustom ? pack.glass !== false : true;
+    state.liquidGlassPref = nextGlass;
+    writeStoredPref(STORAGE_KEYS.liquidGlass, nextGlass ? 'on' : 'off');
+    applyLiquidGlassPref(nextGlass);
+  }
+  if (isCustom && pack.glassLevel !== undefined) {
+    state.liquidGlassLevel = applyLiquidGlassLevel(pack.glassLevel);
+    writeLiquidGlassLevel(state.liquidGlassLevel);
+  }
+  if (pack.wallpaper === 'custom' && pack.customUrl) {
+    state.wallpaperCustomUrl = pack.customUrl;
+    writeWallpaperPrefs({ customUrl: pack.customUrl });
+  }
+  const wpApplied = applyWallpaperPrefs({
+    id: pack.wallpaper,
+    opacity: pack.opacity,
+    customUrl: state.wallpaperCustomUrl,
+  });
+  state.wallpaperId = wpApplied.id;
+  state.wallpaperTone = wpApplied.tone;
+  state.wallpaperOpacity = wpApplied.opacity;
+  writeWallpaperPrefs({ id: wpApplied.id, opacity: wpApplied.opacity });
+  const tuneReq = { wallpaperBlurPx: pack.blur, cardRadiusPx: pack.radius, surfaceAlpha: pack.surfaceAlpha };
+  if (pack.projectGap !== undefined) tuneReq.projectGapPx = pack.projectGap;
+  const tuned = applyAppearanceTuning(tuneReq);
+  Object.assign(state, tuned);
+  writeAppearanceTuning(tuned);
+  if (isCustom) {
+    if (pack.layout !== undefined) {
+      state.layoutPref = normalizeLayoutPref(pack.layout);
+      writeStoredPref(STORAGE_KEYS.layoutPref, state.layoutPref);
+      applyLayoutAttrs();
+    }
+    if (pack.listStyle !== undefined) {
+      state.sidebarGroupBy = normalizeListStyle(pack.listStyle);
+      writeStoredPref(STORAGE_KEYS.sidebarGroupBy, state.sidebarGroupBy);
+      renderFilterChips();
+      renderSidebarList();
+    }
+    if (pack.composerFooter !== undefined) {
+      state.composerFooterVis = saveComposerFooterVis(pack.composerFooter);
+      syncComposerControls();
+    }
+  }
+  setActionNotice(isCustom ? `已应用自定义主题：${pack.name}` : `已切换主题：${pack.name}（${pack.desc}）`);
+}
+
 const moreMenuCtrl = createMoreMenuController({
   state,
   getMenuEl: () => workspaceRefs?.moreMenu,
@@ -466,6 +636,135 @@ const moreMenuCtrl = createMoreMenuController({
   themeButtonLabel,
   writeThemePref: (v) => writeStoredPref(STORAGE_KEYS.themePref, v),
   writePalettePref: (v) => writeStoredPref(STORAGE_KEYS.palettePref, normalizePaletteId(v)),
+  writeLiquidGlassPref: (v) => writeStoredPref(STORAGE_KEYS.liquidGlass, v ? 'on' : 'off'),
+  onSelectGlassLevel: (lvl) => {
+    const next = applyLiquidGlassLevel(lvl);
+    state.liquidGlassLevel = next;
+    writeLiquidGlassLevel(next);
+    syncActiveCustomTheme();
+    const meta = GLASS_LEVELS.find((x) => x.id === next);
+    setActionNotice(`液态效果已切至：${meta ? meta.hint : next}`);
+  },
+  onApplyThemePack: (packId) => applyThemeSpec(getVisualThemePack(packId), false),
+  onApplyCustomTheme: (id) => {
+    ensureCustomThemesBackfilled();
+    applyThemeSpec((state.customThemes || []).find((t) => t.id === id), true);
+  },
+  onSaveCustomTheme: (name) => {
+    ensureCustomThemesBackfilled();
+    const res = saveCustomTheme(captureCurrentThemeSnapshot({ name }), state.customThemes);
+    if (!res.ok) {
+      setActionNotice('本地存储空间不足，请先删除旧主题或换较小壁纸后再保存');
+      return;
+    }
+    state.customThemes = res.list;
+    state.activeCustomThemeId = res.theme.id;
+    writeActiveCustomThemeId(res.theme.id);
+    setActionNotice(`${res.updated ? '已更新' : '已保存'}主题：${res.theme.name}`);
+  },
+  onDeleteCustomTheme: (id) => {
+    const res = deleteCustomTheme(id, state.customThemes);
+    if (!res.ok) return;
+    state.customThemes = res.list;
+    if (state.activeCustomThemeId === id) {
+      state.activeCustomThemeId = '';
+      writeActiveCustomThemeId('');
+    }
+    setActionNotice(`已删除主题：${res.removed.name}`);
+  },
+  onOpenAppearanceSection: ensureCustomThemesBackfilled,
+  onThemeConfigEdited: syncActiveCustomTheme,
+  onSelectWallpaper: (nextId) => {
+    const applied = applyWallpaperPrefs({
+      id: nextId,
+      tone: state.wallpaperTone,
+      opacity: state.wallpaperOpacity,
+      customUrl: state.wallpaperCustomUrl,
+    });
+    state.wallpaperId = applied.id;
+    writeWallpaperPrefs({ id: applied.id });
+    syncActiveCustomTheme();
+    setActionNotice(`背景壁纸已切换：${getWallpaperSummaryLabel(applied.id)}`);
+  },
+  onSelectWallpaperTone: (nextTone) => {
+    const applied = applyWallpaperPrefs({
+      id: state.wallpaperId,
+      tone: nextTone,
+      customUrl: state.wallpaperCustomUrl,
+    });
+    state.wallpaperTone = applied.tone;
+    state.wallpaperOpacity = applied.opacity;
+    writeWallpaperPrefs({ tone: applied.tone, opacity: applied.opacity });
+    syncActiveCustomTheme();
+    setActionNotice(`背景遮罩已切换：${getWallpaperToneLabel(applied.tone, applied.opacity)}`);
+  },
+  onSelectWallpaperOpacity: (nextOpacity, { commit = true } = {}) => {
+    const applied = applyWallpaperPrefs({
+      id: state.wallpaperId,
+      opacity: nextOpacity,
+      customUrl: state.wallpaperCustomUrl,
+    });
+    state.wallpaperTone = applied.tone;
+    state.wallpaperOpacity = applied.opacity;
+    if (commit) {
+      writeWallpaperPrefs({ opacity: applied.opacity });
+      syncActiveCustomTheme();
+    }
+  },
+  onPickCustomWallpaper: async (file) => {
+    try {
+      const dataUrl = await compressCustomWallpaperFile(file);
+      const saved = writeWallpaperPrefs({ id: 'custom', customUrl: dataUrl });
+      if (!saved) {
+        setActionNotice('图片体积过大，浏览器本地空间不足，请换一张较小的图片');
+        return;
+      }
+      state.wallpaperCustomUrl = dataUrl;
+      const applied = applyWallpaperPrefs({
+        id: 'custom',
+        tone: state.wallpaperTone,
+        opacity: state.wallpaperOpacity,
+        customUrl: dataUrl,
+      });
+      state.wallpaperId = applied.id;
+      syncActiveCustomTheme();
+      setActionNotice('已更换为自定义背景壁纸');
+    } catch (err) {
+      setActionNotice(err?.message || '自定义壁纸读取失败');
+    }
+  },
+  onSelectWallpaperBlur: (nextBlur, { commit = true } = {}) => {
+    const { wallpaperBlurPx } = applyAppearanceTuning({ wallpaperBlurPx: nextBlur });
+    state.wallpaperBlurPx = wallpaperBlurPx;
+    if (commit) {
+      writeAppearanceTuning({ wallpaperBlurPx });
+      syncActiveCustomTheme();
+    }
+  },
+  onSelectCardRadius: (nextRadius, { commit = true } = {}) => {
+    const { cardRadiusPx } = applyAppearanceTuning({ cardRadiusPx: nextRadius });
+    state.cardRadiusPx = cardRadiusPx;
+    if (commit) {
+      writeAppearanceTuning({ cardRadiusPx });
+      syncActiveCustomTheme();
+    }
+  },
+  onSelectSurfaceAlpha: (nextAlpha, { commit = true } = {}) => {
+    const { surfaceAlpha } = applyAppearanceTuning({ surfaceAlpha: nextAlpha });
+    state.surfaceAlpha = surfaceAlpha;
+    if (commit) {
+      writeAppearanceTuning({ surfaceAlpha });
+      syncActiveCustomTheme();
+    }
+  },
+  onSelectProjectGap: (nextGap, { commit = true } = {}) => {
+    const applied = applyProjectGapPref(nextGap);
+    state.projectGapPx = applied;
+    if (commit) {
+      writeProjectGap(applied);
+      syncActiveCustomTheme();
+    }
+  },
   getLayoutMode: getResolvedLayoutMode,
   onToggleDesktopOverview: () => {
     state.overviewCollapsed = !state.overviewCollapsed;
@@ -537,6 +836,7 @@ function ensureWorkspaceShell() {
         const next = order[(order.indexOf(state.layoutPref) + 1) % order.length];
         state.layoutPref = next;
         writeStoredPref(STORAGE_KEYS.layoutPref, next);
+        syncActiveCustomTheme();
         applyLayoutAttrs();
         renderSidebarList();
       },
@@ -575,7 +875,10 @@ function ensureWorkspaceShell() {
         resizerEl?.setAttribute('aria-valuenow', String(clamped.value));
         if (commit) writeStoredPref(storeKey, String(clamped.value));
       },
-      onRefreshAll: () => tapSession.refreshAllData(),
+      onRefreshAll: async () => {
+        const ok = await tapSession.refreshAllData({ manual: true });
+        if (ok) setActionNotice(state.wsStatus === 'connected' ? '已刷新最新状态' : '正在尝试重连…');
+      },
       onUnpair: () => handleUnpairDevice(),
       onToggleMoreMenu: toggleMoreMenu,
       onSearchInput: (q) => {
@@ -1143,6 +1446,8 @@ function renderFilterChips() {
   renderFilterChipsView({
     state,
     refs: ensureWorkspaceShell(),
+    resolvedLayoutMode: getResolvedLayoutMode(),
+    unreadIds: new Set(alertManager.getUnreadIds()),
     onSelectFilter: (id) => {
       state.filter = id;
       renderFilterChips();
@@ -1151,6 +1456,7 @@ function renderFilterChips() {
     onSelectGroupBy: (id) => {
       state.sidebarGroupBy = id;
       writeStoredPref(STORAGE_KEYS.sidebarGroupBy, id);
+      syncActiveCustomTheme();
       renderFilterChips();
       renderSidebarList();
     },
@@ -1170,6 +1476,27 @@ function renderFilterChips() {
       renderSidebarList();
     },
   });
+}
+
+function handleDismissInboxItem(item) {
+  if (!dismissRemoteInboxItem(item)) return;
+  setActionNotice('已从收件箱移除（仅隐藏展示，不影响本机文件）');
+  renderDecisionInbox();
+  renderFilterChips();
+  if (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals') {
+    renderSidebarList();
+  }
+}
+
+function handleRestoreInboxDismissals(item = null) {
+  const id = typeof item === 'string' ? item : item?.id || '';
+  restoreRemoteInboxDismissals(id);
+  setActionNotice(id ? '已恢复该收件箱条目' : '已恢复全部已隐藏条目');
+  renderDecisionInbox();
+  renderFilterChips();
+  if (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals') {
+    renderSidebarList();
+  }
 }
 
 function renderDecisionInbox() {
@@ -1225,6 +1552,8 @@ function renderDecisionInbox() {
         onRefresh: () => refreshDecisionInbox({ force: true }),
         onJumpToConversation: jumpHandler,
         onOpenReceipt: receiptHandler,
+        onDismissItem: handleDismissInboxItem,
+        onRestoreDismissed: handleRestoreInboxDismissals,
         onClose: () => {
           state.inboxOpen = false;
           renderDecisionInbox();
@@ -1300,6 +1629,8 @@ function renderSidebarList() {
       onOpenReceipt: (cid) => {
         if (cid && UUID_RE.test(cid)) viewerCtrl.openReceipt(cid);
       },
+      onDismissItem: handleDismissInboxItem,
+      onRestoreDismissed: handleRestoreInboxDismissals,
     });
     return;
   }
@@ -1307,6 +1638,7 @@ function renderSidebarList() {
     state,
     refs,
     resolvedLayoutMode: mode,
+    unreadIds: new Set(alertManager.getUnreadIds()),
     onSelectConversation: (cid, opts) => tapSession.selectConversation(cid, opts),
     onToggleCollapsePinned: () => {
       state.pinnedCollapsed = !state.pinnedCollapsed;
@@ -1402,6 +1734,24 @@ const tapSession = createTapSessionController({
 
 async function boot() {
   applyThemePref(state.themePref, state.palettePref);
+  applyLiquidGlassPref(state.liquidGlassPref);
+  applyLiquidGlassLevel(state.liquidGlassLevel);
+  applyWallpaperPrefs({
+    id: state.wallpaperId,
+    tone: state.wallpaperTone,
+    opacity: state.wallpaperOpacity,
+    customUrl: state.wallpaperCustomUrl,
+  });
+  applyAppearanceTuning({
+    projectGapPx: state.projectGapPx,
+    wallpaperBlurPx: state.wallpaperBlurPx,
+    cardRadiusPx: state.cardRadiusPx,
+    surfaceAlpha: state.surfaceAlpha,
+  });
+  bindLiquidGlassMediaListener(() => {
+    applyLiquidGlassPref(state.liquidGlassPref);
+    if (state.identity && state.moreMenuOpen) renderMoreMenu();
+  });
   bindViewportHeightSync();
   bindNativeAndroidBridge({
     state,
@@ -1418,7 +1768,10 @@ async function boot() {
     onNativeResume: () => {
       tapSession.getWsClient()?.handleNativeResume?.();
       if (state.selectedId && (getResolvedLayoutMode() === 'desktop' || state.mobileView === 'detail')) {
-        if (alertManager.markRead(state.selectedId) && state.identity) renderTopStatus();
+        if (alertManager.markRead(state.selectedId) && state.identity) {
+          renderTopStatus();
+          renderSidebarList();
+        }
       }
       if (state.selectedId && state.wsStatus === 'connected') tapSession.scheduleSelectedSnapshotRefresh();
     },
@@ -1436,19 +1789,21 @@ async function boot() {
     if (typeof navigator.serviceWorker.addEventListener === 'function') {
       navigator.serviceWorker.addEventListener('controllerchange', () => {
         if (!hadController || swReloading) return;
-        if (
-          state.pairingCode ||
-          state.pairingBusy ||
-          state.sendBusy ||
-          (state.draftText && state.draftText.trim()) ||
-          (Array.isArray(state.draftMedia) && state.draftMedia.length > 0)
-        ) {
+        const hasActiveWork = () =>
+          Boolean(
+            state.pairingCode ||
+              state.pairingBusy ||
+              state.sendBusy ||
+              (state.draftText && state.draftText.trim()) ||
+              (Array.isArray(state.draftMedia) && state.draftMedia.length > 0)
+          );
+        if (hasActiveWork()) {
           return;
         }
+        // Never force-reload mid-session during a deploy/restart window (prevents 502 race & reading jumps);
+        // keep current SPA running smoothly and let the user refresh when convenient.
         swReloading = true;
-        try {
-          window.location.reload();
-        } catch {}
+        setActionNotice('服务已更新，点右上角刷新即可应用最新版');
       });
     }
     navigator.serviceWorker

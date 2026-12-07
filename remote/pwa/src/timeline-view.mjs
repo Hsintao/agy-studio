@@ -4,6 +4,7 @@
  */
 import {
   appendNodes,
+  buildTimelineLoadingSkeleton,
   clearNode,
   copyTextWithFeedback,
   el,
@@ -395,19 +396,31 @@ function captureOpenDetailsFromDom(container, cid) {
 function makeTrackedDetails(props, detailKey, cid, ...children) {
   const openSet = cid ? getOpenDetailKeySet(cid) : null;
   const isOpen = detailKey && openSet ? openSet.has(detailKey) : Boolean(props?.open);
+  const lazyIdx = children.findIndex((ch) => typeof ch === 'function');
+  const lazyFn = lazyIdx !== -1 ? children[lazyIdx] : null;
+  const staticChildren = lazyIdx !== -1 ? children.filter((_, i) => i !== lazyIdx) : children;
   const detailsEl = el(
     'details',
-    {
-      ...props,
-      ...(detailKey ? { 'data-detail-key': detailKey } : {}),
-      ...(isOpen ? { open: true } : {}),
-    },
-    ...children
+    { ...props, ...(detailKey ? { 'data-detail-key': detailKey } : {}), ...(isOpen ? { open: true } : {}) },
+    ...staticChildren
   );
-  if (detailKey && openSet) {
+  let hydrated = !lazyFn;
+  const hydrate = () => {
+    if (hydrated || !lazyFn) return;
+    hydrated = true;
+    const built = lazyFn();
+    if (Array.isArray(built)) appendNodes(detailsEl, ...built);
+    else if (built) appendNodes(detailsEl, built);
+  };
+  if (isOpen) hydrate();
+  if ((detailKey && openSet) || lazyFn) {
     detailsEl.addEventListener('toggle', () => {
-      if (detailsEl.open) openSet.add(detailKey);
-      else openSet.delete(detailKey);
+      if (detailsEl.open) {
+        hydrate();
+        if (detailKey && openSet) openSet.add(detailKey);
+      } else if (detailKey && openSet) {
+        openSet.delete(detailKey);
+      }
     });
   }
   return detailsEl;
@@ -728,16 +741,17 @@ function buildToolDetailsRow(tc, fallbackText = '', { status = '', stepIdx = nul
     stepIdx != null ? el('span', { className: 'rc-tool-step-idx', text: `#${stepIdx}` }) : null
   );
 
-  const bodyNodes = buildFormattedToolBody(tc, fallbackText);
-
   return makeTrackedDetails(
     { className: `rc-tool-row${isActive ? ' is-running' : ''}` },
     detailKey,
     cid,
     summary,
-    bodyNodes.length > 0
-      ? el('div', { className: 'rc-details-body' }, ...bodyNodes)
-      : el('div', { className: 'rc-details-body' }, el('span', { className: 'rc-convo-meta', text: '无更多参数输出' }))
+    () => {
+      const bodyNodes = buildFormattedToolBody(tc, fallbackText);
+      return bodyNodes.length > 0
+        ? el('div', { className: 'rc-details-body' }, ...bodyNodes)
+        : el('div', { className: 'rc-details-body' }, el('span', { className: 'rc-convo-meta', text: '无更多参数输出' }));
+    }
   );
 }
 
@@ -1017,7 +1031,6 @@ function renderLiveExecutionPanel({
     for (const task of runningTasks) {
       const cat = humanizeToolCategory(task.tc?.name);
       const preview = extractToolPreview(task.tc, task.fallbackText) || task.tc?.name || '执行中';
-      const detailNodes = buildFormattedToolBody(task.tc, task.fallbackText);
       const taskKey = `live-task:${task.key}`;
       taskListEl.appendChild(
         makeTrackedDetails(
@@ -1033,13 +1046,16 @@ function renderLiveExecutionPanel({
             task.stepIdx != null ? el('span', { className: 'rc-tool-step-idx', text: `#${task.stepIdx}` }) : null,
             task.createdAt ? el('span', { className: 'rc-step-time', text: formatTime(task.createdAt) }) : null
           ),
-          el(
-            'div',
-            { className: 'rc-live-task-detail' },
-            ...(detailNodes.length > 0
-              ? detailNodes
-              : [el('span', { className: 'rc-convo-meta', text: '任务正在后台运行，等待输出…' })])
-          )
+          () => {
+            const detailNodes = buildFormattedToolBody(task.tc, task.fallbackText);
+            return el(
+              'div',
+              { className: 'rc-live-task-detail' },
+              ...(detailNodes.length > 0
+                ? detailNodes
+                : [el('span', { className: 'rc-convo-meta', text: '任务正在后台运行，等待输出…' })])
+            );
+          }
         )
       );
     }
@@ -1623,26 +1639,6 @@ function renderErrorGroup(errBatch, { cid = '', groupKey = '' } = {}) {
       ? `⚠ API 错误 ×${count} · ${headlineSummary}`
       : `⚠ API 错误 · ${headlineSummary}`;
 
-  const body = el('div', { className: 'rc-error-group-body' });
-  for (const s of errBatch) {
-    const idxStr = s?.idx ?? '?';
-    const ts = formatTime(s?.createdAt);
-    const raw = extractErrorStepText(s) || '（错误详情未记录，无可用堆栈或消息文本）';
-    body.appendChild(
-      el(
-        'div',
-        { className: 'rc-error-entry' },
-        el(
-          'div',
-          { className: 'rc-error-entry-meta' },
-          el('span', { text: `#${idxStr}` }),
-          ts ? el('span', { text: ts }) : null
-        ),
-        el('pre', { className: 'rc-pre', text: raw })
-      )
-    );
-  }
-
   return makeTrackedDetails(
     { className: 'rc-error-group' },
     groupKey || `err:${firstIdx ?? 'x'}`,
@@ -1663,7 +1659,20 @@ function renderErrorGroup(errBatch, { cid = '', groupKey = '' } = {}) {
         el('span', { className: 'rc-error-chevron', text: '▸' })
       )
     ),
-    body
+    () => {
+      const body = el('div', { className: 'rc-error-group-body' });
+      for (const s of errBatch) {
+        const ts = formatTime(s?.createdAt);
+        const raw = extractErrorStepText(s) || '（错误详情未记录，无可用堆栈或消息文本）';
+        body.appendChild(
+          el('div', { className: 'rc-error-entry' },
+            el('div', { className: 'rc-error-entry-meta' }, el('span', { text: `#${s?.idx ?? '?'}` }), ts ? el('span', { text: ts }) : null),
+            el('pre', { className: 'rc-pre', text: raw })
+          )
+        );
+      }
+      return body;
+    }
   );
 }
 
@@ -1772,7 +1781,7 @@ export function renderDetailTimeline({
   clearNode(refs.timeline);
 
   if (state.snapshotLoading && !snap) {
-    refs.timeline.appendChild(el('div', { className: 'rc-empty', text: '正在加载会话快照…' }));
+    refs.timeline.appendChild(buildTimelineLoadingSkeleton());
     return;
   }
 
@@ -1791,25 +1800,31 @@ export function renderDetailTimeline({
 
   const steps = Array.isArray(snap?.steps) ? snap.steps : [];
   const { execById, planArgsById } = buildToolExecutionIndex(steps);
+  const frag = document.createDocumentFragment();
 
   if (snap?.hasMore && Number.isInteger(snap?.nextBeforeIdx) && snap.nextBeforeIdx > 0 && onLoadOlder) {
-    refs.timeline.appendChild(
+    frag.appendChild(
       el(
         'div',
         { className: 'rc-load-older-wrap' },
-        el('button', {
-          type: 'button',
-          className: 'rc-btn is-sm rc-load-older-btn',
-          disabled: Boolean(loadingOlder),
-          text: loadingOlder ? '正在加载更早消息…' : `加载更早消息（步骤 #${snap.nextBeforeIdx} 之前）`,
-          onClick: () => onLoadOlder(cid, snap.nextBeforeIdx),
-        })
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'rc-btn is-sm rc-load-older-btn',
+            'data-loading': loadingOlder ? 'true' : 'false',
+            disabled: Boolean(loadingOlder),
+            onClick: () => onLoadOlder(cid, snap.nextBeforeIdx),
+          },
+          loadingOlder ? el('span', { className: 'rc-mini-spinner', 'aria-hidden': 'true' }) : null,
+          el('span', { text: loadingOlder ? '正在加载更早消息…' : `加载更早消息（步骤 #${snap.nextBeforeIdx} 之前）` })
+        )
       )
     );
   }
 
   if (steps.length === 0 && !streamText && waiting.length === 0 && subWaitingList.length === 0) {
-    refs.timeline.appendChild(el('div', { className: 'rc-empty', text: '该会话暂无可显示步骤。' }));
+    frag.appendChild(el('div', { className: 'rc-empty', text: '该会话暂无可显示步骤。' }));
   } else {
     let activityBatch = [];
     let errorBatch = [];
@@ -1823,13 +1838,13 @@ export function renderDetailTimeline({
         cid,
         groupKey: `act:${firstIdx}`,
       });
-      if (groupEl) refs.timeline.appendChild(groupEl);
+      if (groupEl) frag.appendChild(groupEl);
       activityBatch = [];
     };
     const flushErrors = () => {
       if (errorBatch.length === 0) return;
       const firstIdx = errorBatch[0]?.idx ?? 'x';
-      refs.timeline.appendChild(renderErrorGroup(errorBatch, { cid, groupKey: `err:${firstIdx}` }));
+      frag.appendChild(renderErrorGroup(errorBatch, { cid, groupKey: `err:${firstIdx}` }));
       errorBatch = [];
     };
 
@@ -1853,7 +1868,7 @@ export function renderDetailTimeline({
       }
       flushActivity();
       flushErrors();
-      refs.timeline.appendChild(
+      frag.appendChild(
         renderStepCard(step, { hideThinkingProse, compact: true, onOpenArtifact, onDownloadFile, cid, execById, planArgsById })
       );
     }
@@ -1881,7 +1896,7 @@ export function renderDetailTimeline({
 
   const hasLiveStreamCard = Boolean(isLiveRunning && (streamText || visibleStreamThinking) && !duplicatesLastStep);
   if (hasLiveStreamCard) {
-    refs.timeline.appendChild(
+    frag.appendChild(
       el(
         'div',
         { className: 'rc-stream-card' },
@@ -1918,7 +1933,7 @@ export function renderDetailTimeline({
     onSelectConversation,
   });
   if (livePanel) {
-    refs.timeline.appendChild(livePanel);
+    frag.appendChild(livePanel);
   }
 
   for (const card of renderWaitingCards(waiting, {
@@ -1928,13 +1943,13 @@ export function renderDetailTimeline({
       (state.approvingByCid instanceof Map ? state.approvingByCid.get(cid) : '') || state.approvingHash || '',
     onApprove,
   })) {
-    refs.timeline.appendChild(card);
+    frag.appendChild(card);
   }
 
   for (const sub of subWaitingList) {
     if (!sub || !sub.id || !Array.isArray(sub.waitingSteps) || sub.waitingSteps.length === 0) continue;
     const firstW = sub.waitingSteps[0];
-    refs.timeline.appendChild(
+    frag.appendChild(
       el(
         'div',
         { className: 'rc-waiting-card' },
@@ -1958,6 +1973,8 @@ export function renderDetailTimeline({
       )
     );
   }
+
+  refs.timeline.appendChild(frag);
 
   if (wasNearBottom) {
     refs.timeline.scrollTop = refs.timeline.scrollHeight;

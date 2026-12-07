@@ -481,27 +481,69 @@ export function applySnapshotByteBudget(snapshot, maxBytes = MAX_SNAPSHOT_BYTES)
   return out;
 }
 
+function isVisibleChatStep(step) {
+  if (!step) return false;
+  const t = String(step.type || '');
+  if (t === 'USER_INPUT' || t === '14') return true;
+  if (t === 'PLANNER_RESPONSE' || t === '15') {
+    return Boolean(String(step.text || '').trim());
+  }
+  return false;
+}
+
+function selectAdaptiveInitialTail(steps, requestedLimit, maxExpandedLimit) {
+  if (!Array.isArray(steps) || steps.length <= requestedLimit) return steps;
+  const minVisible = 3;
+  let visibleCount = 0;
+  let cutIdx = steps.length - requestedLimit;
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    if (isVisibleChatStep(steps[i])) visibleCount += 1;
+    const count = steps.length - i;
+    if ((count >= requestedLimit && visibleCount >= minVisible) || count >= maxExpandedLimit) {
+      cutIdx = i;
+      break;
+    }
+  }
+  return steps.slice(cutIdx);
+}
+
 export function readConversationSnapshotFromDisk(
   cascadeId,
-  { antigravityDir = path.join(HOME, '.gemini', 'antigravity'), beforeIdx = null } = {}
+  { antigravityDir = path.join(HOME, '.gemini', 'antigravity'), beforeIdx = null, limit = null } = {}
 ) {
   if (!UUID_RE.test(String(cascadeId || ''))) {
     return { ok: false, error: 'invalid_cascade_id' };
   }
   const hasBefore = Number.isInteger(beforeIdx) && beforeIdx >= 0;
+  const rawLimit = Number.isInteger(Number(limit)) ? Number(limit) : null;
+  const requestedLimit =
+    rawLimit !== null && rawLimit > 0 ? Math.max(20, Math.min(MAX_SNAPSHOT_STEPS, rawLimit)) : MAX_SNAPSHOT_STEPS;
+  const adaptiveExpandCap =
+    !hasBefore && rawLimit !== null && requestedLimit < MAX_SNAPSHOT_STEPS
+      ? Math.min(MAX_SNAPSHOT_STEPS, Math.max(requestedLimit, 100))
+      : requestedLimit;
+
   const convDir = path.join(antigravityDir, 'conversations');
   const brainDir = path.join(antigravityDir, 'brain');
   const dbPath = path.join(convDir, `${cascadeId}.db`);
   const transcriptPath = path.join(brainDir, cascadeId, '.system_generated', 'logs', 'transcript.jsonl');
   const safeDb = isPathInsideDir(convDir, dbPath) && fs.existsSync(dbPath);
   const safeTx = isPathInsideDir(brainDir, transcriptPath) && fs.existsSync(transcriptPath);
-  const txMap = safeTx ? readTranscriptTailMap(transcriptPath) : new Map();
+  let txMap = null;
+  const getTxMap = () => {
+    if (txMap === null) {
+      txMap = safeTx ? readTranscriptTailMap(transcriptPath) : new Map();
+    }
+    return txMap;
+  };
 
   let steps = [];
   let status = 'IDLE';
   let hasMore = false;
   let activeStepIndices = null;
   let activeOlderTasks = [];
+  let latestStepPlan = null;
+  let dbCheckedPlan = false;
 
   if (safeDb && DatabaseSync) {
     let db = null;
@@ -509,42 +551,69 @@ export function readConversationSnapshotFromDisk(
       db = openReadOnlySqlite(dbPath);
       if (db) {
         const mapRowToStep = (row) => {
-          const tx = txMap.get(row.idx);
           const pb = decodeProtoStepFields(row);
+          const stepType = mapDiskStepType(row.step_type);
+          const needsTxFallback =
+            (stepType === 'USER_INPUT' && !pb.text) ||
+            (stepType === 'PLANNER_RESPONSE' && !pb.text && pb.toolCalls.length === 0) ||
+            (stepType === 'TOOL_CALL' && pb.toolCalls.length === 0) ||
+            pb.toolCalls.some((tc) => isEmptyToolArgs(tc.args)) ||
+            !pb.createdAt;
+          const tx = needsTxFallback && safeTx ? getTxMap().get(row.idx) : null;
+          const finalType = mapDiskStepType(row.step_type, tx?.type);
           const normStatus = mapDiskStepStatus(row.status, tx?.status);
-          const useTx = Boolean(tx && (normStatus === 'DONE' || pb.text === ''));
-          const text = useTx && typeof tx.content === 'string' ? tx.content : pb.text || (typeof tx?.content === 'string' ? tx.content : '');
-          const thinking =
-            useTx && typeof tx.thinking === 'string' ? tx.thinking : pb.thinking || (typeof tx?.thinking === 'string' ? tx.thinking : '');
-          const toolCalls =
-            Array.isArray(tx?.tool_calls) && tx.tool_calls.length > 0
-              ? normalizeTranscriptToolCalls(tx.tool_calls)
-              : pb.toolCalls;
+          const rawTxContent = typeof tx?.content === 'string' ? tx.content : '';
+          const txContent = finalType === 'USER_INPUT' ? unwrapTranscriptUserText(rawTxContent) : rawTxContent;
+          const txThinking = typeof tx?.thinking === 'string' ? tx.thinking : '';
+          const txTools =
+            Array.isArray(tx?.tool_calls) && tx.tool_calls.length > 0 ? normalizeTranscriptToolCalls(tx.tool_calls) : [];
+          let toolCalls = pb.toolCalls;
+          if (pb.toolCalls.length === 0) {
+            toolCalls = txTools;
+          } else if (txTools.length > 0) {
+            const txById = new Map(txTools.filter((t) => t.id).map((t) => [t.id, t]));
+            toolCalls = pb.toolCalls.map((tc, i) => {
+              if (!isEmptyToolArgs(tc.args)) return tc;
+              const match = (tc.id && txById.get(tc.id)) || txTools[i];
+              return match && !isEmptyToolArgs(match.args) ? { ...tc, args: match.args } : tc;
+            });
+          }
+          // Avoid duplicating TOOL_CALL output from transcript.jsonl into step.text when toolCalls already carry it.
+          const allowTxText = finalType !== 'TOOL_CALL' || toolCalls.length === 0;
+          const text = pb.text || (allowTxText ? txContent : '');
+          const thinking = pb.thinking || txThinking;
           return {
             idx: Number(row.idx),
-            type: mapDiskStepType(row.step_type, tx?.type),
+            type: finalType,
             status: normStatus,
-            createdAt: tx?.created_at || pb.createdAt || '',
+            createdAt: pb.createdAt || tx?.created_at || '',
             text: truncateText(text),
             thinking: truncateText(thinking),
             toolCalls,
             error: pb.error
           };
         };
+        const fetchLimit = adaptiveExpandCap;
         const rows = hasBefore
           ? db
               .prepare(
                 'SELECT idx, step_type, status, metadata, error_details, step_payload FROM steps WHERE idx < ? ORDER BY idx DESC LIMIT ?'
               )
-              .all(beforeIdx, MAX_SNAPSHOT_STEPS + 1)
+              .all(beforeIdx, fetchLimit + 1)
           : db
               .prepare(
                 'SELECT idx, step_type, status, metadata, error_details, step_payload FROM steps ORDER BY idx DESC LIMIT ?'
               )
-              .all(MAX_SNAPSHOT_STEPS + 1);
-        hasMore = rows.length > MAX_SNAPSHOT_STEPS;
-        const slice = (hasMore ? rows.slice(0, MAX_SNAPSHOT_STEPS) : rows).reverse();
-        steps = slice.map(mapRowToStep);
+              .all(fetchLimit + 1);
+        const rawHasMore = rows.length > fetchLimit;
+        const decodedAll = (rawHasMore ? rows.slice(0, fetchLimit) : rows).reverse().map(mapRowToStep);
+        if (!hasBefore && rawLimit !== null && requestedLimit < decodedAll.length) {
+          steps = selectAdaptiveInitialTail(decodedAll, requestedLimit, adaptiveExpandCap);
+          hasMore = rawHasMore || steps.length < decodedAll.length;
+        } else {
+          steps = decodedAll;
+          hasMore = rawHasMore;
+        }
         if (!hasBefore) {
           const minWindowIdx = steps.length > 0 ? steps[0].idx : Infinity;
           const activeRows = db
@@ -558,6 +627,34 @@ export function readConversationSnapshotFromDisk(
             .filter((r) => Number(r.idx) < minWindowIdx)
             .slice(-16)
             .map(mapRowToStep);
+          latestStepPlan = extractLatestStepPlanFromStepsList(steps);
+          const curMaxIdx = steps.length > 0 ? Number(steps[steps.length - 1].idx) : -1;
+          if (!latestStepPlan && hasMore) {
+            const cached = deepStepPlanCache.get(dbPath);
+            if (cached && curMaxIdx >= 0 && cached.maxIdx >= minWindowIdx - 1 && cached.maxIdx <= curMaxIdx) {
+              if (cached.plan) {
+                const laterUserInTail = steps.some(
+                  (s) => (s?.type === 'USER_INPUT' || String(s?.type) === '14') && Number(s.idx) > cached.plan.stepIdx
+                );
+                latestStepPlan = laterUserInTail
+                  ? { ...cached.plan, hasLaterUserTurn: true }
+                  : cached.plan;
+              }
+              cached.maxIdx = curMaxIdx;
+            } else {
+              latestStepPlan = extractLatestStepPlanFromOpenDb(db);
+              if (curMaxIdx >= 0) {
+                deepStepPlanCache.set(dbPath, { maxIdx: curMaxIdx, plan: latestStepPlan || null });
+                if (deepStepPlanCache.size > DEEP_PLAN_CACHE_MAX) {
+                  const oldestKey = deepStepPlanCache.keys().next().value;
+                  if (oldestKey !== undefined) deepStepPlanCache.delete(oldestKey);
+                }
+              }
+            }
+          } else if (latestStepPlan && curMaxIdx >= 0) {
+            deepStepPlanCache.set(dbPath, { maxIdx: curMaxIdx, plan: latestStepPlan });
+          }
+          dbCheckedPlan = true;
         }
       }
     } catch {
@@ -568,21 +665,28 @@ export function readConversationSnapshotFromDisk(
     }
   }
 
-  if (steps.length === 0 && txMap.size > 0) {
-    let entries = Array.from(txMap.values()).sort((a, b) => a.step_index - b.step_index);
-    if (hasBefore) entries = entries.filter((tx) => tx.step_index < beforeIdx);
-    hasMore = entries.length > MAX_SNAPSHOT_STEPS;
-    const slice = hasMore ? entries.slice(-MAX_SNAPSHOT_STEPS) : entries;
-    steps = slice.map((tx) => ({
-      idx: Number(tx.step_index),
-      type: String(tx.type || 'GENERIC'),
-      status: String(tx.status || 'DONE'),
-      createdAt: String(tx.created_at || ''),
-      text: truncateText(tx.content || ''),
-      thinking: truncateText(tx.thinking || ''),
-      toolCalls: normalizeTranscriptToolCalls(tx.tool_calls),
-      error: null
-    }));
+  if (steps.length === 0 && safeTx) {
+    const fallbackTxMap = getTxMap();
+    if (fallbackTxMap.size > 0) {
+      let entries = Array.from(fallbackTxMap.values()).sort((a, b) => a.step_index - b.step_index);
+      if (hasBefore) entries = entries.filter((tx) => tx.step_index < beforeIdx);
+      hasMore = entries.length > requestedLimit;
+      const slice = hasMore ? entries.slice(-requestedLimit) : entries;
+      steps = slice.map((tx) => {
+        const stepType = String(tx.type || 'GENERIC');
+        const rawContent = String(tx.content || '');
+        return {
+          idx: Number(tx.step_index),
+          type: stepType,
+          status: String(tx.status || 'DONE'),
+          createdAt: String(tx.created_at || ''),
+          text: truncateText(stepType === 'USER_INPUT' ? unwrapTranscriptUserText(rawContent) : rawContent),
+          thinking: truncateText(tx.thinking || ''),
+          toolCalls: normalizeTranscriptToolCalls(tx.tool_calls),
+          error: null
+        };
+      });
+    }
   }
 
   const lastStep = steps.length > 0 ? steps[steps.length - 1] : null;
@@ -590,10 +694,14 @@ export function readConversationSnapshotFromDisk(
     status = 'RUNNING';
   }
 
-  let latestStepPlan = extractLatestStepPlanFromStepsList(steps);
-  if (!hasBefore && !latestStepPlan && hasMore) {
+  if (!latestStepPlan) {
+    latestStepPlan = extractLatestStepPlanFromStepsList(steps);
+  }
+  if (!hasBefore && !latestStepPlan && hasMore && !dbCheckedPlan) {
     latestStepPlan = extractLatestStepPlanFromDisk(cascadeId, { antigravityDir });
   }
+
+  const totalSteps = !hasBefore && steps.length > 0 ? Number(steps[steps.length - 1].idx) + 1 : null;
 
   return applySnapshotByteBudget({
     cascadeId,
@@ -602,6 +710,7 @@ export function readConversationSnapshotFromDisk(
     turnActive: status === 'RUNNING' || status === 'WAITING',
     backgroundRunning: status === 'IDLE' && Array.isArray(activeStepIndices) && activeStepIndices.length > 0,
     steps,
+    ...(Number.isInteger(totalSteps) ? { totalSteps } : {}),
     ...(Array.isArray(activeStepIndices) ? { activeStepIndices } : {}),
     ...(activeOlderTasks.length > 0 ? { activeOlderTasks } : {}),
     ...(latestStepPlan ? { latestStepPlan } : {}),
@@ -679,11 +788,45 @@ export function extractLatestStepPlanFromStepsList(steps) {
 }
 
 export const MAX_STEP_PLAN_LOOKBACK_STEPS = 400;
+export const MAX_DEEP_STEP_PLAN_LOOKBACK_STEPS = 2500;
+const DEEP_PLAN_CACHE_MAX = 64;
+const deepStepPlanCache = new Map(); // dbPath -> { maxIdx, plan }
+
+function decodeStepPlanFromDbRow(row, effectiveLastUserIdx) {
+  const idx = Number(row.idx);
+  if (row.metadata instanceof Uint8Array) {
+    const metaMap = parsePbMap(row.metadata);
+    const tcBuf = metaMap.get(4)?.[0];
+    if (tcBuf instanceof Uint8Array) {
+      const tcMap = parsePbMap(tcBuf);
+      const name = asUtf8(tcMap.get(2)?.[0]);
+      if (/^(?:.*:)?update_?steps$/i.test(name.trim())) {
+        const items = parseStepPlanItemsFromRawArgs(asUtf8(tcMap.get(3)?.[0]));
+        if (items) {
+          return { stepIdx: idx, items, hasLaterUserTurn: effectiveLastUserIdx > idx };
+        }
+      }
+    }
+  }
+  if (Number(row.step_type) === 15 && row.step_payload instanceof Uint8Array) {
+    const pb = decodeProtoStepFields(row);
+    for (let j = pb.toolCalls.length - 1; j >= 0; j -= 1) {
+      const tc = pb.toolCalls[j];
+      if (!/^(?:.*:)?update_?steps$/i.test(String(tc?.name || '').trim())) continue;
+      const items = parseStepPlanItemsFromRawArgs(tc?.args);
+      if (items) {
+        return { stepIdx: idx, items, hasLaterUserTurn: effectiveLastUserIdx > idx };
+      }
+    }
+  }
+  return null;
+}
 
 export function extractLatestStepPlanFromOpenDb(
   db,
   {
     maxLookbackSteps = MAX_STEP_PLAN_LOOKBACK_STEPS,
+    deepLookbackSteps = MAX_DEEP_STEP_PLAN_LOOKBACK_STEPS,
     lastUserIdx = null,
   } = {}
 ) {
@@ -699,6 +842,7 @@ export function extractLatestStepPlanFromOpenDb(
     effectiveLastUserIdx = Number.isInteger(userRow?.lastIdx) ? Number(userRow.lastIdx) : -1;
   }
 
+  // Stage 1: Recent tail (default 400 steps), checks both metadata tool calls and PLANNER_RESPONSE payloads.
   const rows = db
     .prepare(
       `SELECT idx, step_type, metadata,
@@ -722,32 +866,41 @@ export function extractLatestStepPlanFromOpenDb(
     .all(minIdx);
 
   for (const row of rows) {
-    const idx = Number(row.idx);
-    // Check metadata tool call (field 4 -> name field 2, args field 3)
-    if (row.metadata instanceof Uint8Array) {
-      const metaMap = parsePbMap(row.metadata);
-      const tcBuf = metaMap.get(4)?.[0];
-      if (tcBuf instanceof Uint8Array) {
-        const tcMap = parsePbMap(tcBuf);
-        const name = asUtf8(tcMap.get(2)?.[0]);
-        if (/^(?:.*:)?update_?steps$/i.test(name.trim())) {
-          const items = parseStepPlanItemsFromRawArgs(asUtf8(tcMap.get(3)?.[0]));
-          if (items) {
-            return { stepIdx: idx, items, hasLaterUserTurn: effectiveLastUserIdx > idx };
-          }
-        }
+    const found = decodeStepPlanFromDbRow(row, effectiveLastUserIdx);
+    if (found) return found;
+  }
+
+  // Stage 2: Deep metadata-only lookback (default up to 2500 steps) for long-running multi-step plans.
+  // Avoids touching multi-KB step_payload blobs (~5ms even on 90MB DBs).
+  const deepLimit =
+    Number.isInteger(deepLookbackSteps) && deepLookbackSteps > limit ? deepLookbackSteps : 0;
+  if (deepLimit > 0 && minIdx > 0) {
+    const deepFloor = db.prepare('SELECT idx FROM steps ORDER BY idx DESC LIMIT 1 OFFSET ?').get(deepLimit - 1);
+    const deepMinIdx = Number.isInteger(deepFloor?.idx) ? Number(deepFloor.idx) : 0;
+    if (deepMinIdx < minIdx) {
+      const deepRows = db
+        .prepare(
+          `SELECT idx, step_type, metadata
+           FROM steps
+           WHERE idx >= ? AND idx < ?
+             AND metadata IS NOT NULL
+             AND (
+               instr(metadata, X'7570646174655f7374657073') > 0 OR
+               instr(metadata, X'7570646174655374657073') > 0
+             )
+           ORDER BY idx DESC
+           LIMIT 6`
+        )
+        .all(deepMinIdx, minIdx);
+      if (deepRows.length > 0 && effectiveLastUserIdx < 0) {
+        const deepUser = db
+          .prepare('SELECT COALESCE(MAX(idx), -1) AS lastIdx FROM steps WHERE step_type = 14 AND idx >= ?')
+          .get(deepMinIdx);
+        effectiveLastUserIdx = Number.isInteger(deepUser?.lastIdx) ? Number(deepUser.lastIdx) : -1;
       }
-    }
-    // Also check PLANNER_RESPONSE embedded toolCalls (step_type 15, field 20 -> field 7)
-    if (Number(row.step_type) === 15 && row.step_payload instanceof Uint8Array) {
-      const pb = decodeProtoStepFields(row);
-      for (let j = pb.toolCalls.length - 1; j >= 0; j -= 1) {
-        const tc = pb.toolCalls[j];
-        if (!/^(?:.*:)?update_?steps$/i.test(String(tc?.name || '').trim())) continue;
-        const items = parseStepPlanItemsFromRawArgs(tc?.args);
-        if (items) {
-          return { stepIdx: idx, items, hasLaterUserTurn: effectiveLastUserIdx > idx };
-        }
+      for (const row of deepRows) {
+        const found = decodeStepPlanFromDbRow(row, effectiveLastUserIdx);
+        if (found) return found;
       }
     }
   }
@@ -805,6 +958,14 @@ function isEmptyToolArgs(raw) {
   if (typeof raw !== 'string') return true;
   const s = raw.trim();
   return !s || s === '{}' || s === 'null' || s === '[]';
+}
+
+function unwrapTranscriptUserText(raw) {
+  const s = String(raw || '');
+  if (!s) return '';
+  const m = s.match(/<USER_REQUEST>\r?\n?([\s\S]*)\r?\n?<\/USER_REQUEST>/);
+  if (m) return m[1].trim();
+  return s.replace(/\s*<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>\s*$/g, '').trim();
 }
 
 export function enrichSnapshotToolArgsFromDisk(

@@ -665,6 +665,30 @@ export function createRemoteTapModule(rt, modelApi = null) {
     };
   }
 
+  function getSummaryMeta(cid) {
+    if (rtState.disposed) return { ok: false, error: 'disposed' };
+    if (!UUID_RE.test(String(cid || ''))) return { ok: false, error: 'invalid_cascade_id' };
+    const { store } = locateHandles();
+    const st = store ? safeCall(() => store.getState()) : null;
+    const sum = st?.trajectorySummaries?.summaries?.[cid] || null;
+    if (!sum) return { ok: false, error: 'summary_not_found' };
+    const status = normalizeSummaryStatus(sum);
+    const turnActive = isSummaryTurnActive(sum);
+    const backgroundRunning = isSummaryBackgroundRunning(sum);
+    const waitingSteps = normalizeWaitingSteps(cid, sum.waitingSteps);
+    const streamEntry = streams.get(cid);
+    const hasStreaming = Boolean(status === 'RUNNING' && streamEntry?.lastText);
+    return {
+      ok: true,
+      status,
+      turnActive,
+      backgroundRunning,
+      stepCount: Number(sum.stepCount || 0),
+      waitingSteps,
+      hasStreaming,
+    };
+  }
+
   async function getSnapshot(cid, opts = {}) {
     if (rtState.disposed) return { ok: false, error: 'disposed' };
     if (!UUID_RE.test(String(cid || ''))) return { ok: false, error: 'invalid_cascade_id' };
@@ -694,11 +718,38 @@ export function createRemoteTapModule(rt, modelApi = null) {
     const rawSteps = Array.isArray(traj?.trajectory?.steps) ? traj.trajectory.steps : [];
     const total = rawSteps.length;
     const beforeIdx = Number.isInteger(opts?.beforeIdx) && opts.beforeIdx >= 0 ? opts.beforeIdx : null;
+    const rawLimit = Number.isInteger(Number(opts?.limit)) && Number(opts.limit) > 0 ? Number(opts.limit) : null;
+    const requestedLimit =
+      rawLimit !== null ? Math.max(20, Math.min(MAX_STEPS_SNAPSHOT, rawLimit)) : MAX_STEPS_SNAPSHOT;
     const endIdx = beforeIdx !== null ? Math.min(total, beforeIdx) : total;
-    const startIdx = endIdx > MAX_STEPS_SNAPSHOT ? endIdx - MAX_STEPS_SNAPSHOT : 0;
-    const steps = [];
+    const fetchWindow =
+      beforeIdx === null && rawLimit !== null && requestedLimit < MAX_STEPS_SNAPSHOT
+        ? Math.min(MAX_STEPS_SNAPSHOT, Math.max(requestedLimit, 100))
+        : requestedLimit;
+    let startIdx = endIdx > fetchWindow ? endIdx - fetchWindow : 0;
+    let steps = [];
     for (let i = startIdx; i < endIdx; i++) {
       steps.push(extractStepRecord(rawSteps[i], i));
+    }
+    if (beforeIdx === null && rawLimit !== null && steps.length > requestedLimit) {
+      let visibleCount = 0;
+      let cutOffset = steps.length - requestedLimit;
+      for (let i = steps.length - 1; i >= 0; i--) {
+        const s = steps[i];
+        const t = String(s?.type || '');
+        if (t === 'USER_INPUT' || t === '14' || ((t === 'PLANNER_RESPONSE' || t === '15') && String(s?.text || '').trim())) {
+          visibleCount += 1;
+        }
+        const count = steps.length - i;
+        if ((count >= requestedLimit && visibleCount >= 3) || count >= fetchWindow) {
+          cutOffset = i;
+          break;
+        }
+      }
+      if (cutOffset > 0) {
+        startIdx += cutOffset;
+        steps = steps.slice(cutOffset);
+      }
     }
 
     let activeStepIndices = null;
@@ -725,11 +776,28 @@ export function createRemoteTapModule(rt, modelApi = null) {
 
     let latestStepPlan = null;
     if (beforeIdx === null && total > 0) {
-      const MAX_PLAN_LOOKBACK_STEPS = 400; // ~4 pages backward from newest step; stop immediately on first match
+      const MAX_PLAN_LOOKBACK_STEPS = 2500; // Covers long multi-step plans; cheap pre-filter skips non-plan steps in O(1)
       const minScanIdx = Math.max(0, total - MAX_PLAN_LOOKBACK_STEPS);
       let lastUserIdx = -1;
       for (let i = total - 1; i >= minScanIdx; i--) {
-        const rec = i >= startIdx && i < endIdx ? steps[i - startIdx] : extractStepRecord(rawSteps[i], i);
+        const raw = rawSteps[i];
+        if (!raw) continue;
+        const rawType = raw.type ?? raw.stepType;
+        if (lastUserIdx < 0 && (rawType === 14 || rawType === 'USER_INPUT' || rawType === 'CORTEX_STEP_TYPE_USER_INPUT')) {
+          lastUserIdx = i;
+        }
+        let rec = null;
+        if (i >= startIdx && i < endIdx) {
+          rec = steps[i - startIdx];
+        } else {
+          const metaName = String(raw?.metadata?.toolCall?.name || '');
+          const planTcs = raw?.step?.value?.toolCalls || raw?.plannerResponse?.toolCalls;
+          const maybePlan =
+            /update_?steps/i.test(metaName) ||
+            (Array.isArray(planTcs) && planTcs.some((tc) => /update_?steps/i.test(String(tc?.name || ''))));
+          if (!maybePlan) continue;
+          rec = extractStepRecord(raw, i);
+        }
         if (!rec) continue;
         if (lastUserIdx < 0 && (rec.type === 'USER_INPUT' || String(rec.type) === '14')) {
           lastUserIdx = i;
@@ -1691,6 +1759,7 @@ export function createRemoteTapModule(rt, modelApi = null) {
     unwatch,
     getCapabilities,
     listSummaries,
+    getSummaryMeta,
     getSnapshot,
     invoke,
     notifyProjectOrderChanged: () => scheduleSummaryFlush(),
