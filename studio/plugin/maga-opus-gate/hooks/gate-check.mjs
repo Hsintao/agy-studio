@@ -624,7 +624,7 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
         const fallbackNote = quotaPolicy.fallbackFrom ? ' [Quota Fallback: Opus -> Carbon High]' : '';
         const dispatchInstr =
           quotaPolicy.reviewerModel === 'codex'
-            ? `Invoke the read-only \`codex_review\` MCP tool from \`maga-codex\` (do NOT call \`swarm\`) to review this plan before implementing.`
+            ? `Invoke the read-only \`codex_review\` MCP tool from \`maga-codex\` (do NOT call \`swarm\`) to review this plan before implementing; if \`codex_review\` errors (missing binary, relay allowlist block, timeout, or invalid schema), treat the gate as failed and fall back to Carbon/Opus rather than approving.`
             : `Load the \`opus-gate\` skill and invoke \`swarm\` with one read-only ${quotaPolicy.label} worker \`${quotaPolicy.workerName}\` (\`model: "${quotaPolicy.recommendedModelId}"\`) to review this plan before implementing. Omit fork.`;
         return {
           decision: 'deny',

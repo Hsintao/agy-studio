@@ -362,25 +362,32 @@ test('codex-runner: timeout, Win32 taskkill, cancelJob, concurrency limit=2 & SI
     await killAllActiveJobs('mcp_disconnect', { jobRegistry: registry });
     assert.equal((await p2).error, 'codex_aborted');
 
-    // P2 #2: SIGKILL stale PID reaper skips live-server PID, kills dead-server PID & clears ledger
+    // P1/P2 #2: SIGKILL stale PID reaper verifies age window & process name (guards against PID reuse)
     const ledgerPath = path.join(sb.stateDir, 'codex-active-pids.json');
+    const nowTs = 1_800_000_000_000;
     fs.writeFileSync(ledgerPath, JSON.stringify({
       schema: 1,
       entries: {
-        orphanJob: { jobId: 'orphanJob', pid: 91001, pgid: 91001, serverPid: 90001, startedAt: 1, platform: 'darwin' },
-        liveOtherServer: { jobId: 'liveOtherServer', pid: 91002, pgid: 91002, serverPid: 90002, startedAt: 1, platform: 'darwin' },
-        alreadyDead: { jobId: 'alreadyDead', pid: 91003, pgid: 91003, serverPid: 90001, startedAt: 1, platform: 'darwin' },
+        orphanCodex: { jobId: 'orphanCodex', pid: 91001, pgid: 91001, serverPid: 90001, startedAt: nowTs - 60_000, platform: 'darwin' },
+        liveOtherServer: { jobId: 'liveOtherServer', pid: 91002, pgid: 91002, serverPid: 90002, startedAt: nowTs - 60_000, platform: 'darwin' },
+        alreadyDead: { jobId: 'alreadyDead', pid: 91003, pgid: 91003, serverPid: 90001, startedAt: nowTs - 60_000, platform: 'darwin' },
+        expiredRebootPid: { jobId: 'expiredRebootPid', pid: 91004, pgid: 91004, serverPid: 90001, startedAt: nowTs - 40 * 60_000, platform: 'darwin' },
+        reusedNonCodexPid: { jobId: 'reusedNonCodexPid', pid: 91005, pgid: 91005, serverPid: 90001, startedAt: nowTs - 60_000, platform: 'darwin' },
       },
     }), 'utf8');
     const reapedSignals = [];
     const reapRes = await reapStaleRecordedPids({
       stateDir: sb.stateDir, platform: 'darwin', serverPid: 99999, killGraceMs: 10, jobRegistry: new Map(),
-      isPidAliveFn: (p) => p === 91001 || p === 91002 || p === 90002,
+      now: () => nowTs,
+      isPidAliveFn: (p) => [91001, 91002, 90002, 91004, 91005].includes(p),
+      isCodexProcessFn: (p) => p === 91001,
       killFn: (pidArg, sig) => reapedSignals.push([pidArg, sig]),
     });
     assert.equal(reapRes.reaped.length, 1);
     assert.equal(reapRes.reaped[0].pid, 91001);
     assert.deepEqual(reapedSignals, [[-91001, 'SIGTERM'], [-91001, 'SIGKILL']]);
+    assert.equal(reapRes.skipped.some((s) => s.jobId === 'expiredRebootPid' && s.reason === 'expired_window'), true);
+    assert.equal(reapRes.skipped.some((s) => s.jobId === 'reusedNonCodexPid' && s.reason === 'non_codex_pid_reused'), true);
     const remainingEntries = JSON.parse(fs.readFileSync(ledgerPath, 'utf8')).entries;
     assert.deepEqual(Object.keys(remainingEntries), ['liveOtherServer']);
   } finally {

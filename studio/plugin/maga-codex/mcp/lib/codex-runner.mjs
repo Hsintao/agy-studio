@@ -332,39 +332,79 @@ function mutatePidLedger(opts, mutator) {
   } catch {}
 }
 
+const REAP_STALE_WINDOW_MS = MAX_TIMEOUT_MS + 5 * 60_000;
+
 function defaultIsPidAlive(pid, killFn = process.kill) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try { killFn(pid, 0); return true; } catch (err) { return err?.code === 'EPERM'; }
+}
+
+function defaultIsCodexProcess(pid, platform, execFn = execFileSync) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  const execOpts = { encoding: 'utf8', timeout: 2000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] };
+  try {
+    if (platform === 'win32') {
+      const out = String(execFn('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], execOpts) || '');
+      return /codex/i.test(out);
+    }
+    const comm = String(execFn('ps', ['-o', 'comm=', '-p', String(pid)], execOpts) || '').trim();
+    if (/codex/i.test(comm)) return true;
+    if (/^node(?:\.exe)?$/i.test(path.basename(comm))) {
+      const args = String(execFn('ps', ['-o', 'args=', '-p', String(pid)], execOpts) || '');
+      return /\bcodex\b/i.test(args);
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 export async function reapStaleRecordedPids(opts = {}) {
   const fsMod = opts.fsMod || fs;
   const killFn = opts.killFn || process.kill;
   const spawnFn = opts.spawnFn || spawn;
+  const execFn = opts.execFileSyncFn || execFileSync;
+  const nowFn = opts.now || Date.now;
   const platform = opts.platform || process.platform;
   const registry = opts.jobRegistry || defaultActiveJobs;
   const currentServerPid = opts.serverPid ?? process.pid;
+  const staleWindowMs = Number.isFinite(opts.staleWindowMs) ? Math.max(0, opts.staleWindowMs) : REAP_STALE_WINDOW_MS;
   const isAlive = opts.isPidAliveFn || ((p) => defaultIsPidAlive(p, killFn));
+  const isCodexProc = opts.isCodexProcessFn || ((p, plat) => defaultIsCodexProcess(p, plat, execFn));
   const { stateDir, ledgerPath } = getPidLedgerPath(opts);
 
-  if (!fsMod.existsSync(ledgerPath)) return { ok: true, reaped: [], removed: [] };
+  if (!fsMod.existsSync(ledgerPath)) return { ok: true, reaped: [], removed: [], skipped: [] };
   const snapshot = readPidLedger(ledgerPath, fsMod);
   const reaped = [];
   const removed = [];
+  const skipped = [];
+  const now = nowFn();
 
   for (const [jobId, entry] of Object.entries(snapshot)) {
     if (registry.has(jobId)) continue;
     const ownerAlive = entry?.serverPid && entry.serverPid !== currentServerPid ? isAlive(entry.serverPid) : false;
     if (ownerAlive) continue;
     const childPid = Number(entry?.pid);
+    const entryPlat = entry?.platform || platform;
+    const startedAt = Number(entry?.startedAt || 0);
+    const ageMs = startedAt > 0 ? now - startedAt : Infinity;
+    if (ageMs < 0 || ageMs > staleWindowMs) {
+      skipped.push({ jobId, pid: childPid || null, reason: 'expired_window' });
+      removed.push(jobId);
+      continue;
+    }
     if (Number.isInteger(childPid) && childPid > 0 && isAlive(childPid)) {
-      await killProcessTree(childPid, { platform: entry?.platform || platform, killFn, spawnFn, killGraceMs: opts.killGraceMs });
-      reaped.push({ jobId, pid: childPid, serverPid: entry?.serverPid || null });
+      if (isCodexProc(childPid, entryPlat)) {
+        await killProcessTree(childPid, { platform: entryPlat, killFn, spawnFn, killGraceMs: opts.killGraceMs });
+        reaped.push({ jobId, pid: childPid, serverPid: entry?.serverPid || null });
+      } else {
+        skipped.push({ jobId, pid: childPid, reason: 'non_codex_pid_reused' });
+      }
     }
     removed.push(jobId);
   }
   if (removed.length > 0) mutatePidLedger(opts, (entries) => { for (const id of removed) delete entries[id]; });
-  return { ok: true, reaped, removed, ledgerPath, stateDir };
+  return { ok: true, reaped, removed, skipped, ledgerPath, stateDir };
 }
 
 export function listActiveJobs(registry = defaultActiveJobs, nowFn = Date.now) {
