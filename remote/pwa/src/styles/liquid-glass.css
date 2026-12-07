@@ -1,7 +1,7 @@
 /* Dark + Liquid Glass */
 html,body{max-width:100%;overflow-x:hidden}
 :is(.rc-convo-time,.rc-convo-meta,.rc-proj-group-count,.rc-step-time,.rc-topbar-host,.rc-chip,.rc-step-plan-count,.rc-nav-badge,.rc-composer-metric,.rc-quota-pill,.rc-more-hero-host){font-variant-numeric:tabular-nums}
-:is(.rc-md-code,.rc-md code:not(pre code)){white-space:nowrap;padding:1px 6px;border-radius:6px;font-size:12.5px}
+:is(.rc-md-code,.rc-md code:not(pre code)){overflow-wrap:anywhere;padding:1px 6px;border-radius:6px;font-size:12.5px}
 :root[data-theme="dark"] :is(.rc-md-code,.rc-md code:not(pre code)){background:rgba(255,255,255,.07);color:#f2c7b6;border-color:rgba(255,255,255,.06)}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]) :is(.rc-md-code,.rc-md code:not(pre code)){background:rgba(255,255,255,.07);color:#f2c7b6;border-color:rgba(255,255,255,.06)}}
 [data-layout-mode="mobile"] :is(.rc-new-chat-btn,.rc-send-btn){background:linear-gradient(135deg,var(--rc-accent),color-mix(in srgb,var(--rc-accent) 80%,#000));border-color:transparent;color:var(--rc-accent-fg,#fff);font-weight:600;box-shadow:0 8px 18px -8px color-mix(in srgb,var(--rc-accent) 65%,transparent),inset 0 1px 0 rgba(255,255,255,.22)}

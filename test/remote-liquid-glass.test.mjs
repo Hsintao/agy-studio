@@ -175,10 +175,13 @@ test('Settings UI renders 3-way theme segmented control, Liquid Glass card, fall
   }
 });
 
-test('liquid-glass.css enforces performance constraint (no backdrop-filter on scrolling project groups), readable nested popovers, and nowrap inline code', () => {
+test('liquid-glass.css enforces performance constraint (no backdrop-filter on scrolling project groups), readable nested popovers, and wrapping inline code without horizontal overflow', () => {
   const css = fs.readFileSync(path.resolve('remote/pwa/src/styles/liquid-glass.css'), 'utf8');
+  const timelineCss = fs.readFileSync(path.resolve('remote/pwa/src/styles/timeline.css'), 'utf8');
   assert.match(css, /\.rc-proj-group\{[^}]*backdrop-filter:none/);
-  assert.match(css, /\.rc-md-code[^}]*white-space:nowrap/);
+  assert.match(css, /\.rc-md-code[^}]*overflow-wrap:anywhere/);
+  assert.doesNotMatch(css, /\.rc-md-code[^}]*white-space:nowrap/);
+  assert.match(timelineCss, /\.rc-timeline\s*\{[^}]*overflow-x:\s*hidden;/);
   assert.match(css, /:root\[data-glass="on"\]\[data-theme="dark"\]/);
   assert.match(css, /:root\[data-glass="on"\] \[data-layout-mode="mobile"\]\[data-mobile-view="list"\] \.rc-mobile-nav\{position:fixed/);
   assert.match(css, /:is\(\.rc-attach-popover,\.rc-model-popover,\.rc-ctx-popover\)\{background:var\(--g-pop\)/);
