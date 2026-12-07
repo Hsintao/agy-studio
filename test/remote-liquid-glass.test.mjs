@@ -11,6 +11,14 @@ import {
 } from '../remote/pwa/src/mobile-enhancements.mjs';
 import { renderMobileMoreMenu } from '../remote/pwa/src/studio-panel.mjs';
 import { renderFilterChipsView, renderSidebarListView } from '../remote/pwa/src/sidebar-view.mjs';
+import {
+  BUILTIN_WALLPAPERS,
+  applyWallpaperPrefs,
+  readInitialWallpaperPrefs,
+  sanitizeCustomWallpaperUrl,
+  writeWallpaperPrefs,
+} from '../remote/pwa/src/wallpaper.mjs';
+import { resolveStaticFile } from '../remote/gateway/transport.mjs';
 
 test('liquid glass preference defaults to on, persists under ui.liquidGlass, and degrades on reduced transparency or missing CSS.supports', () => {
   const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
@@ -428,5 +436,120 @@ test('project and pinned headers display explicit session count (N 会话) plus 
   } finally {
     dom.window.close();
     globalThis.document = prevDoc;
+  }
+});
+
+test('adaptive wallpaper manager persists preferences, sanitizes custom data URLs, renders 10 built-in wallpapers in Settings, and serves static JPGs', () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="menu" class="rc-more-menu rc-hidden"></div></body></html>', {
+    url: 'http://localhost/',
+  });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevLs = globalThis.localStorage;
+  const prevCSS = globalThis.CSS;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.localStorage = dom.window.localStorage;
+  globalThis.CSS = { supports: () => true };
+  dom.window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+
+  try {
+    assert.equal(BUILTIN_WALLPAPERS.length, 10);
+    assert.equal(sanitizeCustomWallpaperUrl('javascript:alert(1)'), '');
+    assert.equal(sanitizeCustomWallpaperUrl('data:image/svg+xml;base64,PHN2Zz4='), '');
+    const safeImg = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+    assert.equal(sanitizeCustomWallpaperUrl(safeImg), safeImg);
+
+    const init = readInitialWallpaperPrefs();
+    assert.equal(init.wallpaperId, 'none');
+    assert.equal(init.wallpaperTone, 'balanced');
+
+    const offRes = applyWallpaperPrefs({ id: 'none', tone: 'balanced' });
+    assert.equal(offRes.active, false);
+    assert.equal(dom.window.document.documentElement.getAttribute('data-wallpaper'), 'off');
+    assert.equal(dom.window.document.getElementById('rc-wp-layer'), null);
+
+    const onRes = applyWallpaperPrefs({ id: 'wp-03', tone: 'soft' });
+    assert.equal(onRes.active, true);
+    assert.equal(dom.window.document.documentElement.getAttribute('data-wallpaper'), 'on');
+    assert.equal(dom.window.document.documentElement.getAttribute('data-wp-tone'), 'soft');
+    assert.equal(dom.window.document.querySelector('#rc-wp-layer .rc-wp-img')?.getAttribute('src'), '/wallpapers/wp-03.jpg');
+
+    assert.equal(writeWallpaperPrefs({ id: 'wp-03', tone: 'soft' }), true);
+    const reloaded = readInitialWallpaperPrefs();
+    assert.equal(reloaded.wallpaperId, 'wp-03');
+    assert.equal(reloaded.wallpaperTone, 'soft');
+
+    // Settings UI: 显示与界面 -> 背景壁纸
+    const menuEl = dom.window.document.getElementById('menu');
+    const state = {
+      moreMenuOpen: true,
+      wsStatus: 'connected',
+      hostAttached: true,
+      identity: { deviceName: 'Android', role: 'steer' },
+      globalPreset: 3,
+      themePref: 'dark',
+      palettePref: 'default',
+      liquidGlassPref: true,
+      wallpaperId: 'none',
+      wallpaperTone: 'balanced',
+      wallpaperCustomUrl: '',
+      layoutPref: 'auto',
+      sidebarGroupBy: 'auto',
+    };
+    const ctl = createMoreMenuController({
+      state,
+      getMenuEl: () => menuEl,
+      renderMenu: renderMobileMoreMenu,
+      formatPresetBadge: () => ({ label: 'TURBO' }),
+      layoutButtonLabel: () => '视图: 自动',
+      themeButtonLabel: () => '外观: 深色',
+      writeThemePref: () => {},
+      writePalettePref: () => {},
+      writeLiquidGlassPref: () => {},
+      onSelectWallpaper: (id) => {
+        state.wallpaperId = applyWallpaperPrefs({ id, tone: state.wallpaperTone, customUrl: state.wallpaperCustomUrl }).id;
+      },
+      onSelectWallpaperTone: (tone) => {
+        state.wallpaperTone = applyWallpaperPrefs({ id: state.wallpaperId, tone, customUrl: state.wallpaperCustomUrl }).tone;
+      },
+      onPickCustomWallpaper: () => {},
+      getLayoutMode: () => 'mobile',
+      alertManager: { getAlertLabel: () => '提醒: 开启', isEnabled: () => true },
+      setActionNotice: () => {},
+      writeLayoutPref: () => {},
+      applyLayoutAttrs: () => {},
+      renderSidebarList: () => {},
+      renderStudioPanels: () => {},
+      refreshAllData: () => {},
+      handleUnpairDevice: () => {},
+    });
+
+    ctl.render();
+    menuEl.querySelector('[data-more-section="appearance"]').click();
+    const wpDir = menuEl.querySelector('[data-more-section="wallpaper"]');
+    assert.ok(wpDir, 'expected 背景壁纸 entry under 显示与界面');
+    wpDir.click();
+
+    const tiles = menuEl.querySelectorAll('.rc-wp-tile');
+    assert.equal(tiles.length, 12, 'expected default + upload + 10 built-in anime wallpapers');
+    menuEl.querySelector('.rc-wp-tile[data-wp-id="wp-01"]').click();
+    assert.equal(state.wallpaperId, 'wp-01');
+    assert.equal(dom.window.document.querySelector('#rc-wp-layer .rc-wp-img')?.getAttribute('src'), '/wallpapers/wp-01.jpg');
+
+    menuEl.querySelector('.rc-theme-seg-btn[data-wp-tone-opt="vivid"]').click();
+    assert.equal(state.wallpaperTone, 'vivid');
+    assert.equal(dom.window.document.documentElement.getAttribute('data-wp-tone'), 'vivid');
+
+    // Static gateway resolution for built wallpaper asset
+    const resolved = resolveStaticFile('/wallpapers/wp-01.jpg', path.resolve('remote/pwa/dist'));
+    assert.equal(resolved.ok, true);
+    assert.equal(resolved.contentType, 'image/jpeg');
+  } finally {
+    dom.window.close();
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.localStorage = prevLs;
+    globalThis.CSS = prevCSS;
   }
 });

@@ -1638,6 +1638,9 @@ export function createMoreMenuController({
   writeThemePref = null,
   writePalettePref = null,
   writeLiquidGlassPref = null,
+  onSelectWallpaper = null,
+  onSelectWallpaperTone = null,
+  onPickCustomWallpaper = null,
   getLayoutMode = null,
   onToggleDesktopOverview = null,
   onToggleSidebarGroupBy = null,
@@ -1716,6 +1719,29 @@ export function createMoreMenuController({
       liquidGlassWanted: canSwitchLiquidGlass ? glassState.wanted : null,
       liquidGlassEffective: canSwitchLiquidGlass ? glassState.on : null,
       liquidGlassFallback: canSwitchLiquidGlass ? Boolean(glassState.wanted && !glassState.on) : false,
+      wallpaperId: state.wallpaperId || 'none',
+      wallpaperTone: state.wallpaperTone || 'balanced',
+      wallpaperCustomUrl: state.wallpaperCustomUrl || '',
+      onSelectWallpaper:
+        typeof onSelectWallpaper === 'function'
+          ? (id) => {
+              onSelectWallpaper(id);
+              render();
+            }
+          : null,
+      onSelectWallpaperTone:
+        typeof onSelectWallpaperTone === 'function'
+          ? (tone) => {
+              onSelectWallpaperTone(tone);
+              render();
+            }
+          : null,
+      onPickCustomWallpaper:
+        typeof onPickCustomWallpaper === 'function'
+          ? (file) => {
+              Promise.resolve(onPickCustomWallpaper(file)).finally(() => render());
+            }
+          : null,
       isDarkTheme,
       layoutLabel: layoutButtonLabel(state.layoutPref),
       overviewLabel: isDesktopMode

@@ -4,6 +4,11 @@
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
 import { appendNodes, clearNode, el } from './ui-helpers.mjs';
+import {
+  buildWallpaperPickerGroups,
+  getWallpaperSummaryLabel,
+  getWallpaperToneLabel,
+} from './wallpaper.mjs';
 
 export function formatCompactTokens(n) {
   const v = Number(n || 0);
@@ -494,6 +499,12 @@ export function renderMobileMoreMenu(container, opts = {}) {
     liquidGlassWanted = null,
     liquidGlassEffective = null,
     liquidGlassFallback = false,
+    wallpaperId = 'none',
+    wallpaperTone = 'balanced',
+    wallpaperCustomUrl = '',
+    onSelectWallpaper = null,
+    onSelectWallpaperTone = null,
+    onPickCustomWallpaper = null,
     isDarkTheme = true,
     layoutLabel = '',
     overviewLabel = '查看配额与概览',
@@ -557,6 +568,9 @@ export function renderMobileMoreMenu(container, opts = {}) {
     liquidGlassWanted === null ? '' : liquidGlassWanted ? 1 : 0,
     liquidGlassEffective === null ? '' : liquidGlassEffective ? 1 : 0,
     liquidGlassFallback ? 1 : 0,
+    wallpaperId || 'none',
+    wallpaperTone || 'balanced',
+    wallpaperCustomUrl ? wallpaperCustomUrl.length : 0,
     isDarkTheme ? 1 : 0,
     layoutLabel || '',
     overviewLabel || '',
@@ -821,7 +835,30 @@ export function renderMobileMoreMenu(container, opts = {}) {
         })
       : [];
 
+  const wpLabel = getWallpaperSummaryLabel(wallpaperId);
+  const wpSub = wallpaperId && wallpaperId !== 'none' ? `${wpLabel} · ${getWallpaperToneLabel(wallpaperTone)}` : wpLabel;
+  const wallpaperGroups =
+    onSelectWallpaper
+      ? buildWallpaperPickerGroups({
+          wallpaperId,
+          wallpaperTone,
+          wallpaperCustomUrl,
+          onSelectWallpaper,
+          onSelectTone: onSelectWallpaperTone,
+          onPickCustomFile: onPickCustomWallpaper,
+        })
+      : [];
+
   const appearanceSecondary = [
+    onSelectWallpaper
+      ? mkDirRow({
+          id: 'wallpaper',
+          icon: 'appearance',
+          tone: 'teal',
+          title: '背景壁纸',
+          sub: wpSub,
+        })
+      : null,
     onToggleComposerFooterItem
       ? mkDirRow({
           id: 'composerFooter',
@@ -959,9 +996,17 @@ export function renderMobileMoreMenu(container, opts = {}) {
             groups: [paletteItems],
             hint: '每套配色均支持浅色、深色与跟随系统自动适配，不改变功能与布局。',
           }
-        : section
-          ? categories.find((c) => c.id === section) || null
-          : null;
+        : section === 'wallpaper' && wallpaperGroups.length > 0
+          ? {
+              id: 'wallpaper',
+              parentId: 'appearance',
+              title: '背景壁纸',
+              groups: wallpaperGroups,
+              hint: '支持默认流体光斑、10 张内置二次元壁纸或自定义相册图；切换后实时生效并自动校准文字对比度。',
+            }
+          : section
+            ? categories.find((c) => c.id === section) || null
+            : null;
 
   const sheet = el('div', {
     className: 'rc-more-sheet',
