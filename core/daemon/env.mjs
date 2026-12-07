@@ -90,29 +90,6 @@ export const GLOBAL_AGENTS_DIR = path.resolve(
 );
 export const RESERVED_AGENT_NAMES = new Set(['self', 'browser', 'research', 'deepagent', 'review-agent', 'image-generator']);
 export const ALLOWED_AGENT_TOOLS = ['read_file', 'edit_file', 'write_file', 'run_command', 'manage_task', 'search_web'];
-export const ALLOWED_UI_MODULE_KEYS = new Set([
-  'i18n',
-  'metrics',
-  'composerWaxSeal',
-  'deadlockHealer',
-  'coldBootHealer',
-  'zoomShortcuts',
-  'customCss',
-  'customJs',
-  'claudeUxStepUnfold',
-  'claudeUxCollapseAnimation',
-  'claudeUxRunningTimer',
-  'claudeUxContextRing',
-  'claudeUxInlineUndo',
-  'claudeUxFolderStatus',
-  'claudeUxRecentSection',
-  'claudeUxProjects',
-  'claudeUxHideSidebarProjects',
-  'claudeUxCustomizations',
-  'claudeUxCodeFold',
-  'claudeUxOverviewPanel'
-]);
-export const VALID_CJK_SCALES = new Set(['94.5', '95', '100']);
 export const INLINE_TEXT_EXTS = new Set([
   '.md', '.markdown', '.txt', '.json', '.yaml', '.yml', '.toml', '.csv', '.tsv', '.xml',
   '.html', '.htm', '.css', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.py', '.go',

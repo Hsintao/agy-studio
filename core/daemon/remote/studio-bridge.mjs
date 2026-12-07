@@ -8,9 +8,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { HOME, NATIVE_PROJECTS_DIR, STUDIO_PREFS_FILE, UUID_RE, readJsonOrFallback } from '../env.mjs';
-import { getActiveConfig } from '../prefs-bundle.mjs';
-import { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } from '../../../studio/shared/prefs-schema.mjs';
+import { HOME, NATIVE_PROJECTS_DIR, UUID_RE, readJsonOrFallback } from '../env.mjs';
+import { getActiveConfig, loadStudioPrefs } from '../prefs-bundle.mjs';
 import { parseConversationMetrics } from '../metrics-db.mjs';
 import {
   extractNativeProjectFolderUris,
@@ -171,12 +170,8 @@ function sanitizeQuotaSnapshot(raw) {
 }
 
 export function readRemoteStudioPrefs(opts = {}) {
-  const filePath = opts.studioPrefsFile || STUDIO_PREFS_FILE;
-  const raw = readJsonOrFallback(filePath, null);
-  const p =
-    raw && typeof raw === 'object' && !Array.isArray(raw)
-      ? sanitizeStudioPrefs(raw)
-      : sanitizeStudioPrefs({ ...DEFAULT_STUDIO_PREFS });
+  const p = loadStudioPrefs(opts);
+  const sidebarModules = opts.studioPrefsFile ? p.uiModules : getActiveConfig().modules;
   return {
     customizeModelList: Boolean(p.customizeModelList),
     hiddenModels: Array.isArray(p.hiddenModels) ? p.hiddenModels.slice(0, 64) : [],
@@ -201,7 +196,8 @@ export function readRemoteStudioPrefs(opts = {}) {
     codexExecEnabled: Boolean(p.codexExecEnabled),
     opusGateMinQuota5hPct: Number(p.opusGateMinQuota5hPct ?? 20),
     opusGateMinQuotaWeeklyPct: Number(p.opusGateMinQuotaWeeklyPct ?? 15),
-    desktopSidebarListStyle: getActiveConfig()?.claudeUxHideSidebarProjects ? 'flat' : 'project',
+    desktopSidebarListStyle: (sidebarModules.claudeUxHideSidebarProjects ?? p.uiModules.claudeUxHideSidebarProjects)
+      ? 'flat' : 'project',
     sidebarProjectSortMode: p.sidebarProjectSortMode || 'recent',
     sidebarProjectSortCooldownSec: Number(p.sidebarProjectSortCooldownSec ?? 300),
   };

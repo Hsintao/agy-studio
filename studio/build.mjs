@@ -47,7 +47,6 @@ export const TARGET_USER_DIR = path.join(STATE_DIR, 'user');
 export const TARGET_CUSTOM_JS = path.join(TARGET_USER_DIR, 'custom.js');
 export const TARGET_CUSTOM_CSS = path.join(TARGET_USER_DIR, 'custom.css');
 export const TARGET_CONFIG_JSON = path.join(TARGET_USER_DIR, 'config.json');
-export const TARGET_UI_PREFS_JSON = path.join(STATE_DIR, 'ui-prefs.json');
 const STUDIO_PREFS_PATH = path.join(STATE_DIR, 'studio-prefs.json');
 
 export const JS_BEGIN = '/* === BEGIN AGY-STUDIO === */';
@@ -247,55 +246,20 @@ export async function buildStudioBundle({ allowPrebuilt = true } = {}) {
 
 const VALID_CJK_SCALES = new Set(['94.5', '95', '100']);
 
-export function syncLiveConfigForStudio({
-  configPath = TARGET_CONFIG_JSON,
-  uiPrefsPath = TARGET_UI_PREFS_JSON,
-} = {}) {
-  let prefs = null;
-  if (existsSync(uiPrefsPath)) {
-    try {
-      const parsed = JSON.parse(readFileSync(uiPrefsPath, 'utf8'));
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        prefs = parsed;
-      }
-    } catch {}
+export function syncLiveConfigForStudio({ configPath = TARGET_CONFIG_JSON } = {}) {
+  if (!existsSync(configPath)) return;
+  const cfg = JSON.parse(readFileSync(configPath, 'utf8'));
+  cfg.modules = cfg.modules && typeof cfg.modules === 'object' ? cfg.modules : {};
+  let dirty = false;
+  if (cfg.modules.claudeUxStepUnfold === undefined) {
+    cfg.modules.claudeUxStepUnfold = DEFAULT_STUDIO_PREFS.uiModules.claudeUxStepUnfold;
+    dirty = true;
   }
-  if (!prefs) {
-    prefs = { schema: 1, updatedAt: 0, modules: {} };
+  if (!VALID_CJK_SCALES.has(String(cfg.cjkFontScale ?? '').trim())) {
+    cfg.cjkFontScale = '95';
+    dirty = true;
   }
-  prefs.modules =
-    prefs.modules && typeof prefs.modules === 'object' && !Array.isArray(prefs.modules) ? prefs.modules : {};
-  const needsMigration = prefs.stepUnfoldDefaultMigrated !== true;
-
-  if (existsSync(configPath)) {
-    const raw = readFileSync(configPath, 'utf8');
-    const cfg = JSON.parse(raw);
-    cfg.modules = cfg.modules && typeof cfg.modules === 'object' ? cfg.modules : {};
-    let dirty = false;
-    if (cfg.modules.claudeUxStepUnfold === undefined || (needsMigration && cfg.modules.claudeUxStepUnfold !== true)) {
-      cfg.modules.claudeUxStepUnfold = true;
-      dirty = true;
-    }
-    const curScale = String(cfg.cjkFontScale ?? '').trim();
-    if (!VALID_CJK_SCALES.has(curScale)) {
-      cfg.cjkFontScale = '95';
-      dirty = true;
-    }
-    if (dirty) {
-      writeFileSync(configPath, JSON.stringify(cfg, null, 2) + '\n', 'utf8');
-    }
-  }
-
-  if (needsMigration) {
-    // One-time migration off legacy deploy-forced `claudeUxStepUnfold: false`;
-    // bumps updatedAt to invalidate stale client localStorage overrides while preserving
-    // subsequent explicit user mode selections (e.g., Compact `false`).
-    prefs.modules.claudeUxStepUnfold = true;
-    prefs.stepUnfoldDefaultMigrated = true;
-    prefs.updatedAt = Math.max(Date.now(), (Number(prefs.updatedAt) || 0) + 1);
-    mkdirSync(path.dirname(uiPrefsPath), { recursive: true });
-    writeFileSync(uiPrefsPath, JSON.stringify(prefs, null, 2) + '\n', 'utf8');
-  }
+  if (dirty) writeFileSync(configPath, JSON.stringify(cfg, null, 2) + '\n', 'utf8');
 }
 
 export function stripStudioBlocksOnly() {

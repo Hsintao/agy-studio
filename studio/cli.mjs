@@ -6,7 +6,6 @@
  *   node studio/cli.mjs install         Build & install daemon from this repo + deploy studio + sync plugins
  *   node studio/cli.mjs plan            Print install surface & boundary manifest without modifying files
  *   node studio/cli.mjs deploy          Rebuild & hot-deploy studio JS/CSS bundle into live user/ directory
- *   node studio/cli.mjs sync-rules      (Deprecated) Install optional `maga-fast-io` plugin & strip legacy AGENTS.md block
  *   node studio/cli.mjs doctor          Verify daemon, plist, CDP, usage stats, bundle markers & config
  *   node studio/cli.mjs rollback        Strip studio blocks, remove managed plugins & restore stock defaults
  *   node studio/cli.mjs off | on        Pause or resume AGY Studio UI injection without uninstalling
@@ -546,20 +545,6 @@ if (isMainModule) {
           : { ok: true, skipped: true, reason: 'opt_in_disabled', installed: isCodexPluginInstalled() }
         : { ok: true, skipped: true, reason: 'preview_deploy' };
       console.log(JSON.stringify({ ...res, fastIoPlugin: fastIoPluginRes, opusGatePlugin: opusGatePluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes, fleetPlugin: fleetPluginRes, codexPlugin: codexPluginRes }, null, 2));
-    } else if (cmd === 'sync-rules') {
-      console.error('[AGY Studio] Note: sync-rules now installs the optional managed plugin "maga-fast-io" instead of editing ~/.gemini/AGENTS.md (prefer "install --with-rules").');
-      const rulesRes = reconcileFastIoRules({ mode: skipRulesSync ? 'disable' : 'enable', agentsMdPath: AGENTS_MD });
-      const pluginRes = syncOpusGatePlugin();
-      const compactPluginRes = syncAutoCompactPlugin();
-      const gitWorkflowPluginRes = syncGitWorkflowPlugin();
-      const anchorsPluginRes = syncAnchorsPlugin();
-      const fleetPluginRes = syncFleetPlugin();
-      const studioPrefs = loadStudioPrefs();
-      const codexPluginRes =
-        studioPrefs.codexPluginEnabled === true
-          ? syncCodexPlugin()
-          : { ok: true, skipped: true, reason: 'opt_in_disabled', installed: isCodexPluginInstalled() };
-      console.log(JSON.stringify({ ...rulesRes, fastIoPlugin: rulesRes, opusGatePlugin: pluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes, fleetPlugin: fleetPluginRes, codexPlugin: codexPluginRes }, null, 2));
     } else if (cmd === 'doctor') {
       const report = await runDoctor();
       console.log(JSON.stringify(report, null, 2));
@@ -755,7 +740,7 @@ if (isMainModule) {
       const res = await handleRemoteCommand(cliArgs);
       console.log(JSON.stringify(res, null, 2));
     } else {
-      console.error(`Unknown command: ${cmd}\nUse: install | plan | deploy | sync-rules | doctor | rollback | off | on | safe-mode | learn | maintain | remote`);
+      console.error(`Unknown command: ${cmd}\nUse: install | plan | deploy | doctor | rollback | off | on | safe-mode | learn | maintain | remote`);
       process.exit(1);
     }
   } catch (err) {

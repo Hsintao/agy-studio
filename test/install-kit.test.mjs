@@ -311,7 +311,7 @@ test('packRelease builds zero-npm-install Windows zip with remote PWA, shared fs
   }
 });
 
-test('studio/cli.mjs sync-rules, legacy fast-io migration, and rollback manage maga-fast-io plugin without writing user AGENTS.md', async () => {
+test('studio CLI retires sync-rules and preserves fast-io migration and rollback', async () => {
   const { reconcileFastIoRules, isFastIoPluginInstalled } = await import(
     pathToFileURL(path.join(REPO, 'studio', 'daemon', 'fast-io-service.mjs')).href
   );
@@ -338,27 +338,19 @@ test('studio/cli.mjs sync-rules, legacy fast-io migration, and rollback manage m
     assert.equal(isFastIoPluginInstalled({ pluginsDir }), false);
     assert.equal(readFileSync(agentsMd, 'utf8'), '# User Custom Rules\n- Keep my custom workflow.\n');
 
-    // 2. Deprecated sync-rules installs maga-fast-io plugin without mutating ~/.gemini/AGENTS.md
-    const syncOut = JSON.parse(
-      execFileSync(process.execPath, [path.join(REPO, 'studio', 'cli.mjs'), 'sync-rules'], {
+    assert.throws(
+      () => execFileSync(process.execPath, [path.join(REPO, 'studio', 'cli.mjs'), 'sync-rules'], {
         cwd: REPO,
         env,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
-      })
+      }),
+      (err) => err.status === 1 && /Unknown command: sync-rules/.test(err.stderr)
     );
-    assert.equal(syncOut.ok, true);
-    assert.equal(syncOut.fastIoPlugin.installed, true);
-    assert.equal(syncOut.opusGatePlugin.pinned, true);
-    assert.equal(syncOut.autoCompactPlugin.pinned, true);
-    assert.equal(syncOut.gitWorkflowPlugin.pinned, true);
-    assert.equal(isFastIoPluginInstalled({ pluginsDir }), true);
-    const afterSync = readFileSync(agentsMd, 'utf8');
-    assert.equal(afterSync, '# User Custom Rules\n- Keep my custom workflow.\n');
-    assert.equal(afterSync.includes('agy-fast-io-pruned'), false, 'sync-rules must not write fast-io block into ~/.gemini/AGENTS.md');
+    assert.equal(isFastIoPluginInstalled({ pluginsDir }), false);
+    assert.equal(readFileSync(agentsMd, 'utf8'), '# User Custom Rules\n- Keep my custom workflow.\n');
 
     // 3. Legacy ~/.gemini/AGENTS.md block is atomically stripped and migrated to maga-fast-io on auto reconcile
-    rmSync(path.join(pluginsDir, 'maga-fast-io'), { recursive: true, force: true });
     writeFileSync(
       agentsMd,
       '# User Custom Rules\n- Keep my custom workflow.\n\n<!-- BEGIN agy-fast-io-pruned -->\nlegacy rule\n<!-- END agy-fast-io-pruned -->\n',

@@ -230,7 +230,7 @@ test('studio/build helpers: stripBlock edge cases, idempotent syncLiveConfigForS
   );
   assert.equal(stripBlock('before\n\n/*B*/\nold\n/*E*/\n', '/*B*/', '/*E*/'), 'before\n');
 
-  // 2. syncLiveConfigForStudio migrates invalid cjkFontScale & stepUnfold flag idempotently
+  // 2. syncLiveConfigForStudio repairs the font scale and preserves an explicit module choice
   const tmpRoot = makeTempDir('agy-build-unit-', t);
   const configPath = path.join(tmpRoot, 'config.json');
   const uiPrefsPath = path.join(tmpRoot, 'ui-prefs.json');
@@ -241,17 +241,15 @@ test('studio/build helpers: stripBlock edge cases, idempotent syncLiveConfigForS
   );
   fs.writeFileSync(uiPrefsPath, '{not-valid-json', 'utf8');
 
-  syncLiveConfigForStudio({ configPath, uiPrefsPath });
+  syncLiveConfigForStudio({ configPath });
   const cfgAfter1 = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-  const prefsAfter1 = JSON.parse(fs.readFileSync(uiPrefsPath, 'utf8'));
   assert.equal(cfgAfter1.cjkFontScale, '95');
-  assert.equal(cfgAfter1.modules.claudeUxStepUnfold, true);
-  assert.equal(prefsAfter1.stepUnfoldDefaultMigrated, true);
-  assert.equal(prefsAfter1.modules.claudeUxStepUnfold, true);
+  assert.equal(cfgAfter1.modules.claudeUxStepUnfold, false);
+  assert.equal(fs.readFileSync(uiPrefsPath, 'utf8'), '{not-valid-json');
 
   const rawCfg1 = fs.readFileSync(configPath, 'utf8');
   const rawPrefs1 = fs.readFileSync(uiPrefsPath, 'utf8');
-  syncLiveConfigForStudio({ configPath, uiPrefsPath });
+  syncLiveConfigForStudio({ configPath });
   assert.equal(fs.readFileSync(configPath, 'utf8'), rawCfg1);
   assert.equal(fs.readFileSync(uiPrefsPath, 'utf8'), rawPrefs1);
 

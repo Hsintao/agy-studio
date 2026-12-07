@@ -249,15 +249,9 @@ test('Remote protocol models fail closed and media validation enforces every lim
   for (const [value, error] of invalid) assert.deepEqual(validateMediaItems(value), { ok: false, error });
 });
 
-test('RPC contract covers all surviving Desktop action names with unique aliases', () => {
-  const sourceFiles = ['core/daemon/overview-skills.mjs', 'core/daemon/worktrees.mjs'];
-  const actions = sourceFiles.flatMap((file) => [...fs.readFileSync(path.join(root, file), 'utf8').matchAll(/action === '([^']+)'/g)].map((match) => match[1]));
-  const gitService = fs.readFileSync(path.join(root, 'studio/daemon/git-workflow-service.mjs'), 'utf8');
-  const block = gitService.match(/GIT_WORKFLOW_ACTIONS = new Set\(\[([\s\S]*?)\]/)[1];
-  actions.push(...[...block.matchAll(/'([^']+)'/g)].map((match) => match[1]));
+test('RPC contract declares unique aliases and valid Desktop timeouts', () => {
   const aliases = Object.values(RPC_CONTRACT).flatMap((entry) => entry.legacy);
   assert.equal(new Set(aliases).size, aliases.length);
-  assert.deepEqual(new Set(aliases), new Set(actions.filter((name) => !['codex.status', 'codex.quota', 'getLearnPackStatus'].includes(name))));
   assert.deepEqual(RPC_CONTRACT['codex.status'].legacy, ['getCodexStatus']);
   for (const [name, { timeoutMs }] of Object.entries(RPC_CONTRACT)) {
     assert.match(name, /^(?:[a-z]+\.[a-z]\w*\.[a-z]+|codex\.status)$/);

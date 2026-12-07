@@ -10,7 +10,7 @@ import {
   targetThemeModes
 } from './env.mjs';
 import { parseConversationMetrics } from './metrics-db.mjs';
-import { handleProjectRpcRequest } from './overview-skills.mjs';
+import { dispatchRpc } from './rpc/dispatch.mjs';
 import { buildRuntimeScript, getActiveConfig, getBundleHash } from './prefs-bundle.mjs';
 
 const NON_HOST_SKIP_TTL_MS = 15000;
@@ -463,9 +463,10 @@ export async function attachTarget(page, endpoint, opts = {}) {
           }
           return;
         }
+        if (!parsedEnv.reqId || !parsedEnv.action) return;
         const expectedContextId = entry.trustedContextId;
         const expectedToken = entry.rpcToken;
-        handleProjectRpcRequest(payload, entry)
+        dispatchRpc(parsedEnv, entry)
           .then((reply) => {
             if (!reply || !entry.hostConfirmed || entry.rpcToken !== expectedToken || entry.trustedContextId !== expectedContextId) {
               return;
