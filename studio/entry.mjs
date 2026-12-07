@@ -109,7 +109,13 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
     }
   };
   const resumeBanner = createResumeBannerRuntime({ studioPrefs, onStateChange: onAutonomySignalChange });
-  const subagentFooter = createSubagentFooterRuntime({ motionThemes, shortenModelName, shortenEffortBadge, studioPrefs });
+  const subagentFooter = createSubagentFooterRuntime({
+    motionThemes,
+    shortenModelName,
+    shortenEffortBadge,
+    studioPrefs,
+    onLayoutChange: () => kernel.markDirty('composer', false),
+  });
   const opusGatePill = createOpusGatePillRuntime({
     studioPrefs,
     openSubagent: subagentFooter.openSubagent,

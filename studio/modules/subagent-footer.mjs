@@ -1,322 +1,250 @@
 /**
- * Side-Panel Subagent Metrics & Overview <-> Aux Split-Pane Coordinator.
- * Delegates panel handoff choreography to `./subagent/panel-handoff.mjs` and
- * side-panel capsule rendering to `./subagent/pills.mjs`.
+ * Subagent Footer, Side-Panel Metrics/Live-Ticker & Split-Pane Coordinator.
  */
 import { markOwn } from '../core/dom.mjs';
-import { L } from '../core/env.mjs';
-import {
-  createPanelHandoffController,
-  getActiveSubagentTabId,
-  isAuxPanelOpen,
-} from './subagent/panel-handoff.mjs';
-import {
-  fmtElapsed,
-  renderSubCtxPill,
-  renderSubModelPill,
-  renderSubSpeedPill,
-  renderSubTaskPill,
-} from './subagent/pills.mjs';
+import { getActiveRouteCid, isComposerRunning, L } from '../core/env.mjs';
+import { createMainSubagentPillController } from './subagent/main-pill.mjs';
+import { SUBAGENT_NODE_SEL, createPanelHandoffController, extractSubagentNodeCascadeId, getActiveSubagentTabId, isAuxPanelOpen } from './subagent/panel-handoff.mjs';
+import { fmtElapsed, renderSubCtxPill, renderSubModelPill, renderSubSpeedPill, renderSubTaskPill } from './subagent/pills.mjs';
+import { computeLiveTaskState } from './subagent/state.mjs';
 
-export function createSubagentFooterRuntime({ motionThemes, shortenModelName, shortenEffortBadge, studioPrefs } = {}) {
-  const LEGACY_MAIN_PILL_ID = 'agy-main-subagent-pill';
-  const LEGACY_MENU_ID = 'agy-subagent-menu';
-  const SUB_GROUP_ATTR = 'data-agy-sub-pill';
-  const MAX_SUB_CACHE = 32;
+const qs = (s, r = document) => r?.querySelector?.(s) || null;
+const setIf = (el, a, v) => { if (el.getAttribute(a) !== v) el.setAttribute(a, v); };
 
+export function createSubagentFooterRuntime({ motionThemes, shortenModelName, shortenEffortBadge, studioPrefs, onLayoutChange } = {}) {
+  const SUB_A = 'data-agy-sub-pill';
+  const NODE_A = 'data-agy-sub-node-state';
+  const ORIG_A = 'data-agy-orig-title';
   let disposed = false;
-  const subCacheByCid = new Map();
+  let lastTabCid = '';
+  let tickTimer = 0;
   let reqSeq = 0;
+  const cache = new Map();
+  const enabled = () => studioPrefs?.get?.()?.subagentFooterEnabled !== false;
 
-  function setBoundedSubCache(cid, entry) {
+  function setCache(cid, entry) {
     if (!cid) return;
-    if (subCacheByCid.has(cid)) subCacheByCid.delete(cid);
-    subCacheByCid.set(cid, entry);
-    if (subCacheByCid.size > MAX_SUB_CACHE) {
-      const oldest = subCacheByCid.keys().next().value;
-      if (oldest !== undefined) subCacheByCid.delete(oldest);
-    }
+    if (cache.has(cid)) cache.delete(cid);
+    cache.set(cid, entry);
+    if (cache.size > 32) { const old = cache.keys().next().value; if (old !== undefined) cache.delete(old); }
   }
 
-  function hideSubPills(root) {
-    root?.querySelectorAll?.(`:scope > [${SUB_GROUP_ATTR}]`)?.forEach((el) => {
-      if (!el.hidden) el.hidden = true;
-    });
+  const hidePills = (root) => root?.querySelectorAll?.(`:scope > [${SUB_A}]`)?.forEach((el) => { if (!el.hidden) el.hidden = true; });
+  const resetChips = (left) => {
+    if (!left) return;
+    for (const ch of left.children) if (ch.getAttribute?.('data-agy-native-sub-chip') === '1') ch.removeAttribute('data-agy-sub-state');
+  };
+
+  function restoreNode(n) {
+    if (!n) return;
+    n.removeAttribute(NODE_A);
+    if (!n.hasAttribute(ORIG_A)) return;
+    const orig = n.getAttribute(ORIG_A) || '';
+    if (orig) n.setAttribute('title', orig); else n.removeAttribute('title');
+    n.removeAttribute(ORIG_A);
   }
 
-  const isSubagentFooterEnabled = () => studioPrefs?.get?.()?.subagentFooterEnabled !== false;
+  const clearNodes = () => document.querySelectorAll(`${SUBAGENT_NODE_SEL}[${NODE_A}], ${SUBAGENT_NODE_SEL}[${ORIG_A}]`).forEach(restoreNode);
+  const clearSideDom = () => {
+    document.querySelectorAll(`[${SUB_A}]`).forEach((el) => el.remove());
+    document.querySelectorAll('[data-agy-sub-active]').forEach((el) => el.removeAttribute('data-agy-sub-active'));
+    clearNodes();
+  };
 
-  function removeLegacyMainSubagentDom() {
-    document.getElementById(LEGACY_MAIN_PILL_ID)?.remove();
-    document.getElementById(LEGACY_MENU_ID)?.remove();
-  }
-
+  let mainPill = null;
   const handoff = createPanelHandoffController({
     studioPrefs,
     isDisposed: () => disposed,
-    closeMenu: () => {},
-    onAfterPanelSync: () => syncSidePanelSubagentFooter(),
+    closeMenu: () => mainPill?.closeMenu?.(),
+    onAfterPanelSync: () => { mainPill?.syncMainEntry?.(); syncSideFooter(); updateTicker(); },
   });
 
-  const offStudioPrefs = studioPrefs?.subscribe?.(() => {
+  mainPill = createMainSubagentPillController({
+    subCacheByCid: cache,
+    isEnabled: enabled,
+    isDisposed: () => disposed,
+    onOpenSubagent: (id, label) => handoff.openOrToggleSubagentSidePanel(id, { label, allowToggleClose: true }),
+    onPollActiveChild: (id) => fetchMetrics(id, { parentPoll: true }),
+    onLayoutChange,
+  });
+
+  const offPrefs = studioPrefs?.subscribe?.(() => {
     if (disposed) return;
-    removeLegacyMainSubagentDom();
-    if (!isSubagentFooterEnabled()) {
-      document.querySelectorAll(`[${SUB_GROUP_ATTR}]`).forEach((el) => el.remove());
-      clearParentSubagentNodes();
-    } else {
-      sync();
-    }
+    if (!enabled()) { stopTicker(); mainPill.removeDom(); clearSideDom(); } else sync();
   });
 
-  const onDocClick = (e) => {
-    handoff.handleToggleClick(e);
+  const onDocClick = (e) => { if (!handoff.handleToggleClick(e)) mainPill.handleDocClickOutside(e); };
+  const onDocKey = (e) => mainPill.handleDocKey(e);
+  const onVis = () => {
+    if (disposed) return;
+    if (document.hidden) stopTicker();
+    else { updateTicker(); syncSideFooter(); syncNodes(); }
   };
   document.addEventListener('click', onDocClick, true);
+  document.addEventListener('keydown', onDocKey, true);
+  document.addEventListener('visibilitychange', onVis);
 
-  /* ---- Side-Panel Subagent Composer Capsules & Parent-Side Node Highlights ---- */
-
-  const SUB_NODE_STATE_ATTR = 'data-agy-sub-node-state';
-  const SUB_NODE_ORIG_TITLE_ATTR = 'data-agy-orig-title';
-  const MAX_PARENT_SUB_NODES = 12;
-
-  function extractSubagentNodeCid(node) {
-    if (!node) return '';
-    try {
-      const fk = Object.keys(node).find((k) => k.startsWith('__reactFiber$'));
-      let fiber = fk ? node[fk] : null;
-      for (let i = 0; i < 6 && fiber; i += 1, fiber = fiber.return) {
-        const p = fiber.memoizedProps || {};
-        const raw = p.conversationId || p.cascadeId || p.id;
-        if (typeof raw === 'string' && raw.trim()) return raw.trim();
-      }
-    } catch {}
-    return '';
-  }
-
-  function restoreParentSubagentNode(node) {
-    if (!node) return;
-    if (node.hasAttribute(SUB_NODE_STATE_ATTR)) {
-      node.removeAttribute(SUB_NODE_STATE_ATTR);
-    }
-    if (node.hasAttribute(SUB_NODE_ORIG_TITLE_ATTR)) {
-      const origTitle = node.getAttribute(SUB_NODE_ORIG_TITLE_ATTR) || '';
-      if (origTitle) node.setAttribute('title', origTitle);
-      else node.removeAttribute('title');
-      node.removeAttribute(SUB_NODE_ORIG_TITLE_ATTR);
-    }
-  }
-
-  function clearParentSubagentNodes() {
-    document
-      .querySelectorAll(
-        `button[data-testid="subagent-node"][${SUB_NODE_STATE_ATTR}], button[data-testid="subagent-node"][${SUB_NODE_ORIG_TITLE_ATTR}]`
-      )
-      .forEach((node) => restoreParentSubagentNode(node));
-  }
-
-  function fetchSubagentMetrics(cid, opts = {}) {
+  function fetchMetrics(cid, opts = {}) {
     if (!cid || disposed || typeof window.__agProjectCall !== 'function') return;
     const now = Date.now();
-    const prev = subCacheByCid.get(cid) || null;
-    const isBgOrStale = prev?.data?.state === 'bg-running' || prev?.data?.state === 'stale';
-    const ttl = opts.parentPoll
-      ? isBgOrStale
-        ? 2000
-        : 4000
-      : (prev?.data?.state && prev.data.state !== 'done') || prev?.data?.running
-        ? 1400
-        : 3500;
+    const prev = cache.get(cid) || null;
+    const bg = prev?.data?.state === 'bg-running' || prev?.data?.state === 'stale';
+    const ttl = opts.parentPoll ? (bg ? 2000 : 4000) : (prev?.data?.state && prev.data.state !== 'done') || prev?.data?.running ? 1400 : 3500;
     if (prev && (prev.inFlight || now - prev.ts < ttl)) return;
-
-    const myGen = ++reqSeq;
-    let succeeded = false;
-    setBoundedSubCache(cid, {
-      ts: prev?.ts || 0,
-      reqGen: myGen,
-      inFlight: true,
-      data: prev?.data || null,
-    });
+    const gen = ++reqSeq;
+    let ok = false;
+    setCache(cid, { ts: prev?.ts || 0, fetchedAt: prev?.fetchedAt || 0, reqGen: gen, inFlight: true, data: prev?.data || null });
     Promise.resolve(window.__agProjectCall('getSubagentMetrics', { cascadeId: cid }, 4000))
       .then((res) => {
-        const cur = subCacheByCid.get(cid);
-        if (disposed || !cur || cur.reqGen !== myGen) return;
-        if (res && res.ok) {
-          succeeded = true;
-          setBoundedSubCache(cid, { ...cur, data: res, ts: Date.now() });
-        }
+        const cur = cache.get(cid);
+        if (disposed || !cur || cur.reqGen !== gen) return;
+        if (res?.ok) { ok = true; const t = Date.now(); setCache(cid, { ...cur, data: res, ts: t, fetchedAt: t }); }
       })
       .catch(() => {})
       .finally(() => {
-        const cur = subCacheByCid.get(cid);
-        if (cur && cur.reqGen === myGen) {
-          setBoundedSubCache(cid, {
-            ...cur,
-            inFlight: false,
-            ...(succeeded ? {} : { ts: Date.now() }),
-          });
-        }
-        if (!disposed) {
-          syncSidePanelSubagentFooter();
-          syncParentSubagentNodes();
-        }
+        const cur = cache.get(cid);
+        if (cur && cur.reqGen === gen) setCache(cid, { ...cur, inFlight: false, ...(ok ? {} : { ts: Date.now() }) });
+        if (!disposed) { syncSideFooter(); syncNodes(); mainPill.syncMainEntry(); updateTicker(); }
       });
   }
 
-  function syncParentSubagentNodes() {
-    if (disposed || !isSubagentFooterEnabled()) {
-      clearParentSubagentNodes();
-      return;
-    }
-    const nodes = document.querySelectorAll('button[data-testid="subagent-node"]');
-    const limit = Math.min(nodes.length, MAX_PARENT_SUB_NODES);
-    for (let i = 0; i < limit; i += 1) {
-      const node = nodes[i];
-      const nodeCid = extractSubagentNodeCid(node);
-      if (!nodeCid) {
-        restoreParentSubagentNode(node);
-        continue;
-      }
-      fetchSubagentMetrics(nodeCid, { parentPoll: true });
-      const nodeData = subCacheByCid.get(nodeCid)?.data || null;
-      const nodeState = nodeData?.state;
-      if (nodeState === 'bg-running' || nodeState === 'stale') {
-        if (!node.hasAttribute(SUB_NODE_ORIG_TITLE_ATTR)) {
-          node.setAttribute(SUB_NODE_ORIG_TITLE_ATTR, node.getAttribute('title') ?? '');
-        }
-        if (node.getAttribute(SUB_NODE_STATE_ATTR) !== nodeState) {
-          node.setAttribute(SUB_NODE_STATE_ATTR, nodeState);
-        }
-        const tasks = Array.isArray(nodeData.bgTasks) ? nodeData.bgTasks : [];
-        const primary = tasks.find((t) => t?.isStale) || tasks[0] || null;
-        const preview = String(primary?.detail || primary?.toolName || '').trim();
-        const suffix = preview ? ` · ${preview}` : '';
-        let nextTitle = '';
-        if (nodeState === 'stale') {
-          const silentMs = Number(primary?.silentMs ?? nodeData.silentMs ?? 0);
-          const mins = Math.max(1, Math.round(silentMs / 60_000));
-          nextTitle = L(`子代理后台静默 ${mins} 分钟${suffix}`, `Subagent background silent ${mins}m${suffix}`);
-        } else {
-          const elapsedMs = Number(primary?.elapsedMs ?? 0);
-          nextTitle = L(
-            `子代理后台任务运行中 (${fmtElapsed(elapsedMs)})${suffix}`,
-            `Subagent background task running (${fmtElapsed(elapsedMs)})${suffix}`
-          );
-        }
-        if (node.getAttribute('title') !== nextTitle) {
-          node.setAttribute('title', nextTitle);
-        }
-      } else {
-        restoreParentSubagentNode(node);
-      }
+  function prioritizedNodes() {
+    const raw = Array.from(document.querySelectorAll(SUBAGENT_NODE_SEL));
+    if (raw.length <= 24) return raw;
+    const inOv = [], rest = [];
+    for (const n of raw) (n.closest?.('[data-testid="overview-panel"]') ? inOv : rest).push(n);
+    const rem = Math.max(0, 24 - inOv.length);
+    return inOv.slice(0, 24).concat(rem ? rest.slice(-rem) : []);
+  }
+
+  const liveOf = (entry, now) => computeLiveTaskState(entry?.data || null, entry?.fetchedAt > 0 ? Math.max(0, now - entry.fetchedAt) : 0);
+
+  function syncNodes() {
+    if (disposed || !enabled()) return clearNodes();
+    const now = Date.now();
+    for (const n of prioritizedNodes()) {
+      const cid = extractSubagentNodeCascadeId(n);
+      if (!cid) { restoreNode(n); continue; }
+      fetchMetrics(cid, { parentPoll: true });
+      const { data, primary, elapsedMs, silentMs, stateAttr } = liveOf(cache.get(cid), now);
+      if (data && (stateAttr === 'bg-running' || stateAttr === 'stale')) {
+        if (!n.hasAttribute(ORIG_A)) n.setAttribute(ORIG_A, n.getAttribute('title') ?? '');
+        setIf(n, NODE_A, stateAttr);
+        const pv = String(primary?.detail || primary?.toolName || '').trim();
+        const suf = pv ? ` · ${pv}` : '';
+        const ttl = stateAttr === 'stale'
+          ? L(`子代理后台静默 ${Math.max(1, Math.round(silentMs / 60_000))} 分钟${suf}`, `Subagent background silent ${Math.max(1, Math.round(silentMs / 60_000))}m${suf}`)
+          : L(`子代理后台任务运行中 (${fmtElapsed(elapsedMs)})${suf}`, `Subagent background task running (${fmtElapsed(elapsedMs)})${suf}`);
+        setIf(n, 'title', ttl);
+      } else restoreNode(n);
     }
   }
 
-  function syncSidePanelSubagentFooter() {
-    if (!isSubagentFooterEnabled()) {
-      document.querySelectorAll(`[${SUB_GROUP_ATTR}]`).forEach((el) => el.remove());
-      return;
-    }
-    const comp = document.querySelector('[data-testid="subagent-tab-composer"]');
-    const footer = comp?.querySelector('.agy-composer-footer');
-    const leftGroup = footer?.children?.[0];
-    if (!footer || !leftGroup) return;
-
+  function syncSideFooter() {
+    const conv = qs('[data-testid="subagent-tab-conversation"]');
+    if (!enabled()) return clearSideDom();
+    const left = qs('.agy-composer-footer', qs('[data-testid="subagent-tab-composer"]'))?.children?.[0];
+    if (!left) return conv?.removeAttribute?.('data-agy-sub-active');
     const cid = getActiveSubagentTabId();
-    if (!cid) {
-      hideSubPills(leftGroup);
-      return;
+    if (!cid) { lastTabCid = ''; hidePills(left); resetChips(left); return conv?.removeAttribute?.('data-agy-sub-active'); }
+    if (cid !== lastTabCid) { lastTabCid = cid; resetChips(left); }
+    fetchMetrics(cid);
+    const { data, liveDeltaMs, stateAttr } = liveOf(cache.get(cid), Date.now());
+    if (!data?.hasData) { hidePills(left); return conv?.removeAttribute?.('data-agy-sub-active'); }
+    if (conv) {
+      if (stateAttr === 'running' || stateAttr === 'bg-running' || stateAttr === 'stale') setIf(conv, 'data-agy-sub-active', '1');
+      else conv.removeAttribute('data-agy-sub-active');
     }
-
-    fetchSubagentMetrics(cid);
-    const data = subCacheByCid.get(cid)?.data || null;
-    if (!data || !data.hasData) {
-      hideSubPills(leftGroup);
-      return;
+    const firstBtn = qs(':scope > button:first-of-type', left);
+    for (const ch of left.children) {
+      if (ch.hasAttribute(SUB_A) || ch.tagName === 'INPUT' || ch === firstBtn || qs('button[data-deck-model-bubble="hidden"]', ch)) continue;
+      setIf(ch, 'data-agy-sub-state', stateAttr);
+      setIf(ch, 'data-agy-native-sub-chip', '1');
     }
-
-    const stateAttr = data.state || (data.running ? 'running' : 'done');
-    for (const ch of leftGroup.children) {
-      if (ch.hasAttribute(SUB_GROUP_ATTR) || ch.tagName === 'INPUT') continue;
-      if (ch === leftGroup.querySelector(':scope > button:first-of-type')) continue;
-      if (ch.querySelector?.('button[data-deck-model-bubble="hidden"]')) continue;
-      if (ch.getAttribute('data-agy-sub-state') !== stateAttr) {
-        ch.setAttribute('data-agy-sub-state', stateAttr);
-      }
-      if (ch.getAttribute('data-agy-native-sub-chip') !== '1') {
-        ch.setAttribute('data-agy-native-sub-chip', '1');
-      }
-    }
-
-    const ensurePill = (kind, cls) => {
-      let el = leftGroup.querySelector(`:scope > [${SUB_GROUP_ATTR}="${kind}"]`);
+    const ensure = (kind) => {
+      let el = qs(`:scope > [${SUB_A}="${kind}"]`, left);
       if (!el) {
         el = document.createElement('span');
-        markOwn(el);
-        el.setAttribute(SUB_GROUP_ATTR, kind);
+        el.setAttribute(SUB_A, kind);
         el.setAttribute('data-ag-i18n-ignore', '1');
-        el.className = `agy-sub-pill ${cls}`;
-        leftGroup.appendChild(el);
-      } else {
-        markOwn(el);
-        if (el.hidden) el.hidden = false;
-      }
+        el.className = `agy-sub-pill agy-sub-${kind}`;
+        left.appendChild(el);
+      } else el.hidden = false;
+      markOwn(el);
       return el;
     };
-
-    renderSubModelPill(ensurePill('model', 'agy-sub-model'), data, {
-      motionThemes,
-      shortenModelName,
-      shortenEffortBadge,
-    });
-    renderSubCtxPill(ensurePill('ctx', 'agy-sub-ctx'), data);
-    renderSubSpeedPill(ensurePill('speed', 'agy-sub-speed'), data);
-    renderSubTaskPill(ensurePill('task', 'agy-sub-task'), data);
+    renderSubModelPill(ensure('model'), data, { motionThemes, shortenModelName, shortenEffortBadge });
+    renderSubCtxPill(ensure('ctx'), data);
+    renderSubSpeedPill(ensure('speed'), data);
+    renderSubTaskPill(ensure('task'), data, { liveDeltaMs });
   }
 
-  function read() {
-    if (disposed) return null;
-    const subComp = document.querySelector('[data-testid="subagent-tab-composer"]');
-    return { subComp };
+  function hasLiveWork() {
+    if (disposed || !enabled() || (typeof document !== 'undefined' && document.hidden)) return false;
+    const tabCid = isAuxPanelOpen() ? getActiveSubagentTabId() : '';
+    if (tabCid) {
+      const d = cache.get(tabCid)?.data;
+      if (!d || d.running || d.activeBgCount > 0 || d.state === 'bg-running' || d.state === 'stale' || d.state === 'running') return true;
+    }
+    const now = Date.now();
+    for (const [, e] of cache) {
+      const d = e?.data;
+      if (d && now - (e.ts || 0) < 15_000 && (d.activeBgCount > 0 || d.state === 'bg-running' || d.state === 'stale')) return true;
+    }
+    return false;
   }
 
-  function write(_snapshot = null, planArg = undefined) {
+  const stopTicker = () => { if (tickTimer) { clearInterval(tickTimer); tickTimer = 0; } };
+
+  function updateTicker() {
+    if (!hasLiveWork()) return stopTicker();
+    if (tickTimer) return;
+    tickTimer = setInterval(() => {
+      if (disposed || (typeof document !== 'undefined' && document.hidden) || !hasLiveWork()) return stopTicker();
+      syncSideFooter();
+      syncNodes();
+      mainPill.syncMainEntry();
+      handoff.syncSubagentAutoFollow();
+    }, 1000);
+    tickTimer?.unref?.();
+  }
+
+  const read = (snap = null) => disposed ? null : {
+    cid: snap ? snap.cid : getActiveRouteCid(),
+    isRunning: snap ? snap.isRunning : isComposerRunning(),
+    mainBox: snap ? snap.mainBox : null,
+    subComp: qs('[data-testid="subagent-tab-composer"]'),
+  };
+
+  function write(snap = null, planArg = undefined) {
     if (disposed) return;
-    const plan = planArg !== undefined ? planArg : read();
+    const plan = planArg !== undefined ? planArg : read(snap);
     if (!plan) return;
     handoff.enforcePanelMutualExclusion();
     handoff.ensureDefaultOverviewOpen();
-    removeLegacyMainSubagentDom();
-    syncSidePanelSubagentFooter();
-    syncParentSubagentNodes();
+    mainPill.syncTurnAdvanceRetirement(plan.isRunning);
+    mainPill.syncMainEntry(plan.mainBox, plan.cid);
+    syncSideFooter();
+    syncNodes();
+    handoff.syncSubagentAutoFollow();
+    updateTicker();
   }
 
-  function sync() {
-    if (disposed) return;
-    write(null, read());
-  }
+  const sync = () => { if (!disposed) write(null, read(null)); };
 
   function dispose() {
     if (disposed) return;
     disposed = true;
-    reqSeq += 1;
-    subCacheByCid.clear();
-    offStudioPrefs?.();
+    reqSeq++;
+    stopTicker();
+    cache.clear();
+    offPrefs?.();
     handoff.dispose();
+    mainPill.dispose();
     document.removeEventListener('click', onDocClick, true);
-    removeLegacyMainSubagentDom();
-    document.querySelectorAll(`[${SUB_GROUP_ATTR}]`).forEach((el) => el.remove());
-    clearParentSubagentNodes();
-  }
-
-  function openSubagent(id, label = '') {
-    if (!id || disposed) return;
-    handoff.openOrToggleSubagentSidePanel(id, { label, allowToggleClose: true });
-  }
-
-  function isSubagentOpen(id) {
-    if (!id || disposed) return false;
-    return Boolean(isAuxPanelOpen() && getActiveSubagentTabId() === id);
+    document.removeEventListener('keydown', onDocKey, true);
+    document.removeEventListener('visibilitychange', onVis);
+    clearSideDom();
   }
 
   return {
@@ -324,8 +252,12 @@ export function createSubagentFooterRuntime({ motionThemes, shortenModelName, sh
     read,
     write,
     sync,
-    openSubagent,
-    isSubagentOpen,
+    openSubagent(id, label = '') {
+      if (!id || disposed) return;
+      mainPill.closeMenu();
+      handoff.openOrToggleSubagentSidePanel(id, { label, allowToggleClose: true });
+    },
+    isSubagentOpen: (id) => Boolean(id && !disposed && isAuxPanelOpen() && getActiveSubagentTabId() === id),
     dispose,
   };
 }

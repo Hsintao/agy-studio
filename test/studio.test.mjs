@@ -486,8 +486,17 @@ test('footer-capsules.css hides subagent sidebar without nested :has() and defin
   assert.ok(css.includes('.agy-sub-spd-sep'));
   assert.ok(css.includes('.agy-sub-spd-ttft'));
   assert.ok(css.includes('[data-agy-sub-state="ended"]'));
-  assert.equal(css.includes('#agy-main-subagent-pill'), false);
-  assert.equal(css.includes('#agy-subagent-menu'), false);
+  assert.ok(css.includes('#agy-main-subagent-pill'), 'main subagent capsule styles restored');
+  assert.ok(css.includes('#agy-subagent-menu'), 'floating subagent selector menu styles restored');
+  assert.equal(
+    css.includes('[data-testid="autoscroll-viewport"] > div > div[style*="min-height"]'),
+    false,
+    'must not crush native ykd contentRef min-height scroll-floor stabilizer'
+  );
+  assert.ok(
+    css.includes('[data-testid="subagent-node"][data-agy-sub-node-state="bg-running"]'),
+    'subagent node highlight must match both div and button nodes'
+  );
 });
 
 test('footer-unified maintains pure CSS context spans and caches layout signature in WeakMap', async () => {
@@ -534,7 +543,7 @@ test('footer-unified maintains pure CSS context spans and caches layout signatur
   });
 });
 
-test('subagent-footer never mounts main pill, cleans stale legacy DOM, and emits tier-agnostic side-panel pills', async () => {
+test('subagent-footer mounts smart main pill for active/unread children, auto-retires when done, and emits tier-agnostic side-panel pills', async () => {
   const env = makeMockDomEnv({ pathname: '/c/conv-a', width: 520 });
   await withGlobals(env, async () => {
     const convView = env.createEl('div');
@@ -549,13 +558,6 @@ test('subagent-footer never mounts main pill, cleans stale legacy DOM, and emits
     mainBox.append(mainFooter);
     convView.append(mainBox);
 
-    // Pre-existing legacy main-footer pill & floating menu from an older hot-reload must be removed
-    const stalePill = env.createEl('button');
-    stalePill.id = 'agy-main-subagent-pill';
-    mainLeft.append(stalePill);
-    const staleMenu = env.createEl('div');
-    staleMenu.id = 'agy-subagent-menu';
-
     const subComp = env.createEl('div');
     subComp.setAttribute('data-testid', 'subagent-tab-composer');
     const subFooter = env.createEl('div');
@@ -565,21 +567,37 @@ test('subagent-footer never mounts main pill, cleans stale legacy DOM, and emits
     subLeft.append(env.createEl('button'));
     subFooter.append(subLeft);
     subComp.append(subFooter);
-    env.doc.body.append(convView, subComp, staleMenu);
+    env.doc.body.append(convView, subComp);
 
     env.win.__ag_last_metrics = {
       cascadeId: 'conv-a',
       stats: {
         children: [
-          { id: 'sub-1', agentName: 'Explorer', running: true },
-          { id: 'sub-2', agentName: 'Reviewer', running: false, killed: true },
+          { id: 'sub-1', role: 'Codebase Scout', agentName: 'scout', running: true, calls: 2, outTok: 200 },
+          { id: 'sub-2', role: 'Old Reviewer', agentName: 'worker', running: false, killed: true, calls: 1, outTok: 50 },
         ],
       },
     };
     const rt = createSubagentFooterRuntime({ motionThemes, shortenModelName, shortenEffortBadge });
     rt.sync();
-    assert.equal(env.doc.getElementById('agy-main-subagent-pill'), null, 'Main pill must not mount and stale pill must be removed');
-    assert.equal(env.doc.getElementById('agy-subagent-menu'), null, 'Stale subagent menu must be removed');
+    const mainPill = env.doc.getElementById('agy-main-subagent-pill');
+    assert.ok(mainPill, 'Main pill mounts when an active subagent exists');
+    assert.equal(mainPill.getAttribute('data-agy-sub-state'), 'running');
+    assert.match(mainPill.innerHTML, /Codebase Scout/, 'Main pill displays human role name');
+    assert.equal(mainPill.getAttribute('data-has-count'), '0', 'Killed history child does not inflate active badge count');
+
+    // When all children become aged-out completed with no open side panel, main pill auto-exits cleanly
+    env.win.__ag_last_metrics = {
+      cascadeId: 'conv-a',
+      stats: {
+        children: [
+          { id: 'sub-1', role: 'Codebase Scout', agentName: 'scout', running: false, killed: false, calls: 2, outTok: 200, lastModifiedMs: Date.now() - 20 * 60_000 },
+          { id: 'sub-2', role: 'Old Reviewer', agentName: 'worker', running: false, killed: true, calls: 1, outTok: 50 },
+        ],
+      },
+    };
+    rt.sync();
+    assert.equal(env.doc.getElementById('agy-main-subagent-pill'), null, 'Main pill exits cleanly when all subagents are retired');
 
     // Side-panel 3 capsules emit tier-agnostic spans without data-agy-icon-only
     env.loc.search = '?tab=subagent_convo__sub-1';
@@ -1002,7 +1020,7 @@ test('subagent-footer choreographs Overview <-> Aux transitions and pre-arms 50/
       assert.equal(dragEndCalls, 0);
 
       // Scenario A: Open subagent via openSubagent() while Overview is open -> staggered 2-phase handoff
-      assert.equal(env.doc.getElementById('agy-main-subagent-pill'), null);
+      assert.ok(env.doc.getElementById('agy-main-subagent-pill'), 'active subagent mounts main pill');
       rt.openSubagent('sub-1', 'Explorer');
 
       assert.equal(env.doc.documentElement.getAttribute('data-agy-panel-handoff'), 'ov-to-aux-closing');
@@ -1634,6 +1652,10 @@ test('subagent-footer, resume-banner and footer-unified recognize data-ag-ux-lan
       env.doc.body.append(mainBox, subComp);
 
       env.loc.search = '?tab=subagent_convo__c1';
+      env.win.__ag_last_metrics = {
+        cascadeId: 'conv-zh',
+        stats: { children: [{ id: 'c1', role: 'Explorer', agentName: 'scout', running: true, calls: 1, outTok: 100 }] },
+      };
       env.win.__agProjectCall = async () => ({
         ok: true,
         hasData: true,
@@ -1651,7 +1673,9 @@ test('subagent-footer, resume-banner and footer-unified recognize data-ag-ux-lan
       });
       subRt.sync();
       await new Promise((r) => setTimeout(r, 15));
-      assert.equal(env.doc.getElementById('agy-main-subagent-pill'), null, 'main subagent pill remains removed');
+      const mainSubPill = env.doc.getElementById('agy-main-subagent-pill');
+      assert.ok(mainSubPill, 'main subagent pill mounts for running child');
+      assert.match(mainSubPill.title, /子代理/, 'main subagent pill tooltip switches to Chinese');
       const cPill = subLeft.querySelector('[data-agy-sub-pill="ctx"]');
       const sPill = subLeft.querySelector('[data-agy-sub-pill="speed"]');
       assert.ok(cPill && sPill, 'side-panel subagent pills mount');
@@ -3050,10 +3074,15 @@ test('footer-capsules.css positions conversation scrollbar left of Overview, bou
   );
   assert.ok(css.includes('top: 6px !important;') && css.includes('bottom: 8px !important;'), 'track vertical insets set');
   assert.ok(css.includes('overflow: hidden !important;') && css.includes('align-items: flex-start !important;'), 'track clips and top-aligns thumb');
+  assert.equal(
+    css.includes('[data-testid="autoscroll-viewport"] > div > div[style*="min-height"]'),
+    false,
+    'preserves native ykd contentRef min-height scroll-floor stabilizer'
+  );
   assert.match(
     css,
-    /\[data-testid="autoscroll-viewport"\]\s*>\s*div\s*>\s*div\[style\*="min-height"\],\s*\n\[data-testid="autoscroll-viewport"\]\s+\[style\*="75cqh"\]\s*\{[\s\S]*?min-height:\s*0\s*!important;/,
-    'clears both cZc shrink-holder pixel min-height and 75cqh bottom blank-space min-height'
+    /\[data-testid="autoscroll-viewport"\]\s+\[style\*="75cqh"\]\s*\{[\s\S]*?min-height:\s*0\s*!important;/,
+    'clears 75cqh bottom blank-space min-height'
   );
 });
 
@@ -4917,7 +4946,9 @@ test('OWN_FOOTER_PILL_IDS stays aligned with CSS exclusions and allows auto-comp
     });
     try {
       subRt.sync();
-      assert.equal(env.doc.getElementById('agy-main-subagent-pill'), null, 'main subagent pill must stay removed');
+      const subPill = env.doc.getElementById('agy-main-subagent-pill');
+      assert.ok(subPill, 'main subagent pill mounts for active child');
+      assert.equal(subPill.getAttribute('data-agy-sub-state'), 'running');
       assert.ok(env.doc.getElementById('agy-autonomy-pill'), 'autonomy pill must remain mounted');
     } finally {
       subRt.dispose();
@@ -6162,8 +6193,8 @@ test('Pillar 2 UI: renderSubTaskPill, speed pill llmRunning isolation, parent su
   assert.ok(css.includes('--agy-sub-bg: #d97706;'));
   assert.ok(css.includes('--agy-sub-stale: #dc2626;'));
   assert.ok(css.includes('.agy-sub-pill.agy-sub-task'));
-  assert.ok(css.includes('button[data-testid="subagent-node"][data-agy-sub-node-state="bg-running"]'));
-  assert.ok(css.includes('button[data-testid="subagent-node"][data-agy-sub-node-state="stale"]'));
+  assert.ok(css.includes('[data-testid="subagent-node"][data-agy-sub-node-state="bg-running"]'));
+  assert.ok(css.includes('[data-testid="subagent-node"][data-agy-sub-node-state="stale"]'));
 });
 
 test('Pillar 2 step-stream: running tool group exemption, data-maga-user-collapsed lock & subagent-tab-composer running orbit', async () => {

@@ -3,7 +3,7 @@
  * Extracts model/effort, context ratio, generation tok/s, TTFT/Hold, and liveness-verified 4-state telemetry.
  */
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -33,6 +33,12 @@ export function resetSubagentMetricsCache() {
   cache.clear();
 }
 
+let uncTmpSeq = 0;
+
+function isUncPath(p) {
+  return typeof p === 'string' && p.startsWith('\\\\');
+}
+
 function openReadOnlyDb(dbPath, hasActiveWal) {
   let location = dbPath;
   if (!hasActiveWal) {
@@ -45,6 +51,24 @@ function openReadOnlyDb(dbPath, hasActiveWal) {
 }
 
 function withReadOnlySqlite(dbPath, fn) {
+  if (isUncPath(dbPath)) {
+    uncTmpSeq = (uncTmpSeq + 1) % 100000;
+    const tmpBase = path.join(os.tmpdir(), `ac-sub-unc-${process.pid}-${Date.now()}-${uncTmpSeq}.db`);
+    let tmpDb = null;
+    try {
+      copyFileSync(dbPath, tmpBase);
+      if (existsSync(`${dbPath}-wal`)) {
+        try { copyFileSync(`${dbPath}-wal`, `${tmpBase}-wal`); } catch {}
+      }
+      tmpDb = new DatabaseSync(tmpBase, { readOnly: true, timeout: 150 });
+      return fn(tmpDb);
+    } finally {
+      try { tmpDb?.close(); } catch {}
+      for (const sfx of ['', '-wal', '-shm']) {
+        try { rmSync(`${tmpBase}${sfx}`, { force: true }); } catch {}
+      }
+    }
+  }
   const walSt = statSync(`${dbPath}-wal`, { throwIfNoEntry: false });
   const shmSt = statSync(`${dbPath}-shm`, { throwIfNoEntry: false });
   const hasActiveWal = Boolean((walSt && walSt.size > 0) || (shmSt && shmSt.size > 0));
@@ -99,13 +123,24 @@ export function readConversationSummaryLiveness(cascadeId, summariesDbPath = SUM
   }
 }
 
-export function inspectTaskLogActivity(cascadeId, brainDir = BRAIN_DIR) {
-  const empty = { latestMtimeMs: 0, earliestBirthMs: 0, logCount: 0 };
+export function inspectTaskLogActivity(cascadeId, brainDir = BRAIN_DIR, targetStepIndices = null) {
+  const empty = { latestMtimeMs: 0, earliestBirthMs: 0, logCount: 0, byStep: new Map(), stampSig: '0:0:0' };
   if (!cascadeId || !brainDir || !UUID_RE.test(cascadeId)) return empty;
   const tasksDir = path.join(brainDir, cascadeId, '.system_generated', 'tasks');
   try {
     if (!existsSync(tasksDir)) return empty;
-    const names = readdirSync(tasksDir).slice(0, 32);
+    const byStep = new Map();
+    const targets = Array.isArray(targetStepIndices)
+      ? targetStepIndices.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0)
+      : [];
+    for (const idx of targets) {
+      const st = statSync(path.join(tasksDir, `task-${idx}.log`), { throwIfNoEntry: false });
+      if (!st || !st.isFile()) continue;
+      const mtimeMs = Math.floor(st.mtimeMs || 0);
+      const birthMs = Math.floor(st.birthtimeMs || st.ctimeMs || st.mtimeMs || 0);
+      byStep.set(idx, { birthMs, mtimeMs });
+    }
+    const names = readdirSync(tasksDir);
     let latestMtimeMs = 0;
     let earliestBirthMs = 0;
     let logCount = 0;
@@ -120,8 +155,20 @@ export function inspectTaskLogActivity(cascadeId, brainDir = BRAIN_DIR) {
       if (birth > 0 && (earliestBirthMs === 0 || birth < earliestBirthMs)) {
         earliestBirthMs = birth;
       }
+      const m = /^task-(\d+)\.log$/.exec(name);
+      if (m) {
+        const idx = Number(m[1]);
+        if (!byStep.has(idx)) byStep.set(idx, { birthMs: birth, mtimeMs: mtime });
+      }
     }
-    return { latestMtimeMs, earliestBirthMs, logCount };
+    const targetSig = targets
+      .map((idx) => {
+        const entry = byStep.get(idx);
+        return entry ? `${idx}:${entry.birthMs}:${entry.mtimeMs}` : `${idx}:none`;
+      })
+      .join(',');
+    const stampSig = `${logCount}:${latestMtimeMs}:${earliestBirthMs}|${targetSig}`;
+    return { latestMtimeMs, earliestBirthMs, logCount, byStep, stampSig };
   } catch {
     return empty;
   }
@@ -161,17 +208,7 @@ function inferDefaultLimit(modelName) {
 }
 
 function readDbSnapshot(dbPath) {
-  const walSt = statSync(`${dbPath}-wal`, { throwIfNoEntry: false });
-  const shmSt = statSync(`${dbPath}-shm`, { throwIfNoEntry: false });
-  const hasActiveWal = Boolean((walSt && walSt.size > 0) || (shmSt && shmSt.size > 0));
-  let location = dbPath;
-  if (!hasActiveWal) {
-    location = pathToFileURL(dbPath);
-    location.searchParams.set('immutable', '1');
-  }
-  const db = new DatabaseSync(location, { readOnly: true, timeout: 150 });
-  try {
-    if (hasActiveWal) db.exec('PRAGMA busy_timeout = 150');
+  return withReadOnlySqlite(dbPath, (db) => {
     const hasGen = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gen_metadata'").get());
     const hasSteps = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='steps'").get());
 
@@ -259,9 +296,7 @@ function readDbSnapshot(dbPath) {
       calls,
       running,
     };
-  } finally {
-    db.close();
-  }
+  });
 }
 
 export function collectSubagentMetrics(payload = {}, opts = {}) {
@@ -294,14 +329,19 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
   const walStamp = fileStamp(`${dbPath}-wal`);
   const sumStamp = summariesDbPath ? fileStamp(summariesDbPath) : null;
   const sumWalStamp = summariesDbPath ? fileStamp(`${summariesDbPath}-wal`) : null;
-  const logActivity = inspectTaskLogActivity(cascadeId, brainDir);
+  const bgState = inspectConversationBgState(cascadeId, { conversationsDir });
+  const rawBgTasks = !bgState?.degraded && Array.isArray(bgState?.tasks)
+    ? bgState.tasks.filter((t) => t && t.isDaemon !== true && t.kind !== 'timer')
+    : [];
+  const targetStepIndices = rawBgTasks.map((t) => t.stepIdx);
+  const logActivity = inspectTaskLogActivity(cascadeId, brainDir, targetStepIndices);
 
   const stampKey = [
     dbStamp.key,
     walStamp && walStamp.size > 0n ? walStamp.key : 'no-wal',
     sumStamp ? sumStamp.key : 'no-sum',
     sumWalStamp && sumWalStamp.size > 0n ? sumWalStamp.key : 'no-sum-wal',
-    `${logActivity.logCount}:${logActivity.latestMtimeMs}:${logActivity.earliestBirthMs}`,
+    logActivity.stampSig,
     stallThresholdMs,
   ].join('|');
 
@@ -316,10 +356,6 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
   try {
     const snap = readDbSnapshot(dbPath);
     const summary = readConversationSummaryLiveness(cascadeId, summariesDbPath);
-    const bgState = inspectConversationBgState(cascadeId, { conversationsDir });
-    const rawBgTasks = !bgState?.degraded && Array.isArray(bgState?.tasks)
-      ? bgState.tasks.filter((t) => t && t.isDaemon !== true && t.kind !== 'timer')
-      : [];
 
     const llmRunning = Boolean(snap.running && !summary?.killed);
     const dbMtimeMs = Math.floor(dbStamp.mtimeMs || 0);
@@ -334,10 +370,26 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
 
     let liveBgTasks = [];
     if (!summary?.killed && !isOrphaned && rawBgTasks.length > 0) {
-      const lastActivityMs = Math.max(dbMtimeMs, walMtimeMs, logActivity.latestMtimeMs);
-      const silentMs = Math.max(0, nowMs - lastActivityMs);
-      const elapsedMs = Math.max(0, nowMs - (logActivity.earliestBirthMs || dbMtimeMs || nowMs));
       liveBgTasks = rawBgTasks.map((task) => {
+        const stepLog = logActivity.byStep.get(task.stepIdx) || null;
+        const singleFallbackBirth = !stepLog && rawBgTasks.length === 1 && logActivity.logCount === 1
+          ? logActivity.earliestBirthMs
+          : 0;
+        const startedAtMs = Number(task.startedAtMs || 0)
+          || stepLog?.birthMs
+          || singleFallbackBirth
+          || dbMtimeMs
+          || nowMs;
+        const taskLogMtimeMs = stepLog
+          ? stepLog.mtimeMs
+          : (logActivity.byStep.size === 0 ? logActivity.latestMtimeMs : (rawBgTasks.length === 1 && logActivity.logCount === 1 ? logActivity.latestMtimeMs : 0));
+        const lastActivityMs = Math.max(
+          lastDbOrWalMtimeMs,
+          Number(task.updatedAtMs || 0),
+          taskLogMtimeMs || 0,
+        );
+        const silentMs = Math.max(0, nowMs - lastActivityMs);
+        const elapsedMs = Math.max(0, nowMs - startedAtMs);
         const timeoutMs = Number(task.notificationTimeoutSec || 0) * 1000;
         const effectiveStaleMs = Math.min(Math.max(stallThresholdMs, timeoutMs), MAX_EFFECTIVE_STALL_MS);
         const isStale = silentMs >= effectiveStaleMs;
@@ -347,6 +399,8 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
           toolName: task.toolName,
           detail: task.detail,
           notificationTimeoutSec: task.notificationTimeoutSec || 0,
+          startedAtMs,
+          lastActivityMs,
           elapsedMs,
           silentMs,
           effectiveStaleMs,
@@ -376,6 +430,7 @@ export function collectSubagentMetrics(payload = {}, opts = {}) {
       state,
       activeBgCount: liveBgTasks.length,
       silentMs: maxSilentMs,
+      serverNowMs: nowMs,
       bgTasks: liveBgTasks,
     };
     cache.delete(cacheKey);

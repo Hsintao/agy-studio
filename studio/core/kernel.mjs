@@ -67,10 +67,11 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
       topics.add('settings');
       topics.add('subagent');
     }
-    if (el.matches?.('[data-testid="aux-pane-split"], [data-testid="subagent-tab-composer"], [data-testid="toggle-aux-sidebar"]') ||
-        el.querySelector?.('[data-testid="aux-pane-split"], [data-testid="subagent-tab-composer"]')) {
+    if (el.matches?.('[data-testid="aux-pane-split"], [data-testid="subagent-tab-composer"], [data-testid="subagent-tab-conversation"], [data-testid="toggle-aux-sidebar"]') ||
+        el.querySelector?.('[data-testid="aux-pane-split"], [data-testid="subagent-tab-composer"], [data-testid="subagent-tab-conversation"]')) {
       topics.add('subagent');
       topics.add('composer');
+      topics.add('stream');
     }
     if (el.matches?.('[data-testid="settings-sidebar"], #ag-claude-ux-settings-nav, #ag-claude-ux-settings-panel') ||
         el.querySelector?.('[data-testid="settings-sidebar"], #ag-claude-ux-settings-panel')) {
@@ -116,12 +117,17 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
 
     const t = m.target && (m.target.nodeType === 1 ? m.target : m.target.parentElement);
     let urgent = false;
+    let subagentStreamOnly = false;
 
     if (t && t.closest) {
-      if (t.closest('[data-testid="subagent-tab-composer"], [data-testid="subagent-tab-conversation"]')) {
+      if (t.closest('[data-testid="subagent-tab-composer"]')) {
         topics.add('subagent');
         topics.add('composer');
         urgent = true;
+      } else if (t.closest('[data-testid="subagent-tab-conversation"]')) {
+        topics.add('subagent');
+        topics.add('stream');
+        subagentStreamOnly = true;
       } else if (t.closest('.agy-composer-footer, [data-testid="agent-input-box"], [id="antigravity.agentSidePanelInputBox"]')) {
         topics.add('composer');
         topics.add('stream');
@@ -157,7 +163,7 @@ export function createMagaKernel({ ownFallbackSel = '', minStreamSyncGapMs = 120
     for (let i = 0; i < cap; i++) scanNodeForTopics(added[i], topics);
     const rCap = Math.min(removed.length, 6);
     for (let i = 0; i < rCap; i++) scanNodeForTopics(removed[i], topics);
-    if (topics.has('composer') || topics.has('overview') || topics.has('subagent') || topics.has('settings')) {
+    if (topics.has('composer') || topics.has('overview') || topics.has('settings') || (topics.has('subagent') && !subagentStreamOnly)) {
       urgent = true;
     }
     return urgent;

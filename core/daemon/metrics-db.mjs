@@ -291,34 +291,82 @@ function readChildMetrics(childId, conversationsDir) {
   }
 }
 
+function parseSummaryTimestampMs(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return raw > 1e12 ? Math.floor(raw) : Math.floor(raw * 1000);
+  }
+  const str = String(raw || '').trim();
+  if (!str) return 0;
+  const iso = str.includes('T') ? str : str.replace(' ', 'T');
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function parseRawSummarySubagentMeta(rawSummary) {
+  if (!(rawSummary instanceof Uint8Array) || rawSummary.length === 0) {
+    return { role: '', typeName: '' };
+  }
+  try {
+    const top = parseProto(rawSummary);
+    const metaRaw = top.get(17);
+    if (!(metaRaw instanceof Uint8Array)) return { role: '', typeName: '' };
+    const meta = parseProto(metaRaw);
+    const specRaw = meta.get(8);
+    if (specRaw instanceof Uint8Array) {
+      const spec = parseProto(specRaw);
+      const typeName = readUtf8(spec.get(1)).trim();
+      const role = readUtf8(spec.get(2)).trim();
+      if (role || typeName) return { role, typeName };
+    }
+    return { role: '', typeName: '' };
+  } catch {
+    return { role: '', typeName: '' };
+  }
+}
+
 function readSubagentSummaries(descendantIds, conversationsDir) {
   if (!DatabaseSync || !Array.isArray(descendantIds) || !descendantIds.length || !conversationsDir) return [];
   const sumDbPath = path.join(path.dirname(conversationsDir), 'conversation_summaries.db');
   const info = getDbStatByPath(sumDbPath);
   if (!info) return [];
-  const ids = descendantIds.slice(0, 40).filter((id) => UUID_RE.test(String(id || '')));
+  const ids = descendantIds.slice(0, 64).filter((id) => UUID_RE.test(String(id || '')));
   if (!ids.length) return [];
   try {
     return withReadOnlyDb(sumDbPath, 30, (db) => {
+      const cols = new Set(db.prepare('PRAGMA table_info(conversation_summaries)').all().map((c) => c.name));
+      const selectCols = [
+        'conversation_id',
+        cols.has('title') ? 'title' : "'' AS title",
+        cols.has('agent_name') ? 'agent_name' : "'' AS agent_name",
+        cols.has('status') ? 'status' : "'' AS status",
+        cols.has('not_fully_idle') ? 'not_fully_idle' : '0 AS not_fully_idle',
+        cols.has('killed') ? 'killed' : '0 AS killed',
+        cols.has('last_modified_time') ? 'last_modified_time' : "'' AS last_modified_time",
+        cols.has('raw_summary') ? 'raw_summary' : 'NULL AS raw_summary'
+      ].join(', ');
       const placeholders = ids.map(() => '?').join(',');
       const rows = db
-        .prepare(
-          `SELECT conversation_id, title, agent_name, status, not_fully_idle, killed, last_modified_time FROM conversation_summaries WHERE conversation_id IN (${placeholders})`
-        )
+        .prepare(`SELECT ${selectCols} FROM conversation_summaries WHERE conversation_id IN (${placeholders})`)
         .all(...ids);
-      return rows.map((row) => ({
-        id: String(row.conversation_id || ''),
-        title: String(row.title || '').trim(),
-        agentName: String(row.agent_name || '').trim(),
-        status: String(row.status || '').trim(),
-        running: Boolean(
-          row &&
-            !Number(row.killed) &&
-            (Number(row.not_fully_idle) === 1 || /RUNNING|IN_PROGRESS|ACTIVE/i.test(String(row.status || '')))
-        ),
-        killed: Boolean(Number(row.killed)),
-        lastModifiedTime: String(row.last_modified_time || '')
-      }));
+      return rows.map((row) => {
+        const meta = parseRawSummarySubagentMeta(row.raw_summary);
+        const lastModifiedTime = String(row.last_modified_time || '');
+        return {
+          id: String(row.conversation_id || ''),
+          title: String(row.title || '').trim(),
+          role: meta.role,
+          agentName: String(row.agent_name || '').trim() || meta.typeName,
+          status: String(row.status || '').trim(),
+          running: Boolean(
+            row &&
+              !Number(row.killed) &&
+              (Number(row.not_fully_idle) === 1 || /RUNNING|IN_PROGRESS|ACTIVE/i.test(String(row.status || '')))
+          ),
+          killed: Boolean(Number(row.killed)),
+          lastModifiedTime,
+          lastModifiedMs: parseSummaryTimestampMs(lastModifiedTime)
+        };
+      });
     });
   } catch {
     return [];
@@ -518,20 +566,30 @@ export function parseConversationMetrics(cascadeId, conversationsDir) {
     ].join('');
 
     const subSummaryMap = new Map(readSubagentSummaries(descendantIds, conversationsDir).map((s) => [s.id, s]));
-    const children = descendantIds.slice(0, 24).map((cid) => {
-      const cm = readChildMetrics(cid, conversationsDir);
-      const sm = subSummaryMap.get(cid);
-      return {
-        id: cid,
-        title: sm?.title || '',
-        agentName: sm?.agentName || '',
-        status: sm?.status || '',
-        running: Boolean(sm?.running),
-        killed: Boolean(sm?.killed),
-        calls: cm?.calls || 0,
-        outTok: cm?.totalOut || 0
-      };
-    });
+    const children = descendantIds
+      .map((cid) => {
+        const cm = readChildMetrics(cid, conversationsDir);
+        const sm = subSummaryMap.get(cid);
+        return {
+          id: cid,
+          title: sm?.title || '',
+          role: sm?.role || '',
+          agentName: sm?.agentName || '',
+          status: sm?.status || '',
+          running: Boolean(sm?.running),
+          killed: Boolean(sm?.killed),
+          calls: cm?.calls || 0,
+          outTok: cm?.totalOut || 0,
+          lastModifiedMs: sm?.lastModifiedMs || 0
+        };
+      })
+      .sort((a, b) => {
+        const rank = (x) => (x.running ? 2 : !x.killed ? 1 : 0);
+        const dr = rank(b) - rank(a);
+        if (dr !== 0) return dr;
+        return (b.lastModifiedMs || 0) - (a.lastModifiedMs || 0);
+      })
+      .slice(0, 32);
     const stats = {
       ctx: last.ctx,
       cached: last.cacheRead,
