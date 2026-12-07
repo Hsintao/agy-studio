@@ -224,9 +224,95 @@ function buildConversationRow(state, c, onSelectConversation, { showProjectSub =
   );
 }
 
+function openProjectPickerSheet({ doc, title = '选择项目', items = [], selectedValue = '', onSelect }) {
+  const root = doc?.body;
+  if (!root) return null;
+  root.querySelector('[data-proj-picker="true"]')?.remove();
+
+  const close = () => {
+    overlay.remove();
+    doc.removeEventListener('keydown', onKeydown);
+  };
+  const onKeydown = (ev) => {
+    if (ev.key === 'Escape') close();
+  };
+
+  const groupEl = el('div', { className: 'rc-more-group' });
+  for (const item of items) {
+    const active = item.value === selectedValue;
+    groupEl.appendChild(
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'rc-more-item',
+          role: 'option',
+          'aria-selected': active ? 'true' : 'false',
+          'data-project-value': item.value,
+          onClick: () => {
+            close();
+            onSelect?.(item.value);
+          },
+        },
+        el('span', { className: 'rc-more-ico-badge', 'data-tone': active ? 'accent' : '' }, createSvgIcon('folder', { size: 15 })),
+        el(
+          'span',
+          { className: 'rc-more-row-main' },
+          el('span', { className: 'rc-more-row-title', text: item.label }),
+          item.sub ? el('span', { className: 'rc-more-row-desc', text: item.sub }) : null
+        ),
+        active
+          ? el('span', { className: 'rc-more-role-pill', text: '✓ 已选' })
+          : item.countText
+            ? el('span', { className: 'rc-proj-group-count', text: item.countText })
+            : null
+      )
+    );
+  }
+
+  const sheet = el(
+    'div',
+    {
+      className: 'rc-more-sheet',
+      role: 'dialog',
+      'aria-modal': 'true',
+      'aria-label': title,
+      onClick: (ev) => ev?.stopPropagation?.(),
+    },
+    el(
+      'div',
+      { className: 'rc-more-root-head' },
+      el('span', { className: 'rc-more-root-title', text: title }),
+      el('button', {
+        type: 'button',
+        className: 'rc-more-close-btn',
+        'aria-label': '关闭',
+        text: '×',
+        onClick: close,
+      })
+    ),
+    el('div', { className: 'rc-more-body' }, groupEl)
+  );
+
+  const overlay = el(
+    'div',
+    {
+      className: 'rc-more-menu is-entering',
+      'data-proj-picker': 'true',
+      onClick: close,
+    },
+    sheet
+  );
+
+  doc.addEventListener('keydown', onKeydown);
+  root.appendChild(overlay);
+  return overlay;
+}
+
 export function renderFilterChipsView({
   state,
   refs,
+  resolvedLayoutMode = 'desktop',
   onSelectFilter,
   onSelectGroupBy,
   onToggleSubagents,
@@ -327,37 +413,74 @@ export function renderFilterChipsView({
     } else {
       refs.projFilterRow.classList.remove('rc-hidden');
       const countByProj = new Map();
+      let totalCount = 0;
       for (const c of state.conversations) {
         if (!state.includeSubagents && c.parentConversationId) continue;
+        totalCount += 1;
         const info = resolveConversationProjectInfo(state, c);
         if (info.projectId) {
           countByProj.set(info.projectId, (countByProj.get(info.projectId) || 0) + 1);
         }
       }
-      const projSelect = el(
-        'select',
-        {
-          className: 'rc-select rc-sidebar-proj-select',
-          'aria-label': '按项目筛选对话',
-          value: state.selectedProjectId || '',
-          onChange: (ev) => onSelectProject?.(String(ev?.target?.value || '')),
-        },
-        el('option', {
-          value: '',
-          text: '项目：全部项目',
-          ...(!state.selectedProjectId ? { selected: 'selected' } : {}),
-        }),
-        ...projects.map((p) => {
-          const n = countByProj.get(p.id) || 0;
-          const active = state.selectedProjectId === p.id;
-          return el('option', {
-            value: p.id,
-            text: `${p.name || 'Project'} (${n})`,
-            ...(active ? { selected: 'selected' } : {}),
-          });
-        })
-      );
-      refs.projFilterRow.appendChild(projSelect);
+      if (resolvedLayoutMode === 'mobile') {
+        const activeProj = projects.find((p) => p && p.id === state.selectedProjectId);
+        const currentLabel = activeProj
+          ? `项目：${activeProj.name || 'Project'} (${countByProj.get(activeProj.id) || 0})`
+          : '项目：全部项目';
+        const pickerItems = [
+          { value: '', label: '全部项目', sub: `显示全部 ${totalCount} 条会话`, countText: String(totalCount) },
+          ...projects.map((p) => {
+            const n = countByProj.get(p.id) || 0;
+            return { value: p.id, label: p.name || 'Project', sub: `${n} 条会话`, countText: String(n) };
+          }),
+        ];
+        refs.projFilterRow.appendChild(
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'rc-select rc-sidebar-proj-select',
+              'aria-label': '按项目筛选对话',
+              'aria-haspopup': 'listbox',
+              onClick: () =>
+                openProjectPickerSheet({
+                  doc: refs.projFilterRow.ownerDocument || document,
+                  title: '选择项目',
+                  items: pickerItems,
+                  selectedValue: state.selectedProjectId || '',
+                  onSelect: (val) => onSelectProject?.(val),
+                }),
+            },
+            el('span', { className: 'rc-proj-group-name', text: currentLabel }),
+            el('span', { className: 'rc-proj-chevron', text: '▾' })
+          )
+        );
+      } else {
+        const projSelect = el(
+          'select',
+          {
+            className: 'rc-select rc-sidebar-proj-select',
+            'aria-label': '按项目筛选对话',
+            value: state.selectedProjectId || '',
+            onChange: (ev) => onSelectProject?.(String(ev?.target?.value || '')),
+          },
+          el('option', {
+            value: '',
+            text: '项目：全部项目',
+            ...(!state.selectedProjectId ? { selected: 'selected' } : {}),
+          }),
+          ...projects.map((p) => {
+            const n = countByProj.get(p.id) || 0;
+            const active = state.selectedProjectId === p.id;
+            return el('option', {
+              value: p.id,
+              text: `${p.name || 'Project'} (${n})`,
+              ...(active ? { selected: 'selected' } : {}),
+            });
+          })
+        );
+        refs.projFilterRow.appendChild(projSelect);
+      }
       if (state.selectedProjectId) {
         refs.projFilterRow.appendChild(
           el('button', {

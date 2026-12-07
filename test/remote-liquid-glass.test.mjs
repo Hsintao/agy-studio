@@ -10,7 +10,7 @@ import {
   readInitialAppearancePrefs,
 } from '../remote/pwa/src/mobile-enhancements.mjs';
 import { renderMobileMoreMenu } from '../remote/pwa/src/studio-panel.mjs';
-import { renderSidebarListView } from '../remote/pwa/src/sidebar-view.mjs';
+import { renderFilterChipsView, renderSidebarListView } from '../remote/pwa/src/sidebar-view.mjs';
 
 test('liquid glass preference defaults to on, persists under ui.liquidGlass, and degrades on reduced transparency or missing CSS.supports', () => {
   const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
@@ -245,6 +245,68 @@ test('renderSidebarListView preserves sidebarList.scrollTop when expanding/colla
 
     assert.equal(listEl.querySelectorAll('.rc-convo-item').length, 2, 'beta project should now be expanded');
     assert.equal(listEl.scrollTop, 480, 'scrollTop must stay preserved after expanding project group');
+  } finally {
+    dom.window.close();
+    globalThis.document = prevDoc;
+  }
+});
+
+test('mobile project filter uses custom Liquid Glass picker sheet instead of native white <select>', () => {
+  const dom = new JSDOM(
+    '<!doctype html><html data-glass="on" data-theme="dark"><body><div id="f"></div><div id="g"></div><div id="p"></div></body></html>',
+    { url: 'http://localhost/' }
+  );
+  const prevDoc = globalThis.document;
+  globalThis.document = dom.window.document;
+  try {
+    const refs = {
+      filterRow: dom.window.document.getElementById('f'),
+      groupRow: dom.window.document.getElementById('g'),
+      projFilterRow: dom.window.document.getElementById('p'),
+      navApprovalsBadge: dom.window.document.createElement('span'),
+    };
+    const state = {
+      filter: 'all',
+      sidebarGroupBy: 'auto',
+      includeSubagents: false,
+      selectedProjectId: '',
+      conversations: [
+        { id: '11111111-1111-4111-8111-111111111111', title: 'A', status: 'IDLE', projectId: 'p-1', waitingSteps: [] },
+        { id: '22222222-2222-4222-8222-222222222222', title: 'B', status: 'IDLE', projectId: 'p-2', waitingSteps: [] },
+      ],
+      studioOverview: {
+        projects: [
+          { id: 'p-1', name: 'gemini-test' },
+          { id: 'p-2', name: 'shenmo-port' },
+        ],
+        worktreeByCid: {},
+      },
+    };
+    let picked = null;
+    renderFilterChipsView({
+      state,
+      refs,
+      resolvedLayoutMode: 'mobile',
+      onSelectProject: (val) => {
+        picked = val;
+      },
+    });
+    assert.equal(refs.projFilterRow.querySelector('select'), null, 'mobile must not render native <select>');
+    const trigger = refs.projFilterRow.querySelector('button.rc-sidebar-proj-select');
+    assert.ok(trigger);
+    assert.match(trigger.textContent, /项目：全部项目/);
+
+    trigger.click();
+    const overlay = dom.window.document.body.querySelector('[data-proj-picker="true"].rc-more-menu');
+    assert.ok(overlay, 'clicking trigger should open glass .rc-more-menu picker');
+    assert.ok(overlay.querySelector('.rc-more-sheet'), 'picker should reuse .rc-more-sheet Liquid Glass surface');
+    const opts = overlay.querySelectorAll('.rc-more-item[role="option"]');
+    assert.equal(opts.length, 3);
+    assert.equal(opts[0].getAttribute('aria-selected'), 'true');
+
+    opts[1].click();
+    assert.equal(picked, 'p-1');
+    assert.equal(dom.window.document.body.querySelector('[data-proj-picker="true"]'), null, 'selecting closes picker');
   } finally {
     dom.window.close();
     globalThis.document = prevDoc;

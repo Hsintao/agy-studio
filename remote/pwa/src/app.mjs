@@ -304,6 +304,7 @@ function ensureGlobalUiListeners() {
       const nextMode = getResolvedLayoutMode();
       applyLayoutAttrs();
       if (state.identity && prevMode && prevMode !== nextMode) {
+        renderFilterChips();
         renderSidebarList();
         renderDecisionInbox();
       }
@@ -1146,6 +1147,7 @@ function renderFilterChips() {
   renderFilterChipsView({
     state,
     refs: ensureWorkspaceShell(),
+    resolvedLayoutMode: getResolvedLayoutMode(),
     onSelectFilter: (id) => {
       state.filter = id;
       renderFilterChips();

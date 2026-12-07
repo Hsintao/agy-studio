@@ -9,7 +9,7 @@ html,body{max-width:100%;overflow-x:hidden}
 [data-layout-mode="mobile"] .rc-topbar-title{font-size:18px;font-weight:700}
 [data-layout-mode="mobile"] .rc-sidebar-head{padding:12px 16px 6px;gap:10px;max-width:100%}
 [data-layout-mode="mobile"] .rc-search-row{gap:8px;width:100%;min-width:0}
-[data-layout-mode="mobile"] .rc-sidebar-proj-select{width:100%;min-height:44px;border-radius:14px;background:var(--rc-surface);border:1px solid var(--rc-border);padding:0 14px;font-size:14px}
+[data-layout-mode="mobile"] .rc-sidebar-proj-select{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px;border-radius:14px;padding:0 14px;font-size:14px;cursor:pointer}
 [data-layout-mode="mobile"] .rc-chip{font-size:12.5px;padding:6px 10px;background:var(--rc-surface);border:1px solid var(--rc-border);color:var(--rc-muted)}
 [data-layout-mode="mobile"] .rc-chip[aria-pressed="true"]{background:var(--rc-accent-soft);color:var(--rc-accent);border-color:color-mix(in srgb,var(--rc-accent) 42%,transparent)}
 [data-layout-mode="mobile"] :is(.rc-pinned-items .rc-convo-item,.rc-convo-item.is-pinned){position:relative;overflow:hidden;background:var(--rc-surface);border:1px solid var(--rc-border);border-radius:18px;padding:12px 12px 12px 16px}
