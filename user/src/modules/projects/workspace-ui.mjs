@@ -631,12 +631,8 @@ export function createProjectWorkspaceUi(ctx) {
       ? `<span class="ag-pd-repo-branch" title="${escapeHtml(git.branch)}">${escapeHtml(git.branch)}</span>`
       : '';
 
-    const raceBtnHtml = git
-      ? `<button type="button" class="ag-pd-race-btn" data-ag-pd-fork-race="true" title="${escapeHtml(L('分叉 2-3 个独立工作树并发起多模型赛马对比', 'Fork 2-3 isolated worktrees for side-by-side model race'))}">${escapeHtml(L('分叉赛马', 'Fork & Race'))}</button>`
-      : '';
-
     const rightPills = git
-      ? `<div class="ag-pd-repo-pills">${branchPillHtml}${dirtyPillHtml}${raceBtnHtml}${extBtnHtml}</div>`
+      ? `<div class="ag-pd-repo-pills">${branchPillHtml}${dirtyPillHtml}${extBtnHtml}</div>`
       : isLoading
         ? `<div class="ag-pd-repo-pills"><span class="ag-pd-repo-status ag-pd-repo-loading">${L('读取中…', 'Loading…')}</span>${extBtnHtml}</div>`
         : extBtnHtml

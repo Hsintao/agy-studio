@@ -970,7 +970,6 @@ export function createWorktreeUiController(ctx) {
       <div class="ag-pd-wt-bar">
         ${chipsHtml}
         <button type="button" class="ag-pd-wt-add" data-ag-pd-wt-create-toggle="true" title="${escapeHtml(L('新建隔离 worktree', 'New isolated worktree'))}">+ Worktree</button>
-        <button type="button" class="ag-pd-wt-race" data-ag-pd-fork-race="true" title="${escapeHtml(L('分叉工作树赛马竞技场', 'Open Fork & Race Arena'))}">${escapeHtml(L('分叉赛马', 'Race'))}</button>
       </div>
       ${policyBarHtml}
       ${nudgeHtml}

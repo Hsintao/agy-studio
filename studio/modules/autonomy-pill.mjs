@@ -1758,12 +1758,6 @@ export function createAutonomyPillRuntime({
     return pillVisualChanged;
   }
 
-  const isHigherModalOpen = () =>
-    Boolean(
-      typeof document !== 'undefined' &&
-        document.querySelector?.('#agy-fork-race-modal[data-open="true"]')
-    );
-
   const onDocClick = (e) => {
     if (!menuOpen) return;
     const pill = document.getElementById(PILL_ID);
@@ -1780,7 +1774,6 @@ export function createAutonomyPillRuntime({
   };
   const onDocKey = (e) => {
     if (!menuOpen || e.key !== 'Escape') return;
-    if (isHigherModalOpen()) return;
     e.preventDefault();
     e.stopPropagation();
     closeMenu();

@@ -151,12 +151,12 @@ export function renderAutonomyProfileSection(p, { state, L }) {
     : '';
 
   const cardsHtml = profiles
-    .map(([id, name, tag, desc, traits]) => {
+    .map(([id, name, tag, desc, summary]) => {
       const active = activeProfile === id;
       return bt(
         `profile-card${active ? ' is-active' : ''}`,
         `role="radio" data-ms-profile="${id}" aria-checked="${active ? 'true' : 'false'}" data-custom="${active && isCustom ? '1' : '0'}"`,
-        `${sp('profile-top', `${sp('profile-name-wrap', `${sp('profile-ico', getAutonomyIconSvgHtml(id, { size: 13.5, className: 'agy-ms-profile-svg' }), ' aria-hidden="true"')}${sp('profile-name', esc(name))}`)}${tag ? sp('profile-tag', esc(tag)) : ''}`)}${sp('profile-desc', esc(desc))}${sp('profile-traits', esc(traits))}`
+        `${sp('profile-top', `${sp('profile-name-wrap', `${sp('profile-ico', getAutonomyIconSvgHtml(id, { size: 13.5, className: 'agy-ms-profile-svg' }), ' aria-hidden="true"')}${sp('profile-name', esc(name))}`)}${tag ? sp('profile-tag', esc(tag)) : ''}`)}${sp('profile-desc', esc(desc))}${sp('profile-summary', esc(summary))}`
       );
     })
     .join('');
