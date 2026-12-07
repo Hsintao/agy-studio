@@ -139,6 +139,11 @@ export function resolveConversationProjectInfo(state, c) {
   return { key: 'standalone', projectId: '', name: '独立会话', project: null };
 }
 
+function syncAnimPhase(node, periodMs) {
+  if (node?.style?.setProperty) node.style.setProperty('animation-delay', `-${Date.now() % periodMs}ms`);
+  return node;
+}
+
 function buildConversationRow(state, c, onSelectConversation, { showProjectSub = false, onOpenConvoActions = null, unreadSet = null } = {}) {
   const waitCount = getEffectiveWaitingCount(state, c);
   const statusInfo = normalizeRunStatus(c.status);
@@ -160,6 +165,8 @@ function buildConversationRow(state, c, onSelectConversation, { showProjectSub =
     'data-bg': bgActive && waitCount === 0 ? 'true' : 'false',
     'data-unread': isUnread ? 'true' : 'false',
   });
+  if (fgRunning && waitCount === 0) syncAnimPhase(dotEl, 850);
+  else if (bgActive && waitCount === 0) syncAnimPhase(dotEl, 2600);
   const unreadBadge =
     c.pinned && isUnread && waitCount === 0 && !fgRunning
       ? el('span', { className: 'rc-proj-unread-badge', text: '未读' })
@@ -323,7 +330,7 @@ function buildRunningBadge(count) {
   return el(
     'span',
     { className: 'rc-proj-running-badge', title: `${count} 个进行中会话` },
-    el('span', { className: 'rc-proj-run-dot', 'aria-hidden': 'true' }),
+    syncAnimPhase(el('span', { className: 'rc-proj-run-dot', 'aria-hidden': 'true' }), 850),
     el('span', { text: `${count} 进行` })
   );
 }
