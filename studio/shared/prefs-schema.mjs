@@ -67,7 +67,7 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   sidebarProjectMaxTotal: 8,
   sidebarProjectSortMode: 'recent',
   sidebarProjectSortCooldownSec: 300,
-  // Review Gate (Carbon High / Opus High)
+  // Review Gate (Carbon High / Opus High / Codex)
   opusGateMode: 'semi',
   opusGateModel: 'opus',
   opusGateCarbonFallback: false,
@@ -75,6 +75,9 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   opusGateMinQuotaWeeklyPct: 15,
   opusGateMaxAutoPerSession: 2,
   opusGateCheckpoints: { plan: true, risk: true, debug: true, stop: true },
+  // Optional Codex CLI Review Plugin
+  codexPluginEnabled: false,
+  codexRelayAllowedRepos: [],
   // Auto-Compact
   autoCompactMode: 'semi',
   autoCompactThresholdPct: 50,
@@ -106,7 +109,7 @@ export const STUDIO_PREFS_ENUMS = {
   quotaDisplayMode: new Set(['used', 'remaining']),
   sidebarProjectSortMode: new Set(['recent', 'fixed', 'name', 'usage']),
   opusGateMode: new Set(['off', 'semi', 'auto']),
-  opusGateModel: new Set(['carbon', 'opus']),
+  opusGateModel: new Set(['carbon', 'opus', 'codex']),
   autoCompactMode: new Set(['off', 'semi', 'auto']),
   anchorsMode: new Set(['off', 'semi']),
   fleetVerifyMode: new Set(['off', 'semi', 'auto']),
@@ -256,6 +259,40 @@ export function resolveAutonomyProfileState(prefs) {
   };
 }
 
+export function normalizeRepoAllowlistPath(raw) {
+  if (typeof raw !== 'string') return '';
+  let s = raw.trim();
+  if (!s) return '';
+  if (s.length > 1 && !/^[A-Za-z]:[\\/]$/.test(s)) {
+    s = s.replace(/[\\/]+$/, '');
+  }
+  return s;
+}
+
+export function isSameRepoAllowlistPath(a, b) {
+  const na = normalizeRepoAllowlistPath(a);
+  const nb = normalizeRepoAllowlistPath(b);
+  if (!na || !nb) return false;
+  if (/^[A-Za-z]:/.test(na) || /^[A-Za-z]:/.test(nb)) {
+    return na.replace(/\//g, '\\').toLowerCase() === nb.replace(/\//g, '\\').toLowerCase();
+  }
+  return na === nb;
+}
+
+export function sanitizeCodexRelayAllowedRepos(raw, fallback = DEFAULT_STUDIO_PREFS.codexRelayAllowedRepos) {
+  const list = Array.isArray(raw) ? raw : Array.isArray(fallback) ? fallback : [];
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    const s = normalizeRepoAllowlistPath(item);
+    if (!s || seen.has(s)) continue;
+    seen.add(s);
+    out.push(s);
+    if (out.length >= 32) break;
+  }
+  return out;
+}
+
 export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
   const def = defaults && typeof defaults === 'object' ? defaults : DEFAULT_STUDIO_PREFS;
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -365,6 +402,8 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     opusGateMinQuotaWeeklyPct: clampInt(src.opusGateMinQuotaWeeklyPct, 5, 60, def.opusGateMinQuotaWeeklyPct),
     opusGateMaxAutoPerSession: clampInt(src.opusGateMaxAutoPerSession, 1, 5, def.opusGateMaxAutoPerSession),
     opusGateCheckpoints: sanitizeOpusCheckpoints(src.opusGateCheckpoints, def),
+    codexPluginEnabled: boolOr('codexPluginEnabled', Boolean(def.codexPluginEnabled)),
+    codexRelayAllowedRepos: sanitizeCodexRelayAllowedRepos(src.codexRelayAllowedRepos, def.codexRelayAllowedRepos),
     autoCompactMode,
     autoCompactThresholdPct: clampInt(src.autoCompactThresholdPct, 25, 85, def.autoCompactThresholdPct),
     autoCompactMinWaitSec: clampInt(src.autoCompactMinWaitSec, 60, 3600, def.autoCompactMinWaitSec),

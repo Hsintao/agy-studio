@@ -1,0 +1,661 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const realpathNative = fs.realpathSync.native || fs.realpathSync;
+const HERMETIC_STATE = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-codex-wiring-state-')));
+process.env.ANTI_CLAUDE_STATE_DIR = HERMETIC_STATE;
+process.on('exit', () => {
+  try {
+    fs.rmSync(HERMETIC_STATE, { recursive: true, force: true });
+  } catch {}
+});
+
+const { buildPinnedMcpConfigJson } = await import('../studio/daemon/plugin-sync.mjs');
+const {
+  CODEX_ACTIONS,
+  CODEX_PLUGIN_FILES,
+  CODEX_PLUGIN_NAME,
+  handleCodexRpc,
+  isCodexPluginInstalled,
+  probeLocalCodexStatus,
+  syncCodexPlugin,
+} = await import('../studio/daemon/codex-service.mjs');
+const { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } = await import('../studio/shared/prefs-schema.mjs');
+const {
+  INSTALL_MANIFEST,
+  MANAGED_PLUGINS_DEFAULT,
+  MANAGED_PLUGINS_OPTIONAL,
+  buildInstallPlan,
+} = await import('../studio/install-manifest.mjs');
+const { readRemoteStudioPrefs } = await import('../core/daemon/remote/studio-bridge.mjs');
+const {
+  evaluateQuotaPolicy,
+  isSelfOrHigherModel,
+  loadPrefs,
+  resolveReviewerSpec,
+} = await import('../studio/plugin/maga-opus-gate/hooks/lib/quota-probe.mjs');
+const { evaluateHookEvent, evaluatePreflight } = await import(
+  '../studio/plugin/maga-opus-gate/hooks/gate-check.mjs'
+);
+const { buildOpusHandoffBrief, getOpusGateStatus } = await import('../studio/daemon/opus-gate-service.mjs');
+const { createStudioPrefsRuntime } = await import('../studio/modules/studio-prefs.mjs');
+const { bindSettingsRootEvents } = await import('../studio/modules/settings/events.mjs');
+const { renderL1, renderL3OpusGate } = await import('../studio/modules/settings/views.mjs');
+const { REVIEWER_META, createOpusGatePillRuntime, normalizeReviewerModel } = await import(
+  '../studio/modules/opus-gate-pill.mjs'
+);
+const { createAutonomyPillRuntime, resolveAutonomyPillViewModel } = await import(
+  '../studio/modules/autonomy-pill.mjs'
+);
+
+let JSDOM = null;
+try {
+  JSDOM = createRequire(process.env.JSDOM_FROM || import.meta.url)('jsdom').JSDOM;
+} catch {}
+const skipDom = JSDOM ? false : 'jsdom not installed';
+
+function makeTempWorkspace(prefix = 'codex-wiring-') {
+  const root = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  const stateDir = path.join(root, 'state');
+  const pluginsDir = path.join(root, 'plugins');
+  const srcPluginDir = path.join(root, 'src-maga-codex');
+  const proposalsDir = path.join(stateDir, 'opus-gate-proposals');
+  const pluginDataDir = path.join(stateDir, 'opus-gate-data');
+  const codexHome = path.join(root, 'codex-home');
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(pluginsDir, { recursive: true });
+  fs.mkdirSync(srcPluginDir, { recursive: true });
+  fs.mkdirSync(proposalsDir, { recursive: true });
+  fs.mkdirSync(pluginDataDir, { recursive: true });
+  fs.mkdirSync(codexHome, { recursive: true });
+  return {
+    root,
+    stateDir,
+    pluginsDir,
+    srcPluginDir,
+    proposalsDir,
+    pluginDataDir,
+    codexHome,
+    studioPrefsFile: path.join(stateDir, 'studio-prefs.json'),
+    quotaStateFile: path.join(stateDir, 'quota-state.json'),
+    cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
+  };
+}
+
+function populateSyntheticCodexPluginSrc(srcDir) {
+  for (const rel of CODEX_PLUGIN_FILES) {
+    const abs = path.join(srcDir, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    if (rel === 'mcp_config.json') {
+      fs.writeFileSync(
+        abs,
+        JSON.stringify(
+          {
+            mcpServers: {
+              'maga-codex': {
+                command: 'node',
+                args: ['${PLUGIN_ROOT}/mcp/codex-mcp-server.mjs'],
+                env: { PLUGIN_DIR: '${PLUGIN_ROOT}' },
+              },
+            },
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+    } else {
+      fs.writeFileSync(abs, `// synthetic ${rel}\n`, 'utf8');
+    }
+  }
+}
+
+test('buildPinnedMcpConfigJson pins unquoted absolute nodeBin and expands ${PLUGIN_ROOT} across OS paths', () => {
+  const raw = JSON.stringify({
+    mcpServers: {
+      'maga-codex': {
+        command: 'node',
+        args: ['${PLUGIN_ROOT}/mcp/codex-mcp-server.mjs', '--root', '${PLUGIN_ROOT}'],
+        env: {
+          MAGA_CODEX_ROOT: '${PLUGIN_ROOT}',
+          PLAIN: 'unchanged',
+        },
+      },
+      other: {
+        command: 'python3',
+        args: ['${PLUGIN_ROOT}/helper.py'],
+      },
+    },
+  });
+
+  const winOut = buildPinnedMcpConfigJson(raw, {
+    nodeBin: 'C:\\Program Files\\nodejs\\node.exe',
+    pluginDir: 'C:\\Users\\Alice Smith\\.gemini\\config\\plugins\\maga-codex',
+  });
+  const winParsed = JSON.parse(winOut);
+  assert.equal(winParsed.mcpServers['maga-codex'].command, 'C:\\Program Files\\nodejs\\node.exe');
+  assert.equal(winParsed.mcpServers['maga-codex'].command.startsWith("'"), false);
+  assert.equal(winParsed.mcpServers['maga-codex'].command.startsWith('"'), false);
+  assert.equal(
+    winParsed.mcpServers['maga-codex'].args[0],
+    'C:\\Users\\Alice Smith\\.gemini\\config\\plugins\\maga-codex/mcp/codex-mcp-server.mjs'
+  );
+  assert.equal(
+    winParsed.mcpServers['maga-codex'].args[2],
+    'C:\\Users\\Alice Smith\\.gemini\\config\\plugins\\maga-codex'
+  );
+  assert.equal(
+    winParsed.mcpServers['maga-codex'].env.MAGA_CODEX_ROOT,
+    'C:\\Users\\Alice Smith\\.gemini\\config\\plugins\\maga-codex'
+  );
+  assert.equal(winParsed.mcpServers['maga-codex'].env.PLAIN, 'unchanged');
+  assert.equal(winParsed.mcpServers.other.command, 'python3');
+
+  const macOut = buildPinnedMcpConfigJson(raw, {
+    nodeBin: '/opt/homebrew/bin/node',
+    pluginDir: '/Users/alice/.gemini/config/plugins/maga-codex',
+  });
+  const macParsed = JSON.parse(macOut);
+  assert.equal(macParsed.mcpServers['maga-codex'].command, '/opt/homebrew/bin/node');
+  assert.equal(
+    macParsed.mcpServers['maga-codex'].args[0],
+    '/Users/alice/.gemini/config/plugins/maga-codex/mcp/codex-mcp-server.mjs'
+  );
+});
+
+test('syncCodexPlugin installs, pins mcp_config.json, never copies auth secrets, and removes cleanly', async () => {
+  const dirs = makeTempWorkspace('codex-sync-');
+  try {
+    populateSyntheticCodexPluginSrc(dirs.srcPluginDir);
+    const fakeAuthVal = ['sk', 'secret-do-not-copy'].join('-');
+    fs.writeFileSync(path.join(dirs.codexHome, 'auth.json'), JSON.stringify({ OPENAI_API_KEY: fakeAuthVal }));
+
+    assert.equal(CODEX_PLUGIN_NAME, 'maga-codex');
+    assert.ok(CODEX_ACTIONS.has('syncCodexPlugin'));
+    assert.ok(CODEX_ACTIONS.has('getCodexStatus'));
+    assert.equal(isCodexPluginInstalled({ pluginsDir: dirs.pluginsDir }), false);
+
+    const syncRes = await handleCodexRpc(
+      'syncCodexPlugin',
+      {},
+      {
+        pluginsDir: dirs.pluginsDir,
+        pluginSrcDir: dirs.srcPluginDir,
+        nodeExecPath: '/usr/local/bin/node',
+        nodePathResolver: (p) => p,
+      }
+    );
+    assert.equal(syncRes.ok, true);
+    assert.equal(syncRes.installed, true);
+    assert.equal(syncRes.pinned, true);
+    assert.equal(isCodexPluginInstalled({ pluginsDir: dirs.pluginsDir }), true);
+
+    const targetDir = path.join(dirs.pluginsDir, 'maga-codex');
+    assert.equal(fs.existsSync(path.join(targetDir, 'auth.json')), false);
+    const mcpText = fs.readFileSync(path.join(targetDir, 'mcp_config.json'), 'utf8');
+    assert.equal(mcpText.includes(['sk', 'secret-do-not-copy'].join('-')), false);
+    const mcpParsed = JSON.parse(mcpText);
+    assert.equal(mcpParsed.mcpServers['maga-codex'].command, '/usr/local/bin/node');
+    assert.equal(
+      mcpParsed.mcpServers['maga-codex'].args[0],
+      path.join(targetDir, 'mcp/codex-mcp-server.mjs')
+    );
+
+    const rmRes = syncCodexPlugin({ remove: true }, { pluginsDir: dirs.pluginsDir });
+    assert.equal(rmRes.ok, true);
+    assert.equal(rmRes.installed, false);
+    assert.equal(fs.existsSync(targetDir), false);
+  } finally {
+    dirs.cleanup();
+  }
+});
+
+test('probeLocalCodexStatus fails soft without codex CLI and parses config.toml relay metadata without reading auth.json', async () => {
+  const dirs = makeTempWorkspace('codex-probe-');
+  try {
+    fs.writeFileSync(
+      path.join(dirs.codexHome, 'auth.json'),
+      JSON.stringify({ tokens: { access_token: 'super-secret-jwt' } }),
+      'utf8'
+    );
+    const missingCli = probeLocalCodexStatus({
+      pluginsDir: dirs.pluginsDir,
+      codexHome: dirs.codexHome,
+      execFileSyncFn: () => {
+        const err = new Error('ENOENT');
+        err.code = 'ENOENT';
+        throw err;
+      },
+    });
+    assert.equal(missingCli.ok, true);
+    assert.equal(missingCli.codexAvailable, false);
+    assert.equal(missingCli.pluginInstalled, false);
+    assert.equal(missingCli.configPresent, false);
+    assert.equal(missingCli.isThirdPartyRelay, false);
+    assert.equal(JSON.stringify(missingCli).includes('super-secret-jwt'), false);
+
+    fs.writeFileSync(
+      path.join(dirs.codexHome, 'config.toml'),
+      [
+        'model_provider = "crs"',
+        '[model_providers.crs]',
+        'name = "crs"',
+        'base_url = "https://relay.example.com/openai"',
+      ].join('\n'),
+      'utf8'
+    );
+    const relayRes = await handleCodexRpc(
+      'getCodexStatus',
+      {},
+      {
+        pluginsDir: dirs.pluginsDir,
+        codexHome: dirs.codexHome,
+        execFileSyncFn: () => 'codex-cli 0.25.0\n',
+      }
+    );
+    assert.equal(relayRes.ok, true);
+    assert.equal(relayRes.codexAvailable, true);
+    assert.equal(relayRes.codexVersion, 'codex-cli 0.25.0');
+    assert.equal(relayRes.configPresent, true);
+    assert.equal(relayRes.provider, 'crs');
+    assert.equal(relayRes.isThirdPartyRelay, true);
+    assert.equal(JSON.stringify(relayRes).includes('super-secret-jwt'), false);
+    assert.equal('auth' in relayRes, false);
+
+    fs.writeFileSync(
+      path.join(dirs.codexHome, 'config.toml'),
+      'model_provider = "openai"\n',
+      'utf8'
+    );
+    const officialRes = probeLocalCodexStatus({
+      pluginsDir: dirs.pluginsDir,
+      codexHome: dirs.codexHome,
+      execFileSyncFn: () => 'codex-cli 0.25.0\n',
+    });
+    assert.equal(officialRes.provider, 'openai');
+    assert.equal(officialRes.isThirdPartyRelay, false);
+  } finally {
+    dirs.cleanup();
+  }
+});
+
+test('prefs-schema, install-manifest, INSTALL.md, and remote studio-bridge handle codex fields hermetically', () => {
+  assert.equal(DEFAULT_STUDIO_PREFS.codexPluginEnabled, false);
+  assert.deepEqual(DEFAULT_STUDIO_PREFS.codexRelayAllowedRepos, []);
+  assert.equal(DEFAULT_STUDIO_PREFS.opusGateModel, 'opus');
+
+  const rawRepos = Array.from({ length: 40 }, (_, i) => `  /tmp/repo-${i}/  `);
+  rawRepos.unshift('/tmp/repo-0', '', 123, '   ', 'C:\\Work\\Proj\\');
+  const sanitized = sanitizeStudioPrefs({
+    codexPluginEnabled: true,
+    codexRelayAllowedRepos: rawRepos,
+    opusGateModel: 'codex',
+  });
+  assert.equal(sanitized.codexPluginEnabled, true);
+  assert.equal(sanitized.opusGateModel, 'codex');
+  assert.equal(sanitized.codexRelayAllowedRepos.length, 32);
+  assert.equal(sanitized.codexRelayAllowedRepos[0], '/tmp/repo-0');
+  assert.equal(sanitized.codexRelayAllowedRepos[1], 'C:\\Work\\Proj');
+
+  assert.equal(sanitizeStudioPrefs({ codexPluginEnabled: 'yes', opusGateModel: 'bogus' }).codexPluginEnabled, false);
+  assert.equal(sanitizeStudioPrefs({ opusGateModel: 'bogus' }).opusGateModel, 'opus');
+
+  assert.equal(MANAGED_PLUGINS_DEFAULT.includes('maga-codex'), false);
+  assert.equal(MANAGED_PLUGINS_OPTIONAL.includes('maga-codex'), true);
+  assert.deepEqual(buildInstallPlan({ withRules: true }).plugins.optionalEnabled, ['maga-fast-io']);
+
+  const installDoc = fs.readFileSync(path.join(REPO, 'INSTALL.md'), 'utf8');
+  for (const name of [...INSTALL_MANIFEST.managedPluginsDefault, ...INSTALL_MANIFEST.managedPluginsOptional]) {
+    assert.ok(installDoc.includes(name), `INSTALL.md missing ${name}`);
+  }
+
+  const dirs = makeTempWorkspace('codex-bridge-');
+  try {
+    fs.writeFileSync(
+      dirs.studioPrefsFile,
+      JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex', codexPluginEnabled: true })
+    );
+    const remotePrefs = readRemoteStudioPrefs({ studioPrefsFile: dirs.studioPrefsFile });
+    assert.equal(remotePrefs.opusGateModel, 'codex');
+    assert.equal(remotePrefs.codexPluginEnabled, true);
+    assert.equal('codexRelayAllowedRepos' in remotePrefs, false);
+  } finally {
+    dirs.cleanup();
+  }
+});
+
+test('quota-probe, gate-check, and opus-gate-service route opusGateModel=codex to codex_review without Claude/Gemini quota blocking', async () => {
+  const dirs = makeTempWorkspace('codex-gate-');
+  try {
+    const spec = resolveReviewerSpec('codex');
+    assert.deepEqual(spec, {
+      key: 'codex',
+      modelId: 'codex-cli',
+      workerName: 'codex_review',
+      label: 'Codex CLI (Read-Only)',
+      pool: 'codex',
+    });
+    assert.equal(isSelfOrHigherModel('codex', 'Claude Opus 5.5 (High)'), false);
+    assert.equal(isSelfOrHigherModel('codex', 'Gemini 4 Carbon (High)'), false);
+
+    fs.writeFileSync(
+      dirs.studioPrefsFile,
+      JSON.stringify({
+        ...DEFAULT_STUDIO_PREFS,
+        opusGateMode: 'auto',
+        opusGateModel: 'codex',
+        codexPluginEnabled: true,
+        opusGateMinQuota5hPct: 20,
+        opusGateMinQuotaWeeklyPct: 15,
+      })
+    );
+    fs.writeFileSync(
+      dirs.quotaStateFile,
+      JSON.stringify({
+        schema: 1,
+        updatedAt: 500_000,
+        claude: { fiveHourRemainingPct: 0, weeklyRemainingPct: 0 },
+        gemini: { fiveHourRemainingPct: 0, weeklyRemainingPct: 0 },
+      })
+    );
+
+    const loadedPrefs = loadPrefs(dirs.studioPrefsFile);
+    assert.equal(loadedPrefs.opusGateModel, 'codex');
+    const qp = evaluateQuotaPolicy(loadedPrefs, {
+      claude5hPct: 0,
+      claudeWeeklyPct: 0,
+      gemini5hPct: 0,
+      geminiWeeklyPct: 0,
+    });
+    assert.equal(qp.healthy, true);
+    assert.equal(qp.reviewerModel, 'codex');
+    assert.equal(qp.workerName, 'codex_review');
+    assert.equal(qp.quotaPool, 'codex');
+    assert.equal(qp.pool5hPct, null);
+    assert.equal(qp.poolWeeklyPct, null);
+
+    const hookOpts = {
+      stateDir: dirs.stateDir,
+      studioPrefsFile: dirs.studioPrefsFile,
+      quotaStateFile: dirs.quotaStateFile,
+      proposalsDir: dirs.proposalsDir,
+      pluginDataDir: dirs.pluginDataDir,
+      now: 500_000,
+    };
+
+    const pre = evaluatePreflight(
+      {
+        kind: 'risk',
+        model: 'Claude Opus 5.5 (High)',
+        reason: 'Cross-family Codex verification',
+        cid: 'conv_codex_pre_1',
+      },
+      hookOpts
+    );
+    assert.equal(pre.action, 'run_swarm');
+    assert.equal(pre.reviewerModel, 'codex');
+    assert.equal(pre.workerName, 'codex_review');
+    assert.equal(pre.quotaPool, 'codex');
+    assert.equal(pre.dispatchTool, 'codex_review');
+    assert.match(pre.dispatchGuidance || '', /codex_review/);
+    assert.doesNotMatch(pre.dispatchGuidance || '', /swarm add/);
+
+    const complexPlan = `# Refactor\n${'- step item\n'.repeat(8)}${'x'.repeat(1300)}`;
+    const planGate = evaluateHookEvent(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: 'conv_codex_plan_1',
+        modelName: 'Claude Opus 5.5 (High)',
+        toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan } },
+      },
+      hookOpts
+    );
+    assert.equal(planGate.decision, 'deny');
+    assert.match(planGate.reason, /codex_review/);
+    assert.doesNotMatch(planGate.reason, /invoke `swarm`/);
+
+    evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: 'conv_codex_stop_1',
+        cwd: dirs.root,
+        modelName: 'Claude Opus 5.5 (High)',
+        toolCall: { name: 'edit_file', args: { Path: path.join(dirs.root, 'studio', 'daemon', 'codex-service.mjs') } },
+      },
+      hookOpts
+    );
+    const stopGate = evaluateHookEvent(
+      {
+        hookEventName: 'Stop',
+        conversationId: 'conv_codex_stop_1',
+        modelName: 'Claude Opus 5.5 (High)',
+        terminationReason: 'NO_TOOL_CALL',
+      },
+      {
+        ...hookOpts,
+        gitSummary: {
+          changedFiles: 1,
+          changedLines: 40,
+          gitHighRisk: ['studio/daemon/codex-service.mjs'],
+          diffHash: 'codex_h1',
+        },
+      }
+    );
+    assert.equal(stopGate.decision, 'continue');
+    assert.match(stopGate.reason, /codex_review/);
+    assert.doesNotMatch(stopGate.reason, /invoke `swarm`/);
+
+    const status = getOpusGateStatus(
+      { cascadeId: 'conv_codex_status_1' },
+      {
+        studioPrefs: loadedPrefs,
+        pluginsDir: dirs.pluginsDir,
+        quotaStateFile: dirs.quotaStateFile,
+        proposalsDir: dirs.proposalsDir,
+        now: 500_000,
+      }
+    );
+    assert.equal(status.ok, true);
+
+    const brief = await buildOpusHandoffBrief(
+      { cascadeId: 'conv_codex_brief_1', kind: 'risk' },
+      {
+        studioPrefs: loadedPrefs,
+        quotaStateFile: dirs.quotaStateFile,
+        proposalsDir: dirs.proposalsDir,
+        now: 500_000,
+      }
+    );
+    assert.equal(brief.ok, true);
+    assert.equal(brief.reviewerModel, 'codex');
+    assert.equal(brief.workerName, 'codex_review');
+    assert.equal(brief.quotaPool, 'codex');
+    assert.match(brief.swarmPrompt, /codex_review/);
+    assert.doesNotMatch(brief.swarmPrompt, /via `swarm`/);
+  } finally {
+    dirs.cleanup();
+  }
+});
+
+test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill support codex cleanly under invariants', { skip: skipDom }, async () => {
+  assert.equal(normalizeReviewerModel('codex'), 'codex');
+  assert.equal(REVIEWER_META.codex.shortLabel, 'Codex');
+
+  const l3Html = renderL3OpusGate(
+    {
+      ...DEFAULT_STUDIO_PREFS,
+      opusGateModel: 'codex',
+      codexPluginEnabled: true,
+      codexRelayAllowedRepos: ['/Users/alice/repo-a'],
+    },
+    { L: (zh, en) => `${zh}|${en}` }
+  );
+  assert.match(l3Html, /data-ms-seg-val="codex"/);
+  assert.match(l3Html, /data-ms-key="codexPluginEnabled"/);
+  assert.match(l3Html, /\/Users\/alice\/repo-a/);
+
+  const l1Html = renderL1(
+    { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' },
+    { modules: {}, cjkFontScale: '95' },
+    { executors: [] },
+    {
+      studioPrefs: { getHostPref: () => 0, getStepStreamMode: () => 'inline' },
+      state: { autonomyAdvancedOpen: true },
+      L: (zh, en) => `${zh}|${en}`,
+    }
+  );
+  assert.match(l1Html, /data-ms-seg-val="codex"/);
+
+  const vm = resolveAutonomyPillViewModel({
+    cid: 'c1',
+    isZh: false,
+    prefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' },
+    review: { activeReview: { id: 'sub1', model: 'codex' }, defaultModel: 'codex' },
+  });
+  assert.equal(vm.reviewerModel, 'codex');
+  assert.equal(vm.label, 'Codex Reviewing');
+
+  const cid = 'conv_codex_dom_1';
+  const dom = new JSDOM(
+    `<!doctype html><html data-ag-ux-lang="en-US"><body>
+      <div id="antigravity.agentSidePanelInputBox">
+        <div data-lexical-editor="true"></div>
+        <div class="agy-composer-footer"><div class="left-group"></div><div class="right-group"></div></div>
+      </div>
+    </body></html>`,
+    { url: `http://127.0.0.1/c/${cid}` }
+  );
+
+  const savedWin = globalThis.window;
+  const savedDoc = globalThis.document;
+  const savedLoc = globalThis.location;
+  const savedLs = globalThis.localStorage;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.location = dom.window.location;
+  globalThis.localStorage = dom.window.localStorage;
+
+  try {
+    const rpcCalls = [];
+    dom.window.__agProjectCall = async (action, payload) => {
+      rpcCalls.push({ action, payload });
+      if (action === 'getOpusGateStatus') {
+        return {
+          ok: true,
+          pluginInstalled: true,
+          quotaState: { claude: { fiveHourRemainingPct: 0, weeklyRemainingPct: 0 } },
+          proposal: { kind: 'risk', reason: 'Check', diffHash: 'h_codex', ts: Date.now() },
+        };
+      }
+      return { ok: true };
+    };
+
+    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { opusGateMode: 'semi', opusGateModel: 'opus' } });
+    const pillRuntime = createOpusGatePillRuntime({ studioPrefs });
+    const autonomy = createAutonomyPillRuntime({ studioPrefs, reviewController: pillRuntime });
+    try {
+      studioPrefs.patch({ codexPluginEnabled: true });
+      assert.ok(rpcCalls.some((c) => c.action === 'syncCodexPlugin' && c.payload.remove === false));
+      studioPrefs.patch({ codexPluginEnabled: false });
+      assert.ok(rpcCalls.some((c) => c.action === 'syncCodexPlugin' && c.payload.remove === true));
+
+      // Verify Settings UI codexPluginEnabled switch + 1-click active-repo toggle + manual input add/remove
+      const tick = () => new Promise((r) => setTimeout(r, 0));
+      const settingsRoot = document.createElement('div');
+      document.body.appendChild(settingsRoot);
+      const state = {};
+      const renderSettings = (activeRepoPath) => {
+        settingsRoot.innerHTML = renderL3OpusGate(studioPrefs.get(), {
+          L: (zh, en) => en,
+          activeRepoPath,
+        });
+      };
+      bindSettingsRootEvents(settingsRoot, {
+        studioPrefs,
+        state,
+        pushView: () => {},
+        popView: () => {},
+        closeDrawer: () => {},
+        renderActiveHost: () => renderSettings('/tmp/active-ws'),
+        flashToast: () => {},
+      });
+
+      renderSettings('/tmp/active-ws');
+      rpcCalls.length = 0;
+      settingsRoot.querySelector('[data-ms-kind="studio"][data-ms-key="codexPluginEnabled"]').click();
+      await tick();
+      assert.equal(studioPrefs.get().codexPluginEnabled, true);
+      assert.ok(rpcCalls.some((c) => c.action === 'syncCodexPlugin' && c.payload.remove === false));
+
+      renderSettings('/tmp/active-ws');
+      settingsRoot.querySelector('[data-ms-kind="studio"][data-ms-key="codexPluginEnabled"]').click();
+      await tick();
+      assert.equal(studioPrefs.get().codexPluginEnabled, false);
+      assert.ok(rpcCalls.some((c) => c.action === 'syncCodexPlugin' && c.payload.remove === true));
+
+      renderSettings('/tmp/active-ws');
+      const toggleRepoBtn = settingsRoot.querySelector('[data-ms-action="codex-toggle-current-repo"]');
+      assert.ok(toggleRepoBtn);
+      toggleRepoBtn.click();
+      await tick();
+      assert.deepEqual(studioPrefs.get().codexRelayAllowedRepos, ['/tmp/active-ws']);
+      renderSettings('/tmp/active-ws');
+      const toggleRemoveBtn = settingsRoot.querySelector('[data-ms-action="codex-toggle-current-repo"]');
+      assert.match(toggleRemoveBtn.textContent, /Remove Current Repo/);
+      toggleRemoveBtn.click();
+      await tick();
+      assert.deepEqual(studioPrefs.get().codexRelayAllowedRepos, []);
+
+      renderSettings('');
+      const repoInput = settingsRoot.querySelector('[data-ms-codex-repo-input]');
+      assert.ok(repoInput);
+      repoInput.value = '/';
+      settingsRoot.querySelector('[data-ms-action="codex-add-repo"]').click();
+      await tick();
+      assert.deepEqual(studioPrefs.get().codexRelayAllowedRepos, []);
+      repoInput.value = '/tmp/manual-repo/';
+      settingsRoot.querySelector('[data-ms-action="codex-add-repo"]').click();
+      await tick();
+      assert.deepEqual(studioPrefs.get().codexRelayAllowedRepos, ['/tmp/manual-repo']);
+      renderSettings('');
+      settingsRoot.querySelector('[data-ms-codex-remove-repo="/tmp/manual-repo"]').click();
+      await tick();
+      assert.deepEqual(studioPrefs.get().codexRelayAllowedRepos, []);
+      settingsRoot.remove();
+
+      autonomy.openMenu();
+      const menu = document.getElementById('agy-autonomy-menu');
+      const codexBtn = menu.querySelector('button[data-agy-auto-model="codex"]');
+      assert.ok(codexBtn);
+      codexBtn.click();
+      assert.equal(studioPrefs.get().opusGateModel, 'codex');
+      assert.equal(menu.getAttribute('data-reviewer-model'), 'codex');
+      assert.equal(document.getElementById('agy-autonomy-pill')?.getAttribute('data-reviewer-model'), 'codex');
+    } finally {
+      autonomy.dispose();
+      pillRuntime.dispose();
+      studioPrefs.dispose();
+    }
+  } finally {
+    globalThis.window = savedWin;
+    globalThis.document = savedDoc;
+    globalThis.location = savedLoc;
+    globalThis.localStorage = savedLs;
+    dom.window.close();
+  }
+});
+
+test('Size ceilings and CSS :has() invariants hold across modified modules', () => {
+  const countLines = (rel) => fs.readFileSync(path.join(REPO, rel), 'utf8').split('\n').length;
+  assert.ok(countLines('studio/modules/autonomy-pill.mjs') < 1960, 'autonomy-pill.mjs must stay < 1960 lines');
+  assert.ok(countLines('studio/plugin/maga-opus-gate/hooks/gate-check.mjs') < 1500, 'gate-check.mjs must stay < 1500 lines');
+  assert.ok(countLines('studio/daemon/codex-service.mjs') < 250, 'codex-service.mjs must stay < 250 lines');
+  const css = fs.readFileSync(path.join(REPO, 'studio/styles/autonomy-pill.css'), 'utf8');
+  assert.equal(css.includes(':has('), false, 'autonomy-pill.css must contain zero :has() rules');
+});

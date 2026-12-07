@@ -43,17 +43,28 @@ const REVIEWER_MODELS = Object.freeze({
     label: 'Gemini 4 Carbon (High)',
     pool: 'gemini',
   }),
+  codex: Object.freeze({
+    key: 'codex',
+    modelId: 'codex-cli',
+    workerName: 'codex_review',
+    label: 'Codex CLI (Read-Only)',
+    pool: 'codex',
+  }),
 });
 
 export function resolveReviewerSpec(rawModel) {
   const s = typeof rawModel === 'string' ? rawModel.trim().toLowerCase() : '';
-  return s === 'carbon' ? REVIEWER_MODELS.carbon : REVIEWER_MODELS.opus;
+  if (s === 'carbon') return REVIEWER_MODELS.carbon;
+  if (s === 'codex') return REVIEWER_MODELS.codex;
+  return REVIEWER_MODELS.opus;
 }
 
 export function isSelfOrHigherModel(reviewerKey, currentModelName) {
+  const key = resolveReviewerSpec(reviewerKey).key;
+  if (key === 'codex') return false;
   const m = String(currentModelName || '').trim();
   if (!m) return false;
-  if (resolveReviewerSpec(reviewerKey).key === 'carbon') {
+  if (key === 'carbon') {
     return /carbon|opus/i.test(m);
   }
   return /opus/i.test(m);
@@ -103,7 +114,7 @@ export function loadPrefs(prefsPath) {
   }
   return {
     opusGateMode,
-    opusGateModel: ['carbon', 'opus'].includes(raw.opusGateModel)
+    opusGateModel: ['carbon', 'opus', 'codex'].includes(raw.opusGateModel)
       ? raw.opusGateModel
       : DEFAULT_PREFS.opusGateModel,
     opusGateCarbonFallback:
@@ -141,6 +152,26 @@ export function resolveQuotaSnapshot(quotaPath) {
 
 export function evaluateQuotaPolicy(prefs, quota, evalOpts = {}) {
   const spec = resolveReviewerSpec(prefs.opusGateModel);
+  if (spec.key === 'codex') {
+    return {
+      healthy: true,
+      recommendedTier: 'high',
+      reviewerModel: spec.key,
+      recommendedModelId: spec.modelId,
+      workerName: spec.workerName,
+      label: spec.label,
+      quotaPool: 'codex',
+      pool5hPct: null,
+      poolWeeklyPct: null,
+      carbonSelfBlocked: false,
+      fallbackAvailable: false,
+      fallbackFrom: '',
+      fallbackReason: '',
+      fallbackModel: '',
+      fallbackModelId: '',
+      fallbackWorkerName: '',
+    };
+  }
   const isPoolHealthy = (poolKey) => {
     const p5h = poolKey === 'gemini' ? quota.gemini5hPct : quota.claude5hPct;
     const pWk = poolKey === 'gemini' ? quota.geminiWeeklyPct : quota.claudeWeeklyPct;

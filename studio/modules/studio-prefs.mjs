@@ -235,8 +235,22 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     return state;
   }
 
+  function syncCodexPluginIfChanged(prevEnabled, nextEnabled) {
+    if (
+      Boolean(prevEnabled) === Boolean(nextEnabled) ||
+      typeof window !== 'object' ||
+      typeof window.__agProjectCall !== 'function'
+    ) {
+      return;
+    }
+    Promise.resolve(
+      window.__agProjectCall('syncCodexPlugin', { remove: !nextEnabled }, 5000)
+    ).catch(() => {});
+  }
+
   function patch(partial, { skipDaemon = false, immediate = false, reason = 'patch' } = {}) {
     if (!partial || typeof partial !== 'object') return state;
+    const prevCodexPluginEnabled = Boolean(state.codexPluginEnabled);
     const rawPatch = Object.assign({}, partial);
     if ('motionLevel' in rawPatch && !('effortMotion' in rawPatch)) {
       rawPatch.effortMotion =
@@ -251,6 +265,9 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     notify(reason);
     if (!skipDaemon) {
       scheduleDaemonSave(Object.assign({}, rawPatch, { updatedAt: nextTs }), immediate);
+      if ('codexPluginEnabled' in rawPatch && typeof rawPatch.codexPluginEnabled === 'boolean') {
+        syncCodexPluginIfChanged(prevCodexPluginEnabled, next.codexPluginEnabled);
+      }
     }
     return state;
   }
@@ -272,6 +289,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
   }
 
   function replaceAll(nextRaw, { reason = 'replace' } = {}) {
+    const prevCodexPluginEnabled = Boolean(state.codexPluginEnabled);
     const nextTs = Math.max(Date.now(), (state.updatedAt || 0) + 1);
     // Pass raw object directly (without pre-spreading DEFAULTS) so legacy payloads missing
     // `autonomyProfile` undergo exact-match inference instead of being forced to `guarded`.
@@ -282,14 +300,17 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     pushSidecarPrefs(state);
     notify(reason);
     sendSaveRpc({ replace: true, prefs: next, updatedAt: nextTs });
+    syncCodexPluginIfChanged(prevCodexPluginEnabled, next.codexPluginEnabled);
     return state;
   }
 
   function reset({ reason = 'reset' } = {}) {
+    const prevCodexPluginEnabled = Boolean(state.codexPluginEnabled);
     const nextTs = Math.max(Date.now(), (state.updatedAt || 0) + 1);
     state = sanitizeLocal(
       Object.assign({}, DEFAULTS, {
         hiddenModels: [],
+        codexRelayAllowedRepos: [],
         defaultTierByFamily: Object.assign({}, DEFAULTS.defaultTierByFamily),
         updatedAt: nextTs,
       })
@@ -299,6 +320,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     pushSidecarPrefs(state);
     notify(reason);
     sendSaveRpc({ reset: true, updatedAt: nextTs });
+    syncCodexPluginIfChanged(prevCodexPluginEnabled, state.codexPluginEnabled);
     return state;
   }
 
@@ -768,6 +790,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
             typeof raw.hideThinkingProse === 'boolean' ||
             typeof raw.collapseToolDetails === 'boolean' ||
             typeof raw.stepPlanDockEnabled === 'boolean' ||
+            typeof raw.codexPluginEnabled === 'boolean' ||
             typeof raw.autonomyProfile === 'string'
           ? raw
           : null;
