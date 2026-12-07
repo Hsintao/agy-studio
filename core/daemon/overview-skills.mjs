@@ -21,6 +21,7 @@ import {
   resolveConversationWorktreeAsync,
 } from './worktrees.mjs';
 import {
+  GIT_WORKFLOW_ACTIONS,
   getProjectWorkflowPolicyBadgeAsync,
   handleGitWorkflowRpc,
 } from '../../studio/daemon/git-workflow-service.mjs';
@@ -855,24 +856,12 @@ export async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
       const { handleAnchorsRpc } = await import('../../studio/daemon/anchors-service.mjs');
       return { reqId, result: await handleAnchorsRpc(action, payload) };
     }
-    if (
-      action === 'getGitWorkflowPolicy' ||
-      action === 'setGitWorkflowPolicy' ||
-      action === 'syncGitWorkflowPlugin' ||
-      action === 'probeProjectGovernance' ||
-      action === 'replayProjectGovernance' ||
-      action === 'rollbackProjectGovernance' ||
-      action === 'dismissGovernanceEvolution' ||
-      action === 'initProjectGit'
-    ) {
+    if (GIT_WORKFLOW_ACTIONS.has(action)) {
       const result = await handleGitWorkflowRpc(action, payload);
       if (
         result?.ok &&
         payload?.dirPath &&
-        (action === 'setGitWorkflowPolicy' ||
-          action === 'rollbackProjectGovernance' ||
-          action === 'dismissGovernanceEvolution' ||
-          action === 'initProjectGit')
+        (action === 'setGitWorkflowPolicy' || action === 'initProjectGit')
       ) {
         const rawDir = String(payload.dirPath).trim();
         const absDir = resolveLocalProjectDir(rawDir);
@@ -918,44 +907,6 @@ export async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
       const { handleVerifyLandRpc } = await import('../../studio/daemon/verify-land-service.mjs');
       const convDir = callerEntry?.endpoint?.conversationsDir;
       const result = await handleVerifyLandRpc(action, payload, convDir ? { conversationsDir: convDir } : {});
-      return { reqId, result };
-    }
-    if (
-      action === 'prepareForkAndRace' ||
-      action === 'bindRaceContenderCid' ||
-      action === 'listRaces' ||
-      action === 'getRaceStatus' ||
-      action === 'landRaceWinner' ||
-      action === 'pruneRace' ||
-      action === 'getQuotaAwareRaceDefaults' ||
-      action === 'runRaceCrossTest'
-    ) {
-      const { handleRaceRpc } = await import('../../studio/daemon/race-service.mjs');
-      const convDir = callerEntry?.endpoint?.conversationsDir;
-      const result = await handleRaceRpc(action, payload, convDir ? { conversationsDir: convDir } : {});
-      const raceCacheDirty = Boolean(result?.ok || result?.landed || result?.landResult?.landed);
-      if (
-        (action === 'prepareForkAndRace' ||
-          action === 'landRaceWinner' ||
-          action === 'pruneRace' ||
-          action === 'runRaceCrossTest') &&
-        raceCacheDirty
-      ) {
-        const root = result.repoRoot || result.race?.repoRoot || '';
-        if (root) {
-          for (const k of Array.from(projectWorkspaceCache.keys())) {
-            if (k === root || k.startsWith(`${root}::`)) {
-              projectWorkspaceCache.delete(k);
-            }
-          }
-          if (action === 'landRaceWinner') {
-            try {
-              const { invalidateInboxGitCache } = await import('../../studio/daemon/inbox-service.mjs');
-              invalidateInboxGitCache(root);
-            } catch {}
-          }
-        }
-      }
       return { reqId, result };
     }
     if (

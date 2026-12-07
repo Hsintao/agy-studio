@@ -27,8 +27,8 @@ import {
   resolveEffectiveProjectPolicy,
 } from '../studio/plugin/maga-git-workflow/hooks/git-guard.mjs';
 import {
-  resolveEffectiveProfileForEntry,
-  resolveRepoProfileForDir,
+  resolveProjectMode,
+  resolveRepoPolicyForDir,
 } from '../studio/plugin/maga-git-workflow/lib/repo-profile.mjs';
 import { loadGitWorkflowPolicy, setGitWorkflowPolicy } from '../studio/daemon/git-workflow-service.mjs';
 import { evaluateHookEvent } from '../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
@@ -262,7 +262,7 @@ test('E1 read-only shell fix, slow-path gitignore exemption, and Git-boundary se
 
     // Configure repo as `worktree-only` with EMPTY localOnlyPaths to verify slow-path gitignore auto-exemption
     await setGitWorkflowPolicy(
-      { dirPath: repo, profile: 'live-daemon' },
+      { dirPath: repo, mode: 'worktree-only' },
       { stateDir, allowUnregistered: true, authorizedDirs: [repo] }
     );
 
@@ -350,7 +350,7 @@ test('E1 read-only shell fix, slow-path gitignore exemption, and Git-boundary se
 
     // 3. Switch repo to `research-cluster` (`observe`) + test Git-boundary secret scanning precision
     await setGitWorkflowPolicy(
-      { dirPath: repo, profile: 'research-cluster', sanitizeExclude: ['docs/legacy.patch'] },
+      { dirPath: repo, mode: 'observe', sanitizeExclude: ['docs/legacy.patch'] },
       { stateDir, allowUnregistered: true, authorizedDirs: [repo] }
     );
 
@@ -585,7 +585,7 @@ test('Fleet non-blocking migration, research-cluster opus-gate suppression & tai
 
     // 2. `research-cluster` repo suppresses routine opus-gate `Stop` / `PreToolUse` even when prefs has `opusGateMode: 'auto'`
     await setGitWorkflowPolicy(
-      { dirPath: repo, profile: 'research-cluster' },
+      { dirPath: repo, mode: 'observe' },
       { stateDir, allowUnregistered: true, authorizedDirs: [repo] }
     );
     const prefsFile = path.join(stateDir, 'studio-prefs.json');
@@ -780,17 +780,17 @@ test('Profile drift resolution & nearest-ancestor inheritance across git-guard, 
     execGit(childWt, 'add', 'lib.mjs');
     execGit(childWt, 'commit', '-m', 'init');
 
-    // 1. setGitWorkflowPolicy toggling mode without passing `profile` updates `profile` cleanly (no stale `live-daemon`)
+    // Configure a Git mode and its gates directly.
     await setGitWorkflowPolicy(
-      { dirPath: parentObs, profile: 'live-daemon', defaultMode: 'observe' },
+      { dirPath: parentObs, mode: 'worktree-only', defaultMode: 'observe' },
       { stateDir, allowUnregistered: true, authorizedDirs: [parentObs, parentWt] }
     );
     await setGitWorkflowPolicy(
-      { dirPath: parentObs, mode: 'observe' },
+      { dirPath: parentObs, mode: 'observe', gates: { review: 'off', shellLocks: 'launcher' } },
       { stateDir, allowUnregistered: true, authorizedDirs: [parentObs, parentWt] }
     );
     await setGitWorkflowPolicy(
-      { dirPath: parentWt, profile: 'live-daemon' },
+      { dirPath: parentWt, mode: 'worktree-only' },
       { stateDir, allowUnregistered: true, authorizedDirs: [parentObs, parentWt] }
     );
 
@@ -799,26 +799,26 @@ test('Profile drift resolution & nearest-ancestor inheritance across git-guard, 
     const obsKey = Object.keys(saved.projects).find((k) => saved.projects[k].displayRoot === parentObs);
     assert.ok(obsKey);
     assert.equal(saved.projects[obsKey].mode, 'observe');
-    assert.equal(saved.projects[obsKey].profile, 'research-cluster');
+    assert.deepEqual(saved.projects[obsKey].gates, { review: 'off', shellLocks: 'launcher', remoteKill: 'guarded' });
 
     // 2. Deliberately corrupt policy entry with drifted profile (`mode: 'observe', profile: 'live-daemon'`)
     const corrupted = JSON.parse(fs.readFileSync(policyFile, 'utf8'));
     corrupted.projects[obsKey].profile = 'live-daemon';
     fs.writeFileSync(policyFile, JSON.stringify(corrupted, null, 2), 'utf8');
 
-    assert.equal(resolveEffectiveProfileForEntry({ mode: 'observe', profile: 'live-daemon' }), 'research-cluster');
-    assert.equal(resolveEffectiveProfileForEntry({ mode: 'protect-main', profile: 'live-daemon' }), 'app-repo');
+    assert.equal(resolveProjectMode({ mode: 'observe', profile: 'live-daemon' }), 'observe');
+    assert.equal(resolveProjectMode({ mode: 'protect-main', profile: 'live-daemon' }), 'protect-main');
 
     // 3. Nested repo inherits nearest registered ancestor symmetrically in repo-profile, git-guard, anchor-guard, and opus-gate
-    const obsProfile = resolveRepoProfileForDir(childObs, { stateDir });
-    assert.equal(obsProfile.mode, 'observe');
-    assert.equal(obsProfile.profile, 'research-cluster');
-    assert.equal(obsProfile.source, 'ancestor');
+    const obsPolicy = resolveRepoPolicyForDir(childObs, { stateDir });
+    assert.equal(obsPolicy.mode, 'observe');
+    assert.equal(obsPolicy.gates.review, 'off');
+    assert.equal(obsPolicy.source, 'ancestor');
 
-    const wtProfile = resolveRepoProfileForDir(childWt, { stateDir });
-    assert.equal(wtProfile.mode, 'worktree-only');
-    assert.equal(wtProfile.profile, 'live-daemon');
-    assert.equal(wtProfile.source, 'ancestor');
+    const wtPolicy = resolveRepoPolicyForDir(childWt, { stateDir });
+    assert.equal(wtPolicy.mode, 'worktree-only');
+    assert.equal(wtPolicy.gates.shellLocks, 'hook');
+    assert.equal(wtPolicy.source, 'ancestor');
 
     // git-guard allows direct edit in childObs (inheriting observe) and denies in childWt (inheriting worktree-only)
     assert.deepEqual(

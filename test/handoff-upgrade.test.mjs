@@ -2,7 +2,7 @@
  * Hermetic Regression Suite for Lossless Milestone Handoff, Async Titling & Old-Chat Lineage UI:
  * - Zero writes to live `~/.gemini` (Invariant I8).
  * - Covers >512 KB post-checkpoint blind spots (573 KB / 984 KB miss cases) + chunk-straddling CHECKPOINTs,
- *   I12 CoT & stdout exclusion, priority budgeting, nonce-scoped untrusted fences & Fork-and-Race parity,
+ *   I12 CoT & stdout exclusion, priority budgeting, nonce-scoped untrusted fences,
  *   lineage persistence + chain tip resolution, fallback & mocked Flash title refinement, 40 KB Lexical
  *   injection, and JSDOM `#agy-autonomy-pill` + `#agy-handoff-lineage-bar` lifecycle.
  */
@@ -191,15 +191,10 @@ test('extractLosslessHandoffTranscript & createMilestoneHandoff recover chunk-st
     assert.match(handoff.handoffPrompt, /implementation_plan\.md/);
     assert.match(handoff.handoffPrompt, /Finish running the verification checks/);
 
-    // Verify race-service.mjs compatibility with nonce-scoped <untrusted_reference id="...">
-    const raceMod = await import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'race-service.mjs')).href);
-    assert.ok(typeof raceMod.prepareForkAndRace === 'function');
-    const raceSrc = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'daemon', 'race-service.mjs'), 'utf8');
-    assert.ok(raceSrc.includes('<untrusted_reference(?:\\s+id="[^"]*")?>'));
-    const extractedRaceMatch = handoff.handoffPrompt.match(
-      /<untrusted_reference(?:\s+id="[^"]*")?>\s*([\s\S]*?)\s*<\/untrusted_reference>/i
+    const fencedContent = handoff.handoffPrompt.match(
+      /<untrusted_reference id="[^"]+">\s*([\s\S]*?)\s*<\/untrusted_reference>/i
     );
-    assert.ok(extractedRaceMatch && extractedRaceMatch[1].includes('FULL_CHECKPOINT_TAIL_SENTINEL'));
+    assert.match(fencedContent?.[1] || '', /FULL_CHECKPOINT_TAIL_SENTINEL/);
 
     const meta = getCachedHandoffSummaryMeta(cid, { brainDir });
     assert.equal(meta.hasCheckpoint, true);

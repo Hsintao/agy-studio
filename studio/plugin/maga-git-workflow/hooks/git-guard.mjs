@@ -24,7 +24,6 @@ import {
 import {
   ENV_ASSIGNMENT_RE,
   expandHome,
-  extractCommandSubstitutions,
   extractGitInvocations,
   extractGitInvocationsDetailed,
   extractInlineShellString,
@@ -39,14 +38,11 @@ import {
   tokenizeSegment,
 } from '../lib/shell-parser.mjs';
 import {
-  VALID_REPO_PROFILES,
+  VALID_WORKFLOW_MODES,
   findGitRootsNoSpawn,
   findMatchingProjectEntry,
-  inferRepoProfileFromMode,
-  inferWorkflowModeFromProfile,
   isGitIgnoredUntrackedSlowPath,
-  isValidRepoProfile,
-  resolveEffectiveProfileForEntry,
+  resolveProjectMode,
   sanitizeExcludeList,
 } from '../lib/repo-profile.mjs';
 import {
@@ -57,12 +53,10 @@ import {
   scanGitPushBoundary,
 } from '../lib/secret-scanner.mjs';
 import { evaluateT0CommandGuards, recordForceAskTelemetry } from '../lib/t0-guards.mjs';
-import { inferGuardDenyRuleCode } from '../lib/governance-evolution.mjs';
 
-export { VALID_REPO_PROFILES, extractGitInvocations, splitShellSegments, tokenizeSegment };
+export { VALID_WORKFLOW_MODES, extractGitInvocations, splitShellSegments, tokenizeSegment };
 
 export const PROTECTED_BRANCHES = DEFAULT_PROTECTED_BRANCHES;
-export const VALID_WORKFLOW_MODES = ['observe', 'protect-main', 'worktree-only'];
 const VALID_MODE_SET = new Set(VALID_WORKFLOW_MODES);
 
 const HOOK_RECORD_THROTTLE_MS = 30_000;
@@ -99,7 +93,49 @@ const FILE_EDIT_TOOLS = new Set([
 const PROTECTED_REFSPEC_BASE_RE = /^\+?([^:]*:)?(refs\/heads\/)?([^\s]+)$/;
 const ENGINE_MARKER_RE = /studio[\\/]plugin[\\/]maga-git-workflow[\\/]hooks[\\/]git-guard\.mjs|\.githooks[\\/]guard-main-branch\.mjs/;
 const SHELL_TAMPER_SUSPECT_RE =
-  /git-workflow-policy\.json|user-governance-profile\.json|governance-snapshots\.json|governance-evolution-state\.json|maga-git-workflow|\.agents[\\/](?:hooks|locks\.json)/;
+  /git-workflow-policy\.json|maga-git-workflow|\.agents[\\/](?:hooks|locks\.json)/;
+
+function inferGuardDenyRuleCode(reason, mode = 'observe') {
+  const text = String(reason || '');
+  const effMode = String(mode || 'observe').trim().toLowerCase();
+
+  if (/force-?pushing to protected branch|force push to protected/i.test(text)) {
+    return 't0_force_push_protected';
+  }
+  if (/git push --tags|blockPushTags|pushing tags/i.test(text)) {
+    return 't0_push_tags';
+  }
+  if (/Git Secret Guard|detected private credentials|credentials or cluster-specific PII|secret/i.test(text)) {
+    return 't0_secret_scan';
+  }
+  if (
+    /git-workflow-policy\.json|installed maga-git-workflow plugin|\.agents[\\/](?:hooks|locks\.json)|Lock Guard/i.test(
+      text
+    )
+  ) {
+    return 't0_guardrail_tamper';
+  }
+  if (/never pass '--no-verify'|rm\s+-rf|reset\s+--hard|destructive|T0\b/i.test(text)) {
+    return 't0_destructive';
+  }
+
+  if (
+    /Worktree Policy|\[AGY Studio Git Workflow \(worktree-only\)\]|Primary checkout .* stays on/i.test(text) ||
+    (effMode === 'worktree-only' && /Route (?:commits|edits)|Linked worktree .* protected branch/i.test(text))
+  ) {
+    return 'worktree_primary_write';
+  }
+  if (
+    /\[AGY Studio Git Workflow \(protect-main\)\]/i.test(text) ||
+    /Route (?:commits|edits) off protected branch/i.test(text)
+  ) {
+    return 'protect_main_write';
+  }
+  if (/push.*protected branch|protected branch.*push/i.test(text)) {
+    return 'protected_branch_push';
+  }
+  return 'other_guard_deny';
+}
 
 function gitExecEnv() {
   return { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
@@ -303,9 +339,8 @@ function isUnbornHead(dirPath) {
   return { unborn: false, error: `git HEAD verification failed (exit ${res.status})` };
 }
 
-export function readWorkflowPolicy({ stateDir = '' } = {}) {
-  const dir = getDefaultStateDir(stateDir);
-  const policyFile = path.join(dir, 'git-workflow-policy.json');
+export function readWorkflowPolicy({ stateDir = '', policyFile = '' } = {}) {
+  const target = policyFile || path.join(getDefaultStateDir(stateDir), 'git-workflow-policy.json');
   const defaults = {
     schema: 1,
     defaultMode: 'observe',
@@ -314,8 +349,8 @@ export function readWorkflowPolicy({ stateDir = '' } = {}) {
     projects: {},
   };
   try {
-    if (!fs.existsSync(policyFile)) return defaults;
-    const raw = JSON.parse(fs.readFileSync(policyFile, 'utf8'));
+    if (!fs.existsSync(target)) return defaults;
+    const raw = JSON.parse(fs.readFileSync(target, 'utf8'));
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return defaults;
     const defaultMode = VALID_MODE_SET.has(raw.defaultMode) ? raw.defaultMode : 'observe';
     const projects = raw.projects && typeof raw.projects === 'object' && !Array.isArray(raw.projects) ? raw.projects : {};
@@ -381,20 +416,11 @@ export function resolveEffectiveProjectPolicy(ctx, policy, opts = {}) {
     mainRoot: ctx?.mainRoot || '',
   });
 
-  const mode =
-    matchedEntry && VALID_MODE_SET.has(matchedEntry.mode)
-      ? matchedEntry.mode
-      : matchedEntry && isValidRepoProfile(matchedEntry.profile)
-        ? inferWorkflowModeFromProfile(matchedEntry.profile)
-        : VALID_MODE_SET.has(policy?.defaultMode)
-          ? policy.defaultMode
-          : 'observe';
-
-  const profile = resolveEffectiveProfileForEntry(matchedEntry, mode);
+  const fallbackMode = VALID_MODE_SET.has(policy?.defaultMode) ? policy.defaultMode : 'observe';
+  const mode = resolveProjectMode(matchedEntry, fallbackMode);
   const prot = getProtectedBranchesForRepo(ctx?.commonDir || '', source === 'project' ? matchedEntry?.protectedBranches || null : null);
   return {
     mode,
-    profile,
     blockForcePushProtected: policy?.blockForcePushProtected !== false,
     blockPushTags: typeof matchedEntry?.blockPushTags === 'boolean' ? matchedEntry.blockPushTags : policy?.blockPushTags === true,
     protectedBranches: prot,
@@ -411,19 +437,9 @@ function isPolicyOrPluginTamperPath(absPath, opts = {}) {
   const stateDir = getDefaultStateDir(opts.stateDir);
   const realState = resolveExistingPrefixRealpath(stateDir);
   const normTarget = CASE_INSENSITIVE_FS ? realTarget.toLowerCase() : realTarget;
-  for (const protectedName of [
-    'git-workflow-policy.json',
-    'user-governance-profile.json',
-    'governance-snapshots.json',
-    'governance-evolution-state.json',
-  ]) {
-    const filePrefix = CASE_INSENSITIVE_FS
-      ? path.join(realState, protectedName).toLowerCase()
-      : path.join(realState, protectedName);
-    if (normTarget === filePrefix || normTarget.startsWith(`${filePrefix}.`)) {
-      return true;
-    }
-  }
+  const policyPath = path.join(realState, 'git-workflow-policy.json');
+  const filePrefix = CASE_INSENSITIVE_FS ? policyPath.toLowerCase() : policyPath;
+  if (normTarget === filePrefix || normTarget.startsWith(`${filePrefix}.`)) return true;
 
   const pluginsDir = getDefaultPluginsDir(opts.pluginsDir);
   const installedPluginDir = path.join(pluginsDir, 'maga-git-workflow');
@@ -980,7 +996,7 @@ function evaluateShellTamperCommand(commandLine, initialCwd, payload, policy, op
     }
 
     // 1. Policy files & live plugin (`maga-git-workflow`) tamper in ALL tiers
-    const stateFileRe = /(?:git-workflow-policy|user-governance-profile|governance-snapshots|governance-evolution-state)\.json/i;
+    const stateFileRe = /git-workflow-policy\.json/i;
     if (
       resolvedCandidates.some((c) => stateFileRe.test(c.expanded) || isPolicyOrPluginTamperPath(c.absPath, opts)) ||
       (inlineScript && stateFileRe.test(expandedText)) ||
@@ -1070,61 +1086,6 @@ function evaluateShellTamperCommand(commandLine, initialCwd, payload, policy, op
   return null;
 }
 
-function evaluateGovCliMutationGate(commandLine, initialCwd, payload, platform, depth = 0) {
-  if (depth > 2 || !/\bgov\.mjs\b/i.test(commandLine)) return null;
-  const segments = splitShellSegmentsWithOps(commandLine, platform);
-  for (const seg of segments) {
-    const cleanedSegText = stripUnquotedGroupDelimiters(seg.text || '');
-    const tokens = tokenizeSegment(cleanedSegText);
-    const { env, cmdTokens } = parseCommandWrapper(tokens);
-    if (cmdTokens.length === 0) continue;
-    const inlineShell = extractInlineShellString(cmdTokens, platform);
-    if (inlineShell && /\bgov\.mjs\b/i.test(inlineShell)) {
-      const inner = evaluateGovCliMutationGate(inlineShell, initialCwd, payload, platform, depth + 1);
-      if (inner) return makeDeny('Blocked by AGY Studio Governance: chained/redirected gov.mjs mutation is forbidden; invoke gov.mjs apply/rollback/persona as a standalone command.', { tool: 'run_command', payload });
-    }
-    const exe = path.basename(String(cmdTokens[0] || '')).replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase();
-    let argStart = -1;
-    if (exe === 'gov.mjs' || exe === 'gov') {
-      argStart = 1;
-    } else if (exe === 'node' || exe === 'bun' || exe === 'deno') {
-      for (let i = 1; i < cmdTokens.length; i += 1) {
-        if (cmdTokens[i].startsWith('-')) continue;
-        if (/(?:^|[\\/])gov\.mjs$/i.test(cmdTokens[i])) argStart = i + 1;
-        break;
-      }
-    }
-    if (argStart < 0) continue;
-    const postArgs = cmdTokens.slice(argStart);
-    const sub = String(postArgs.find((t) => t && !t.startsWith('-')) || '').toLowerCase();
-    const isMut =
-      sub === 'apply' ||
-      sub === 'rollback' ||
-      (sub === 'persona' && postArgs.some((t) => t === '--set' || t.startsWith('--set=') || t === '--reset'));
-    if (!isMut) continue;
-    const redirects = extractWriteRedirectTargets(cleanedSegText, platform);
-    const substitutions = extractCommandSubstitutions(cleanedSegText, platform);
-    if (
-      depth > 0 ||
-      segments.length > 1 ||
-      redirects.length > 0 ||
-      substitutions.length > 0 ||
-      Boolean(env?.ANTI_CLAUDE_STATE_DIR)
-    ) {
-      return makeDeny(
-        'Blocked by AGY Studio Governance: chained/redirected gov.mjs mutation is forbidden; invoke gov.mjs apply/rollback/persona as a standalone command.',
-        { tool: 'run_command', payload }
-      );
-    }
-    return {
-      result: { decision: 'force_ask', reason: `AGY Studio Governance: confirm running 'gov.mjs ${sub}' to update governance policy.` },
-      resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null,
-      forceAskEvent: { cid: resolveConversationId(payload), ruleId: `gov_${sub}`, tool: 'run_command', repo: initialCwd },
-    };
-  }
-  return null;
-}
-
 function resolveProjectRemoteKillMode(initialCwd, policy, opts = {}) {
   if (opts?.forcedPolicy?.gates?.remoteKill === 'dedicated') return 'dedicated';
   if (opts?.forcedPolicy?.gates?.remoteKill === 'guarded') return 'guarded';
@@ -1140,9 +1101,6 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
   const platform = opts.platform || process.platform;
   const args = payload?.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
   const initialCwd = resolvePayloadCwd(payload, args, opts);
-
-  const govGate = evaluateGovCliMutationGate(commandLine, initialCwd, payload, platform);
-  if (govGate) return govGate;
 
   if (SHELL_TAMPER_SUSPECT_RE.test(commandLine) || isPolicyOrPluginTamperPath(initialCwd, opts)) {
     const tamperDeny = evaluateShellTamperCommand(commandLine, initialCwd, payload, policy, opts);

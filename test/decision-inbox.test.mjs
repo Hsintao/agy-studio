@@ -876,11 +876,8 @@ test('Remote PWA Inbox View: Pure DOM, desktop overlay + mobile inline, offline 
   });
 });
 
-test('fork-race modal anti-flicker & desktop inbox retirement', () => {
+test('desktop decision inbox stays retired', () => {
   assert.equal(OWN_HOST_IDS.has('agy-decision-inbox'), false);
-  const css = fs.readFileSync(path.join(REPO, 'studio/styles/fork-race.css'), 'utf8');
-  assert.match(css, /html\[data-agy-platform="win32"\][\s\S]*?backdrop-filter:\s*none\s*!important/);
-  assert.match(css, /contain:\s*layout style\s*!important/);
 });
 
 test('Opus audit corner cases: active-run landable suppression, server-side land guard, nested reflog cache bust, real updatedAt, stall/verdict/200-cap hygiene', async () => {

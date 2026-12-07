@@ -1,67 +1,24 @@
 ---
 name: project-governance
-description: Initialize and tailor AGY Studio governance (Git workflow tier, review gates, shell locks, and fenced AGENTS.md rules) across any domain (Web/App, Infra/Ops, Exploration, Prototype, Docs) when creating a new project, onboarding an existing repo, or running `/grill-me`.
+description: Configure AGY Studio Git workflow and project gates when starting a project or onboarding an existing repository.
 ---
 
-# AGY Studio Adaptive Project Governance (`project-governance`)
+# AGY Studio Project Governance
 
-Tailor project guardrails to both the **project's operational risk** and the **user's working style** without问卷 fatigue or silent rule changes.
+Choose a workflow mode for the repository and adjust individual gates to match the work. Use **Settings → Git Workflow** to set or clear a project override. Studio integrations can read policy with `getGitWorkflowPolicy`, update it with `setGitWorkflowPolicy`, or initialize a new repository with `initProjectGit`.
 
-```bash
-GOV="$HOME/.gemini/config/plugins/maga-git-workflow/bin/gov.mjs"
-```
+| Mode | Git workflow |
+| --- | --- |
+| `observe` | Allow routine edits in the current checkout. Irreversible-operation guards and secret scanning still apply. |
+| `protect-main` | Route changes off protected branches. |
+| `worktree-only` | Route changes into linked worktrees and keep the primary checkout stable. Use this mode when it runs a live daemon. |
 
-## Core Principles
-1. **Never interrogate first**: Always understand *what* the user wants to build before proposing workflow guardrails.
-2. **Evidence before questions**: Silently run `node "$GOV" probe --dir "<target>" --intent "<user intent>" --json` (and `replay` on brownfield repos with history) before asking anything.
-3. **Safety floor vs. experience**:
-   - Runtime traits set the safety floor (`liveCheckout` → `worktree-only`, `shared` → `protect-main`, else `observe`).
-   - If `gitExperience === "lightweight"` on a guarded repo, keep the safety floor intact, handle branches/worktrees seamlessly (`wt.mjs`), and communicate in plain language without Git jargon.
-4. **Universal 5 Archetypes**: `app` | `infra` | `exploration` | `prototype` | `docs` — orthogonal to user preferences (`lightweight` / `standard` / `advanced`, `high-autonomy` / `balanced` / `cautious`).
+| Gate | Values |
+| --- | --- |
+| `review` | `inherit` follows the global Opus Gate setting. `off`, `semi`, and `auto` select the project review mode. |
+| `shellLocks` | `hook` enforces shell locks in the hook. `launcher` delegates shell locks to the project launcher. |
+| `remoteKill` | `guarded` applies the shared-host cleanup guard. `dedicated` permits broader cleanup on a dedicated host. |
 
-## Workflow
+New project entries default to `review: off` and `shellLocks: launcher` in `observe` mode, or `review: inherit` and `shellLocks: hook` in the other modes. The remote cleanup default is `guarded`.
 
-### Step 1: Probe & Optional Replay
-```bash
-node "$GOV" probe --dir "<targetDir>" --intent "<concise summary>" --json
-```
-- If `!isGreenfield` (existing project with prior work), optionally check counterfactual impact:
-  ```bash
-  node "$GOV" replay --dir "<targetDir>" --mode "<recMode>" --json
-  ```
-
-### Step 2: Scenario Discovery (Never Ask Self-Rating Questions)
-- **If `personaExists === false`** (ask once globally, *"只问这一次，以后记住"*), weave **at most 2 scenario questions** via `ask_question` right after requirements alignment or at the end of `/grill-me`:
-  - **Q1 (Code Isolation Style)**:
-    - A: Edit directly in the current folder so I see changes immediately (`lightweight`)
-    - B: Isolate tasks on feature branches and let me review/merge (`standard`)
-    - C: Run parallel tasks in isolated worktrees (`advanced`)
-  - **Q2 (Confirmation Boundary)**:
-    - A: Only pause for truly irreversible/catastrophic operations (`high-autonomy`, `review: off`)
-    - B: Confirm architectural changes or external side effects (`balanced`, `review: semi`)
-    - C: Have me review most meaningful changes (`cautious`, `review: auto`)
-- **If `personaExists === true`** (returning user): present **1 evidence-backed hypothesis card** via `ask_question`:
-  - Show the recommended `archetype`, `mode`, `gates`, and 2–3 concrete signals (plus replay stats if available).
-  - Choices:
-    1. Adopt recommended setup (`(Recommended)`)
-    2. Customize with `/grill-me` (protect specific files/params/verify command)
-    3. Keep default (`observe`)
-
-### Step 3: Dry-Run Plan & User-Approved Apply
-1. Preview exact changes (writes nothing):
-   ```bash
-   node "$GOV" plan --dir "<targetDir>" --mode "<mode>" --archetype "<archetype>" --traits '<json>' --gates '<json>' --json
-   ```
-2. Show a concise summary of what will change, then invoke standalone `apply` (which pauses cleanly for user `force_ask` approval):
-   ```bash
-   node "$GOV" apply --dir "<targetDir>" --mode "<mode>" --archetype "<archetype>" --traits '<json>' --gates '<json>' --reason "<short rationale>" --json
-   ```
-3. On first-time persona setup, persist the user profile via standalone command:
-   ```bash
-   node "$GOV" persona --set '{"gitExperience":"...","autonomyPosture":"...","reviewGatePref":"..."}' --json
-   ```
-4. **Optional artifacts (ONLY when helpful & confirmed)**:
-   - New repo or missing governance section: write or update **only** the `<!-- BEGIN agy-governance --> ... <!-- END agy-governance -->` fenced block in `AGENTS.md` (never overwrite hand-written rules!).
-   - Team repo (`shared: true`) with `localOnlyPaths`: mention `.git/info/exclude`.
-   - Protected assets (migrations, prod configs, published sections, locked hyperparams): create `.agents/locks.json` **only** if the user explicitly named sacred assets/rules.
-5. Mention instant reversibility: `node "$GOV" rollback --dir "<targetDir>"`.
+To update a single gate, pass `dirPath` and a `gatesPatch` object such as `{ "review": "semi" }` to `setGitWorkflowPolicy`. To clear the project override, pass `mode: 'default'`. Use `localOnlyPaths` to list project-relative scratch files or directories that can be edited locally.

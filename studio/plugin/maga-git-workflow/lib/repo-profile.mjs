@@ -1,8 +1,8 @@
 /**
- * Unified Repo Profile Resolution & Zero-Hot-Path Gitignore Matcher for AGY Studio.
+ * Repository Workflow Policy Resolution & Zero-Hot-Path Gitignore Matcher for AGY Studio.
  * Self-contained inside `studio/plugin/maga-git-workflow/lib/` (Node built-ins only).
  *
- * Profiles:
+ * Legacy profile migration:
  *   - `live-daemon`      -> `worktree-only` (repos whose primary checkout runs a live local daemon, e.g. MAGA)
  *   - `app-repo`         -> `protect-main`  (engineering/ops repos without a live primary-checkout daemon)
  *   - `research-cluster` -> `observe`       (remote-cluster research repos; default for unregistered repos)
@@ -13,23 +13,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { CASE_INSENSITIVE_FS, getRealPathPreserveCase, normalizePolicyKey } from './worktree-core.mjs';
 
-export const VALID_REPO_PROFILES = Object.freeze(['live-daemon', 'app-repo', 'research-cluster']);
-const VALID_PROFILE_SET = new Set(VALID_REPO_PROFILES);
-
-export const VALID_PROJECT_ARCHETYPES = Object.freeze([
-  'app',
-  'infra',
-  'exploration',
-  'prototype',
-  'docs',
-]);
-const VALID_ARCHETYPE_SET = new Set(VALID_PROJECT_ARCHETYPES);
+export const VALID_WORKFLOW_MODES = Object.freeze(['observe', 'protect-main', 'worktree-only']);
 
 export const VALID_REVIEW_GATES = Object.freeze(['inherit', 'off', 'semi', 'auto']);
 const VALID_REVIEW_GATE_SET = new Set(VALID_REVIEW_GATES);
-
-export const VALID_REVIEW_SOURCES = Object.freeze(['user', 'auto']);
-const VALID_REVIEW_SOURCE_SET = new Set(VALID_REVIEW_SOURCES);
 
 export const VALID_SHELL_LOCK_GATES = Object.freeze(['hook', 'launcher']);
 const VALID_SHELL_LOCK_GATE_SET = new Set(VALID_SHELL_LOCK_GATES);
@@ -37,46 +24,19 @@ const VALID_SHELL_LOCK_GATE_SET = new Set(VALID_SHELL_LOCK_GATES);
 export const VALID_REMOTE_KILL_GATES = Object.freeze(['guarded', 'dedicated']);
 const VALID_REMOTE_KILL_GATE_SET = new Set(VALID_REMOTE_KILL_GATES);
 
-export const PROFILE_TO_WORKFLOW_MODE = Object.freeze({
+const LEGACY_PROFILE_MODES = Object.freeze({
   'live-daemon': 'worktree-only',
   'app-repo': 'protect-main',
   'research-cluster': 'observe',
 });
 
-export const MODE_TO_REPO_PROFILE = Object.freeze({
-  'worktree-only': 'live-daemon',
-  'protect-main': 'app-repo',
-  observe: 'research-cluster',
-});
-
 const IGNORE_CACHE = new Map();
 const IGNORE_CACHE_MAX = 256;
 
-export function isValidRepoProfile(value) {
-  return typeof value === 'string' && VALID_PROFILE_SET.has(value.trim());
-}
-
-export function isValidProjectArchetype(value) {
-  return typeof value === 'string' && VALID_ARCHETYPE_SET.has(value.trim());
-}
-
-export function sanitizeProjectTraits(raw) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const out = {};
-  let hasAny = false;
-  for (const key of ['liveCheckout', 'shared', 'remoteBlast']) {
-    if (typeof raw[key] === 'boolean') {
-      out[key] = raw[key];
-      hasAny = true;
-    }
-  }
-  return hasAny
-    ? {
-        liveCheckout: out.liveCheckout === true,
-        shared: out.shared === true,
-        remoteBlast: out.remoteBlast === true,
-      }
-    : null;
+export function resolveProjectMode(entry, fallbackMode = 'observe') {
+  if (VALID_WORKFLOW_MODES.includes(entry?.mode)) return entry.mode;
+  const profile = typeof entry?.profile === 'string' ? entry.profile.trim() : '';
+  return Object.hasOwn(LEGACY_PROFILE_MODES, profile) ? LEGACY_PROFILE_MODES[profile] : fallbackMode;
 }
 
 export function sanitizeProjectGates(raw) {
@@ -84,9 +44,6 @@ export function sanitizeProjectGates(raw) {
   const out = {};
   if (typeof raw.review === 'string' && VALID_REVIEW_GATE_SET.has(raw.review.trim())) {
     out.review = raw.review.trim();
-  }
-  if (typeof raw.reviewSource === 'string' && VALID_REVIEW_SOURCE_SET.has(raw.reviewSource.trim())) {
-    out.reviewSource = raw.reviewSource.trim();
   }
   if (typeof raw.shellLocks === 'string' && VALID_SHELL_LOCK_GATE_SET.has(raw.shellLocks.trim())) {
     out.shellLocks = raw.shellLocks.trim();
@@ -97,22 +54,22 @@ export function sanitizeProjectGates(raw) {
   return Object.keys(out).length > 0 ? out : null;
 }
 
-export function sanitizeGovernanceSnapshots(raw) {
-  if (!Array.isArray(raw)) return [];
-  const cleaned = [];
-  for (const item of raw) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const ts = Number(item.ts);
-    if (!Number.isFinite(ts) || ts <= 0) continue;
-    const reason = typeof item.reason === 'string' ? item.reason.trim().slice(0, 200) : '';
-    const prevEntry =
-      item.prevEntry && typeof item.prevEntry === 'object' && !Array.isArray(item.prevEntry)
-        ? { ...item.prevEntry }
-        : null;
-    cleaned.push({ ts: Math.floor(ts), reason, prevEntry });
+export function resolveProjectGates(entry, mode = resolveProjectMode(entry)) {
+  const explicit = sanitizeProjectGates(entry?.gates);
+  let review = explicit?.review;
+  // Older automatic review settings followed the global setting in Opus Gate.
+  const reviewSource = typeof entry?.gates?.reviewSource === 'string' ? entry.gates.reviewSource.trim() : '';
+  const overrideReason = typeof entry?.overrideReason === 'string' ? entry.overrideReason.trim() : '';
+  const legacyAutomaticReview = reviewSource === 'auto' || (!reviewSource && review === 'semi' && /^evolution:/i.test(overrideReason));
+  if (legacyAutomaticReview && (review === 'semi' || review === 'auto')) {
+    review = 'inherit';
   }
-  cleaned.sort((a, b) => a.ts - b.ts);
-  return cleaned.slice(-10);
+  const observingProject = Boolean(entry) && mode === 'observe';
+  return {
+    review: review || (observingProject ? 'off' : 'inherit'),
+    shellLocks: explicit?.shellLocks || (observingProject ? 'launcher' : 'hook'),
+    remoteKill: explicit?.remoteKill || 'guarded',
+  };
 }
 
 /**
@@ -145,29 +102,6 @@ export function sanitizeLocalOnlyPaths(rawList) {
     }
   }
   return cleaned;
-}
-
-export function inferRepoProfileFromMode(mode) {
-  return MODE_TO_REPO_PROFILE[String(mode || '').trim()] || 'research-cluster';
-}
-
-export function inferWorkflowModeFromProfile(profile) {
-  return PROFILE_TO_WORKFLOW_MODE[String(profile || '').trim()] || 'observe';
-}
-
-export function resolveEffectiveProfileForEntry(entry, fallbackMode = 'observe') {
-  const validMode = entry && typeof entry.mode === 'string' && MODE_TO_REPO_PROFILE[entry.mode] ? entry.mode : '';
-  const validProfile = entry && isValidRepoProfile(entry.profile) ? entry.profile.trim() : '';
-  if (validMode) {
-    if (!validProfile || inferWorkflowModeFromProfile(validProfile) !== validMode) {
-      return MODE_TO_REPO_PROFILE[validMode];
-    }
-    return validProfile;
-  }
-  if (validProfile) {
-    return validProfile;
-  }
-  return inferRepoProfileFromMode(fallbackMode);
 }
 
 function resolveEntryRootKey(key, entry) {
@@ -350,7 +284,7 @@ export function findGitRootsNoSpawn(startDir, opts = {}) {
   return res.state === 'ready' ? res.roots : null;
 }
 
-export function resolveRepoProfileForDir(dirPath, { stateDir = '' } = {}) {
+export function resolveRepoPolicyForDir(dirPath, { stateDir = '' } = {}) {
   const effectiveStateDir = path.resolve(
     stateDir || process.env.ANTI_CLAUDE_STATE_DIR || path.join(os.homedir(), '.gemini', 'antigravity', 'anti-claude')
   );
@@ -368,12 +302,12 @@ export function resolveRepoProfileForDir(dirPath, { stateDir = '' } = {}) {
     }
   } catch {}
 
+  const fallbackMode = VALID_WORKFLOW_MODES.includes(policy.defaultMode) ? policy.defaultMode : 'observe';
   const roots = findGitRootsNoSpawn(dirPath);
   if (!roots) {
-    const mode = MODE_TO_REPO_PROFILE[policy.defaultMode] ? policy.defaultMode : 'observe';
     return {
-      profile: inferRepoProfileFromMode(mode),
-      mode,
+      mode: fallbackMode,
+      gates: resolveProjectGates(null),
       sanitizeExclude: [],
       source: 'default',
       roots: null,
@@ -386,18 +320,10 @@ export function resolveRepoProfileForDir(dirPath, { stateDir = '' } = {}) {
     mainRoot: roots.mainRoot,
   });
 
-  const fallbackMode = MODE_TO_REPO_PROFILE[policy.defaultMode] ? policy.defaultMode : 'observe';
-  const profile = resolveEffectiveProfileForEntry(matched, fallbackMode);
-  const mode =
-    matched && typeof matched.mode === 'string' && MODE_TO_REPO_PROFILE[matched.mode]
-      ? matched.mode
-      : matched && isValidRepoProfile(matched.profile)
-        ? inferWorkflowModeFromProfile(matched.profile)
-        : fallbackMode;
-
+  const mode = resolveProjectMode(matched, fallbackMode);
   return {
-    profile,
     mode,
+    gates: resolveProjectGates(matched, mode),
     sanitizeExclude: source === 'project' ? sanitizeExcludeList(matched?.sanitizeExclude) : [],
     source,
     roots,

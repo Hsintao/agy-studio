@@ -24,6 +24,8 @@ const {
 } = await import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'plugin', 'maga-git-workflow', 'lib', 'worktree-core.mjs')).href);
 
 const {
+  GIT_WORKFLOW_PLUGIN_FILES,
+  getProjectWorkflowPolicyBadgeAsync,
   handleGitWorkflowRpc,
   isGitWorkflowPluginInstalled,
   loadGitWorkflowPolicy,
@@ -507,7 +509,18 @@ test('git-workflow-service syncs plugin with pinned Node, manages policy atomica
     const stalePluginFile = path.join(pluginsDir, 'maga-git-workflow', 'hooks', 'legacy-old.mjs');
     fs.mkdirSync(path.dirname(stalePluginFile), { recursive: true });
     fs.writeFileSync(stalePluginFile, '// old\n', 'utf8');
+    const retiredFiles = [
+      'bin/gov.mjs', 'lib/governance-probe.mjs', 'lib/governance-replay.mjs',
+      'lib/governance-snapshots.mjs', 'lib/governance-evolution.mjs',
+    ];
+    for (const rel of retiredFiles) {
+      const file = path.join(pluginsDir, 'maga-git-workflow', rel);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, 'legacy plugin file');
+    }
     const syncRes = syncGitWorkflowPlugin({}, { pluginsDir });
+    assert.deepEqual(syncRes.files, GIT_WORKFLOW_PLUGIN_FILES);
+    assert.deepEqual(syncRes.staleRemoved.sort(), [...retiredFiles, 'hooks/legacy-old.mjs'].sort());
     assert.equal(syncRes.ok, true);
     assert.equal(syncRes.pinned, true);
     assert.equal(fs.existsSync(stalePluginFile), false, 'stale orphaned plugin file pruned on sync');
@@ -742,7 +755,7 @@ test('git-workflow-service syncs plugin with pinned Node, manages policy atomica
     assert.equal(patchRes.ok, true);
     const pyEntry3 = Object.values(patchRes.policy.projects)[0];
     assert.equal(pyEntry3.mode, 'observe');
-    assert.deepEqual(pyEntry3.gates, { review: 'off', reviewSource: 'user', shellLocks: 'launcher', remoteKill: 'dedicated' });
+    assert.deepEqual(pyEntry3.gates, { review: 'off', shellLocks: 'launcher', remoteKill: 'dedicated' });
 
     const statusAfterPatch = await handleGitWorkflowRpc(
       'getGitWorkflowPolicy',
@@ -760,5 +773,60 @@ test('git-workflow-service syncs plugin with pinned Node, manages policy atomica
     fs.rmSync(pyRepo, { recursive: true, force: true });
     fs.rmSync(nodeRepo, { recursive: true, force: true });
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('legacy project profiles migrate to mode and gates on read and persist on the next policy write', async () => {
+  const live = createTempRepo();
+  const app = createTempRepo();
+  const research = createTempRepo();
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maga-wf-migration-'));
+  try {
+    const liveKey = normalizePolicyKey(path.join(live, '.git'));
+    const appKey = normalizePolicyKey(path.join(app, '.git'));
+    const researchKey = normalizePolicyKey(path.join(research, '.git'));
+    const legacy = {
+      [liveKey]: { profile: 'live-daemon', displayRoot: live, localOnlyPaths: ['scratch'], updatedAt: 123 },
+      [appKey]: {
+        profile: 'app-repo', displayRoot: app, protectedBranches: ['trunk'], blockPushTags: true,
+        gates: { review: 'semi', reviewSource: 'auto', remoteKill: 'dedicated' },
+        overrideReason: 'evolution: prior setup',
+      },
+      [researchKey]: { profile: 'research-cluster', displayRoot: research },
+    };
+    writePolicy(stateDir, { projects: legacy });
+
+    const opts = { stateDir, pluginsDir: path.join(stateDir, 'plugins'), authorizedDirs: [live, app, research] };
+    const { projects } = loadGitWorkflowPolicy(opts);
+    assert.deepEqual(projects[liveKey], {
+      mode: 'worktree-only', gates: { review: 'inherit', shellLocks: 'hook', remoteKill: 'guarded' },
+      displayRoot: live, commonDir: liveKey, localOnlyPaths: ['scratch'], updatedAt: 123,
+    });
+    assert.equal(projects[appKey].mode, 'protect-main');
+    assert.deepEqual(projects[appKey].gates, { review: 'inherit', shellLocks: 'hook', remoteKill: 'dedicated' });
+    assert.deepEqual(projects[appKey].protectedBranches, ['trunk']);
+    assert.equal(projects[appKey].blockPushTags, true);
+    assert.equal(projects[appKey].overrideReason, 'evolution: prior setup');
+    assert.equal(projects[researchKey].mode, 'observe');
+    assert.deepEqual(projects[researchKey].gates, { review: 'off', shellLocks: 'launcher', remoteKill: 'guarded' });
+
+    const badge = await getProjectWorkflowPolicyBadgeAsync(research, opts);
+    assert.equal(badge.gitState, 'ready');
+    assert.equal(badge.mode, projects[researchKey].mode);
+    assert.deepEqual(badge.gates, projects[researchKey].gates);
+
+    const result = await setGitWorkflowPolicy({ blockPushTags: true }, opts);
+    assert.equal(result.ok, true);
+    const persisted = JSON.parse(fs.readFileSync(path.join(stateDir, 'git-workflow-policy.json'), 'utf8'));
+    assert.deepEqual(persisted.projects, result.policy.projects);
+    assert.equal(persisted.projects[liveKey].profile, undefined);
+    assert.deepEqual(persisted.projects[researchKey].gates, badge.gates);
+
+    const explicitReview = await setGitWorkflowPolicy({ dirPath: app, gatesPatch: { review: 'semi' } }, opts);
+    assert.equal(explicitReview.ok, true);
+    assert.equal(explicitReview.policy.projects[appKey].gates.review, 'semi');
+    assert.equal(explicitReview.policy.projects[appKey].overrideReason, 'prior setup');
+  } finally {
+    for (const dir of [live, app, research, stateDir]) fs.rmSync(dir, { recursive: true, force: true });
   }
 });
