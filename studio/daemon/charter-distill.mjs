@@ -74,11 +74,37 @@ export function truncateAtNaturalBoundary(rawText, maxLen = 120) {
   return `${cleanCut}…`;
 }
 
+function cleanDanglingMarkdown(rawText) {
+  const src = String(rawText || '').trim();
+  if (!src) return '';
+  const hasEllipsis = src.endsWith('…');
+  let body = hasEllipsis ? src.slice(0, -1).trimEnd() : src;
+  // Strip trailing colons (`:`, `：`) and orphaned `**` so truncated/label bullets never leave `**:`
+  body = body.replace(/[:：]+\s*$/, '').trimEnd();
+  while ((body.match(/\*\*/g) || []).length % 2 === 1) {
+    const idx = body.lastIndexOf('**');
+    if (idx === -1) break;
+    body = (body.slice(0, idx) + body.slice(idx + 2)).replace(/\s{2,}/g, ' ').trimEnd();
+  }
+  body = body.replace(/[:：]+\s*$/, '').trimEnd();
+  // Repair odd unpaired inline-code backticks introduced by raw input or length truncation
+  if ((body.match(/`/g) || []).length % 2 === 1) {
+    const tickIdx = body.lastIndexOf('`');
+    if (tickIdx !== -1) {
+      body = (body.slice(0, tickIdx) + body.slice(tickIdx + 1)).replace(/\s{2,}/g, ' ').trimEnd();
+    }
+    body = body.replace(/[:：]+\s*$/, '').trimEnd();
+  }
+  if (!body) return '';
+  return hasEllipsis ? `${body}…` : body;
+}
+
 export function cleanCharterSnippet(rawText, maxLen = 180, { stripUuid = false } = {}) {
   let s = String(rawText || '');
-  // Remove fenced code blocks, markdown table rows/rules, and leading patrol timestamps
+  // Remove fenced code blocks, unclosed fences, markdown table rows/rules, and leading patrol timestamps
   s = s
     .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/```[\s\S]*$/g, ' ')
     .replace(/^\s*\|.*\|\s*$/gm, ' ')
     .replace(/^\s*[:|-\s]{4,}\s*$/gm, ' ')
     .replace(/`?\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:CST|UTC|PST|EST)\b`?/gi, ' ');
@@ -87,10 +113,13 @@ export function cleanCharterSnippet(rawText, maxLen = 180, { stripUuid = false }
   }
   s = sanitizeUntrustedSummaryBlock(redactSensitiveText(s), Math.max(maxLen * 2, 320))
     .replace(/\r?\n+/g, ' ')
-    .replace(/^\s*(?:[-*•](?!\s*\d)|>(?![=\d]|\s*\d)|\+(?=\s))\s*/, '')
+    .replace(/^\s*(?:[-•](?=\s+(?!\d))|[*+](?=\s)|>(?![=\d]|\s*\d))\s*/, '')
     .replace(/\s+/g, ' ')
     .trim();
-  return truncateAtNaturalBoundary(s, maxLen);
+  // Unwrap leading bold prefix labels (e.g. `**Title**: details` or `**Title**`) before truncation
+  s = s.replace(/^\*\*([^*\n]+?)\*\*(\s*[:：]\s*|\s*$)/, '$1$2').trim();
+  s = cleanDanglingMarkdown(s);
+  return cleanDanglingMarkdown(truncateAtNaturalBoundary(s, maxLen));
 }
 
 function stripHandoffPromptFocus(rawReq) {
@@ -221,6 +250,8 @@ function scanHopDistillEvidence(hopNode, brainDir) {
   const seenUserText = new Set();
   let lastAssistantRaw = '';
 
+  const parsedSteps = [];
+  const userSlotByStepIdx = new Map();
   for (const line of lines) {
     let step;
     try {
@@ -229,6 +260,18 @@ function scanHopDistillEvidence(hopNode, brainDir) {
       continue;
     }
     if (!step || typeof step !== 'object') continue;
+    if (step.type === 'USER_INPUT' && Number.isInteger(step.step_index) && step.step_index >= 0) {
+      const prevSlot = userSlotByStepIdx.get(step.step_index);
+      if (prevSlot !== undefined) {
+        parsedSteps[prevSlot] = step;
+        continue;
+      }
+      userSlotByStepIdx.set(step.step_index, parsedSteps.length);
+    }
+    parsedSteps.push(step);
+  }
+
+  for (const step of parsedSteps) {
 
     if (step.type === 'CHECKPOINT' && typeof step.content === 'string' && step.content.trim()) {
       latestCheckpointRaw = step.content;

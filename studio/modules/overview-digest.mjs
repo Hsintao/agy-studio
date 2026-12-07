@@ -84,6 +84,27 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
     if (cardEl) { try { cardEl.remove(); } catch {} cardEl = null; }
     statusEl = null; lastRenderSig = ''; statusText = '';
   };
+  const recentlyArchivedUntil = new Map();
+  const pruneExpiredArchiveCache = (now = Date.now()) => {
+    for (const [id, exp] of recentlyArchivedUntil) {
+      if (exp <= now) recentlyArchivedUntil.delete(id);
+    }
+  };
+  const pruneLocalStale = (doneIds) => {
+    const now = Date.now();
+    pruneExpiredArchiveCache(now);
+    for (const id of Array.isArray(doneIds) ? doneIds : []) {
+      if (id) recentlyArchivedUntil.set(id, now + CACHE_TTL_MS);
+    }
+    if (!recentlyArchivedUntil.size || !digestData || !Array.isArray(digestData.staleChats)) return 0;
+    const before = digestData.staleChats.length;
+    digestData.staleChats = digestData.staleChats.filter((c) => !recentlyArchivedUntil.has(c?.cid));
+    const removed = before - digestData.staleChats.length;
+    if (removed > 0 && typeof digestData.actionableCount === 'number') {
+      digestData.actionableCount = Math.max(0, digestData.actionableCount - removed);
+    }
+    return removed;
+  };
 
   function renderCard() {
     if (!cardEl || !shouldShowCard()) return;
@@ -135,7 +156,13 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
   async function runBusy(act, errText, fn) {
     if (busyAction || typeof window.__agProjectCall !== 'function') return;
     busyAction = act; setStatus(''); renderCard();
-    try { await fn(); } catch { if (!disposed) setStatus(errText); } finally { busyAction = ''; if (!disposed && cardEl) renderCard(); }
+    try { await fn(); } catch { if (!disposed) setStatus(errText); } finally {
+      busyAction = '';
+      if (!disposed && cardEl) {
+        if (!shouldShowCard()) sync();
+        else renderCard();
+      }
+    }
   }
 
   async function handleAction(act) {
@@ -152,49 +179,92 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
       return;
     }
     if (act === 'archive') {
-      const activeCid =
+      const getOpenCid = () =>
         String(window.__agClaudeUxBridge?.getActiveConversationId?.() || '').trim() ||
-        (String(window.location?.pathname || '').match(/\/(?:c|conversation)\/([0-9a-f-]{8,})/i)?.[1] || '');
+        (String(window.location?.pathname || '').match(/\/(?:c|conversation)\/([^/?#]+)/i)?.[1] || '');
+      const activeCid = getOpenCid();
+      const isActiveCid = (id) => {
+        if (!id) return false;
+        const cur = getOpenCid();
+        return Boolean(id === activeCid || (cur && id === cur));
+      };
       const excludeCids = activeCid ? [activeCid] : [];
+      pruneExpiredArchiveCache();
       const cids = (Array.isArray(digestData?.staleChats) ? digestData.staleChats : [])
         .map((c) => c?.cid)
-        .filter((id) => id && id !== activeCid);
+        .filter((id) => id && !isActiveCid(id) && !recentlyArchivedUntil.has(id));
       if (!cids.length) { setStatus(L('暂无可归档对话', 'No eligible chats to archive')); return; }
+
+      const finishArchiveSuccess = async (archivedIds) => {
+        pruneLocalStale(archivedIds);
+        lastFetchTs = Date.now();
+        setStatus(L(`已归档 ${archivedIds.length} 个对话`, `Archived ${archivedIds.length} chats`));
+        const refreshed = await window.__agProjectCall('refreshMaintenanceDigest', { force: true }, 15000).catch(() => null);
+        if (disposed) return;
+        if (refreshed?.ok) {
+          digestData = refreshed;
+          pruneLocalStale(archivedIds);
+          lastFetchTs = Date.now();
+          sync();
+        } else {
+          await fetchDigest(true);
+        }
+      };
+
       await runBusy('archive', L('归档失败，请稍后重试', 'Archive failed — try again'), async () => {
         const archiveBridge = window.__agClaudeUxBridge?.archiveConversation;
+        let rendererAttemptedWithCandidates = false;
         if (typeof archiveBridge === 'function') {
-          const vetted = await window.__agProjectCall('archiveStaleConversations', { cids, dryRun: true, excludeCids }, 15000);
+          const vetted = await window.__agProjectCall('archiveStaleConversations', { cids, dryRun: true, excludeCids }, 15000).catch(() => null);
           if (disposed) return;
-          const candidates = Array.isArray(vetted?.candidates) ? vetted.candidates : [];
-          if (!candidates.length) {
-            setStatus(L('暂无可归档对话', 'No eligible chats to archive'));
-            await fetchDigest(true);
-            return;
-          }
-          const archived = [];
-          for (const cid of candidates) {
-            try {
-              const ok = await archiveBridge(cid, true);
-              if (ok !== false) archived.push(cid);
-            } catch {}
-          }
-          if (disposed) return;
-          if (archived.length > 0) {
-            const doneSet = new Set(archived);
-            if (digestData && Array.isArray(digestData.staleChats)) {
-              digestData.staleChats = digestData.staleChats.filter((c) => !doneSet.has(c?.cid));
+          if (vetted && vetted.ok !== false) {
+            const candidates = (Array.isArray(vetted?.candidates) ? vetted.candidates : []).filter((id) => !isActiveCid(id));
+            if (!candidates.length) {
+              setStatus(L('暂无可归档对话', 'No eligible chats to archive'));
+              await fetchDigest(true);
+              return;
             }
-            setStatus(L(`已归档 ${archived.length} 个对话`, `Archived ${archived.length} chats`));
-            const refreshed = await window.__agProjectCall('refreshMaintenanceDigest', { force: true }, 15000).catch(() => null);
-            if (!disposed && refreshed?.ok) { digestData = refreshed; lastFetchTs = Date.now(); sync(); }
-            else if (!disposed) await fetchDigest(true);
-            return;
+            rendererAttemptedWithCandidates = true;
+            const archived = [];
+            for (const cid of candidates) {
+              if (isActiveCid(cid)) continue;
+              try {
+                const ok = await archiveBridge(cid, true);
+                if (ok !== false) archived.push(cid);
+              } catch {}
+            }
+            if (disposed) return;
+            if (archived.length > 0) {
+              await finishArchiveSuccess(archived);
+              return;
+            }
           }
         }
-        const res = await window.__agProjectCall('archiveStaleConversations', { cids, excludeCids }, 15000);
+        const res = await window.__agProjectCall('archiveStaleConversations', { cids, excludeCids }, 15000).catch(() => null);
         if (disposed) return;
-        if (res?.ok) { setStatus(L(`已归档 ${Array.isArray(res.archived) ? res.archived.length : cids.length} 个对话`, `Archived ${Array.isArray(res.archived) ? res.archived.length : cids.length} chats`)); await fetchDigest(true); }
-        else setStatus(res?.reason === 'needs_window' ? L('需在活跃桌面窗口内执行', 'Open an active window to archive') : L('归档失败，请稍后重试', 'Archive failed — try again'));
+        const daemonArchived = Array.isArray(res?.archived) ? res.archived.filter(Boolean) : null;
+        if (res?.ok) {
+          if (daemonArchived && daemonArchived.length === 0) {
+            const noCandidates = !rendererAttemptedWithCandidates && Array.isArray(res.candidates) && res.candidates.length === 0;
+            setStatus(
+              noCandidates
+                ? L('暂无可归档对话', 'No eligible chats to archive')
+                : L('归档未生效，请打开主窗口重试', 'Archive failed — retry in main window')
+            );
+            return;
+          }
+          await finishArchiveSuccess(daemonArchived || cids);
+          return;
+        }
+        if (rendererAttemptedWithCandidates) {
+          setStatus(L('归档未生效，请打开主窗口重试', 'Archive failed — retry in main window'));
+          return;
+        }
+        setStatus(
+          res?.reason === 'needs_window'
+            ? L('需在活跃桌面窗口内执行', 'Open an active window to archive')
+            : L('归档失败，请稍后重试', 'Archive failed — try again')
+        );
       });
     } else if (act === 'distill') {
       const top = (Array.isArray(digestData?.learnRadar) ? digestData.learnRadar : [])[0];
@@ -239,7 +309,14 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
     if (!force && digestData && Date.now() - lastFetchTs < CACHE_TTL_MS) return Promise.resolve(digestData);
     fetchInFlight = true;
     return Promise.resolve(window.__agProjectCall('getMaintenanceDigest', {}, 12000))
-      .then((res) => { if (!disposed && res && res.ok) { digestData = res; lastFetchTs = Date.now(); } return res; })
+      .then((res) => {
+        if (!disposed && res && res.ok) {
+          digestData = res;
+          pruneLocalStale();
+          lastFetchTs = Date.now();
+        }
+        return res;
+      })
       .catch(() => null)
       .finally(() => { fetchInFlight = false; if (!disposed) sync(); });
   }

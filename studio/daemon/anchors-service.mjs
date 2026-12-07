@@ -55,8 +55,14 @@ const PLUGIN_FILES = [
   'hooks.json',
   'skills/anchors/SKILL.md',
   'hooks/anchor-guard.mjs',
+  'hooks/lib/anchor-paths.mjs',
 ];
-const REQUIRED_PLUGIN_FILES = ['plugin.json', 'hooks.json', 'hooks/anchor-guard.mjs'];
+const REQUIRED_PLUGIN_FILES = [
+  'plugin.json',
+  'hooks.json',
+  'hooks/anchor-guard.mjs',
+  'hooks/lib/anchor-paths.mjs',
+];
 const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/anchor-guard.mjs']);
 const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
 const LEGACY_ANCHORS_MARKER = '<!-- BEGIN maga-anchors-local -->';

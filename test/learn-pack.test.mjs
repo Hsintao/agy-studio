@@ -893,3 +893,66 @@ test('buildLearnPackAsync: integrates correctionOutcomePairs and structuralRotFi
   assert.ok(archiveContent.includes('## Rule Document Structural Rot'));
   assert.ok(archiveContent.includes('studio/daemon/removed-entry.mjs'));
 });
+
+test('Real-corpus hardening: "要不要" questions do not false-trigger EXPLICIT_CORRECTION_RE and amended duplicate step_index USER_INPUT wins', (t) => {
+  const sb = createSandbox(t);
+
+  // 1. Polite "要不要" questions (both standalone and after "注意") must NOT trigger corrections
+  const cidPolite = '12121212-1212-4121-8121-121212121212';
+  writeTranscript(sb.brainDir, cidPolite, [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-07T01:00:00Z', content: 'Review patch' },
+    ...makeEditStep(1, 'studio/daemon/helper.mjs', '2026-12-07T01:01:00Z'),
+    { step_index: 3, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-07T01:02:00Z', content: '你看要不要顺手把文档也更新一下？' },
+    ...makeEditStep(4, 'studio/daemon/helper.mjs', '2026-12-07T01:03:00Z'),
+    { step_index: 6, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-07T01:04:00Z', content: '注意要不要先跑一遍单测再提交？' },
+  ]);
+  const politeRes = extractCorrectionOutcomePairs(cidPolite, { brainDir: sb.brainDir, repoRoot: sb.repoRoot });
+  assert.equal(politeRes.pairs.length, 0);
+
+  // 2. Real standalone/post-"注意" "不要" corrections still trigger as expected
+  const cidRealNeg = '13131313-1313-4131-8131-131313131313';
+  writeTranscript(sb.brainDir, cidRealNeg, [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-07T02:00:00Z', content: 'Update config' },
+    ...makeEditStep(1, 'studio/daemon/a.mjs', '2026-12-07T02:01:00Z'),
+    { step_index: 3, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-07T02:02:00Z', content: '注意不要修改主分支文件' },
+  ]);
+  const realNegRes = extractCorrectionOutcomePairs(cidRealNeg, { brainDir: sb.brainDir, repoRoot: sb.repoRoot });
+  assert.equal(realNegRes.pairs.length, 1);
+
+  // 3. Amended duplicate step_index USER_INPUT coalescing in both extractCorrectionOutcomePairs & harvestTranscriptSignals
+  const cidAmend = '14141414-1414-4141-8141-141414141414';
+  writeTranscript(sb.brainDir, cidAmend, [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-07T03:00:00Z', content: 'Draft topic' },
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-07T03:00:05Z', content: 'Final topic' },
+    ...makeEditStep(1, 'studio/daemon/first.mjs', '2026-12-07T03:01:00Z'),
+    { step_index: 3, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-07T03:02:00Z', content: '不对，不要用旧接口' },
+    { step_index: 3, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-07T03:02:04Z', content: '不对，不要用旧接口，改为调用 newApi()' },
+    ...makeEditStep(4, 'studio/daemon/second.mjs', '2026-12-07T03:03:00Z'),
+    { step_index: 6, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-07T03:04:00Z', content: '你看' },
+    { step_index: 6, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-07T03:04:03Z', content: '错了，别改 second.mjs' },
+    ...makeEditStep(7, 'studio/daemon/third.mjs', '2026-12-07T03:05:00Z'),
+    { step_index: 9, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-07T03:06:00Z', content: '不对，改错了' },
+    { step_index: 9, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-07T03:06:03Z', content: '你看要不要顺手测一下 third.mjs？' },
+  ]);
+
+  const corrAmend = extractCorrectionOutcomePairs(cidAmend, { brainDir: sb.brainDir, repoRoot: sb.repoRoot });
+  assert.equal(corrAmend.pairs.length, 2);
+  assert.equal(corrAmend.pairs[0].stepIndex, 3);
+  assert.deepEqual(corrAmend.pairs[0].priorEditedFiles, ['studio/daemon/first.mjs']);
+  assert.equal(corrAmend.pairs[0].userCorrection, '不对，不要用旧接口，改为调用 newApi()');
+  assert.equal(corrAmend.pairs[1].stepIndex, 6);
+  assert.deepEqual(corrAmend.pairs[1].priorEditedFiles, ['studio/daemon/second.mjs']);
+  assert.equal(corrAmend.pairs[1].userCorrection, '错了，别改 second.mjs');
+
+  const sigAmend = harvestTranscriptSignals(cidAmend, { brainDir: sb.brainDir });
+  assert.equal(sigAmend.topicHeader, 'Final topic');
+  assert.equal(sigAmend.userInterventions.length, 3);
+  assert.deepEqual(
+    sigAmend.userInterventions.map((u) => [u.stepIndex, u.text]),
+    [
+      [3, '不对，不要用旧接口，改为调用 newApi()'],
+      [6, '错了，别改 second.mjs'],
+      [9, '你看要不要顺手测一下 third.mjs？'],
+    ]
+  );
+});
