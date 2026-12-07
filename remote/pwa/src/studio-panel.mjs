@@ -475,6 +475,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
     wallpaperCustomUrl = '',
     projectGapPx = 6,
     customThemes = [],
+    activeCustomThemeId = '',
     appearanceRev = null,
     onApplyThemePack = null,
     onApplyCustomTheme = null,
@@ -560,6 +561,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
     liquidGlassFallback ? 1 : 0,
     wallpaperId || 'none',
     wallpaperCustomUrl ? wallpaperCustomUrl.length : 0,
+    activeCustomThemeId || '',
     tuningSig,
     isDarkTheme ? 1 : 0,
     layoutLabel || '',
@@ -838,22 +840,26 @@ export function renderMobileMoreMenu(container, opts = {}) {
 
   const wpLabel = getWallpaperSummaryLabel(wallpaperId);
   const wpSub = wallpaperId && wallpaperId !== 'none' ? `${wpLabel} · ${getWallpaperToneLabel(wallpaperTone, wallpaperOpacity)}` : wpLabel;
-  const activeCustomId = matchCustomTheme(
-    {
-      themePref,
-      palettePref: paletteId,
-      liquidGlassPref: liquidGlassWanted !== false,
-      wallpaperId,
-      wallpaperCustomUrl,
-      wallpaperOpacity,
-      wallpaperBlurPx,
-      cardRadiusPx,
-      surfaceAlpha,
-      projectGapPx,
-    },
-    customThemes
-  );
-  const activePackId = matchVisualThemePack({ themePref, palettePref: paletteId, wallpaperId });
+  const explicitCustomId =
+    activeCustomThemeId && (customThemes || []).some((t) => t.id === activeCustomThemeId) ? activeCustomThemeId : '';
+  const activeCustomId =
+    explicitCustomId ||
+    matchCustomTheme(
+      {
+        themePref,
+        palettePref: paletteId,
+        liquidGlassPref: liquidGlassWanted !== false,
+        wallpaperId,
+        wallpaperCustomUrl,
+        wallpaperOpacity,
+        wallpaperBlurPx,
+        cardRadiusPx,
+        surfaceAlpha,
+        projectGapPx,
+      },
+      customThemes
+    );
+  const activePackId = activeCustomId ? '' : matchVisualThemePack({ themePref, palettePref: paletteId, wallpaperId });
   const themePackBlock = buildThemePackStrip({ activePackId, onApplyThemePack });
   const appearanceThemePackGroup = themePackBlock ? [themePackBlock] : [];
   const customThemeBlock = buildCustomThemeBlock({

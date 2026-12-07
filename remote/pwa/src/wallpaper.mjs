@@ -14,6 +14,7 @@ export const WALLPAPER_STORAGE_KEYS = Object.freeze({
   custom: 'ui.wallpaperCustom',
   projectGap: 'ui.projectGap',
   customThemes: 'ui.customThemes',
+  activeCustomTheme: 'ui.activeCustomTheme',
 });
 export const MAX_CUSTOM_THEMES = 12;
 
@@ -163,6 +164,23 @@ export function deleteCustomTheme(id, existing = undefined) {
   const next = cur.filter((t) => t.id !== id);
   safeWriteLs(WALLPAPER_STORAGE_KEYS.customThemes, next.length ? JSON.stringify(next) : '');
   return { ok: true, removed: hit, list: next };
+}
+
+export function formatCustomThemeDesc(t) {
+  return `透${t.surfaceAlpha}%·圆${t.radius}${t.blur ? `·柔${t.blur}` : ''}`;
+}
+
+export function readActiveCustomThemeId(list = undefined) {
+  const raw = String(safeReadLs(WALLPAPER_STORAGE_KEYS.activeCustomTheme, '') || '').trim();
+  if (!raw) return '';
+  const themes = Array.isArray(list) ? list : readCustomThemes();
+  return themes.some((t) => t.id === raw) ? raw : '';
+}
+
+export function writeActiveCustomThemeId(id) {
+  const clean = String(id || '').trim();
+  safeWriteLs(WALLPAPER_STORAGE_KEYS.activeCustomTheme, clean);
+  return clean;
 }
 
 export function matchCustomTheme(s = {}, list = []) {
@@ -720,6 +738,8 @@ export function buildCustomThemeBlock({
 } = {}) {
   if (!onSaveCustomTheme && !onApplyCustomTheme) return null;
   const list = Array.isArray(customThemes) ? customThemes : [];
+  const activeTheme = activeCustomId ? list.find((t) => t.id === activeCustomId) || null : null;
+  const addLabel = activeTheme ? '+ 另存为' : '+ 保存当前';
   const inp = el('input', {
     type: 'text',
     className: 'rc-ct-input',
@@ -744,7 +764,7 @@ export function buildCustomThemeBlock({
         type: 'button',
         className: 'rc-ct-add',
         'data-save-custom-theme-open': 'true',
-        text: '+ 保存当前',
+        text: addLabel,
         onClick: (ev) => {
           ev?.stopPropagation?.();
           toggleForm(form.classList.contains('rc-hidden'));
@@ -753,7 +773,7 @@ export function buildCustomThemeBlock({
     : null;
   const toggleForm = (show) => {
     form.classList.toggle('rc-hidden', !show);
-    if (addBtn) addBtn.textContent = show ? '收起' : '+ 保存当前';
+    if (addBtn) addBtn.textContent = show ? '收起' : addLabel;
     if (show) {
       inp.value = '';
       setTimeout(() => inp.focus?.(), 0);
@@ -791,7 +811,7 @@ export function buildCustomThemeBlock({
     const active = activeCustomId === t.id;
     const src = resolveWallpaperSrc(t.wallpaper, t.customUrl);
     const mt = t.theme === 'light' ? '浅' : t.theme === 'dark' ? '深' : '自';
-    const desc = `透${t.surfaceAlpha}%·圆${t.radius}${t.blur ? `·柔${t.blur}` : ''}`;
+    const desc = formatCustomThemeDesc(t);
     const cardBtn = el(
       'button',
       {
@@ -849,7 +869,10 @@ export function buildCustomThemeBlock({
     form,
     list.length
       ? el('div', { className: 'rc-tp-strip' }, ...cards)
-      : el('div', { className: 'rc-ct-empty', text: '调好外观、配色、壁纸、模糊度、圆角、通透度与间距后，点「+ 保存当前」即可存为专属主题，随时一键应用。' })
+      : el('div', { className: 'rc-ct-empty', text: '调好外观、配色、壁纸、模糊度、圆角、通透度与间距后，点「+ 保存当前」即可存为专属主题，随时一键应用。' }),
+    activeTheme
+      ? el('div', { className: 'rc-ct-empty', text: `正在使用「${activeTheme.name}」，修改下方主题配置将自动更新保存。` })
+      : null
   );
 }
 

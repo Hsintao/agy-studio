@@ -1642,6 +1642,7 @@ export function createMoreMenuController({
   onApplyCustomTheme = null,
   onSaveCustomTheme = null,
   onDeleteCustomTheme = null,
+  onThemeConfigEdited = null,
   onSelectWallpaper = null,
   onSelectWallpaperTone = null,
   onSelectWallpaperOpacity = null,
@@ -1738,6 +1739,7 @@ export function createMoreMenuController({
       wallpaperCustomUrl: state.wallpaperCustomUrl || '',
       projectGapPx: Number.isFinite(Number(state.projectGapPx)) ? Number(state.projectGapPx) : 6,
       customThemes: Array.isArray(state.customThemes) ? state.customThemes : [],
+      activeCustomThemeId: state.activeCustomThemeId || '',
       appearanceRev,
       onApplyThemePack:
         typeof onApplyThemePack === 'function'
@@ -1908,6 +1910,7 @@ export function createMoreMenuController({
             writeThemePref(next);
             applyThemePref(next, currentPalette);
             if (nativeMode) syncNativeAppTheme(next, currentPalette);
+            onThemeConfigEdited?.();
             render();
             setActionNotice(`已切换${themeButtonLabel(next)}`);
           }
@@ -1921,6 +1924,7 @@ export function createMoreMenuController({
             writeThemePref(next);
             applyThemePref(next, currentPalette);
             if (nativeMode) syncNativeAppTheme(next, currentPalette);
+            onThemeConfigEdited?.();
             render();
             setActionNotice(`已切换${themeButtonLabel(next)}`);
           }
@@ -1931,6 +1935,7 @@ export function createMoreMenuController({
             state.liquidGlassPref = nextWanted;
             writeLiquidGlassPref(nextWanted);
             const applied = applyLiquidGlassPref(nextWanted);
+            onThemeConfigEdited?.();
             render();
             if (nextWanted && !applied.on) {
               setActionNotice('当前设备不支持模糊或已开启「降低透明度」，已按关闭显示');
@@ -1946,6 +1951,7 @@ export function createMoreMenuController({
             writePalettePref(next);
             applyThemePref(state.themePref || 'auto', next);
             if (nativeMode) syncNativeAppTheme(state.themePref || 'auto', next);
+            onThemeConfigEdited?.();
             render();
             setActionNotice(`已切换配色：${getPaletteMeta(next).name}`);
           }

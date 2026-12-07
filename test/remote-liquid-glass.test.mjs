@@ -24,15 +24,18 @@ import {
   applyProjectGapPref,
   applyWallpaperPrefs,
   deleteCustomTheme,
+  formatCustomThemeDesc,
   getVisualThemePack,
   matchCustomTheme,
   matchVisualThemePack,
+  readActiveCustomThemeId,
   readCustomThemes,
   readInitialAppearanceTuning,
   readInitialProjectGap,
   readInitialWallpaperPrefs,
   sanitizeCustomWallpaperUrl,
   saveCustomTheme,
+  writeActiveCustomThemeId,
   writeAppearanceTuning,
   writeProjectGap,
   writeWallpaperPrefs,
@@ -1087,8 +1090,9 @@ test('visual theme packs, appearance tuning sliders (blur/radius/surfaceAlpha), 
     assert.match(css, /\.rc-tune-pv-card\{[^}]*--rc-card-r/);
     assert.match(css, /\.rc-chip\[aria-pressed=true\]\{background:linear-gradient\(/);
     assert.match(css, /:is\(\.rc-projects-sec-label>span,\.rc-pinned-head-label,\.rc-sec-action-btn,\.rc-inbox-inline \.rc-inbox-title\)/);
-    assert.match(css, /\[data-glass="on"\] :is\([^)]*\.rc-ov-card,\.rc-inbox-card\)\{background:var\(--g-ls\)/);
-    assert.match(css, /:is\(\.rc-overview-body,\.rc-inbox-inline \.rc-inbox-list\)\{gap:max\(4px,var\(--rc-proj-gap/);
+    assert.match(css, /\[data-glass="on"\] :is\([^)]*\.rc-ov-card,\.rc-inbox-card,\.rc-pinned-items \.rc-convo-item\)\{background:var\(--g-ls\)/);
+    assert.match(css, /:is\(\.rc-overview-body,\.rc-inbox-inline \.rc-inbox-list,\.rc-pinned-items\)\{gap:max\(4px,var\(--rc-proj-gap/);
+    assert.doesNotMatch(css, /backdrop-filter:blur\(26px\)[^}]*\.rc-pinned-items/);
     assert.match(css, /\.rc-mobile-nav-btn\[aria-pressed=true\]/);
     const inboxCss = fs.readFileSync(path.join(process.cwd(), 'remote/pwa/src/styles/inbox-view.css'), 'utf8');
     const composerCss = fs.readFileSync(path.join(process.cwd(), 'remote/pwa/src/styles/composer-controls.css'), 'utf8');
@@ -1190,11 +1194,41 @@ test('custom themes save/overwrite/apply/delete all theme settings in a separate
       wallpaperCustomUrl: '',
       projectGapPx: 9,
       customThemes: [],
+      activeCustomThemeId: '',
       layoutPref: 'auto',
       sidebarGroupBy: 'auto',
     };
+    const syncActiveCustom = () => {
+      if (!state.activeCustomThemeId) return;
+      const cur = state.customThemes.find((t) => t.id === state.activeCustomThemeId);
+      if (!cur) return;
+      const res = saveCustomTheme(
+        {
+          id: cur.id,
+          name: cur.name,
+          theme: state.themePref,
+          palette: state.palettePref,
+          glass: state.liquidGlassPref,
+          wallpaper: state.wallpaperId,
+          customUrl: state.wallpaperId === 'custom' ? state.wallpaperCustomUrl : '',
+          opacity: state.wallpaperOpacity,
+          blur: state.wallpaperBlurPx,
+          radius: state.cardRadiusPx,
+          surfaceAlpha: state.surfaceAlpha,
+          projectGap: state.projectGapPx,
+        },
+        state.customThemes
+      );
+      if (res.ok) {
+        state.customThemes = res.list;
+        const descEl = menuEl.querySelector(`.rc-tp-card[data-custom-theme="${cur.id}"] .rc-tp-desc`);
+        if (descEl) descEl.textContent = formatCustomThemeDesc(res.theme);
+      }
+    };
     const applySpec = (pack, isCustom) => {
       if (!pack) return;
+      state.activeCustomThemeId = isCustom ? pack.id : '';
+      writeActiveCustomThemeId(state.activeCustomThemeId);
       state.themePref = pack.theme;
       state.palettePref = pack.palette;
       if (isCustom) state.liquidGlassPref = Boolean(pack.glass);
@@ -1241,18 +1275,38 @@ test('custom themes save/overwrite/apply/delete all theme settings in a separate
           },
           state.customThemes
         );
-        if (res.ok) state.customThemes = res.list;
+        if (res.ok) {
+          state.customThemes = res.list;
+          state.activeCustomThemeId = res.theme.id;
+          writeActiveCustomThemeId(res.theme.id);
+        }
       },
       onDeleteCustomTheme: (id) => {
         const res = deleteCustomTheme(id, state.customThemes);
-        if (res.ok) state.customThemes = res.list;
+        if (res.ok) {
+          state.customThemes = res.list;
+          if (state.activeCustomThemeId === id) {
+            state.activeCustomThemeId = '';
+            writeActiveCustomThemeId('');
+          }
+        }
       },
-      onSelectWallpaper: () => {},
+      onThemeConfigEdited: syncActiveCustom,
+      onSelectWallpaper: (id) => {
+        state.wallpaperId = id;
+        syncActiveCustom();
+      },
       onSelectWallpaperTone: () => {},
       onSelectWallpaperOpacity: () => {},
       onSelectWallpaperBlur: () => {},
-      onSelectCardRadius: () => {},
-      onSelectSurfaceAlpha: () => {},
+      onSelectCardRadius: (r, opts) => {
+        state.cardRadiusPx = applyAppearanceTuning({ cardRadiusPx: r }).cardRadiusPx;
+        if (opts?.commit) syncActiveCustom();
+      },
+      onSelectSurfaceAlpha: (a, opts) => {
+        state.surfaceAlpha = applyAppearanceTuning({ surfaceAlpha: a }).surfaceAlpha;
+        if (opts?.commit) syncActiveCustom();
+      },
       onSelectProjectGap: () => {},
       onPickCustomWallpaper: () => {},
       getLayoutMode: () => 'mobile',
@@ -1273,7 +1327,7 @@ test('custom themes save/overwrite/apply/delete all theme settings in a separate
     assert.ok(builtinGroup && customGroup, 'both built-in and custom theme blocks must render');
     assert.notStrictEqual(builtinGroup, customGroup, 'custom themes MUST live in a separate .rc-more-group card from classic/built-in packs');
 
-    // Open inline save form in place -> save named theme -> renders active custom card
+    // Open inline save form in place -> save named theme -> renders active custom card & deselects built-in packs (even cyber-iris which shares dark+nebula-iris+wp-01)
     const openBtn = menuEl.querySelector('[data-save-custom-theme-open="true"]');
     openBtn.click();
     const nameInput = menuEl.querySelector('.rc-ct-input');
@@ -1283,18 +1337,26 @@ test('custom themes save/overwrite/apply/delete all theme settings in a separate
 
     assert.equal(state.customThemes.length, 1);
     const savedId = state.customThemes[0].id;
+    assert.equal(readActiveCustomThemeId(state.customThemes), savedId);
     const savedCard = menuEl.querySelector(`.rc-tp-card[data-custom-theme="${savedId}"]`);
     assert.ok(savedCard, 'saved custom theme card must render');
     assert.equal(savedCard.getAttribute('aria-pressed'), 'true');
+    const selectedBuiltins = Array.from(menuEl.querySelectorAll('.rc-tp-card[data-theme-pack][aria-pressed="true"]'));
+    assert.equal(selectedBuiltins.length, 0, 'built-in/classic theme packs must NOT appear selected while a custom theme is active');
     assert.equal(state.moreMenuOpen, true);
 
-    // Switch away to built-in light pack, then 1-tap apply saved custom theme to restore EVERY setting
+    // Switch away to built-in light pack -> activeCustomThemeId clears, built-in pack selects, custom theme deselects
     menuEl.querySelector('.rc-tp-card[data-theme-pack="azure-breeze"]').click();
+    assert.equal(state.activeCustomThemeId, '');
     assert.equal(state.themePref, 'light');
     assert.equal(state.surfaceAlpha, 54);
     assert.equal(state.wallpaperId, 'wp-04');
+    assert.equal(menuEl.querySelector('.rc-tp-card[data-theme-pack="azure-breeze"]')?.getAttribute('aria-pressed'), 'true');
+    assert.equal(menuEl.querySelector(`.rc-tp-card[data-custom-theme="${savedId}"]`)?.getAttribute('aria-pressed'), 'false');
 
+    // 1-tap apply saved custom theme -> restores EVERY setting & deselects all built-in packs
     menuEl.querySelector(`.rc-tp-card[data-custom-theme="${savedId}"]`).click();
+    assert.equal(state.activeCustomThemeId, savedId);
     assert.equal(state.themePref, 'dark');
     assert.equal(state.palettePref, 'nebula-iris');
     assert.equal(state.wallpaperId, 'wp-01');
@@ -1304,6 +1366,37 @@ test('custom themes save/overwrite/apply/delete all theme settings in a separate
     assert.equal(state.surfaceAlpha, 20);
     assert.equal(state.projectGapPx, 9);
     assert.equal(menuEl.querySelector(`.rc-tp-card[data-custom-theme="${savedId}"]`)?.getAttribute('aria-pressed'), 'true');
+    assert.equal(
+      menuEl.querySelectorAll('.rc-tp-card[data-theme-pack][aria-pressed="true"]').length,
+      0,
+      'clicking custom theme must clear selection on all built-in packs'
+    );
+
+    // Editing theme config while custom theme is active AUTO-SAVES into that custom theme!
+    const alphaSl = menuEl.querySelector('input[type="range"][aria-label="卡片通透度"]');
+    alphaSl.value = '28';
+    alphaSl.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    alphaSl.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    const radiusSl = menuEl.querySelector('input[type="range"][aria-label="卡片圆角"]');
+    radiusSl.value = '24';
+    radiusSl.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    radiusSl.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    // Switch theme mode to light while custom theme is active -> also auto-saves & keeps custom theme selected
+    menuEl.querySelector('.rc-theme-seg-btn[data-theme-opt="light"]').click();
+    assert.equal(menuEl.querySelector(`.rc-tp-card[data-custom-theme="${savedId}"]`)?.getAttribute('aria-pressed'), 'true');
+    assert.equal(menuEl.querySelectorAll('.rc-tp-card[data-theme-pack][aria-pressed="true"]').length, 0);
+    const persisted = readCustomThemes();
+    assert.equal(persisted[0].surfaceAlpha, 28, 'slider change under active custom theme must auto-save surfaceAlpha');
+    assert.equal(persisted[0].radius, 24, 'slider change under active custom theme must auto-save radius');
+    assert.equal(persisted[0].theme, 'light', 'theme mode change under active custom theme must auto-save theme');
+
+    // Switch away to azure-breeze and back to custom theme -> auto-saved edits are preserved!
+    menuEl.querySelector('.rc-tp-card[data-theme-pack="azure-breeze"]').click();
+    assert.equal(state.surfaceAlpha, 54);
+    menuEl.querySelector(`.rc-tp-card[data-custom-theme="${savedId}"]`).click();
+    assert.equal(state.themePref, 'light');
+    assert.equal(state.surfaceAlpha, 28);
+    assert.equal(state.cardRadiusPx, 24);
 
     // 2-step delete on corner button
     const delBtn = menuEl.querySelector(`[data-del-custom-theme="${savedId}"]`);
@@ -1314,6 +1407,7 @@ test('custom themes save/overwrite/apply/delete all theme settings in a separate
     assert.equal(delBtn.textContent, '删?');
     delBtn.click();
     assert.equal(state.customThemes.length, 0, 'second delete click must delete custom theme');
+    assert.equal(state.activeCustomThemeId, '', 'deleting active custom theme must clear activeCustomThemeId');
     assert.equal(menuEl.querySelector(`[data-custom-theme="${savedId}"]`), null);
   } finally {
     dom.window.close();
