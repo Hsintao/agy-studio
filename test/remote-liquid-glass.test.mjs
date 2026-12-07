@@ -384,13 +384,13 @@ test('sidebar conversation dot shows spinning ring for active chat, calm hollow 
     assert.equal(dots[1].getAttribute('data-tone'), 'info');
     assert.equal(dots[1].getAttribute('data-running'), 'false');
     assert.equal(dots[1].getAttribute('data-bg'), 'true');
-    // 3. Background-only + unread -> green core inside blue ring (NOT spinning)
-    assert.equal(dots[2].getAttribute('data-tone'), 'ok');
+    // 3. Background-only + unread -> red unread core inside blue ring (NOT spinning)
+    assert.equal(dots[2].getAttribute('data-tone'), 'unread');
     assert.equal(dots[2].getAttribute('data-running'), 'false');
     assert.equal(dots[2].getAttribute('data-bg'), 'true');
     assert.equal(dots[2].getAttribute('data-unread'), 'true');
-    // 4. Idle + unread -> green (ok)
-    assert.equal(dots[3].getAttribute('data-tone'), 'ok');
+    // 4. Idle + unread -> red notification dot (unread)
+    assert.equal(dots[3].getAttribute('data-tone'), 'unread');
     assert.equal(dots[3].getAttribute('data-running'), 'false');
     assert.equal(dots[3].getAttribute('data-bg'), 'false');
     assert.equal(dots[3].getAttribute('data-unread'), 'true');
@@ -479,19 +479,19 @@ test('project and pinned headers display running (N 进行) and unread badges wi
 
     const groups = Array.from(listEl.querySelectorAll('.rc-proj-group'));
     assert.equal(groups.length, 2);
-    // gemini-test: 2 foreground running (bg-only and waiting-approval excluded), 2 unread (1 unread + 1 waiting), no session count
+    // gemini-test: 2 foreground running (bg-only and waiting-approval excluded), 2 unread (1 unread + 1 waiting), 5 sessions stacked below title
     assert.equal(groups[0].getAttribute('data-has-running'), 'true');
     assert.equal(groups[0].getAttribute('data-has-unread'), 'true');
     assert.equal(groups[0].querySelector('.rc-proj-running-badge')?.textContent, '2 进行');
     assert.ok(groups[0].querySelector('.rc-proj-running-badge .rc-proj-run-dot'));
     assert.equal(groups[0].querySelector('.rc-proj-unread-badge')?.textContent, '2 未读');
-    assert.equal(groups[0].querySelector('.rc-proj-group-count'), null);
-    // shenmo-port: 0 running, 0 unread -> clean header with no badges or session count
+    assert.equal(groups[0].querySelector('.rc-proj-group-main .rc-proj-group-count')?.textContent, '5 个会话');
+    // shenmo-port: 0 running, 0 unread -> 1 session stacked below title
     assert.equal(groups[1].getAttribute('data-has-running'), 'false');
     assert.equal(groups[1].getAttribute('data-has-unread'), 'false');
     assert.equal(groups[1].querySelector('.rc-proj-running-badge'), null);
     assert.equal(groups[1].querySelector('.rc-proj-unread-badge'), null);
-    assert.equal(groups[1].querySelector('.rc-proj-group-count'), null);
+    assert.equal(groups[1].querySelector('.rc-proj-group-main .rc-proj-group-count')?.textContent, '1 个会话');
 
     // Mobile project picker sheet in recent mode should also display N 进行 + N 未读
     state.sidebarGroupBy = 'recent';
