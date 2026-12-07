@@ -79,6 +79,7 @@ function createSwHarness({ origin = 'https://remote.example.test', initialCache 
     fetch: wrappedFetch,
     URL,
     Request,
+    Response,
     AbortSignal,
     Set,
     Promise,
@@ -246,6 +247,40 @@ test('sw.js: reauth bypasses SW, manual redirects skip cache/fallback, genuine o
     });
     assert.equal(r2.response, badGatewayRes);
     assert.equal(h.putCalls.length, 1, '502 must not be written to cache');
+  }
+
+  // 7. Transient 502 Bad Gateway on navigate falls back to cached shell when warm,
+  //    or serves friendly Liquid Glass auto-retry recovery page when cache is empty
+  {
+    const badGatewayRes = { ok: false, status: 502, body: '<h1>502 Bad Gateway</h1>Lucky/web', clone() { return this; } };
+    const hCached = createSwHarness({
+      initialCache: { '/index.html': cachedIndex, '/': cachedIndex },
+      fetchImpl: async () => badGatewayRes,
+    });
+    const resCached = await hCached.dispatchFetch({
+      method: 'GET',
+      mode: 'navigate',
+      url: 'https://remote.example.test/',
+    });
+    assert.equal(resCached.respondWithCalled, true);
+    assert.equal(resCached.response, cachedIndex, '502 with warm cache must serve cached app shell');
+
+    const hCold = createSwHarness({
+      initialCache: {},
+      fetchImpl: async () => badGatewayRes,
+    });
+    const resCold = await hCold.dispatchFetch({
+      method: 'GET',
+      mode: 'navigate',
+      url: 'https://remote.example.test/',
+    });
+    assert.equal(resCold.respondWithCalled, true);
+    assert.equal(resCold.response.status, 503);
+    const html = await resCold.response.text();
+    assert.match(html, /服务正在部署或重启中/);
+    assert.match(html, /HTTP 502/);
+    assert.match(html, /\/api\/health/);
+    assert.match(html, /立即重试/);
   }
 });
 

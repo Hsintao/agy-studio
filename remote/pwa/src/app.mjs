@@ -1580,9 +1580,23 @@ async function boot() {
           return;
         }
         swReloading = true;
-        try {
-          window.location.reload();
-        } catch {}
+        const attemptReload = (left = 8) => {
+          fetch('/api/health', { cache: 'no-store' })
+            .then((res) => {
+              if (res && res.ok) {
+                window.location.reload();
+              } else if (left > 0) {
+                setTimeout(() => attemptReload(left - 1), 2500);
+              } else {
+                swReloading = false;
+              }
+            })
+            .catch(() => {
+              if (left > 0) setTimeout(() => attemptReload(left - 1), 2500);
+              else swReloading = false;
+            });
+        };
+        attemptReload();
       });
     }
     navigator.serviceWorker

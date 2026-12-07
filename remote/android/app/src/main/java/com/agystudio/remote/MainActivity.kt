@@ -85,6 +85,10 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     private var pendingSharedMediaJson: String? = null
     private var pendingFocusCascadeId: String? = null
     private var pendingLaunchUrl: String? = null
+    private var autoRetryCountdown = 0
+    private var autoRetryAttempts = 0
+    private var autoRetryReason = ""
+    private var autoRetryRunnable: Runnable? = null
     private var lastInsetsJson: String? = null
     private var lastNetworkJson: String? = null
     private var lastNetworkOnline: Boolean = true
@@ -532,6 +536,8 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                 }
                 pageLoadedOnce = true
                 if (!mainFrameErrorShown) {
+                    autoRetryAttempts = 0
+                    cancelAutoRetry()
                     errorOverlay.visibility = View.GONE
                 }
                 CookieManager.getInstance().flush()
@@ -555,8 +561,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                 if (request?.isForMainFrame == true) {
                     mainFrameErrorShown = true
                     val desc = error?.description?.toString().orEmpty()
-                    errorDetailText.text = "连接失败：$desc\n(${ServerPrefs.getServerUrl(this@MainActivity)})\n网络恢复后将自动重连"
-                    errorOverlay.visibility = View.VISIBLE
+                    startAutoRetry("连接暂时中断：$desc")
                 }
             }
 
@@ -571,9 +576,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
                     code in setOf(502, 503, 504, 520, 521, 522, 523, 524, 530)
                 ) {
                     mainFrameErrorShown = true
-                    errorDetailText.text =
-                        "网关或隧道暂时不可达 (HTTP $code)\n(${ServerPrefs.getServerUrl(this@MainActivity)})\n请稍候重试"
-                    errorOverlay.visibility = View.VISIBLE
+                    startAutoRetry("服务正在部署或重启 (HTTP $code)")
                 }
             }
 
@@ -902,7 +905,42 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
         }
     }
 
+    private fun cancelAutoRetry() {
+        autoRetryRunnable?.let { rootContainer.removeCallbacks(it) }
+        autoRetryRunnable = null
+        autoRetryCountdown = 0
+    }
+
+    private fun startAutoRetry(reason: String) {
+        cancelAutoRetry()
+        autoRetryReason = reason
+        autoRetryCountdown = 3
+        errorOverlay.visibility = View.VISIBLE
+        val tick = object : Runnable {
+            override fun run() {
+                if (isFinishing || isDestroyed || !mainFrameErrorShown) {
+                    cancelAutoRetry()
+                    return
+                }
+                val serverUrl = ServerPrefs.getServerUrl(this@MainActivity)
+                if (autoRetryCountdown <= 0) {
+                    autoRetryAttempts += 1
+                    errorDetailText.text = "$autoRetryReason\n正在自动重连（第 $autoRetryAttempts 次）…\n($serverUrl)"
+                    loadCurrentServer(clearCache = false)
+                    return
+                }
+                val suffix = if (autoRetryAttempts > 0) "（已重试 $autoRetryAttempts 次）" else ""
+                errorDetailText.text = "$autoRetryReason\n$autoRetryCountdown 秒后自动重连$suffix\n($serverUrl)"
+                autoRetryCountdown -= 1
+                rootContainer.postDelayed(this, 1000L)
+            }
+        }
+        autoRetryRunnable = tick
+        tick.run()
+    }
+
     private fun loadCurrentServer(clearCache: Boolean) {
+        cancelAutoRetry()
         mainFrameErrorShown = false
         errorOverlay.visibility = View.GONE
         currentMainFrameOrigin = ""
@@ -966,6 +1004,7 @@ class MainActivity : AppCompatActivity(), NativeBridge.HostActions {
     }
 
     override fun onDestroy() {
+        cancelAutoRetry()
         KeepAliveService.onStoppedListener = null
         AppUpdater.onActivityDestroyed(this)
         unregisterNetworkMonitor()
