@@ -625,35 +625,47 @@ test('git-workflow-service syncs plugin with pinned Node, manages policy atomica
     assert.equal(isGitWorkflowPluginInstalled({ pluginsDir }), false);
 
     // 4. Settings views render L2 drill-down, L3 guard inactive banner, project list, events & CSS zero :has()
+    const { JSDOM } = await import('jsdom');
+    const viewDom = new JSDOM('<!doctype html><html><body></body></html>');
+    const renderDomToHtml = (node) => {
+      if (typeof node === 'string') return node;
+      const box = viewDom.window.document.createElement('div');
+      if (node) box.appendChild(node);
+      return box.innerHTML;
+    };
     const { renderL2Workspace, renderL3GitWorkflow } = await import(
       pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'settings', 'views.mjs')).href
     );
     const L = (_zh, en) => en;
-    const l2Html = renderL2Workspace(
-      { overviewUsageEnabled: true, overviewUsageDefaultPeriod: 'day', subagentFooterEnabled: true },
-      { modules: {} },
-      { state: {}, L }
+    const l2Html = renderDomToHtml(
+      renderL2Workspace(
+        { overviewUsageEnabled: true, overviewUsageDefaultPeriod: 'day', subagentFooterEnabled: true },
+        { modules: {} },
+        { state: {}, L, doc: viewDom.window.document }
+      )
     );
     assert.match(l2Html, /data-ms-nav="workspace-git-workflow"/);
 
-    const l3InactiveHtml = renderL3GitWorkflow(
-      {
-        gitWorkflowStatus: {
-          ok: true,
-          pluginInstalled: false,
-          hookNode: { ok: false, nodeBin: '/missing/node' },
-          guardActive: false,
-          policy: { defaultMode: 'observe', blockForcePushProtected: true, blockPushTags: false, projects: {} },
-          projectsSummary: [
-            { name: 'pyRepo', dirPath: pyRepo, mode: 'protect-main', overrideMode: 'protect-main', localGuardrailActive: false },
-            { name: 'magaRepo', dirPath: '/tmp/maga', mode: 'worktree-only', overrideMode: '', localGuardrailActive: true },
-          ],
-          staleProjects: [{ commonDirKey: '/tmp/gone/.git', displayRoot: '/tmp/gone', mode: 'worktree-only' }],
-          denyCount24h: 1,
-          recentEvents: [{ ts: Date.now(), repoName: 'pyRepo', mode: 'protect-main', reason: 'Blocked edit on main' }],
+    const l3InactiveHtml = renderDomToHtml(
+      renderL3GitWorkflow(
+        {
+          gitWorkflowStatus: {
+            ok: true,
+            pluginInstalled: false,
+            hookNode: { ok: false, nodeBin: '/missing/node' },
+            guardActive: false,
+            policy: { defaultMode: 'observe', blockForcePushProtected: true, blockPushTags: false, projects: {} },
+            projectsSummary: [
+              { name: 'pyRepo', dirPath: pyRepo, mode: 'protect-main', overrideMode: 'protect-main', localGuardrailActive: false },
+              { name: 'magaRepo', dirPath: '/tmp/maga', mode: 'worktree-only', overrideMode: '', localGuardrailActive: true },
+            ],
+            staleProjects: [{ commonDirKey: '/tmp/gone/.git', displayRoot: '/tmp/gone', mode: 'worktree-only' }],
+            denyCount24h: 1,
+            recentEvents: [{ ts: Date.now(), repoName: 'pyRepo', mode: 'protect-main', reason: 'Blocked edit on main' }],
+          },
         },
-      },
-      { L }
+        { L, doc: viewDom.window.document }
+      )
     );
     assert.match(l3InactiveHtml, /data-ms-wf-warn="true"/);
     assert.match(l3InactiveHtml, /Guard inactive/);
@@ -765,7 +777,9 @@ test('git-workflow-service syncs plugin with pinned Node, manages policy atomica
     const pySummary = statusAfterPatch.projectsSummary.find((p) => p.dirPath === pyRepo);
     assert.equal(pySummary?.remoteKill, 'dedicated');
 
-    const l3RemoteKillHtml = renderL3GitWorkflow({ gitWorkflowStatus: statusAfterPatch }, { L });
+    const l3RemoteKillHtml = renderDomToHtml(
+      renderL3GitWorkflow({ gitWorkflowStatus: statusAfterPatch }, { L, doc: viewDom.window.document })
+    );
     assert.match(l3RemoteKillHtml, /data-ms-wf-proj-remote-kill="dedicated" aria-checked="true"/);
   } finally {
     fs.rmSync(`${pyRepo}-wt`, { recursive: true, force: true });

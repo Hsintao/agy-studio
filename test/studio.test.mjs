@@ -402,7 +402,7 @@ test('buildStudioBundle compiles clean JS and complete CSS bundle', async () => 
   assert.doesNotThrow(() => new Function('ctx', jsBlock));
 
   // Verify esbuild output retains MagaKernel self-trigger draining, data-maga-own filter & hidden guard
-  assert.match(jsBlock, /finally\s*\{\s*docObs\?\.takeRecords\?\.\(\);\s*\}/);
+  assert.match(jsBlock, /finally\s*\{\s*docObs\?\.takeRecords\?\.\(\);?\s*\}/);
   assert.match(jsBlock, /OWN_ATTR\s*=\s*["']data-maga-own["']/);
   assert.match(jsBlock, /document\.hidden/);
   assert.match(jsBlock, /createMagaKernel/);

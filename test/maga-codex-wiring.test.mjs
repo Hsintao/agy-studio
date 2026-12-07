@@ -673,33 +673,44 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
   assert.equal(normalizeReviewerModel('codex'), 'codex');
   assert.equal(REVIEWER_META.codex.shortLabel, 'Codex');
 
-  const l3Html = renderL3OpusGate(
-    {
-      ...DEFAULT_STUDIO_PREFS,
-      opusGateModel: 'codex',
-      codexPluginEnabled: true,
-      codexExecEnabled: true,
-      codexRelayAllowedRepos: ['/Users/alice/repo-a'],
-    },
-    {
-      state: {
-        codexStatus: {
-          ok: true,
-          codexAvailable: true,
-          codexVersion: 'codex-cli 0.26.0<script>',
-          provider: 'openai',
-          isThirdPartyRelay: false,
-          officialQuota: {
-            available: true,
-            planType: 'plus',
-            primary: { remainingPct: 84 },
-            secondary: { remainingPct: 62 },
-          },
-          telemetry: { totalRuns: 3, last7dEstimatedUsd: 0.42 },
-        },
+  const viewDom = new JSDOM('<!doctype html><html><body></body></html>');
+  const viewDoc = viewDom.window.document;
+  const renderToHtml = (node) => {
+    if (typeof node === 'string') return node;
+    const box = viewDoc.createElement('div');
+    if (node) box.appendChild(node);
+    return box.innerHTML;
+  };
+  const l3Html = renderToHtml(
+    renderL3OpusGate(
+      {
+        ...DEFAULT_STUDIO_PREFS,
+        opusGateModel: 'codex',
+        codexPluginEnabled: true,
+        codexExecEnabled: true,
+        codexRelayAllowedRepos: ['/Users/alice/repo-a'],
       },
-      L: (zh, en) => en,
-    }
+      {
+        state: {
+          codexStatus: {
+            ok: true,
+            codexAvailable: true,
+            codexVersion: 'codex-cli 0.26.0<script>',
+            provider: 'openai',
+            isThirdPartyRelay: false,
+            officialQuota: {
+              available: true,
+              planType: 'plus',
+              primary: { remainingPct: 84 },
+              secondary: { remainingPct: 62 },
+            },
+            telemetry: { totalRuns: 3, last7dEstimatedUsd: 0.42 },
+          },
+        },
+        L: (zh, en) => en,
+        doc: viewDoc,
+      }
+    )
   );
   assert.match(l3Html, /data-ms-seg-val="codex"/);
   assert.match(l3Html, /data-ms-key="codexPluginEnabled"/);
@@ -712,36 +723,42 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
   assert.equal(l3Html.includes('<script>'), false);
   assert.match(l3Html, /\/Users\/alice\/repo-a/);
 
-  const l3RelayTelHtml = renderL3OpusGate(
-    { ...DEFAULT_STUDIO_PREFS, codexPluginEnabled: true },
-    {
-      state: {
-        codexStatus: {
-          ok: true,
-          codexAvailable: true,
-          codexVersion: 'codex-cli 0.26.0',
-          provider: 'crs',
-          isThirdPartyRelay: true,
-          officialQuota: { available: false, reason: 'third_party_relay' },
-          telemetry: { totalRuns: 19, last7dRuns: 4, last7dEstimatedUsd: 1.25 },
+  const l3RelayTelHtml = renderToHtml(
+    renderL3OpusGate(
+      { ...DEFAULT_STUDIO_PREFS, codexPluginEnabled: true },
+      {
+        state: {
+          codexStatus: {
+            ok: true,
+            codexAvailable: true,
+            codexVersion: 'codex-cli 0.26.0',
+            provider: 'crs',
+            isThirdPartyRelay: true,
+            officialQuota: { available: false, reason: 'third_party_relay' },
+            telemetry: { totalRuns: 19, last7dRuns: 4, last7dEstimatedUsd: 1.25 },
+          },
         },
-      },
-      L: (zh, en) => en,
-    }
+        L: (zh, en) => en,
+        doc: viewDoc,
+      }
+    )
   );
   assert.match(l3RelayTelHtml, /crs · Relay/);
   assert.match(l3RelayTelHtml, /7d: 4 runs · ~\$1\.25/);
   assert.doesNotMatch(l3RelayTelHtml, /19 runs/);
 
-  const l1Html = renderL1(
-    { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' },
-    { modules: {}, cjkFontScale: '95' },
-    { executors: [] },
-    {
-      studioPrefs: { getHostPref: () => 0, getStepStreamMode: () => 'inline' },
-      state: { autonomyAdvancedOpen: true },
-      L: (zh, en) => `${zh}|${en}`,
-    }
+  const l1Html = renderToHtml(
+    renderL1(
+      { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' },
+      { modules: {}, cjkFontScale: '95' },
+      { executors: [] },
+      {
+        studioPrefs: { getHostPref: () => 0, getStepStreamMode: () => 'inline' },
+        state: { autonomyAdvancedOpen: true },
+        L: (zh, en) => `${zh}|${en}`,
+        doc: viewDoc,
+      }
+    )
   );
   assert.match(l1Html, /data-ms-seg-val="codex"/);
 
@@ -804,10 +821,13 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
       document.body.appendChild(settingsRoot);
       const state = {};
       const renderSettings = (activeRepoPath) => {
-        settingsRoot.innerHTML = renderL3OpusGate(studioPrefs.get(), {
-          L: (zh, en) => en,
-          activeRepoPath,
-        });
+        settingsRoot.replaceChildren(
+          renderL3OpusGate(studioPrefs.get(), {
+            L: (zh, en) => en,
+            activeRepoPath,
+            doc: document,
+          })
+        );
       };
       bindSettingsRootEvents(settingsRoot, {
         studioPrefs,
