@@ -2321,7 +2321,7 @@ test('Remote Mobile Polish V2: stale worktree branch cleanup, Markdown tables, a
     const unbindVp = mobileEnhMod.bindViewportHeightSync();
     assert.match(doc.documentElement.style.getPropertyValue('--rc-app-h'), /^\d+px$/);
     const liveThemeMeta = doc.getElementById('rc-theme-color-live');
-    assert.ok(liveThemeMeta && /^#(ffffff|0c0c0e)$/i.test(liveThemeMeta.getAttribute('content') || ''), 'bindViewportHeightSync must sync live theme-color meta');
+    assert.ok(liveThemeMeta && /^#(ffffff|0f0e13)$/i.test(liveThemeMeta.getAttribute('content') || ''), 'bindViewportHeightSync must sync live theme-color meta');
     unbindVp();
 
     // 9. Footer quota pill adapts to Claude model & Opus Gate banner includes both Review + Dismiss buttons
@@ -3369,7 +3369,7 @@ test('Remote Desktop Workbench UI: CSS bundle/invariants, pane clamp, theme swit
     const doc = dom.window.document;
     mobileEnhMod.applyThemePref('dark');
     assert.equal(doc.documentElement.getAttribute('data-theme'), 'dark');
-    assert.equal(doc.getElementById('rc-theme-color-live')?.getAttribute('content'), '#0c0c0e');
+    assert.equal(doc.getElementById('rc-theme-color-live')?.getAttribute('content'), '#0f0e13');
     mobileEnhMod.applyThemePref('light');
     assert.equal(doc.documentElement.getAttribute('data-theme'), 'light');
     assert.equal(doc.getElementById('rc-theme-color-live')?.getAttribute('content'), '#ffffff');
