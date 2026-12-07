@@ -212,7 +212,7 @@ function buildConversationRow(state, c, onSelectConversation, { showProjectSub =
                 onOpenConvoActions(c, ev);
               },
             },
-            createSvgIcon('more', { size: 13 })
+            createSvgIcon('more', { size: 16 })
           )
         : null
     ),

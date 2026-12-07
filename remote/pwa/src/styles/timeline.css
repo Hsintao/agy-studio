@@ -159,18 +159,18 @@
 
 .rc-convo-act-btn {
   flex-shrink: 0;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border: none;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: var(--rc-muted);
   cursor: pointer;
   padding: 0;
-  opacity: 0.72;
+  opacity: 0.8;
 }
 
 .rc-convo-act-btn:hover,

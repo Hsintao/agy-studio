@@ -1721,3 +1721,6 @@
   background: color-mix(in srgb, var(--rc-accent) 10%, transparent);
   border-color: color-mix(in srgb, var(--rc-accent) 22%, transparent);
 }
+[data-layout-mode=mobile] .rc-convo-act-btn{width:42px;height:40px;margin:-9px -6px -9px 0;border-radius:10px;opacity:.9}
+[data-layout-mode=mobile] .rc-convo-act-btn svg{width:20px;height:20px}
+[data-layout-mode=mobile] .rc-convo-act-btn:active{background:var(--rc-hover);color:var(--rc-fg);opacity:1}
