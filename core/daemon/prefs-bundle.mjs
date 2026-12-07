@@ -179,8 +179,11 @@ function loadPrefs(paths, studioPrefs, migrateOnDisk) {
 export function loadStudioPrefs(opts = {}) {
   const paths = getPrefsPaths(opts);
   const existing = readJsonOrFallback(paths.studioPrefsFile, null);
-  if (existing?.schemaVersion === STUDIO_PREFS_SCHEMA_VERSION || !fs.existsSync(paths.uiPrefsFile)) {
+  if (existing?.schemaVersion === STUDIO_PREFS_SCHEMA_VERSION) {
     return sanitizeStudioPrefs(existing);
+  }
+  if (!fs.existsSync(paths.uiPrefsFile)) {
+    return migratePrefsToV3({ studioPrefs: existing, uiPrefs: null }).prefs;
   }
   if (opts.migrate === false) {
     return loadPrefs(paths, existing, false);

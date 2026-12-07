@@ -28,7 +28,8 @@ export { DatabaseSync, withReadOnlyDb } from './sqlite.mjs';`,
     entry: `export { findGitRootsNoSpawn, normalizePolicyKey } from './git-paths.mjs';
 export { findMatchingProjectEntry, resolveProjectGates } from './repo-profile.mjs';
 export { sha1Short } from './cid.mjs';
-export { readJsonSafe } from './fs-atomic.mjs';`,
+export { readJsonSafe } from './fs-atomic.mjs';
+export { parseProtoFieldsLast } from './proto-wire.mjs';`,
   }],
   'maga-codex': [{
     output: 'mcp/lib/core.gen.mjs',

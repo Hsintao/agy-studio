@@ -103,6 +103,9 @@ test('boot registers every contract action and dispatches each surviving alias t
   const aliases = new Map(Object.entries(RPC_CONTRACT).flatMap(([name, entry]) =>
     entry.legacy.map((alias) => [alias, name])));
   assert.deepEqual(Object.fromEntries(aliases), LEGACY_ACTIONS);
+  for (const [name, entry] of Object.entries(RPC_CONTRACT)) {
+    assert.equal(LEGACY_ACTIONS[entry.legacy[0]], name, `${name}: primary fallback legacy[0] must match b7f5238 action`);
+  }
   assert.equal(resolveRpc('getCodexStatus'), resolveRpc('codex.status'));
   // Stub only the final invocation so this covers dispatch without launching pickers or mutating state.
   const dispatch = createRpcDispatcher({

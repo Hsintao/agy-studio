@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseProtoFieldsLast as parseProtoFields } from './lib/core.gen.mjs';
 import { loadReviewGateConfig, resolveEffectiveGateMode } from './lib/git-landing.mjs';
 import { isSelfOrHigherModel, loadPrefs, resolvePaths, resolveQuotaSnapshot, withReadOnlySqliteImmutable } from './lib/quota-probe.mjs';
 import { persistConvState } from './lib/proposal-builder.mjs';
@@ -18,52 +19,6 @@ export { detectLandingAction, isComplexPlanText } from './lib/git-landing.mjs';
 export { GATE_DEFAULT_PREFS, resolveReviewerSpec } from './lib/quota-probe.mjs';
 export { computeAttributionHash } from './lib/proposal-builder.mjs';
 export { evaluateSwarmModelDecl } from './roles/swarm-model-guard.mjs';
-
-function parseProtoFields(buf) {
-  const out = new Map();
-  if (!buf) return out;
-  const bytes = buf instanceof Uint8Array ? buf : Buffer.from(buf);
-  let pos = 0;
-  const len = bytes.length;
-  const readVarint = () => {
-    let result = 0;
-    let shift = 0;
-    while (pos < len) {
-      const b = bytes[pos++];
-      result += (b & 0x7f) * Math.pow(2, shift);
-      if ((b & 0x80) === 0) return result;
-      shift += 7;
-      if (shift > 53) {
-        while (pos < len && (bytes[pos++] & 0x80) !== 0) {}
-        return result;
-      }
-    }
-    return result;
-  };
-  while (pos < len) {
-    const tag = readVarint();
-    if (!tag) break;
-    const fieldNo = Math.floor(tag / 8);
-    const wireType = tag & 7;
-    if (wireType === 0) {
-      out.set(fieldNo, readVarint());
-    } else if (wireType === 1) {
-      if (pos + 8 > len) break;
-      pos += 8;
-    } else if (wireType === 2) {
-      const subLen = readVarint();
-      if (subLen < 0 || pos + subLen > len) break;
-      out.set(fieldNo, bytes.subarray(pos, pos + subLen));
-      pos += subLen;
-    } else if (wireType === 5) {
-      if (pos + 4 > len) break;
-      pos += 4;
-    } else {
-      break;
-    }
-  }
-  return out;
-}
 
 export function isChildConversation(cid, payload = null, opts = {}) {
   const safeCid = getSafeCid(cid);

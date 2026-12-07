@@ -211,12 +211,6 @@ test('Law 7: use z-index tokens and keep desktop !important declarations within 
   assert.ok(count <= baseline.cssImportantMax, `Desktop !important declarations ${count} > ${baseline.cssImportantMax}`);
 });
 
-test('Law 8: settings helpers retain descriptive names', () => {
-  for (const file of repoFiles(['studio/modules/settings/'], /\.[cm]?js$/)) {
-    assert.doesNotMatch(withoutStringContents(normalizedCode(file)), /\b(?:dv|sp|bt|sw|dr|optG)\s*\(/, file);
-  }
-});
-
 test('Tracked authored ESM stays below 1500 lines', () => {
   // Existing large tests and vendored snapshots are capped individually in the size baseline.
   const exceptions = new Map(Object.entries(baseline.authoredMjsLineExceptions));

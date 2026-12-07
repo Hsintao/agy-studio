@@ -1,4 +1,4 @@
-// @generated from core/shared@f9a58e2b48f5c8bd2f4f7eab97abe36e1c8e49ec DO NOT EDIT
+// @generated from core/shared@0f9057c366f8171606ce4f53b57a573600694886 DO NOT EDIT
 // core/shared/git-paths.mjs
 import fs2 from "node:fs";
 import os from "node:os";
@@ -251,10 +251,76 @@ import { createHash } from "node:crypto";
 function sha1Short(text, n = 12) {
   return createHash("sha1").update(String(text ?? "")).digest("hex").slice(0, n);
 }
+
+// core/shared/proto-wire.mjs
+function parseProtoFields(buf) {
+  const out = /* @__PURE__ */ new Map();
+  if (!buf) return out;
+  const bytes = buf instanceof Uint8Array ? buf : Buffer.from(buf);
+  const len = bytes.length;
+  let pos = 0;
+  const readVarint = () => {
+    let result = 0;
+    let shift = 0;
+    while (pos < len) {
+      const b = bytes[pos++];
+      result += (b & 127) * Math.pow(2, shift);
+      if ((b & 128) === 0) return result;
+      shift += 7;
+      if (shift > 53) {
+        while (pos < len && (bytes[pos++] & 128) !== 0) {
+        }
+        return result;
+      }
+    }
+    return result;
+  };
+  while (pos < len) {
+    const tag = readVarint();
+    if (!tag) break;
+    const fieldNo = Math.floor(tag / 8);
+    const wireType = tag & 7;
+    if (wireType === 0) {
+      let arr = out.get(fieldNo);
+      if (!arr) {
+        arr = [];
+        out.set(fieldNo, arr);
+      }
+      arr.push(readVarint());
+    } else if (wireType === 1) {
+      if (pos + 8 > len) break;
+      pos += 8;
+    } else if (wireType === 2) {
+      const subLen = readVarint();
+      if (subLen < 0 || pos + subLen > len) break;
+      let arr = out.get(fieldNo);
+      if (!arr) {
+        arr = [];
+        out.set(fieldNo, arr);
+      }
+      arr.push(bytes.subarray(pos, pos + subLen));
+      pos += subLen;
+    } else if (wireType === 5) {
+      if (pos + 4 > len) break;
+      pos += 4;
+    } else {
+      break;
+    }
+  }
+  return out;
+}
+function parseProtoFieldsLast(buf) {
+  const out = /* @__PURE__ */ new Map();
+  for (const [fieldNo, vals] of parseProtoFields(buf).entries()) {
+    if (vals.length > 0) out.set(fieldNo, vals[vals.length - 1]);
+  }
+  return out;
+}
 export {
   findGitRootsNoSpawn,
   findMatchingProjectEntry,
   normalizePolicyKey,
+  parseProtoFieldsLast,
   readJsonSafe,
   resolveProjectGates,
   sha1Short
