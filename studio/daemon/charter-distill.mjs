@@ -9,14 +9,14 @@
  * - Distills coherent `goal`, `currentState`, staged `milestones`, `guardrails`, and `tombstones` via
  *   `gemini-3.8-flash` (`loadProjectSuggestionsConfig`), plus clean deterministic fallback when offline.
  */
+import { redactSensitiveText } from '../../core/shared/redact.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
   CHARTER_ID_PREFIXES,
-  redactSensitiveText,
   sha1Short,
-} from '../plugin/maga-anchors/hooks/anchor-guard.mjs';
+} from '../../core/shared/anchor-paths.mjs';
 import {
   sanitizeUntrustedSummaryBlock,
   unwrapHandoffUserRequestLines,

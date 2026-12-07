@@ -19,6 +19,7 @@ const {
   isProtectedPath,
   isCodexExecEnabled,
   evaluateWorktreeIsolation,
+  evaluateRepoAccess,
   validateOwnedFiles,
 } = await import('../studio/plugin/maga-codex/mcp/lib/codex-policy.mjs');
 
@@ -142,6 +143,7 @@ test('Phase 2 static invariants: exec-schema, mcp_config, SKILL.md, AGENTS.md < 
     'mcp/lib/codex-runner.mjs',
     'mcp/lib/codex-exec.mjs',
     'mcp/lib/codex-quota.mjs',
+    'mcp/lib/core.gen.mjs',
   ];
   const importRe = /(?:import|export)\s+(?:[^'"`]*?\s+from\s+)?['"]([^'"]+)['"]/g;
   for (const rel of pluginJs) {
@@ -176,6 +178,40 @@ test('Phase 2 static invariants: exec-schema, mcp_config, SKILL.md, AGENTS.md < 
   assert.deepEqual(parsed.commands_run, ['node --test']);
   assert.equal(parsed.usage.input_tokens, 100);
   assert.equal(JSON.stringify(parsed).includes('HIDDEN_COT_DO_NOT_LEAK'), false);
+});
+
+test('relay access inherits an allowlisted primary only for its registered linked worktree', (t) => {
+  const sb = makeTempEnv('maga-cdx-linked-relay-');
+  t.after(sb.cleanup);
+  const { mainRepo, wtDir } = initGitRepoWithWorktree(sb.root);
+  const options = { env: {}, stateDir: sb.stateDir, homeDir: sb.homeDir, codexHome: sb.codexHome };
+  const prefs = path.join(sb.stateDir, 'studio-prefs.json');
+  const config = path.join(sb.codexHome, 'config.toml');
+  fs.writeFileSync(config, 'openai_base_url = "https://relay.example.test/v1"\n');
+  const allow = (...entries) => fs.writeFileSync(prefs, JSON.stringify({ codexRelayAllowedRepos: entries }));
+  allow(mainRepo);
+
+  const nested = path.join(wtDir, 'src');
+  const registered = evaluateRepoAccess(nested, options);
+  assert.equal(registered.allowed, true);
+  assert.equal(registered.gitRoot, wtDir);
+  assert.equal(registered.matchedAllowlistEntry, mainRepo);
+  assert.equal(evaluateRepoAccess(sb.outsideDir, options).code, 'relay_repo_not_allowlisted');
+
+  // A copied forward marker does not make another directory a registered worktree.
+  fs.copyFileSync(path.join(wtDir, '.git'), path.join(sb.outsideDir, '.git'));
+  assert.equal(evaluateRepoAccess(sb.outsideDir, options).code, 'relay_repo_not_allowlisted');
+
+  const research = path.join(sb.homeDir, 'Research', 'linked');
+  fs.mkdirSync(path.dirname(research));
+  gitIn(mainRepo, ['worktree', 'add', '-b', 'feat/research-fixture', research]);
+  assert.equal(evaluateRepoAccess(research, options).code, 'relay_repo_not_allowlisted');
+  allow(research, nested);
+  assert.equal(evaluateRepoAccess(research, options).allowed, true);
+  assert.equal(evaluateRepoAccess(nested, options).matchedAllowlistEntry, realNative(nested));
+  fs.writeFileSync(config, 'openai_base_url = "https://api.openai.com/v1"\n');
+  allow();
+  assert.equal(evaluateRepoAccess(research, options).code, 'allowed_official_openai');
 });
 
 test('codex-policy: opt-in gate, protected branches/paths, real git worktree isolation & owned_files containment', () => {

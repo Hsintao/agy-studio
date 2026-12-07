@@ -27,7 +27,7 @@ import {
   loadConversationWorktreeMap,
   normalizeRealPath,
 } from '../../core/daemon/worktrees.mjs';
-import { listRepoWorktreesPorcelainAsync } from '../plugin/maga-git-workflow/lib/worktree-core.mjs';
+import { listRepoWorktreesPorcelainAsync } from '../../core/shared/git-paths.mjs';
 import { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } from '../shared/prefs-schema.mjs';
 import { readAuthorizedProjectCatalog } from './inbox-git-scan.mjs';
 import { deriveLearnProjectKey, loadLearnProjectState } from './learn-pack-service.mjs';

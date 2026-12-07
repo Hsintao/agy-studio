@@ -51,7 +51,7 @@ import {
   normalizePolicyKey,
   normalizeRealPath,
   resolveCommonGitDirAsync,
-} from '../plugin/maga-git-workflow/lib/worktree-core.mjs';
+} from '../../core/shared/git-paths.mjs';
 import { auditTestDiffAntiCheat } from './test-anticheat.mjs';
 import {
   MAX_RECEIPT_COMMANDS,

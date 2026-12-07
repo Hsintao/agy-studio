@@ -4,10 +4,15 @@
  * Zero third-party dependencies (Node >= 22 built-ins only).
  */
 import { execFileSync } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { findGitRootsNoSpawn, findMatchingProjectEntry, normalizePolicyKey, readJsonSafe, resolveProjectGates, sha1Short as hashShort } from './core.gen.mjs';
+
+export { readJsonSafe };
+export function sha1Short(text) {
+  return hashShort(text || '', 16);
+}
 
 export const HIGH_RISK_PATH_RE =
   /(?:^|[\\/])(?:kernel|dom|cdp-[^\\/]+|daemon|prefs-bundle|build|cli|auth|security|migration|schema)\.(?:m?js|ts|sql)$|package\.json$|hooks\.json$/i;
@@ -17,10 +22,6 @@ const realpathNative = fs.realpathSync.native || fs.realpathSync;
 export function normFsPathKey(p) {
   const s = String(p || '');
   return process.platform === 'win32' ? s.toLowerCase() : s;
-}
-
-export function sha1Short(text) {
-  return crypto.createHash('sha1').update(String(text || '')).digest('hex').slice(0, 16);
 }
 
 export function realpathSafe(p) {
@@ -712,15 +713,6 @@ export function inspectGitSummary(
   };
 }
 
-export function readJsonSafe(filePath, fallback = null) {
-  try {
-    if (!filePath || !fs.existsSync(filePath)) return fallback;
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return fallback;
-  }
-}
-
 export function clampInt(val, min, max, fallback) {
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;
@@ -800,99 +792,26 @@ export function isComplexPlanText(rawPlan, exitPlanCalls = 0) {
   return false;
 }
 
-function normPolicyPathKey(p) {
-  const s = String(p || '').replace(/\\/g, '/');
-  return process.platform === 'darwin' || process.platform === 'win32'
-    ? s.toLowerCase()
-    : s.replace(/^[A-Z]:(?=\/)/, (m) => m.toLowerCase());
-}
-
-/**
- * Resolve effective review gate mode (`off` | `semi` | `auto`) across global prefs and project policy.
- * Precedence: global off -> project off -> user-pinned project semi/auto -> global opusGateMode.
- */
+/** Resolve the project review policy against the global Opus Gate mode. */
 export function resolveEffectiveGateMode(basePrefs, cwd, stateDir) {
   const globalMode = ['off', 'semi', 'auto'].includes(basePrefs?.opusGateMode) ? basePrefs.opusGateMode : 'semi';
-  if (globalMode === 'off') return { mode: 'off', source: 'global', projectMode: '' };
-  if (!cwd || !stateDir) return { mode: globalMode, source: 'global', projectMode: '' };
+  const fallback = { mode: globalMode, source: 'global', projectMode: '' };
+  if (globalMode === 'off' || !cwd || !stateDir) return fallback;
 
-  const policy = readJsonSafe(path.join(stateDir, 'git-workflow-policy.json'), null);
-  const projects = policy?.projects && typeof policy.projects === 'object' ? policy.projects : null;
-  if (!projects) return { mode: globalMode, source: 'global', projectMode: '' };
+  const policy = readJsonSafe(path.join(stateDir, 'git-workflow-policy.json'));
+  if (!policy?.projects || typeof policy.projects !== 'object') return fallback;
+  const roots = findGitRootsNoSpawn(cwd);
+  if (!roots) return fallback;
 
-  const gitRoot = findGitRootSync(cwd);
-  if (!gitRoot) return { mode: globalMode, source: 'global', projectMode: '' };
-  const commonDir = getGitCommonDirNoSpawn(gitRoot) || path.join(gitRoot, '.git');
-  const mainRoot = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : gitRoot;
-  const commonKey = normPolicyPathKey(realpathSafe(commonDir));
-  const rootKey = normPolicyPathKey(realpathSafe(mainRoot));
-
-  let matched = projects[commonKey] || projects[rootKey] || null;
-  if (!matched) {
-    for (const [k, entry] of Object.entries(projects)) {
-      if (!entry || typeof entry !== 'object') continue;
-      const cmpK = normPolicyPathKey(k);
-      const disp = entry.displayRoot ? normPolicyPathKey(realpathSafe(entry.displayRoot)) : '';
-      if (cmpK === commonKey || cmpK === rootKey || (disp && disp === rootKey)) {
-        matched = entry;
-        break;
-      }
-    }
-  }
-  if (!matched) {
-    let bestLen = -1;
-    for (const [k, entry] of Object.entries(projects)) {
-      if (!entry || typeof entry !== 'object') continue;
-      const cmpK = normPolicyPathKey(k);
-      if (commonKey && cmpK && commonKey.startsWith(`${cmpK}/modules/`)) {
-        if (cmpK.length > bestLen) {
-          matched = entry;
-          bestLen = cmpK.length;
-        }
-        continue;
-      }
-      const entryRoot = entry.displayRoot
-        ? normPolicyPathKey(realpathSafe(entry.displayRoot))
-        : cmpK.endsWith('/.git')
-          ? cmpK.slice(0, -'/.git'.length)
-          : cmpK;
-      if (rootKey && entryRoot && entryRoot.length > 1 && rootKey !== entryRoot && rootKey.startsWith(`${entryRoot}/`)) {
-        if (entryRoot.length > bestLen) {
-          matched = entry;
-          bestLen = entryRoot.length;
-        }
-      }
-    }
-  }
-
-  if (!matched || typeof matched !== 'object') {
-    const researchKey = normPolicyPathKey(realpathSafe(path.join(os.homedir(), 'Research')));
-    if (rootKey && (rootKey === researchKey || rootKey.startsWith(`${researchKey}/`))) {
+  const { entry } = findMatchingProjectEntry(policy.projects, roots);
+  if (!entry) {
+    const rootKey = normalizePolicyKey(roots.mainRoot);
+    const researchKey = normalizePolicyKey(path.join(os.homedir(), 'Research'));
+    if (rootKey === researchKey || rootKey.startsWith(`${researchKey}/`)) {
       return { mode: 'off', source: 'project', projectMode: 'off' };
     }
-    return { mode: globalMode, source: 'global', projectMode: '' };
+    return fallback;
   }
-
-  const rawReview =
-    matched.gates && typeof matched.gates === 'object' && typeof matched.gates.review === 'string'
-      ? matched.gates.review.trim()
-      : '';
-  const reviewSource =
-    matched.gates && typeof matched.gates === 'object' && typeof matched.gates.reviewSource === 'string'
-      ? matched.gates.reviewSource.trim()
-      : '';
-  const overrideReason = typeof matched.overrideReason === 'string' ? matched.overrideReason.trim() : '';
-
-  if (rawReview === 'off') return { mode: 'off', source: 'project', projectMode: 'off' };
-  if (rawReview === 'inherit') return { mode: globalMode, source: 'global', projectMode: '' };
-  if (rawReview === 'semi' || rawReview === 'auto') {
-    if (reviewSource === 'auto' || (!reviewSource && rawReview === 'semi' && /^evolution:/i.test(overrideReason))) {
-      return { mode: globalMode, source: 'global', projectMode: '' };
-    }
-    return { mode: rawReview, source: 'project', projectMode: rawReview };
-  }
-  if (matched.mode === 'observe' || matched.profile === 'research-cluster') {
-    return { mode: 'off', source: 'project', projectMode: 'off' };
-  }
-  return { mode: globalMode, source: 'global', projectMode: '' };
+  const review = resolveProjectGates(entry).review;
+  return review === 'inherit' ? fallback : { mode: review, source: 'project', projectMode: review };
 }

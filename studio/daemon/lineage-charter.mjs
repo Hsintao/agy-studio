@@ -14,6 +14,7 @@
  * - Scans repo `AGENTS.md` / `GEMINI.md` / `ENV.md` for literal `KEY=VALUE` drift against newer user
  *   verdicts and applies user-approved patches atomically with SHA-256 CAS + primary-`main` protection.
  */
+import { redactSensitiveText } from '../../core/shared/redact.mjs';
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -21,10 +22,9 @@ import path from 'node:path';
 import { readJsonOrFallback, writeAtomicUtf8 } from '../../core/daemon/env.mjs';
 import {
   CHARTER_ID_PREFIXES,
-  redactSensitiveText,
   resolveAnchorPaths,
   sha1Short,
-} from '../plugin/maga-anchors/hooks/anchor-guard.mjs';
+} from '../../core/shared/anchor-paths.mjs';
 import {
   PINNED_TARGET_ID_PREFIX,
   applyPinnedTargetsToGoal,

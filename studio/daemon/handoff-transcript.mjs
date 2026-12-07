@@ -10,9 +10,11 @@
  * - Applies deterministic priority budgeting so Turn 1, full latest `CHECKPOINT`, and the last 3
  *   post-checkpoint turns are always preserved before trimming older assistant replies.
  */
+import { redactSensitiveText } from '../../core/shared/redact.mjs';
+import { getSafeCid } from '../../core/shared/cid.mjs';
+import { transcriptPaths } from '../../core/shared/transcript.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { redactSensitiveText } from '../plugin/maga-anchors/hooks/anchor-guard.mjs';
 import { redactCommandText } from './receipt-transcript.mjs';
 
 const DEFAULT_CHUNK_BYTES = 256 * 1024;
@@ -540,10 +542,11 @@ export function extractLosslessHandoffTranscript(cid, paths, opts = {}) {
       approxKb: 0,
     },
   };
-  if (!cid || !paths?.brainDir) return empty;
+  const safeCid = getSafeCid(cid);
+  if (!safeCid || !paths?.brainDir) return empty;
 
-  const transcriptPath = path.join(paths.brainDir, cid, '.system_generated', 'logs', 'transcript_full.jsonl');
-  const artifacts = listBrainArtifacts(paths.brainDir, cid);
+  const { full: transcriptPath } = transcriptPaths(safeCid, paths);
+  const artifacts = listBrainArtifacts(paths.brainDir, safeCid);
   if (!fs.existsSync(transcriptPath)) {
     const approxBytes = artifacts.reduce((s, a) => s + a.name.length + a.path.length + 16, 0);
     return {
@@ -694,8 +697,9 @@ function setCachedSummaryMeta(transcriptPath, size, mtimeMs, meta, cachedAt = Da
 }
 
 export function getCachedHandoffSummaryMeta(cid, paths, opts = {}) {
-  if (!cid || !paths?.brainDir) return null;
-  const transcriptPath = path.join(paths.brainDir, cid, '.system_generated', 'logs', 'transcript_full.jsonl');
+  if (!paths?.brainDir) return null;
+  const transcriptPath = transcriptPaths(cid, paths)?.full;
+  if (!transcriptPath) return null;
   let st;
   try {
     st = fs.statSync(transcriptPath, { throwIfNoEntry: false });

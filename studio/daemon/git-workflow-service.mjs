@@ -27,24 +27,24 @@ import {
   hasValidLocalGuardrail,
   readWorkflowPolicy,
   resolveEffectiveProjectPolicy,
-} from '../plugin/maga-git-workflow/hooks/git-guard.mjs';
+} from '../../core/shared/git-workflow-core.mjs';
 import {
   VALID_WORKFLOW_MODES,
-  findGitRootsNoSpawn,
   findMatchingProjectEntry,
-  inspectGitMarkerNoSpawn,
   resolveProjectGates,
   resolveProjectMode,
   sanitizeExcludeList,
   sanitizeLocalOnlyPaths,
   sanitizeProjectGates,
-} from '../plugin/maga-git-workflow/lib/repo-profile.mjs';
+} from '../../core/shared/repo-profile.mjs';
 import {
+  findGitRootsNoSpawn,
+  inspectGitMarkerNoSpawn,
   invalidateCommonGitDirCache,
   normalizePolicyKey,
   resolveCommonGitDirAsync,
   withFileLock,
-} from '../plugin/maga-git-workflow/lib/worktree-core.mjs';
+} from '../../core/shared/git-paths.mjs';
 
 const PLUGIN_NAME = 'maga-git-workflow';
 export const GIT_WORKFLOW_PLUGIN_FILES = Object.freeze([
@@ -57,6 +57,8 @@ export const GIT_WORKFLOW_PLUGIN_FILES = Object.freeze([
   'lib/shell-parser.mjs',
   'lib/worktree-core.mjs',
   'lib/repo-profile.mjs',
+  'lib/core.gen.mjs',
+  'hooks/lib/core.gen.mjs',
   'lib/secret-scanner.mjs',
   'lib/t0-guards.mjs',
   'bin/wt.mjs',
@@ -68,6 +70,8 @@ const REQUIRED_PLUGIN_FILES = [
   'lib/shell-parser.mjs',
   'lib/worktree-core.mjs',
   'lib/repo-profile.mjs',
+  'lib/core.gen.mjs',
+  'hooks/lib/core.gen.mjs',
   'lib/secret-scanner.mjs',
   'lib/t0-guards.mjs',
   'bin/wt.mjs',

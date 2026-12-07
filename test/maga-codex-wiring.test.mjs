@@ -177,7 +177,7 @@ test('syncCodexPlugin installs, pins mcp_config.json, never copies auth secrets,
     fs.writeFileSync(path.join(dirs.codexHome, 'auth.json'), JSON.stringify({ OPENAI_API_KEY: fakeAuthVal }));
 
     assert.equal(CODEX_PLUGIN_NAME, 'maga-codex');
-    assert.equal(CODEX_PLUGIN_FILES.length, 12);
+    assert.ok(CODEX_PLUGIN_FILES.includes('mcp/lib/core.gen.mjs'));
     assert.ok(CODEX_ACTIONS.has('syncCodexPlugin'));
     assert.ok(CODEX_ACTIONS.has('getCodexStatus'));
     assert.ok(CODEX_ACTIONS.has('codex.status'));

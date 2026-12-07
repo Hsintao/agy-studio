@@ -28,7 +28,7 @@ import {
   getProtectedBranchesForRepo,
   getRealPathPreserveCase,
   resolveCommonGitDirAsync,
-} from '../plugin/maga-git-workflow/lib/worktree-core.mjs';
+} from '../../core/shared/git-paths.mjs';
 import { buildEvidenceReceipt, execGitStrict } from './receipt-service.mjs';
 import { sanitizeInline } from './receipt-transcript.mjs';
 

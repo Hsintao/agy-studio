@@ -9,7 +9,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import {
   AUTO_COMPACT_REQUESTS_DIR,
   DB_FILE_RE,
@@ -18,14 +17,11 @@ import {
   readJsonOrFallback,
   writeAtomicUtf8,
 } from '../../core/daemon/env.mjs';
-import { extractToolCallFromStep } from './bg-task-status.mjs';
 import { parseProtoFieldsLast as parseProtoMap, readUtf8 } from './lib/proto-wire.mjs';
 import {
-  computeMinEffectiveWaitSec,
-  estimateCronIntervalSec,
-  normalizeScheduleArgs,
-  resolveScheduleRemainingSec,
-} from '../plugin/maga-auto-compact/hooks/compact-check.mjs';
+  classifyQuietBoundary,
+  readValidCheckpointCount,
+} from '../../core/shared/auto-compact-core.mjs';
 import {
   buildPinnedHooksJsonForPlugin,
   extractPluginHookNodeBin,
@@ -35,7 +31,9 @@ import {
   verifyPluginHookNodeRuntime,
 } from './plugin-sync.mjs';
 
-const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
+import { SAFE_CID_RE } from '../../core/shared/cid.mjs';
+
+export { classifyQuietBoundary, readValidCheckpointCount };
 export const AUTO_COMPACT_REQUEST_TTL_MS = 5 * 60 * 1000;
 export const AUTO_COMPACT_LEASE_TTL_MS = 30 * 1000;
 export const AUTO_COMPACT_SETTLE_GRACE_MS = 3500;
@@ -54,8 +52,9 @@ const PLUGIN_FILES = [
   'rules/AGENTS.md',
   'skills/auto-compact/SKILL.md',
   'hooks/compact-check.mjs',
+  'hooks/core.gen.mjs',
 ];
-const REQUIRED_PLUGIN_FILES = ['plugin.json', 'hooks.json', 'hooks/compact-check.mjs'];
+const REQUIRED_PLUGIN_FILES = ['plugin.json', 'hooks.json', 'hooks/compact-check.mjs', 'hooks/core.gen.mjs'];
 const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/compact-check.mjs']);
 
 export const AUTO_COMPACT_ACTIONS = new Set([
@@ -205,360 +204,12 @@ export function verifyInstalledHookNodeRuntime(opts = {}) {
   return verifyPluginHookNodeRuntime(PLUGIN_NAME, { requireSqlite: true }, opts);
 }
 
-function clampInt(val, min, max, fallback) {
-  const n = Number(val);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.max(min, Math.min(max, Math.round(n)));
-}
-
 export function loadStudioPrefsForQuiet(opts = {}) {
   if (opts.prefs && typeof opts.prefs === 'object') return opts.prefs;
   const prefsFile =
     opts.studioPrefsFile ||
     (opts.stateDir ? path.join(opts.stateDir, 'studio-prefs.json') : STUDIO_PREFS_FILE);
   return readJsonOrFallback(prefsFile, {}) || {};
-}
-
-function resolveConversationsDir(opts = {}) {
-  return (
-    opts.conversationsDir ||
-    process.env.ANTI_CLAUDE_CONVERSATIONS_DIR ||
-    path.join(os.homedir(), '.gemini', 'antigravity', 'conversations')
-  );
-}
-
-function statStampPart(st) {
-  return st && st.isFile() ? `${st.mtimeMs}:${st.size}` : 'missing';
-}
-
-function inspectSqliteFiles(dbPath) {
-  const st = fs.statSync(dbPath, { throwIfNoEntry: false });
-  if (!st || !st.isFile()) return null;
-  const walSt = fs.statSync(`${dbPath}-wal`, { throwIfNoEntry: false });
-  const shmSt = fs.statSync(`${dbPath}-shm`, { throwIfNoEntry: false });
-  const hasActiveWal = Boolean((walSt && walSt.size > 0) || (shmSt && shmSt.size > 0));
-  const stamp = `${statStampPart(st)}|${statStampPart(walSt)}|${statStampPart(shmSt)}`;
-  return { hasActiveWal, stamp };
-}
-
-function withReadOnlySqlite(dbPath, meta, fn) {
-  const run = (useImmutable) => {
-    let db = null;
-    try {
-      let location = dbPath;
-      if (useImmutable) {
-        location = pathToFileURL(dbPath);
-        location.searchParams.set('immutable', '1');
-      }
-      db = new DatabaseSync(location, { readOnly: true, timeout: 150 });
-      if (!useImmutable) db.exec('PRAGMA busy_timeout = 150');
-      return fn(db);
-    } finally {
-      try {
-        db?.close();
-      } catch {}
-    }
-  };
-  if (meta.hasActiveWal) return run(false);
-  try {
-    return run(true);
-  } catch {
-    return run(false);
-  }
-}
-
-function cleanQuotedString(v) {
-  if (v === undefined || v === null) return '';
-  let s = String(v).trim();
-  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
-    try {
-      s = JSON.parse(s);
-    } catch {
-      s = s.slice(1, -1);
-    }
-  }
-  return String(s || '').trim();
-}
-
-function getArgIgnoreCase(argsObj, keyLower) {
-  if (!argsObj || typeof argsObj !== 'object' || Array.isArray(argsObj)) return undefined;
-  for (const [k, v] of Object.entries(argsObj)) {
-    if (String(k || '').toLowerCase() === keyLower) return v;
-  }
-  return undefined;
-}
-
-function parseScheduleDetailsFromArgs(argsObj) {
-  return normalizeScheduleArgs(argsObj);
-}
-
-/**
- * Reads valid (`status > 0 && status <= 3`) checkpoint count (`step_type = 23`) from `<cid>.db`.
- * Returns `null` when DB or `steps` table is absent (e.g., synthetic tests), `-1` on read error.
- */
-export function readValidCheckpointCount(cid, opts = {}) {
-  const safeCid = typeof cid === 'string' ? cid.trim() : '';
-  if (!SAFE_CID_RE.test(safeCid) || !DatabaseSync) return null;
-  const dbPath = path.join(resolveConversationsDir(opts), `${path.basename(safeCid)}.db`);
-  const meta = inspectSqliteFiles(dbPath);
-  if (!meta) return null;
-  try {
-    return withReadOnlySqlite(dbPath, meta, (db) => {
-      const hasSteps = Boolean(
-        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps' LIMIT 1").get()
-      );
-      if (!hasSteps) return null;
-      const row = db
-        .prepare('SELECT SUM(CASE WHEN step_type = 23 AND status > 0 AND status <= 3 THEN 1 ELSE 0 END) AS cnt FROM steps')
-        .get();
-      return Number(row?.cnt || 0);
-    });
-  } catch {
-    return -1;
-  }
-}
-
-const SUBAGENT_BLOCK_TOOLS = new Set(['invoke_subagent', 'run_workflow', 'swarm_wait', 'swarm']);
-const QUIET_BOUNDARY_CACHE_MAX = 120;
-const quietBoundaryCache = new Map(); // cacheKey -> { stamp, result }
-
-function setQuietBoundaryCache(cacheKey, stamp, result) {
-  if (quietBoundaryCache.has(cacheKey)) quietBoundaryCache.delete(cacheKey);
-  if (quietBoundaryCache.size >= QUIET_BOUNDARY_CACHE_MAX) {
-    const oldest = quietBoundaryCache.keys().next().value;
-    if (oldest !== undefined) quietBoundaryCache.delete(oldest);
-  }
-  quietBoundaryCache.set(cacheKey, { stamp, result });
-}
-
-/**
- * Strict fail-closed quiet-boundary classifier for Auto-Compact.
- * Allows compaction ONLY when every active step (`status IN (1, 2, 8)`) is either:
- *   1. `run_command` with `IsDaemon: true`, OR
- *   2. `schedule` with `waitSec >= minWaitSec` and unconditional `timerCondition` (`''` or `'never'`)
- * AND neither the conversation nor any non-killed child conversation is currently running/busy.
- */
-export function classifyQuietBoundary(cid, prefs = {}, opts = {}) {
-  const safeCid = typeof cid === 'string' ? cid.trim() : '';
-  if (!SAFE_CID_RE.test(safeCid)) {
-    return { quiet: false, reason: 'invalid_cid', activeCount: 0, checkpointCount: 0 };
-  }
-  const conversationsDir = resolveConversationsDir(opts);
-  const dbPath = path.resolve(conversationsDir, `${path.basename(safeCid)}.db`);
-  const meta = inspectSqliteFiles(dbPath);
-  if (!meta) {
-    if (opts.requireDb) {
-      return { quiet: false, reason: 'db_missing', activeCount: 0, checkpointCount: 0 };
-    }
-    return { quiet: true, reason: 'no_db', activeCount: 0, checkpointCount: 0 };
-  }
-  if (!DatabaseSync) {
-    if (opts.requireDb) {
-      return { quiet: false, reason: 'sqlite_unavailable', activeCount: 0, checkpointCount: 0 };
-    }
-    return { quiet: true, reason: 'sqlite_unavailable', activeCount: 0, checkpointCount: 0 };
-  }
-
-  const nowMs = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
-  const timeBucket = Math.floor(nowMs / 15_000);
-  const minWaitSec = clampInt(prefs?.autoCompactMinWaitSec, 60, 3600, 300);
-  const sumDbPath = path.resolve(opts.summariesDbPath || path.join(path.dirname(conversationsDir), 'conversation_summaries.db'));
-  const sumMeta = inspectSqliteFiles(sumDbPath);
-  const cacheKey = `${dbPath}|${sumDbPath}|${opts.requireDb ? 1 : 0}|${minWaitSec}`;
-  const stamp = `${meta.stamp}||${sumMeta ? sumMeta.stamp : 'missing|missing|missing'}||${timeBucket}`;
-
-  const cached = quietBoundaryCache.get(cacheKey);
-  if (cached && cached.stamp === stamp) {
-    quietBoundaryCache.delete(cacheKey);
-    quietBoundaryCache.set(cacheKey, cached);
-    return { ...cached.result };
-  }
-
-  let checkpointCount = 0;
-  let activeCount = 0;
-
-  try {
-    const dbOutcome = withReadOnlySqlite(dbPath, meta, (db) => {
-      const hasSteps = Boolean(
-        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps' LIMIT 1").get()
-      );
-      if (!hasSteps) {
-        return { quiet: false, reason: 'db_unreadable', activeCount: 0, checkpointCount: 0 };
-      }
-      const cols = new Set(db.prepare('PRAGMA table_info(steps)').all().map((c) => c.name));
-      if (!cols.has('idx') || !cols.has('step_type') || !cols.has('status')) {
-        return { quiet: false, reason: 'db_unreadable', activeCount: 0, checkpointCount: 0 };
-      }
-
-      const stat = db
-        .prepare(
-          `SELECT
-             MAX(CASE WHEN step_type = 23 AND status > 0 AND status <= 3 THEN idx END) AS lastValidCpIdx,
-             MAX(CASE WHEN step_type = 15 THEN idx END) AS lastPlannerIdx,
-             SUM(CASE WHEN step_type = 23 AND status > 0 AND status <= 3 THEN 1 ELSE 0 END) AS checkpointCount
-           FROM steps`
-        )
-        .get();
-      checkpointCount = Number(stat?.checkpointCount || 0);
-      if (
-        stat?.lastValidCpIdx !== null &&
-        stat?.lastValidCpIdx !== undefined &&
-        Number(stat.lastValidCpIdx) > Number(stat?.lastPlannerIdx ?? -1)
-      ) {
-        return { quiet: false, reason: 'already_compacted', activeCount: 0, checkpointCount };
-      }
-
-      const selectCols = [
-        'idx',
-        'step_type',
-        'status',
-        cols.has('metadata') ? 'metadata' : 'NULL AS metadata',
-        cols.has('step_payload') ? 'step_payload' : 'NULL AS step_payload',
-      ].join(', ');
-      const rows = db
-        .prepare(`SELECT ${selectCols} FROM steps WHERE status IN (1, 2, 8) ORDER BY idx DESC`)
-        .all();
-      activeCount = rows.length;
-      const sysCache = { loaded: false, rows: [] };
-      const hasMetadataCol = cols.has('metadata');
-
-      for (const row of rows) {
-        const status = Number(row.status ?? 0);
-        if (status === 8) {
-          return { quiet: false, reason: 'waiting_approval', blockingStepIdx: row.idx, activeCount, checkpointCount };
-        }
-        const stepType = Number(row.step_type ?? 0);
-        const { toolName, argsObj } = extractToolCallFromStep(row.metadata, row.step_payload);
-        const toolLower = String(toolName || '').trim().toLowerCase();
-
-        if (toolLower === 'run_command') {
-          const rawDaemon = getArgIgnoreCase(argsObj, 'isdaemon');
-          const isDaemon = rawDaemon === true || cleanQuotedString(rawDaemon).toLowerCase() === 'true';
-          if (isDaemon) continue;
-          return { quiet: false, reason: 'running_command', blockingStepIdx: row.idx, activeCount, checkpointCount };
-        }
-
-        if (toolLower === 'schedule') {
-          const sched = parseScheduleDetailsFromArgs(argsObj);
-          if (!sched) {
-            return { quiet: false, reason: 'active_unknown_step', blockingStepIdx: row.idx, activeCount, checkpointCount };
-          }
-          if (sched.timerCondition && sched.timerCondition !== 'never') {
-            return { quiet: false, reason: 'conditioned_timer', blockingStepIdx: row.idx, activeCount, checkpointCount };
-          }
-          if (sched.waitSec < minWaitSec) {
-            return { quiet: false, reason: 'short_timer', blockingStepIdx: row.idx, activeCount, checkpointCount };
-          }
-          const remainingSec = resolveScheduleRemainingSec({
-            db,
-            hasMetadataCol,
-            stepIdx: row.idx,
-            metadata: row.metadata,
-            sched,
-            cid: safeCid,
-            nowMs,
-            sysCache,
-          });
-          const minRem = computeMinEffectiveWaitSec(sched.waitSec, minWaitSec);
-          if (remainingSec < minRem) {
-            return {
-              quiet: false,
-              reason: sched.kind === 'cron' ? 'cron_imminent' : 'short_timer',
-              blockingStepIdx: row.idx,
-              activeCount,
-              checkpointCount,
-            };
-          }
-          continue;
-        }
-
-        if (stepType === 15) {
-          return { quiet: false, reason: 'planner_running', blockingStepIdx: row.idx, activeCount, checkpointCount };
-        }
-        if (stepType === 127 || SUBAGENT_BLOCK_TOOLS.has(toolLower)) {
-          return { quiet: false, reason: 'active_subagent', blockingStepIdx: row.idx, activeCount, checkpointCount };
-        }
-        if (toolLower === 'ask_question') {
-          return { quiet: false, reason: 'waiting_question', blockingStepIdx: row.idx, activeCount, checkpointCount };
-        }
-        if (toolLower === 'exit_plan_mode') {
-          return { quiet: false, reason: 'waiting_plan_approval', blockingStepIdx: row.idx, activeCount, checkpointCount };
-        }
-        return { quiet: false, reason: 'active_unknown_step', blockingStepIdx: row.idx, activeCount, checkpointCount };
-      }
-
-      return null;
-    });
-
-    if (dbOutcome) {
-      if (dbOutcome.reason !== 'db_unreadable') {
-        setQuietBoundaryCache(cacheKey, stamp, dbOutcome);
-      }
-      return { ...dbOutcome };
-    }
-  } catch {
-    return { quiet: false, reason: 'db_unreadable', activeCount: 0, checkpointCount: 0 };
-  }
-
-  if (sumMeta) {
-    try {
-      const sumOutcome = withReadOnlySqlite(sumDbPath, sumMeta, (db) => {
-        const hasTbl = Boolean(
-          db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversation_summaries' LIMIT 1").get()
-        );
-        if (!hasTbl) return null;
-        const cols = new Set(db.prepare('PRAGMA table_info(conversation_summaries)').all().map((c) => c.name));
-        if (!cols.has('conversation_id') || !cols.has('status')) return null;
-
-        const ownSelect = [
-          'status',
-          cols.has('killed') ? 'killed' : '0 AS killed',
-        ].join(', ');
-        const ownRow = db
-          .prepare(`SELECT ${ownSelect} FROM conversation_summaries WHERE conversation_id = ?`)
-          .get(safeCid);
-        if (
-          ownRow &&
-          !Number(ownRow.killed || 0) &&
-          ['CASCADE_RUN_STATUS_RUNNING', 'CASCADE_RUN_STATUS_BUSY', 'CASCADE_RUN_STATUS_CANCELING'].includes(
-            String(ownRow.status || '')
-          )
-        ) {
-          return { quiet: false, reason: 'cascade_running', activeCount, checkpointCount };
-        }
-
-        if (cols.has('parent_conversation_id')) {
-          const killedClause = cols.has('killed') ? 'killed = 0 AND ' : '';
-          const childRow = db
-            .prepare(
-              `SELECT COUNT(*) AS cnt FROM conversation_summaries WHERE parent_conversation_id = ? AND ${killedClause}status IN ('CASCADE_RUN_STATUS_RUNNING', 'CASCADE_RUN_STATUS_BUSY', 'CASCADE_RUN_STATUS_CANCELING')`
-            )
-            .get(safeCid);
-          const runningChildren = Number(childRow?.cnt || 0);
-          if (runningChildren > 0) {
-            return {
-              quiet: false,
-              reason: 'active_child_conversation',
-              runningChildren,
-              activeCount,
-              checkpointCount,
-            };
-          }
-        }
-        return null;
-      });
-      if (sumOutcome) {
-        setQuietBoundaryCache(cacheKey, stamp, sumOutcome);
-        return { ...sumOutcome };
-      }
-    } catch {
-      return { quiet: false, reason: 'summaries_db_unreadable', activeCount, checkpointCount };
-    }
-  }
-
-  const quietRes = { quiet: true, reason: 'quiet', activeCount, checkpointCount };
-  setQuietBoundaryCache(cacheKey, stamp, quietRes);
-  return { ...quietRes };
 }
 
 export function getAutoCompactStatus(payload = {}, opts = {}) {

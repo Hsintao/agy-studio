@@ -30,7 +30,7 @@ import {
   loadConversationWorktreeMap,
   normalizeRealPath,
 } from '../../core/daemon/worktrees.mjs';
-import { getRealPathPreserveCase } from '../plugin/maga-git-workflow/lib/worktree-core.mjs';
+import { getRealPathPreserveCase } from '../../core/shared/git-paths.mjs';
 import { readAuthorizedProjectCatalog } from './inbox-git-scan.mjs';
 import {
   DEFAULT_MAX_HARVEST_BYTES,

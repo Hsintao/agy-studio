@@ -7,7 +7,7 @@
  */
 import { scanInboxGitLayerAsync } from './inbox-git-scan.mjs';
 import { buildEvidenceReceipt } from './receipt-service.mjs';
-import { normalizeRealPath } from '../plugin/maga-git-workflow/lib/worktree-core.mjs';
+import { normalizeRealPath } from '../../core/shared/git-paths.mjs';
 
 export const VERIFY_LAND_CACHE_TTL_MS = 15_000;
 export const VERIFY_LAND_ACTIONS = new Set(['getTopbarVerifyLandStatus']);

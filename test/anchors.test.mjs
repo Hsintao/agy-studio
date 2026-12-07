@@ -232,7 +232,7 @@ test('Pillar 1 & 3B (Pillar 2 Retired): UTF-8 checkpoint cursor, G>=3 nudge, Han
     assert.equal(
       fs.existsSync(path.join(pluginsDir, 'maga-anchors', 'hooks', 'lib', 'anchor-paths.mjs')),
       true,
-      'synced hooks/lib/anchor-paths.mjs must exist on disk'
+      'synced hooks/lib/core.gen.mjs must exist on disk'
     );
     assert.equal(fs.existsSync(path.join(stateDir, 'anchor-proposals')), false, 'syncAnchorsPlugin prunes retired anchor-proposals dir');
 
@@ -1355,7 +1355,7 @@ test('anchors-service resolves primary repos, nested subdirs, and linked worktre
   const wtDir = path.join(wtParent, 'feat-wt');
   const nestedInRepo = path.join(repo, 'src', 'deep');
   const nestedInWt = path.join(wtDir, 'pkg', 'sub');
-  const nonGitDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-anc-nogit-')));
+  const nonGitDir = path.join(stateDir, 'unavailable-project');
   try {
     fs.mkdirSync(nestedInRepo, { recursive: true });
     execFileSync('git', ['-C', repo, 'worktree', 'add', '-b', 'feat/fs-root', wtDir], { stdio: 'ignore' });
@@ -1376,7 +1376,6 @@ test('anchors-service resolves primary repos, nested subdirs, and linked worktre
     fs.rmSync(repo, { recursive: true, force: true });
     fs.rmSync(stateDir, { recursive: true, force: true });
     fs.rmSync(wtParent, { recursive: true, force: true });
-    fs.rmSync(nonGitDir, { recursive: true, force: true });
   }
 });
 
@@ -1403,13 +1402,13 @@ test('PreInvocation charter sync: injects once per charter revision on lineage h
   assert.ok(guardLines < 1650, `anchor-guard.mjs must stay < 1650 lines (got ${guardLines})`);
 
   const helperSrc = fs.readFileSync(
-    path.join(REPO_ROOT, 'studio', 'plugin', 'maga-anchors', 'hooks', 'lib', 'anchor-paths.mjs'),
+    path.join(REPO_ROOT, 'studio', 'plugin', 'maga-anchors', 'hooks', 'lib', 'core.gen.mjs'),
     'utf8'
   );
-  assert.equal(/from\s+['"]\.\.?\//.test(helperSrc), false, 'hooks/lib/anchor-paths.mjs must have zero relative imports');
+  assert.equal(/from\s+['"]\.\.?\//.test(helperSrc), false, 'hooks/lib/core.gen.mjs must have zero relative imports');
   for (const m of helperSrc.matchAll(/^\s*(?:import|export)\s+(?:[^'"`;]*?\s+from\s+)?['"]([^'"]+)['"]/gm)) {
     const spec = m[1];
-    assert.ok(spec.startsWith('node:'), `hooks/lib/anchor-paths.mjs must use Node built-ins only: unexpected import '${spec}'`);
+    assert.ok(spec.startsWith('node:'), `hooks/lib/core.gen.mjs must use Node built-ins only: unexpected import '${spec}'`);
   }
 
   clearPendingHandoffNonces();

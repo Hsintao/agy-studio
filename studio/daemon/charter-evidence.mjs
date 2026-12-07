@@ -3,13 +3,13 @@
  * Stable Distilled ID Inheritance & Race-Free Charter Merging
  * (`studio/daemon/charter-evidence.mjs`).
  */
+import { redactSensitiveText } from '../../core/shared/redact.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
   CHARTER_ID_PREFIXES,
-  redactSensitiveText,
   sha1Short,
-} from '../plugin/maga-anchors/hooks/anchor-guard.mjs';
+} from '../../core/shared/anchor-paths.mjs';
 import { cleanCharterSnippet, truncateAtNaturalBoundary } from './charter-distill.mjs';
 import { resolveHandoffLineageForCid } from './handoff-lineage.mjs';
 import { sanitizeUntrustedSummaryBlock } from './handoff-transcript.mjs';

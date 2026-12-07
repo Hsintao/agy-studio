@@ -13,8 +13,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { ANTIGRAVITY_BRAIN_DIR, HOME } from '../../core/daemon/env.mjs';
 import { isPathInsideDir } from '../../core/daemon/projects.mjs';
-import { SAFE_CID_RE } from '../../core/daemon/worktrees.mjs';
-import { getRealPathPreserveCase } from '../plugin/maga-git-workflow/lib/worktree-core.mjs';
+import { WORKTREE_CID_RE as SAFE_CID_RE, getRealPathPreserveCase } from '../../core/shared/git-paths.mjs';
+import { transcriptPaths } from '../../core/shared/transcript.mjs';
 
 export const MAX_RECEIPT_COMMANDS = 30;
 const MAX_TRANSCRIPT_READ_BYTES = 4 * 1024 * 1024;
@@ -458,7 +458,7 @@ export function parseTranscriptEvidence(
   const cleanCid = typeof cid === 'string' ? cid.trim() : '';
   if (!cleanCid || !SAFE_CID_RE.test(cleanCid)) return empty;
 
-  const transcriptPath = path.join(brainDir, path.basename(cleanCid), '.system_generated', 'logs', 'transcript_full.jsonl');
+  const { full: transcriptPath } = transcriptPaths(cleanCid, { brainDir });
   const { exists, sizeBytes, lines } = readTranscriptLinesSafe(transcriptPath);
   if (!exists) return empty;
 

@@ -8,7 +8,10 @@ import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parseProtoFields, readUtf8 } from './lib/proto-wire.mjs';
+import { parseProtoFields } from './lib/proto-wire.mjs';
+import { extractToolCallFromStep } from '../../core/shared/auto-compact-core.mjs';
+
+export { extractToolCallFromStep };
 
 let DefaultDatabaseSync = null;
 try {
@@ -137,79 +140,6 @@ export function extractStepTimestamps(metadataBuf) {
   } catch {
     return { startedAtMs: 0, updatedAtMs: 0 };
   }
-}
-
-function parseArgsJson(rawStr) {
-  const s = String(rawStr || '').trim();
-  if (!s) return null;
-  try {
-    const parsed = JSON.parse(s);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function extractToolFromSubFields(toolBytes) {
-  if (!(toolBytes instanceof Uint8Array)) return { toolName: '', argsObj: null };
-  const tc = parseProtoFields(toolBytes);
-  const rawName = readUtf8(tc.get(2)?.[0]).trim();
-  const toolName = rawName ? rawName.split(':').pop().trim() : '';
-  const argsObj = parseArgsJson(readUtf8(tc.get(3)?.[0]));
-  return { toolName, argsObj };
-}
-
-function extractRepeatedKvArgs(stepPayloadBuf) {
-  const top = parseProtoFields(stepPayloadBuf);
-  const rawList = top.get(140) || [];
-  if (!rawList.length) return null;
-  const fallback = {};
-  for (const val of rawList) {
-    if (!(val instanceof Uint8Array)) continue;
-    const nested = parseProtoFields(val);
-    for (const subVal of nested.get(1) || []) {
-      if (!(subVal instanceof Uint8Array)) continue;
-      const kv = parseProtoFields(subVal);
-      const k = readUtf8(kv.get(1)?.[0]).trim();
-      const v = readUtf8(kv.get(2)?.[0]).trim();
-      if (k) fallback[k] = v;
-    }
-  }
-  return Object.keys(fallback).length > 0 ? fallback : null;
-}
-
-export function extractToolCallFromStep(metadataBuf, stepPayloadBuf) {
-  let toolName = '';
-  let argsObj = null;
-
-  if (metadataBuf) {
-    const meta = parseProtoFields(metadataBuf);
-    const tcRaw = meta.get(4)?.[0];
-    if (tcRaw instanceof Uint8Array) {
-      const parsed = extractToolFromSubFields(tcRaw);
-      toolName = parsed.toolName;
-      argsObj = parsed.argsObj;
-    }
-  }
-
-  if ((!toolName || !argsObj) && stepPayloadBuf) {
-    const top = parseProtoFields(stepPayloadBuf);
-    const body = top.get(5)?.[0];
-    if (body instanceof Uint8Array) {
-      const f5 = parseProtoFields(body);
-      const tcRaw = f5.get(4)?.[0];
-      if (tcRaw instanceof Uint8Array) {
-        const parsed = extractToolFromSubFields(tcRaw);
-        if (!toolName && parsed.toolName) toolName = parsed.toolName;
-        if (!argsObj && parsed.argsObj) argsObj = parsed.argsObj;
-      }
-    }
-    if (!argsObj) {
-      argsObj = extractRepeatedKvArgs(stepPayloadBuf);
-    }
-  }
-
-  return { toolName, argsObj };
 }
 
 function cleanSingleLine(str) {
