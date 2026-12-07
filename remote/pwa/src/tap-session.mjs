@@ -343,15 +343,22 @@ export function createTapSessionController({
     }
   }
 
-  function refreshAllData() {
-    if (!wsClient) return;
-    wsClient.refreshList(state.includeSubagents).then(applyConvoListResult).catch(() => {});
+  function refreshAllData({ manual = false } = {}) {
+    if (!wsClient) return Promise.resolve(false);
+    if (manual && state.wsStatus !== 'connected') {
+      wsClient.reconnectNow();
+      return Promise.resolve(true);
+    }
+    const jobs = [
+      wsClient.refreshList(state.includeSubagents).then(applyConvoListResult).catch(() => {}),
+    ];
     refreshStudioOverview(state.selectedId);
-    refreshDecisionInbox({ force: false });
+    refreshDecisionInbox({ force: Boolean(manual) });
     refreshModels(state.selectedId);
     if (state.selectedId) {
-      fetchAndRenderSnapshot(state.selectedId);
+      jobs.push(fetchAndRenderSnapshot(state.selectedId).catch(() => {}));
     }
+    return Promise.allSettled(jobs).then(() => true);
   }
 
   function handleTapDelta(delta) {

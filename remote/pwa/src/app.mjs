@@ -875,7 +875,10 @@ function ensureWorkspaceShell() {
         resizerEl?.setAttribute('aria-valuenow', String(clamped.value));
         if (commit) writeStoredPref(storeKey, String(clamped.value));
       },
-      onRefreshAll: () => tapSession.refreshAllData(),
+      onRefreshAll: async () => {
+        const ok = await tapSession.refreshAllData({ manual: true });
+        if (ok) setActionNotice(state.wsStatus === 'connected' ? '已刷新最新状态' : '正在尝试重连…');
+      },
       onUnpair: () => handleUnpairDevice(),
       onToggleMoreMenu: toggleMoreMenu,
       onSearchInput: (q) => {
