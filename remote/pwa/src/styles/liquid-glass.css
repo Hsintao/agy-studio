@@ -39,7 +39,7 @@ html,body{max-width:100%;overflow-x:hidden}
 [data-glass="on"] [data-layout-mode="mobile"][data-mobile-view="list"] .rc-main{margin-bottom:calc(76px + var(--rc-inset-bottom,env(safe-area-inset-bottom,0)))}
 [data-glass="on"] [data-layout-mode="mobile"][data-mobile-view="list"] :is(.rc-scroll-list,.rc-overview,.rc-inbox-list){padding-bottom:14px}
 [data-glass="on"] [data-layout-mode="mobile"] .rc-proj-group{background:var(--g-ls);border-color:var(--g-lbd);-webkit-backdrop-filter:none;backdrop-filter:none}
-[data-glass="on"] [data-layout-mode="mobile"] :is(.rc-proj-group[data-has-unread="true"],.rc-convo-item.is-pinned[data-unread="true"]){border-color:#ff4d4f66}
+[data-glass="on"] [data-layout-mode="mobile"] :is(.rc-proj-group[data-has-unread="true"],.rc-convo-item.is-pinned[data-unread="true"]){border-color:#10b98166}
 [data-glass="on"] [data-layout-mode="mobile"] :is(.rc-proj-group[data-has-running="true"],.rc-convo-item.is-pinned[data-running="true"]){border-color:#3b82f673}
 [data-glass="on"] :is(.rc-more-group,.rc-convo-sheet-list,.rc-convo-sheet .rc-rename-input){background:var(--g-ls);border-color:var(--g-lbd)}
 [data-glass="on"] .rc-convo-sheet-backdrop{background:#00000059}
