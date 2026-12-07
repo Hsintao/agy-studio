@@ -4,37 +4,10 @@
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --rc-bg: #ffffff;
   --rc-chat-bg: #f6f6f3;
   --rc-sidebar-bg: #f9f9f7;
-  --rc-surface: #ffffff;
   --rc-subtle: #f1f1ed;
-  --rc-hover: #1f1e1d0e;
-  --rc-user-bubble: #fae9e1;
-  --rc-user-bubble-border: #d9775747;
-  --rc-user-meta: #7a4530b8;
-  --rc-assistant-bubble: #ffffff;
-  --rc-assistant-bubble-border: #1f1e1d17;
-  --rc-assistant-shadow: 0 1px 2px #00000009;
-  --rc-border: #1f1e1d17;
-  --rc-border-2: #1f1e1d24;
-  --rc-fg: #1f1e1d;
-  --rc-muted: #6e6d68;
-  --rc-muted-2: #8c8a84;
-  --rc-accent: #d97757;
-  --rc-accent-soft: #d9775724;
-  --rc-blue: #1a73e8;
-  --rc-blue-soft: #1a73e81f;
-  --rc-green: #1f8f5f;
-  --rc-green-soft: #1f8f5f24;
-  --rc-amber: #c77700;
-  --rc-amber-soft: #c7770024;
-  --rc-red: #c93b3b;
-  --rc-red-soft: #c93b3b21;
-  --rc-code-bg: #f6f6f3;
   --rc-shadow: 0 10px 28px #00000014;
-  --rc-diff-add-fg: #146c43;
-  --rc-diff-del-fg: #b42318;
   --rc-diff-hunk-fg: #3b6fd8;
 }
 

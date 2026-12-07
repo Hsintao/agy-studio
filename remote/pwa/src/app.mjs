@@ -41,11 +41,14 @@ import {
   applyProjectGapPref,
   applyWallpaperPrefs,
   compressCustomWallpaperFile,
+  deleteCustomTheme,
   getVisualThemePack,
   getWallpaperSummaryLabel,
   getWallpaperToneLabel,
+  readCustomThemes,
   readInitialAppearanceTuning,
   readInitialWallpaperPrefs,
+  saveCustomTheme,
   writeAppearanceTuning,
   writeProjectGap,
   writeWallpaperPrefs,
@@ -160,6 +163,7 @@ const state = {
   cardRadiusPx: initialCardRadiusPx,
   surfaceAlpha: initialSurfaceAlpha,
   projectGapPx: initialProjectGapPx,
+  customThemes: readCustomThemes(),
   sidebarCollapsed: readStoredPref(STORAGE_KEYS.sidebarCollapsed, 'false') === 'true',
   overviewCollapsed:
     storedOverviewCol === 'true' || storedOverviewCol === 'false'
@@ -502,6 +506,40 @@ async function handleUnpairDevice() {
   pairView.loadHealthForPairing();
 }
 
+function applyThemeSpec(pack, isCustom = false) {
+  if (!pack) return;
+  state.themePref = pack.theme;
+  state.palettePref = normalizePaletteId(pack.palette);
+  writeStoredPref(STORAGE_KEYS.themePref, state.themePref);
+  writeStoredPref(STORAGE_KEYS.palettePref, state.palettePref);
+  applyThemePref(state.themePref, state.palettePref);
+  if (isCustom || (pack.wallpaper !== 'none' && !state.liquidGlassPref)) {
+    const nextGlass = isCustom ? pack.glass !== false : true;
+    state.liquidGlassPref = nextGlass;
+    writeStoredPref(STORAGE_KEYS.liquidGlass, nextGlass ? 'on' : 'off');
+    applyLiquidGlassPref(nextGlass);
+  }
+  if (pack.wallpaper === 'custom' && pack.customUrl) {
+    state.wallpaperCustomUrl = pack.customUrl;
+    writeWallpaperPrefs({ customUrl: pack.customUrl });
+  }
+  const wpApplied = applyWallpaperPrefs({
+    id: pack.wallpaper,
+    opacity: pack.opacity,
+    customUrl: state.wallpaperCustomUrl,
+  });
+  state.wallpaperId = wpApplied.id;
+  state.wallpaperTone = wpApplied.tone;
+  state.wallpaperOpacity = wpApplied.opacity;
+  writeWallpaperPrefs({ id: wpApplied.id, opacity: wpApplied.opacity });
+  const tuneReq = { wallpaperBlurPx: pack.blur, cardRadiusPx: pack.radius, surfaceAlpha: pack.surfaceAlpha };
+  if (pack.projectGap !== undefined) tuneReq.projectGapPx = pack.projectGap;
+  const tuned = applyAppearanceTuning(tuneReq);
+  Object.assign(state, tuned);
+  writeAppearanceTuning(tuned);
+  setActionNotice(isCustom ? `已应用自定义主题：${pack.name}` : `已切换主题：${pack.name}（${pack.desc}）`);
+}
+
 const moreMenuCtrl = createMoreMenuController({
   state,
   getMenuEl: () => workspaceRefs?.moreMenu,
@@ -513,38 +551,37 @@ const moreMenuCtrl = createMoreMenuController({
   writeThemePref: (v) => writeStoredPref(STORAGE_KEYS.themePref, v),
   writePalettePref: (v) => writeStoredPref(STORAGE_KEYS.palettePref, normalizePaletteId(v)),
   writeLiquidGlassPref: (v) => writeStoredPref(STORAGE_KEYS.liquidGlass, v ? 'on' : 'off'),
-  onApplyThemePack: (packId) => {
-    const pack = getVisualThemePack(packId);
-    if (!pack) return;
-    state.themePref = pack.theme;
-    state.palettePref = normalizePaletteId(pack.palette);
-    writeStoredPref(STORAGE_KEYS.themePref, state.themePref);
-    writeStoredPref(STORAGE_KEYS.palettePref, state.palettePref);
-    applyThemePref(state.themePref, state.palettePref);
-    if (pack.wallpaper !== 'none' && !state.liquidGlassPref) {
-      state.liquidGlassPref = true;
-      writeStoredPref(STORAGE_KEYS.liquidGlass, 'on');
-      applyLiquidGlassPref(true);
+  onApplyThemePack: (packId) => applyThemeSpec(getVisualThemePack(packId), false),
+  onApplyCustomTheme: (id) => applyThemeSpec((state.customThemes || []).find((t) => t.id === id), true),
+  onSaveCustomTheme: (name) => {
+    const res = saveCustomTheme(
+      {
+        name,
+        theme: state.themePref,
+        palette: state.palettePref,
+        glass: state.liquidGlassPref,
+        wallpaper: state.wallpaperId,
+        customUrl: state.wallpaperId === 'custom' ? state.wallpaperCustomUrl : '',
+        opacity: state.wallpaperOpacity,
+        blur: state.wallpaperBlurPx,
+        radius: state.cardRadiusPx,
+        surfaceAlpha: state.surfaceAlpha,
+        projectGap: state.projectGapPx,
+      },
+      state.customThemes
+    );
+    if (!res.ok) {
+      setActionNotice('本地存储空间不足，请先删除旧主题或换较小壁纸后再保存');
+      return;
     }
-    const wpApplied = applyWallpaperPrefs({
-      id: pack.wallpaper,
-      opacity: pack.opacity,
-      customUrl: state.wallpaperCustomUrl,
-    });
-    state.wallpaperId = wpApplied.id;
-    state.wallpaperTone = wpApplied.tone;
-    state.wallpaperOpacity = wpApplied.opacity;
-    writeWallpaperPrefs({ id: wpApplied.id, opacity: wpApplied.opacity });
-    const tuned = applyAppearanceTuning({
-      wallpaperBlurPx: pack.blur,
-      cardRadiusPx: pack.radius,
-      surfaceAlpha: pack.surfaceAlpha,
-    });
-    state.wallpaperBlurPx = tuned.wallpaperBlurPx;
-    state.cardRadiusPx = tuned.cardRadiusPx;
-    state.surfaceAlpha = tuned.surfaceAlpha;
-    writeAppearanceTuning(tuned);
-    setActionNotice(`已切换主题：${pack.name}（${pack.desc}）`);
+    state.customThemes = res.list;
+    setActionNotice(`${res.updated ? '已更新' : '已保存'}主题：${res.theme.name}`);
+  },
+  onDeleteCustomTheme: (id) => {
+    const res = deleteCustomTheme(id, state.customThemes);
+    if (!res.ok) return;
+    state.customThemes = res.list;
+    setActionNotice(`已删除主题：${res.removed.name}`);
   },
   onSelectWallpaper: (nextId) => {
     const applied = applyWallpaperPrefs({

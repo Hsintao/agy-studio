@@ -6,10 +6,12 @@
 import { appendNodes, clearNode, el } from './ui-helpers.mjs';
 import {
   buildAppearanceTuningBlocks,
+  buildCustomThemeBlock,
   buildThemePackStrip,
   buildWallpaperPickerGroups,
   getWallpaperSummaryLabel,
   getWallpaperToneLabel,
+  matchCustomTheme,
   matchVisualThemePack,
 } from './wallpaper.mjs';
 
@@ -472,8 +474,12 @@ export function renderMobileMoreMenu(container, opts = {}) {
     surfaceAlpha = 64,
     wallpaperCustomUrl = '',
     projectGapPx = 6,
+    customThemes = [],
     appearanceRev = null,
     onApplyThemePack = null,
+    onApplyCustomTheme = null,
+    onSaveCustomTheme = null,
+    onDeleteCustomTheme = null,
     onSelectWallpaper = null,
     onSelectWallpaperTone = null,
     onSelectWallpaperOpacity = null,
@@ -581,7 +587,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
   const prevSection = container.getAttribute('data-more-sec') || '';
   const sameSection = !wasHidden && prevSection === (section || '');
   const prevBodyTop = sameSection ? container.querySelector('.rc-more-body')?.scrollTop || 0 : 0;
-  const prevStripLeft = sameSection ? container.querySelector('.rc-tp-strip')?.scrollLeft || 0 : 0;
+  const prevStrips = sameSection ? Array.from(container.querySelectorAll('.rc-tp-strip'), (n) => n.scrollLeft || 0) : [];
 
   clearNode(container);
   container.setAttribute('data-more-sig', renderSig);
@@ -832,9 +838,32 @@ export function renderMobileMoreMenu(container, opts = {}) {
 
   const wpLabel = getWallpaperSummaryLabel(wallpaperId);
   const wpSub = wallpaperId && wallpaperId !== 'none' ? `${wpLabel} · ${getWallpaperToneLabel(wallpaperTone, wallpaperOpacity)}` : wpLabel;
+  const activeCustomId = matchCustomTheme(
+    {
+      themePref,
+      palettePref: paletteId,
+      liquidGlassPref: liquidGlassWanted !== false,
+      wallpaperId,
+      wallpaperCustomUrl,
+      wallpaperOpacity,
+      wallpaperBlurPx,
+      cardRadiusPx,
+      surfaceAlpha,
+      projectGapPx,
+    },
+    customThemes
+  );
   const activePackId = matchVisualThemePack({ themePref, palettePref: paletteId, wallpaperId });
   const themePackBlock = buildThemePackStrip({ activePackId, onApplyThemePack });
   const appearanceThemePackGroup = themePackBlock ? [themePackBlock] : [];
+  const customThemeBlock = buildCustomThemeBlock({
+    customThemes,
+    activeCustomId,
+    onApplyCustomTheme,
+    onSaveCustomTheme,
+    onDeleteCustomTheme,
+  });
+  const appearanceCustomThemeGroup = customThemeBlock ? [customThemeBlock] : [];
   const wallpaperGroups =
     onSelectWallpaper
       ? buildWallpaperPickerGroups({
@@ -949,14 +978,14 @@ export function renderMobileMoreMenu(container, opts = {}) {
   const nativeSub = nativeVersion ? `v${nativeVersion} · 后台监听 / 更新` : '保活、服务器与更新';
 
   const categories = [
-    appearanceThemePackGroup.length > 0 || appearancePrimary.length > 0 || appearanceGlassCard.length > 0 || appearanceSecondary.length > 0
+    appearanceThemePackGroup.length > 0 || appearanceCustomThemeGroup.length > 0 || appearancePrimary.length > 0 || appearanceGlassCard.length > 0 || appearanceSecondary.length > 0
       ? {
           id: 'appearance',
           icon: 'appearance',
           tone: 'accent',
           title: '显示与界面',
           sub: appearanceSub,
-          groups: [appearanceThemePackGroup, appearancePrimary, appearanceGlassCard, appearanceTuningGroup, appearanceSecondary].filter((g) => g.length > 0),
+          groups: [appearanceThemePackGroup, appearanceCustomThemeGroup, appearancePrimary, appearanceGlassCard, appearanceTuningGroup, appearanceSecondary].filter((g) => g.length > 0),
         }
       : null,
     notificationItems.length > 0
@@ -1089,9 +1118,11 @@ export function renderMobileMoreMenu(container, opts = {}) {
     container.appendChild(sheet);
     if (sameSection) {
       if (prevBodyTop) body.scrollTop = prevBodyTop;
-      if (prevStripLeft) {
-        const strip = sheet.querySelector('.rc-tp-strip');
-        if (strip) strip.scrollLeft = prevStripLeft;
+      if (prevStrips.length) {
+        const strips = sheet.querySelectorAll('.rc-tp-strip');
+        prevStrips.forEach((left, i) => {
+          if (left && strips[i]) strips[i].scrollLeft = left;
+        });
       }
     }
     return;

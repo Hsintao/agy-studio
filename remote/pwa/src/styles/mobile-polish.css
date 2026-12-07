@@ -196,8 +196,10 @@
 }
 
 .rc-back-btn {
-  font-size: 22px;
-  padding-bottom: 2px;
+  width: 36px;
+  height: 36px;
+  background: var(--rc-subtle);
+  border-color: var(--rc-border-2, var(--rc-border));
 }
 
 .rc-detail-actions {
@@ -1323,30 +1325,8 @@
   color: var(--rc-muted);
 }
 
-[data-layout-mode=mobile] .rc-viewer-backdrop {
-  align-items: flex-end;
-}
-
-[data-layout-mode=mobile] .rc-viewer-sheet {
-  width: 100%;
-  height: 88%;
-  border-left: 0;
-  border-top: 1px solid var(--rc-border);
-  border-radius: 16px 16px 0 0;
-}
-
-@media (max-width: 959px) {
-  .rc-viewer-backdrop {
-    align-items: flex-end;
-  }
-  .rc-viewer-sheet {
-    width: 100%;
-    height: 88%;
-    border-left: 0;
-    border-top: 1px solid var(--rc-border);
-    border-radius: 16px 16px 0 0;
-  }
-}
+[data-layout-mode=mobile]{.rc-viewer-backdrop{align-items:flex-end}.rc-viewer-sheet{width:100%;height:88%;border-left:0;border-top:1px solid var(--rc-border);border-radius:16px 16px 0 0}}
+@media (max-width:959px){.rc-viewer-backdrop{align-items:flex-end}.rc-viewer-sheet{width:100%;height:88%;border-left:0;border-top:1px solid var(--rc-border);border-radius:16px 16px 0 0}}
 
 /* Official-Grade Slim Scrollbars */
 :is(.rc-scroll-list,.rc-timeline,.rc-overview,.rc-viewer-body)::-webkit-scrollbar { width: 5px; height: 5px; }

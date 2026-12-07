@@ -13,7 +13,9 @@ export const WALLPAPER_STORAGE_KEYS = Object.freeze({
   surfaceAlpha: 'ui.surfaceAlpha',
   custom: 'ui.wallpaperCustom',
   projectGap: 'ui.projectGap',
+  customThemes: 'ui.customThemes',
 });
+export const MAX_CUSTOM_THEMES = 12;
 
 export const VISUAL_THEME_PACKS = Object.freeze(
   [
@@ -87,9 +89,108 @@ export function matchVisualThemePack({ themePref = 'auto', palettePref = 'defaul
   const wp = String(wallpaperId || 'none');
   const pal = String(palettePref || 'default');
   const th = String(themePref || 'auto');
-  for (const pack of VISUAL_THEME_PACKS) {
-    if (pack.wallpaper !== wp || pack.palette !== pal) continue;
-    if (pack.id === 'classic' || pack.theme === th) return pack.id;
+  for (const p of VISUAL_THEME_PACKS) {
+    if (p.wallpaper !== wp || p.palette !== pal) continue;
+    if (p.id === 'classic' || p.theme === th) return p.id;
+  }
+  return '';
+}
+
+export function normalizeCustomTheme(raw, idx = 0) {
+  if (!raw || typeof raw !== 'object') return null;
+  const nm = String(raw.name || '').trim().slice(0, 24) || `我的主题 ${idx + 1}`;
+  const id = String(raw.id || '').trim().slice(0, 48) || `ct-${Date.now().toString(36)}-${idx}`;
+  const th = raw.theme === 'light' || raw.theme === 'dark' ? raw.theme : 'auto';
+  const pal = String(raw.palette || 'default').trim() || 'default';
+  const cu = sanitizeCustomWallpaperUrl(raw.customUrl || '');
+  const wp = normalizeWallpaperId(raw.wallpaper || 'none', cu);
+  return {
+    id,
+    name: nm,
+    theme: th,
+    palette: pal,
+    glass: raw.glass !== false,
+    wallpaper: wp,
+    customUrl: wp === 'custom' ? cu : '',
+    opacity: normalizeWallpaperOpacity(raw.opacity),
+    blur: normalizeWallpaperBlurPx(raw.blur),
+    radius: normalizeCardRadiusPx(raw.radius),
+    surfaceAlpha: normalizeSurfaceAlpha(raw.surfaceAlpha),
+    projectGap: normalizeProjectGapPx(raw.projectGap),
+  };
+}
+
+export function readCustomThemes() {
+  try {
+    const raw = safeReadLs(WALLPAPER_STORAGE_KEYS.customThemes, '');
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return [];
+    const out = [];
+    const seen = new Set();
+    for (let i = 0; i < arr.length && out.length < MAX_CUSTOM_THEMES; i += 1) {
+      const t = normalizeCustomTheme(arr[i], out.length);
+      if (t && !seen.has(t.id)) {
+        seen.add(t.id);
+        out.push(t);
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomTheme(entry, existing = undefined) {
+  const cur = Array.isArray(existing) ? existing.slice() : readCustomThemes();
+  const baseName = String(entry?.name || '').trim().slice(0, 24) || `我的主题 ${cur.length + 1}`;
+  const key = baseName.toLowerCase();
+  const hitIdx = cur.findIndex((t) => (entry?.id && t.id === entry.id) || t.name.toLowerCase() === key);
+  const norm = normalizeCustomTheme(
+    { ...entry, name: baseName, id: hitIdx >= 0 ? cur[hitIdx].id : `ct-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}` },
+    cur.length
+  );
+  if (!norm) return { ok: false, reason: 'invalid', list: cur };
+  const next = hitIdx >= 0 ? cur.map((t, i) => (i === hitIdx ? norm : t)) : [norm, ...cur].slice(0, MAX_CUSTOM_THEMES);
+  const saved = safeWriteLs(WALLPAPER_STORAGE_KEYS.customThemes, JSON.stringify(next));
+  return saved ? { ok: true, theme: norm, list: next, updated: hitIdx >= 0 } : { ok: false, reason: 'quota', list: cur };
+}
+
+export function deleteCustomTheme(id, existing = undefined) {
+  const cur = Array.isArray(existing) ? existing.slice() : readCustomThemes();
+  const hit = cur.find((t) => t.id === id) || null;
+  if (!hit) return { ok: false, removed: null, list: cur };
+  const next = cur.filter((t) => t.id !== id);
+  safeWriteLs(WALLPAPER_STORAGE_KEYS.customThemes, next.length ? JSON.stringify(next) : '');
+  return { ok: true, removed: hit, list: next };
+}
+
+export function matchCustomTheme(s = {}, list = []) {
+  const th = s.themePref === 'light' || s.themePref === 'dark' ? s.themePref : 'auto';
+  const pal = String(s.palettePref || 'default');
+  const gl = s.liquidGlassPref !== false;
+  const wp = String(s.wallpaperId || 'none');
+  const cu = wp === 'custom' ? sanitizeCustomWallpaperUrl(s.wallpaperCustomUrl || '') : '';
+  const op = normalizeWallpaperOpacity(s.wallpaperOpacity);
+  const bl = normalizeWallpaperBlurPx(s.wallpaperBlurPx);
+  const rd = normalizeCardRadiusPx(s.cardRadiusPx);
+  const al = normalizeSurfaceAlpha(s.surfaceAlpha);
+  const gp = normalizeProjectGapPx(s.projectGapPx);
+  for (const t of Array.isArray(list) ? list : []) {
+    if (
+      t.theme === th &&
+      t.palette === pal &&
+      Boolean(t.glass) === gl &&
+      t.wallpaper === wp &&
+      (wp !== 'custom' || t.customUrl === cu) &&
+      t.opacity === op &&
+      t.blur === bl &&
+      t.radius === rd &&
+      t.surfaceAlpha === al &&
+      t.projectGap === gp
+    ) {
+      return t.id;
+    }
   }
   return '';
 }
@@ -607,6 +708,148 @@ function buildRangeSliderBlock(o) {
     { className: 'rc-more-seg-block' },
     el('div', { className: 'rc-range-head' }, el('span', { className: 'rc-more-row-title', text: o.title }), vp),
     el('div', { className: 'rc-range-row' }, el('span', { className: 'rc-range-end', text: o.lowLabel || '' }), sl, el('span', { className: 'rc-range-end', text: o.highLabel || '' }))
+  );
+}
+
+export function buildCustomThemeBlock({
+  customThemes = [],
+  activeCustomId = '',
+  onApplyCustomTheme = null,
+  onSaveCustomTheme = null,
+  onDeleteCustomTheme = null,
+} = {}) {
+  if (!onSaveCustomTheme && !onApplyCustomTheme) return null;
+  const list = Array.isArray(customThemes) ? customThemes : [];
+  const inp = el('input', {
+    type: 'text',
+    className: 'rc-ct-input',
+    maxLength: 24,
+    placeholder: `主题名称（默认：我的主题 ${list.length + 1}）`,
+    'aria-label': '自定义主题名称',
+    onClick: (ev) => ev?.stopPropagation?.(),
+    onKeyDown: (ev) => {
+      ev?.stopPropagation?.();
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        submit();
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        toggleForm(false);
+      }
+    },
+  });
+  const form = el('div', { className: 'rc-ct-form rc-hidden', onClick: (ev) => ev?.stopPropagation?.() });
+  const addBtn = onSaveCustomTheme
+    ? el('button', {
+        type: 'button',
+        className: 'rc-ct-add',
+        'data-save-custom-theme-open': 'true',
+        text: '+ 保存当前',
+        onClick: (ev) => {
+          ev?.stopPropagation?.();
+          toggleForm(form.classList.contains('rc-hidden'));
+        },
+      })
+    : null;
+  const toggleForm = (show) => {
+    form.classList.toggle('rc-hidden', !show);
+    if (addBtn) addBtn.textContent = show ? '收起' : '+ 保存当前';
+    if (show) {
+      inp.value = '';
+      setTimeout(() => inp.focus?.(), 0);
+    }
+  };
+  const submit = () => {
+    const nm = inp.value.trim();
+    toggleForm(false);
+    onSaveCustomTheme?.(nm);
+  };
+  form.append(
+    inp,
+    el('button', {
+      type: 'button',
+      className: 'rc-ct-btn is-primary',
+      'data-save-custom-theme-confirm': 'true',
+      text: '保存',
+      onClick: (ev) => {
+        ev?.stopPropagation?.();
+        submit();
+      },
+    }),
+    el('button', {
+      type: 'button',
+      className: 'rc-ct-btn',
+      text: '取消',
+      onClick: (ev) => {
+        ev?.stopPropagation?.();
+        toggleForm(false);
+      },
+    })
+  );
+
+  const cards = list.map((t) => {
+    const active = activeCustomId === t.id;
+    const src = resolveWallpaperSrc(t.wallpaper, t.customUrl);
+    const mt = t.theme === 'light' ? '浅' : t.theme === 'dark' ? '深' : '自';
+    const desc = `透${t.surfaceAlpha}%·圆${t.radius}${t.blur ? `·柔${t.blur}` : ''}`;
+    const cardBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: `rc-tp-card${src ? '' : ' is-classic'}`,
+        'data-custom-theme': t.id,
+        'aria-pressed': active ? 'true' : 'false',
+        onClick: (ev) => {
+          ev?.stopPropagation?.();
+          onApplyCustomTheme?.(t.id);
+        },
+      },
+      src ? el('img', { className: 'rc-tp-bg', src, alt: t.name, loading: 'lazy' }) : null,
+      el('span', { className: 'rc-tp-scrim', 'data-mode': t.theme, 'aria-hidden': 'true' }),
+      el('span', { className: 'rc-wp-mode-tag', text: active ? `${mt} ✓` : mt }),
+      el(
+        'span',
+        { className: 'rc-tp-meta' },
+        el('span', { className: 'rc-tp-name', text: t.name }),
+        el('span', { className: 'rc-tp-desc', text: desc })
+      )
+    );
+    let delArmed = false;
+    const delBtn = onDeleteCustomTheme
+      ? el('button', {
+          type: 'button',
+          className: 'rc-ct-del',
+          'data-del-custom-theme': t.id,
+          'aria-label': `删除主题 ${t.name}`,
+          text: '×',
+          onClick: (ev) => {
+            ev?.stopPropagation?.();
+            if (!delArmed) {
+              delArmed = true;
+              delBtn.textContent = '删?';
+              delBtn.setAttribute('data-confirm', 'true');
+              return;
+            }
+            onDeleteCustomTheme(t.id);
+          },
+        })
+      : null;
+    return el('div', { className: 'rc-tp-wrap' }, cardBtn, delBtn);
+  });
+
+  return el(
+    'div',
+    { className: 'rc-more-seg-block' },
+    el(
+      'div',
+      { className: 'rc-range-head' },
+      el('span', { className: 'rc-more-row-title', text: list.length ? `我的自定义主题 (${list.length})` : '我的自定义主题' }),
+      addBtn
+    ),
+    form,
+    list.length
+      ? el('div', { className: 'rc-tp-strip' }, ...cards)
+      : el('div', { className: 'rc-ct-empty', text: '调好外观、配色、壁纸、模糊度、圆角、通透度与间距后，点「+ 保存当前」即可存为专属主题，随时一键应用。' })
   );
 }
 

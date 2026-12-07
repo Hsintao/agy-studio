@@ -23,12 +23,16 @@ import {
   applyAppearanceTuning,
   applyProjectGapPref,
   applyWallpaperPrefs,
+  deleteCustomTheme,
   getVisualThemePack,
+  matchCustomTheme,
   matchVisualThemePack,
+  readCustomThemes,
   readInitialAppearanceTuning,
   readInitialProjectGap,
   readInitialWallpaperPrefs,
   sanitizeCustomWallpaperUrl,
+  saveCustomTheme,
   writeAppearanceTuning,
   writeProjectGap,
   writeWallpaperPrefs,
@@ -1084,6 +1088,227 @@ test('visual theme packs, appearance tuning sliders (blur/radius/surfaceAlpha), 
     assert.match(css, /\.rc-chip\[aria-pressed=true\]\{background:linear-gradient\(/);
     assert.match(css, /:is\(\.rc-projects-sec-label>span,\.rc-pinned-head-label,\.rc-sec-action-btn\)/);
     assert.match(css, /\.rc-mobile-nav-btn\[aria-pressed=true\]/);
+  } finally {
+    dom.window.close();
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.localStorage = prevLs;
+    globalThis.CSS = prevCSS;
+  }
+});
+
+test('custom themes save/overwrite/apply/delete all theme settings in a separate Settings card from built-in packs', () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="menu" class="rc-more-menu rc-hidden"></div></body></html>', {
+    url: 'http://localhost/',
+  });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevLs = globalThis.localStorage;
+  const prevCSS = globalThis.CSS;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.localStorage = dom.window.localStorage;
+  globalThis.CSS = { supports: () => true };
+  dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+
+  try {
+    // 1. Storage helpers capture & persist all 10 theme properties (including custom gallery photo)
+    assert.deepEqual(readCustomThemes(), []);
+    const customImg = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+    const r1 = saveCustomTheme({
+      name: '深夜极透',
+      theme: 'dark',
+      palette: 'nebula-iris',
+      glass: true,
+      wallpaper: 'custom',
+      customUrl: customImg,
+      opacity: 44,
+      blur: 7,
+      radius: 23,
+      surfaceAlpha: 18,
+      projectGap: 11,
+    });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.updated, false);
+    assert.equal(r1.theme.name, '深夜极透');
+    assert.equal(r1.theme.customUrl, customImg);
+    assert.equal(r1.theme.surfaceAlpha, 18);
+    assert.equal(r1.theme.projectGap, 11);
+
+    const reloaded = readCustomThemes();
+    assert.equal(reloaded.length, 1);
+    assert.equal(reloaded[0].name, '深夜极透');
+    assert.equal(
+      matchCustomTheme(
+        {
+          themePref: 'dark',
+          palettePref: 'nebula-iris',
+          liquidGlassPref: true,
+          wallpaperId: 'custom',
+          wallpaperCustomUrl: customImg,
+          wallpaperOpacity: 44,
+          wallpaperBlurPx: 7,
+          cardRadiusPx: 23,
+          surfaceAlpha: 18,
+          projectGapPx: 11,
+        },
+        reloaded
+      ),
+      reloaded[0].id
+    );
+
+    // Same name updates in place rather than duplicating
+    const r2 = saveCustomTheme({ ...reloaded[0], name: '深夜极透', surfaceAlpha: 22 }, reloaded);
+    assert.equal(r2.ok, true);
+    assert.equal(r2.updated, true);
+    assert.equal(r2.list.length, 1);
+    assert.equal(r2.list[0].surfaceAlpha, 22);
+
+    // 2. Settings UI separates built-in packs and custom themes into two distinct .rc-more-group cards
+    const menuEl = dom.window.document.getElementById('menu');
+    const state = {
+      moreMenuOpen: true,
+      wsStatus: 'connected',
+      hostAttached: true,
+      identity: { deviceName: 'Android', role: 'steer' },
+      globalPreset: 3,
+      themePref: 'dark',
+      palettePref: 'nebula-iris',
+      liquidGlassPref: true,
+      wallpaperId: 'wp-01',
+      wallpaperTone: 'custom',
+      wallpaperOpacity: 42,
+      wallpaperBlurPx: 6,
+      cardRadiusPx: 22,
+      surfaceAlpha: 20,
+      wallpaperCustomUrl: '',
+      projectGapPx: 9,
+      customThemes: [],
+      layoutPref: 'auto',
+      sidebarGroupBy: 'auto',
+    };
+    const applySpec = (pack, isCustom) => {
+      if (!pack) return;
+      state.themePref = pack.theme;
+      state.palettePref = pack.palette;
+      if (isCustom) state.liquidGlassPref = Boolean(pack.glass);
+      state.wallpaperId = pack.wallpaper;
+      if (pack.wallpaper === 'custom' && pack.customUrl) state.wallpaperCustomUrl = pack.customUrl;
+      state.wallpaperOpacity = pack.opacity;
+      state.wallpaperBlurPx = pack.blur;
+      state.cardRadiusPx = pack.radius;
+      state.surfaceAlpha = pack.surfaceAlpha;
+      if (pack.projectGap !== undefined) state.projectGapPx = pack.projectGap;
+      applyAppearanceTuning({
+        wallpaperBlurPx: state.wallpaperBlurPx,
+        cardRadiusPx: state.cardRadiusPx,
+        surfaceAlpha: state.surfaceAlpha,
+        projectGapPx: state.projectGapPx,
+      });
+    };
+    const ctl = createMoreMenuController({
+      state,
+      getMenuEl: () => menuEl,
+      renderMenu: renderMobileMoreMenu,
+      formatPresetBadge: () => ({ label: 'TURBO' }),
+      layoutButtonLabel: () => '视图: 自动',
+      themeButtonLabel: () => '外观: 深色',
+      writeThemePref: () => {},
+      writePalettePref: () => {},
+      writeLiquidGlassPref: () => {},
+      onApplyThemePack: (id) => applySpec(getVisualThemePack(id), false),
+      onApplyCustomTheme: (id) => applySpec(state.customThemes.find((t) => t.id === id), true),
+      onSaveCustomTheme: (name) => {
+        const res = saveCustomTheme(
+          {
+            name,
+            theme: state.themePref,
+            palette: state.palettePref,
+            glass: state.liquidGlassPref,
+            wallpaper: state.wallpaperId,
+            customUrl: state.wallpaperId === 'custom' ? state.wallpaperCustomUrl : '',
+            opacity: state.wallpaperOpacity,
+            blur: state.wallpaperBlurPx,
+            radius: state.cardRadiusPx,
+            surfaceAlpha: state.surfaceAlpha,
+            projectGap: state.projectGapPx,
+          },
+          state.customThemes
+        );
+        if (res.ok) state.customThemes = res.list;
+      },
+      onDeleteCustomTheme: (id) => {
+        const res = deleteCustomTheme(id, state.customThemes);
+        if (res.ok) state.customThemes = res.list;
+      },
+      onSelectWallpaper: () => {},
+      onSelectWallpaperTone: () => {},
+      onSelectWallpaperOpacity: () => {},
+      onSelectWallpaperBlur: () => {},
+      onSelectCardRadius: () => {},
+      onSelectSurfaceAlpha: () => {},
+      onSelectProjectGap: () => {},
+      onPickCustomWallpaper: () => {},
+      getLayoutMode: () => 'mobile',
+      alertManager: { getAlertLabel: () => '提醒: 开启', isEnabled: () => true },
+      setActionNotice: () => {},
+      writeLayoutPref: () => {},
+      applyLayoutAttrs: () => {},
+      renderSidebarList: () => {},
+      renderStudioPanels: () => {},
+      refreshAllData: () => {},
+      handleUnpairDevice: () => {},
+    });
+    ctl.render();
+    menuEl.querySelector('[data-more-section="appearance"]').click();
+
+    const builtinGroup = menuEl.querySelector('[data-theme-pack="classic"]')?.closest('.rc-more-group');
+    const customGroup = menuEl.querySelector('[data-save-custom-theme-open="true"]')?.closest('.rc-more-group');
+    assert.ok(builtinGroup && customGroup, 'both built-in and custom theme blocks must render');
+    assert.notStrictEqual(builtinGroup, customGroup, 'custom themes MUST live in a separate .rc-more-group card from classic/built-in packs');
+
+    // Open inline save form in place -> save named theme -> renders active custom card
+    const openBtn = menuEl.querySelector('[data-save-custom-theme-open="true"]');
+    openBtn.click();
+    const nameInput = menuEl.querySelector('.rc-ct-input');
+    assert.equal(nameInput.closest('.rc-ct-form').classList.contains('rc-hidden'), false);
+    nameInput.value = '我的极透夜空';
+    menuEl.querySelector('[data-save-custom-theme-confirm="true"]').click();
+
+    assert.equal(state.customThemes.length, 1);
+    const savedId = state.customThemes[0].id;
+    const savedCard = menuEl.querySelector(`.rc-tp-card[data-custom-theme="${savedId}"]`);
+    assert.ok(savedCard, 'saved custom theme card must render');
+    assert.equal(savedCard.getAttribute('aria-pressed'), 'true');
+    assert.equal(state.moreMenuOpen, true);
+
+    // Switch away to built-in light pack, then 1-tap apply saved custom theme to restore EVERY setting
+    menuEl.querySelector('.rc-tp-card[data-theme-pack="azure-breeze"]').click();
+    assert.equal(state.themePref, 'light');
+    assert.equal(state.surfaceAlpha, 54);
+    assert.equal(state.wallpaperId, 'wp-04');
+
+    menuEl.querySelector(`.rc-tp-card[data-custom-theme="${savedId}"]`).click();
+    assert.equal(state.themePref, 'dark');
+    assert.equal(state.palettePref, 'nebula-iris');
+    assert.equal(state.wallpaperId, 'wp-01');
+    assert.equal(state.wallpaperOpacity, 42);
+    assert.equal(state.wallpaperBlurPx, 6);
+    assert.equal(state.cardRadiusPx, 22);
+    assert.equal(state.surfaceAlpha, 20);
+    assert.equal(state.projectGapPx, 9);
+    assert.equal(menuEl.querySelector(`.rc-tp-card[data-custom-theme="${savedId}"]`)?.getAttribute('aria-pressed'), 'true');
+
+    // 2-step delete on corner button
+    const delBtn = menuEl.querySelector(`[data-del-custom-theme="${savedId}"]`);
+    assert.ok(delBtn);
+    delBtn.click();
+    assert.equal(state.customThemes.length, 1, 'first delete click must only arm confirmation');
+    assert.equal(delBtn.getAttribute('data-confirm'), 'true');
+    assert.equal(delBtn.textContent, '删?');
+    delBtn.click();
+    assert.equal(state.customThemes.length, 0, 'second delete click must delete custom theme');
+    assert.equal(menuEl.querySelector(`[data-custom-theme="${savedId}"]`), null);
   } finally {
     dom.window.close();
     globalThis.window = prevWin;

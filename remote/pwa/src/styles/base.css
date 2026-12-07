@@ -37,7 +37,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --rc-bg: #0f0e13;
     --rc-chat-bg: #0f0e13;
     --rc-sidebar-bg: #0f0e13;

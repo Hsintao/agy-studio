@@ -1639,6 +1639,9 @@ export function createMoreMenuController({
   writePalettePref = null,
   writeLiquidGlassPref = null,
   onApplyThemePack = null,
+  onApplyCustomTheme = null,
+  onSaveCustomTheme = null,
+  onDeleteCustomTheme = null,
   onSelectWallpaper = null,
   onSelectWallpaperTone = null,
   onSelectWallpaperOpacity = null,
@@ -1734,12 +1737,38 @@ export function createMoreMenuController({
       surfaceAlpha: Number.isFinite(Number(state.surfaceAlpha)) ? Number(state.surfaceAlpha) : 64,
       wallpaperCustomUrl: state.wallpaperCustomUrl || '',
       projectGapPx: Number.isFinite(Number(state.projectGapPx)) ? Number(state.projectGapPx) : 6,
+      customThemes: Array.isArray(state.customThemes) ? state.customThemes : [],
       appearanceRev,
       onApplyThemePack:
         typeof onApplyThemePack === 'function'
           ? (packId) => {
               onApplyThemePack(packId);
               if (nativeMode) syncNativeAppTheme(state.themePref || 'auto', normalizePaletteId(state.palettePref));
+              appearanceRev += 1;
+              render();
+            }
+          : null,
+      onApplyCustomTheme:
+        typeof onApplyCustomTheme === 'function'
+          ? (id) => {
+              onApplyCustomTheme(id);
+              if (nativeMode) syncNativeAppTheme(state.themePref || 'auto', normalizePaletteId(state.palettePref));
+              appearanceRev += 1;
+              render();
+            }
+          : null,
+      onSaveCustomTheme:
+        typeof onSaveCustomTheme === 'function'
+          ? (name) => {
+              onSaveCustomTheme(name);
+              appearanceRev += 1;
+              render();
+            }
+          : null,
+      onDeleteCustomTheme:
+        typeof onDeleteCustomTheme === 'function'
+          ? (id) => {
+              onDeleteCustomTheme(id);
               appearanceRev += 1;
               render();
             }
