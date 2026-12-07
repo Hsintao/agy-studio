@@ -953,15 +953,28 @@ test('Must 3: Settings anchorsMode kill switch renders in Advanced Overrides, di
   );
   const { JSDOM } = await import('jsdom');
 
-  const htmlOff = renderAutonomyProfileSection(
-    { autonomyProfile: 'guarded', autoCompactMode: 'semi', opusGateMode: 'semi', anchorsMode: 'off', resumeBannerEnabled: true },
-    { state: { autonomyAdvancedOpen: true }, L: (_zh, en) => en }
+  const viewDom = new JSDOM('<!doctype html><html><body></body></html>');
+  const viewDoc = viewDom.window.document;
+  const renderToHtml = (node) => {
+    if (typeof node === 'string') return node;
+    const box = viewDoc.createElement('div');
+    if (node) box.appendChild(node);
+    return box.innerHTML;
+  };
+
+  const htmlOff = renderToHtml(
+    renderAutonomyProfileSection(
+      { autonomyProfile: 'guarded', autoCompactMode: 'semi', opusGateMode: 'semi', anchorsMode: 'off', resumeBannerEnabled: true },
+      { state: { autonomyAdvancedOpen: true }, L: (_zh, en) => en, doc: viewDoc }
+    )
   );
   assert.match(htmlOff, /data-ms-seg-key="anchorsMode"[^>]*data-ms-seg-val="off"[^>]*aria-checked="true"/);
 
-  const htmlSemi = renderAutonomyProfileSection(
-    { autonomyProfile: 'guarded', autoCompactMode: 'semi', opusGateMode: 'semi', anchorsMode: 'semi', resumeBannerEnabled: true },
-    { state: { autonomyAdvancedOpen: true }, L: (_zh, en) => en }
+  const htmlSemi = renderToHtml(
+    renderAutonomyProfileSection(
+      { autonomyProfile: 'guarded', autoCompactMode: 'semi', opusGateMode: 'semi', anchorsMode: 'semi', resumeBannerEnabled: true },
+      { state: { autonomyAdvancedOpen: true }, L: (_zh, en) => en, doc: viewDoc }
+    )
   );
   assert.match(htmlSemi, /data-ms-seg-key="anchorsMode"[^>]*data-ms-seg-val="semi"[^>]*aria-checked="true"/);
 

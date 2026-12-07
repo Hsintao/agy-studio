@@ -777,10 +777,13 @@ test('git-workflow-service syncs plugin with pinned Node, manages policy atomica
     const pySummary = statusAfterPatch.projectsSummary.find((p) => p.dirPath === pyRepo);
     assert.equal(pySummary?.remoteKill, 'dedicated');
 
-    const l3RemoteKillHtml = renderDomToHtml(
+    const l3RemoteKillBox = viewDom.window.document.createElement('div');
+    l3RemoteKillBox.appendChild(
       renderL3GitWorkflow({ gitWorkflowStatus: statusAfterPatch }, { L, doc: viewDom.window.document })
     );
-    assert.match(l3RemoteKillHtml, /data-ms-wf-proj-remote-kill="dedicated" aria-checked="true"/);
+    const dedBtn = l3RemoteKillBox.querySelector('[data-ms-wf-proj-remote-kill="dedicated"]');
+    assert.ok(dedBtn, 'dedicated remoteKill button should render');
+    assert.equal(dedBtn.getAttribute('aria-checked'), 'true');
   } finally {
     fs.rmSync(`${pyRepo}-wt`, { recursive: true, force: true });
     fs.rmSync(`${nodeRepo}-wt`, { recursive: true, force: true });

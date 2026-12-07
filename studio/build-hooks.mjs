@@ -1,9 +1,21 @@
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { HOOK_CORE_MANIFEST } from './hook-core/manifest.mjs';
+
+const isDirectEntry = () => {
+  if (!process.argv[1]) return false;
+  try {
+    const a = fs.realpathSync.native(fileURLToPath(import.meta.url));
+    const b = fs.realpathSync.native(path.resolve(process.argv[1]));
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+  } catch {
+    return false;
+  }
+};
 
 const rootDir = fileURLToPath(new URL('../', import.meta.url));
 const lf = (text) => text.replace(/\r\n?/g, '\n');
@@ -52,7 +64,7 @@ export async function buildHookCore({ check = false } = {}) {
   return files;
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+if (isDirectEntry()) {
   const check = process.argv.includes('--check');
   try {
     const files = await buildHookCore({ check });
