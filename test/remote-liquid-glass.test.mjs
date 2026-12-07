@@ -12,6 +12,12 @@ import {
 import { renderMobileMoreMenu } from '../remote/pwa/src/studio-panel.mjs';
 import { renderFilterChipsView, renderSidebarListView } from '../remote/pwa/src/sidebar-view.mjs';
 import {
+  computeRemoteInboxBadgeCount,
+  dismissRemoteInboxItem,
+  renderDecisionInboxView,
+  restoreRemoteInboxDismissals,
+} from '../remote/pwa/src/inbox-view.mjs';
+import {
   BUILTIN_WALLPAPERS,
   applyWallpaperPrefs,
   readInitialWallpaperPrefs,
@@ -646,5 +652,113 @@ test('renderFilterChipsView preserves bottom-nav inbox badge from state.inboxDat
   } finally {
     dom.window.close();
     globalThis.document = prevDoc;
+  }
+});
+
+test('Remote inbox supports persistent dismiss & restore for non-blocking items, protects blocking items, updates badge, and resurfaces on new commits', () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="host"></div></body></html>', {
+    url: 'http://localhost/',
+  });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevLs = globalThis.localStorage;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.localStorage = dom.window.localStorage;
+  try {
+    const host = dom.window.document.getElementById('host');
+    const landableItem = {
+      schema: 1,
+      id: 'landable:030df61a4257673e',
+      kind: 'landable',
+      priority: 50,
+      cid: '',
+      parentCid: '',
+      title: 'port/T-0145 → port/main',
+      project: 'shenmo-port',
+      branch: 'port/T-0145',
+      summary: '5 ahead · 15 files (+1507/-316) · no_tests',
+      receiptSummary: { headShortSha: 'db42f49', ahead: 5, dirtyCount: 0, added: 1507, deleted: 316, verificationState: 'no_tests' },
+      updatedAt: 1795727721000,
+      actions: [{ id: 'receipt', label: 'Receipt' }],
+      meta: { projectId: 'proj-1' },
+    };
+    const blockingItem = {
+      schema: 1,
+      id: 'approval:chat-1:abcd',
+      kind: 'approval',
+      priority: 90,
+      cid: '11111111-1111-4111-8111-111111111111',
+      parentCid: '',
+      title: 'Pending Command',
+      summary: 'npm test',
+      updatedAt: 1796638000000,
+      actions: [{ id: 'jump', label: 'Open' }],
+      meta: {},
+    };
+    const inboxData = {
+      ok: true,
+      counts: { total: 2, blocking: 1, landable: 1, swarm_alert: 0, review: 0 },
+      items: [blockingItem, landableItem],
+    };
+
+    // Blocking item cannot be dismissed
+    assert.equal(dismissRemoteInboxItem(blockingItem), false);
+    assert.equal(computeRemoteInboxBadgeCount(inboxData, 0), 2);
+
+    let renderAgain = null;
+    renderAgain = (data = inboxData) =>
+      renderDecisionInboxView({
+        containerEl: host,
+        inboxData: data,
+        activeFilter: 'all',
+        isOverlay: false,
+        onDismissItem: (it) => {
+          dismissRemoteInboxItem(it);
+          renderAgain(data);
+        },
+        onRestoreDismissed: () => {
+          restoreRemoteInboxDismissals();
+          renderAgain(data);
+        },
+      });
+    renderAgain();
+
+    // Only non-blocking landable card renders a dismiss button
+    const cards = Array.from(host.querySelectorAll('.rc-inbox-card'));
+    assert.equal(cards.length, 2);
+    assert.equal(cards[0].querySelector('[data-rc-inbox-action="dismiss"]'), null, 'blocking card must not expose dismiss');
+    const dismissBtn = cards[1].querySelector('[data-rc-inbox-action="dismiss"]');
+    assert.ok(dismissBtn, 'unbound landable card must expose dismiss button');
+
+    // Click dismiss -> card disappears, badge drops from 2 to 1, restore bar appears
+    dismissBtn.click();
+    assert.equal(host.querySelectorAll('.rc-inbox-card').length, 1);
+    assert.equal(computeRemoteInboxBadgeCount(inboxData, 0), 1);
+    assert.ok(host.querySelector('.rc-inbox-dismissed-bar'), 'restore bar should appear for dismissed items');
+    assert.match(host.querySelector('.rc-inbox-dismissed-bar').textContent, /已隐藏 1 条已移除项/);
+
+    // When landable is the only item, badge drops all the way to 0
+    const landableOnly = { ok: true, counts: { total: 1, landable: 1 }, items: [landableItem] };
+    assert.equal(computeRemoteInboxBadgeCount(landableOnly, 0), 0);
+
+    // If branch gets a new commit (fingerprint changes), item automatically resurfaces
+    const updatedLandable = {
+      ...landableItem,
+      receiptSummary: { ...landableItem.receiptSummary, headShortSha: '9999aaa', ahead: 6 },
+      updatedAt: 1796639999000,
+    };
+    assert.equal(computeRemoteInboxBadgeCount({ ok: true, counts: { total: 1 }, items: [updatedLandable] }, 0), 1);
+
+    // Clicking restore brings the dismissed item back immediately
+    host.querySelector('[data-rc-inbox-action="restore"]').click();
+    assert.equal(host.querySelectorAll('.rc-inbox-card').length, 2);
+    assert.equal(host.querySelector('.rc-inbox-dismissed-bar'), null);
+    assert.equal(computeRemoteInboxBadgeCount(inboxData, 0), 2);
+  } finally {
+    dom.window.close();
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.localStorage = prevLs;
   }
 });

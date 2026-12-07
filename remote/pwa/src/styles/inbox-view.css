@@ -244,3 +244,8 @@
 .rc-inbox-card .is-mono {
   font-family: var(--rc-mono);
 }
+
+.rc-inbox-dismiss-btn{color:var(--rc-muted)}
+.rc-inbox-dismiss-btn:hover{color:var(--rc-red);border-color:color-mix(in srgb,var(--rc-red) 40%,var(--rc-border))}
+.rc-inbox-dismissed-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;border-radius:10px;border:1px dashed var(--rc-border);background:var(--rc-subtle);font-size:12px;color:var(--rc-muted)}
+.rc-inbox-dismissed-text{color:var(--rc-muted)}

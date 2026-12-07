@@ -9,6 +9,104 @@
 import { clearNode, el, formatRelativeTime } from './ui-helpers.mjs';
 
 const BLOCKING_KINDS = new Set(['lock', 'approval', 'question']);
+const INBOX_DISMISSED_STORAGE_KEY = 'maga.remote.inboxDismissed.v1';
+const MAX_STORED_DISMISSALS = 200;
+
+export function isInboxItemDismissible(item) {
+  return Boolean(item && typeof item.id === 'string' && item.id.trim() && !BLOCKING_KINDS.has(item.kind));
+}
+
+export function computeRemoteInboxItemFingerprint(item) {
+  if (!item || typeof item !== 'object') return '';
+  if (item.kind === 'landable') {
+    const rs = item.receiptSummary && typeof item.receiptSummary === 'object' ? item.receiptSummary : {};
+    return `${rs.headShortSha || ''}|${Number(rs.ahead || 0)}|${Number(rs.dirtyCount || 0)}|${Number(item.updatedAt || 0)}`;
+  }
+  if (item.kind === 'swarm_alert' && item.meta?.alertType === 'collision') {
+    const files = Array.isArray(item.meta?.collisionFiles)
+      ? item.meta.collisionFiles.slice().sort().join(',')
+      : '';
+    return `${files}|${String(item.meta?.collisionMode || '')}`;
+  }
+  return `${Number(item.updatedAt || 0)}|${String(item.summary || '').slice(0, 120)}`;
+}
+
+export function loadRemoteInboxDismissals() {
+  try {
+    const raw = globalThis?.localStorage?.getItem(INBOX_DISMISSED_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    const entries = parsed && typeof parsed === 'object' && parsed.entries && typeof parsed.entries === 'object'
+      ? parsed.entries
+      : {};
+    const out = {};
+    for (const [id, rec] of Object.entries(entries)) {
+      if (!id || !rec || typeof rec !== 'object') continue;
+      out[id] = {
+        fp: typeof rec.fp === 'string' ? rec.fp : '',
+        at: Number(rec.at || 0),
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveRemoteInboxDismissals(entries) {
+  try {
+    const pairs = Object.entries(entries || {})
+      .filter(([id, rec]) => id && rec && typeof rec === 'object')
+      .sort((a, b) => Number(b[1].at || 0) - Number(a[1].at || 0))
+      .slice(0, MAX_STORED_DISMISSALS);
+    const pruned = {};
+    for (const [id, rec] of pairs) {
+      pruned[id] = { fp: String(rec.fp || ''), at: Number(rec.at || 0) };
+    }
+    globalThis?.localStorage?.setItem(INBOX_DISMISSED_STORAGE_KEY, JSON.stringify({ v: 1, entries: pruned }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function dismissRemoteInboxItem(item) {
+  if (!isInboxItemDismissible(item)) return false;
+  const entries = loadRemoteInboxDismissals();
+  entries[item.id] = {
+    fp: computeRemoteInboxItemFingerprint(item),
+    at: Date.now(),
+  };
+  saveRemoteInboxDismissals(entries);
+  return true;
+}
+
+export function restoreRemoteInboxDismissals() {
+  try {
+    globalThis?.localStorage?.removeItem(INBOX_DISMISSED_STORAGE_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function applyRemoteInboxDismissals(items, dismissedMap = null) {
+  const list = Array.isArray(items) ? items : [];
+  const map = dismissedMap && typeof dismissedMap === 'object' ? dismissedMap : loadRemoteInboxDismissals();
+  const visibleItems = [];
+  let dismissedCount = 0;
+  for (const item of list) {
+    if (isInboxItemDismissible(item)) {
+      const rec = map[item.id];
+      if (rec && (!rec.fp || rec.fp === computeRemoteInboxItemFingerprint(item))) {
+        dismissedCount += 1;
+        continue;
+      }
+    }
+    visibleItems.push(item);
+  }
+  return { visibleItems, dismissedCount };
+}
 
 const KIND_META = {
   lock: { tone: 'danger', icon: '🔒', label: '锁确认' },
@@ -33,7 +131,11 @@ const FILTERS = [
   { id: 'landable', label: '可合入回执' },
 ];
 
-export function computeRemoteInboxBadgeCount(inboxData, fallbackPendingCount = 0) {
+export function computeRemoteInboxBadgeCount(inboxData, fallbackPendingCount = 0, dismissedMap = null) {
+  if (inboxData?.ok && Array.isArray(inboxData.items)) {
+    const { visibleItems } = applyRemoteInboxDismissals(inboxData.items, dismissedMap);
+    return Math.max(0, Math.min(99, visibleItems.length));
+  }
   const fromServer = Number(inboxData?.counts?.total);
   if (Number.isFinite(fromServer) && inboxData?.ok) {
     return Math.max(0, Math.min(99, Math.floor(fromServer)));
@@ -75,7 +177,7 @@ function filterInboxItems(items, activeFilter) {
   return items;
 }
 
-function renderInboxCard(item, { onJumpToConversation, onOpenReceipt }) {
+function renderInboxCard(item, { onJumpToConversation, onOpenReceipt, onDismissItem }) {
   const km = KIND_META[item.kind] || KIND_META.approval;
   const headerChildren = [
     el('span', { className: 'rc-inbox-kind-pill', 'data-tone': km.tone, text: `${km.icon} ${km.label}` }),
@@ -166,6 +268,18 @@ function renderInboxCard(item, { onJumpToConversation, onOpenReceipt }) {
       })
     );
   }
+  if (isInboxItemDismissible(item) && typeof onDismissItem === 'function') {
+    actions.push(
+      el('button', {
+        type: 'button',
+        className: 'rc-btn is-sm rc-inbox-dismiss-btn',
+        'data-rc-inbox-action': 'dismiss',
+        title: '从收件箱移除（仅隐藏展示，不删除本机分支或文件；有新变化会自动重现）',
+        text: '移除',
+        onClick: () => onDismissItem(item),
+      })
+    );
+  }
   if (item.kind === 'landable') {
     actions.push(
       el('span', {
@@ -198,28 +312,31 @@ export function renderDecisionInboxView({
   error = '',
   activeFilter = 'all',
   isOverlay = false,
+  dismissedMap = null,
   onSelectFilter = null,
   onRefresh = null,
   onJumpToConversation = null,
   onOpenReceipt = null,
+  onDismissItem = null,
+  onRestoreDismissed = null,
   onClose = null,
 } = {}) {
   if (!containerEl) return;
   clearNode(containerEl);
 
-  const items = inboxData?.ok && Array.isArray(inboxData.items)
+  const rawItems = inboxData?.ok && Array.isArray(inboxData.items)
     ? inboxData.items
     : mapFallbackPendingToItems(fallbackPending);
 
-  const counts = inboxData?.ok && inboxData.counts
-    ? inboxData.counts
-    : {
-        total: items.length,
-        blocking: items.filter((i) => BLOCKING_KINDS.has(i.kind)).length,
-        swarm_alert: 0,
-        review: 0,
-        landable: 0,
-      };
+  const { visibleItems: items, dismissedCount } = applyRemoteInboxDismissals(rawItems, dismissedMap);
+
+  const counts = {
+    total: items.length,
+    blocking: items.filter((i) => BLOCKING_KINDS.has(i.kind)).length,
+    swarm_alert: items.filter((i) => i.kind === 'swarm_alert').length,
+    review: items.filter((i) => i.kind === 'review').length,
+    landable: items.filter((i) => i.kind === 'landable').length,
+  };
 
   const filtered = filterInboxItems(items, activeFilter);
 
@@ -292,8 +409,24 @@ export function renderDecisionInboxView({
     );
   } else {
     for (const item of filtered) {
-      listWrap.appendChild(renderInboxCard(item, { onJumpToConversation, onOpenReceipt }));
+      listWrap.appendChild(renderInboxCard(item, { onJumpToConversation, onOpenReceipt, onDismissItem }));
     }
+  }
+  if (dismissedCount > 0 && typeof onRestoreDismissed === 'function') {
+    listWrap.appendChild(
+      el(
+        'div',
+        { className: 'rc-inbox-dismissed-bar' },
+        el('span', { className: 'rc-inbox-dismissed-text', text: `已隐藏 ${dismissedCount} 条已移除项` }),
+        el('button', {
+          type: 'button',
+          className: 'rc-btn is-sm',
+          'data-rc-inbox-action': 'restore',
+          text: '恢复显示',
+          onClick: () => onRestoreDismissed(),
+        })
+      )
+    );
   }
 
   const panel = el(

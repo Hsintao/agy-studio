@@ -18,7 +18,12 @@ import {
   loadDeviceIdentity,
 } from './crypto-store.mjs';
 import { renderOverviewPanel } from './overview-panel.mjs';
-import { computeRemoteInboxBadgeCount, renderDecisionInboxView } from './inbox-view.mjs';
+import {
+  computeRemoteInboxBadgeCount,
+  dismissRemoteInboxItem,
+  renderDecisionInboxView,
+  restoreRemoteInboxDismissals,
+} from './inbox-view.mjs';
 import { createPairViewController } from './pair-view.mjs';
 import {
   renderFilterChipsView,
@@ -1230,6 +1235,26 @@ function renderFilterChips() {
   });
 }
 
+function handleDismissInboxItem(item) {
+  if (!dismissRemoteInboxItem(item)) return;
+  setActionNotice('已从收件箱移除（仅隐藏展示，不影响本机文件）');
+  renderDecisionInbox();
+  renderFilterChips();
+  if (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals') {
+    renderSidebarList();
+  }
+}
+
+function handleRestoreInboxDismissals() {
+  restoreRemoteInboxDismissals();
+  setActionNotice('已恢复被移除的收件箱条目');
+  renderDecisionInbox();
+  renderFilterChips();
+  if (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals') {
+    renderSidebarList();
+  }
+}
+
 function renderDecisionInbox() {
   if (!state.identity) return;
   const refs = ensureWorkspaceShell();
@@ -1283,6 +1308,8 @@ function renderDecisionInbox() {
         onRefresh: () => refreshDecisionInbox({ force: true }),
         onJumpToConversation: jumpHandler,
         onOpenReceipt: receiptHandler,
+        onDismissItem: handleDismissInboxItem,
+        onRestoreDismissed: handleRestoreInboxDismissals,
         onClose: () => {
           state.inboxOpen = false;
           renderDecisionInbox();
@@ -1358,6 +1385,8 @@ function renderSidebarList() {
       onOpenReceipt: (cid) => {
         if (cid && UUID_RE.test(cid)) viewerCtrl.openReceipt(cid);
       },
+      onDismissItem: handleDismissInboxItem,
+      onRestoreDismissed: handleRestoreInboxDismissals,
     });
     return;
   }
