@@ -10,7 +10,7 @@ import path from 'node:path';
 
 const OFFICIAL_OPENAI_HOSTS = new Set(['api.openai.com', 'chatgpt.com']);
 const ALLOWED_PROVIDER_FIELDS = new Set(['base_url', 'wire_api', 'name']);
-const ALLOWED_TOP_FIELDS = new Set(['model', 'model_provider', 'model_reasoning_effort', 'profile']);
+const ALLOWED_TOP_FIELDS = new Set(['model', 'model_provider', 'model_reasoning_effort', 'profile', 'openai_base_url', 'base_url']);
 const ALLOWED_PROFILE_FIELDS = new Set(['model', 'model_provider', 'model_reasoning_effort']);
 
 function stripTomlComment(line) {
@@ -19,42 +19,50 @@ function stripTomlComment(line) {
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i];
     if (quote === '"') {
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-      if (ch === '\\') {
-        escaped = true;
-        continue;
-      }
-      if (ch === '"') quote = '';
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') quote = '';
       continue;
     }
     if (quote === "'") {
       if (ch === "'") quote = '';
       continue;
     }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === '#') return line.slice(0, i);
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '#') return line.slice(0, i);
   }
   return line;
 }
 
-function unquoteTomlKey(raw) {
-  const s = String(raw || '').trim();
-  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
-    return s.slice(1, -1);
+function splitTomlDottedPath(raw) {
+  const parts = [];
+  let cur = '';
+  let quote = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < raw.length) {
+        cur += raw[i + 1];
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = '';
+      else cur += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '.') {
+      if (cur.trim()) parts.push(cur.trim());
+      cur = '';
+    } else cur += ch;
   }
-  return s;
+  if (cur.trim()) parts.push(cur.trim());
+  return parts;
 }
 
 function parseTomlStringValue(raw) {
   const s = String(raw || '').trim();
-  if (!s) return null;
-  if (s.startsWith('"""') || s.startsWith("'''")) return null;
+  if (!s || s.startsWith('"""') || s.startsWith("'''")) return null;
   if (s.startsWith("'")) {
     const end = s.indexOf("'", 1);
     return end === -1 ? null : s.slice(1, end);
@@ -65,55 +73,69 @@ function parseTomlStringValue(raw) {
       const ch = s[i];
       if (ch === '\\' && i + 1 < s.length) {
         const next = s[i + 1];
-        if (next === 'n') out += '\n';
-        else if (next === 't') out += '\t';
-        else if (next === 'r') out += '\r';
-        else out += next;
+        out += next === 'n' ? '\n' : next === 't' ? '\t' : next === 'r' ? '\r' : next;
         i += 1;
         continue;
       }
       if (ch === '"') return out;
       out += ch;
     }
-    return null;
   }
   return null;
 }
 
-function parseTomlSectionHeader(trimmed) {
-  if (trimmed.startsWith('[[') && trimmed.endsWith(']]')) {
-    return { kind: 'array', parts: [] };
-  }
-  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) return null;
-  const inner = trimmed.slice(1, -1).trim();
-  const parts = [];
+function splitTopLevelCommas(inner) {
+  const items = [];
   let cur = '';
   let quote = '';
+  let escaped = false;
+  let depth = 0;
   for (let i = 0; i < inner.length; i += 1) {
     const ch = inner[i];
-    if (quote) {
-      if (ch === '\\' && quote === '"' && i + 1 < inner.length) {
-        cur += inner[i + 1];
-        i += 1;
-        continue;
-      }
-      if (ch === quote) quote = '';
-      else cur += ch;
+    if (quote === '"') {
+      cur += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') quote = '';
       continue;
     }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
+    if (quote === "'") {
+      cur += ch;
+      if (ch === "'") quote = '';
       continue;
     }
-    if (ch === '.') {
-      parts.push(cur.trim());
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '{' || ch === '[') depth += 1;
+    else if (ch === '}' || ch === ']') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0) {
+      if (cur.trim()) items.push(cur.trim());
       cur = '';
       continue;
     }
     cur += ch;
   }
-  if (cur.trim()) parts.push(cur.trim());
-  return { kind: 'table', parts };
+  if (cur.trim()) items.push(cur.trim());
+  return items;
+}
+
+function parseTomlInlineTable(rawVal) {
+  const s = String(rawVal || '').trim();
+  if (!s.startsWith('{') || !s.endsWith('}')) return null;
+  const out = {};
+  for (const entry of splitTopLevelCommas(s.slice(1, -1))) {
+    const eqIdx = entry.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const keyParts = splitTomlDottedPath(entry.slice(0, eqIdx).trim());
+    const strVal = parseTomlStringValue(entry.slice(eqIdx + 1).trim());
+    if (keyParts.length === 1 && strVal !== null) out[keyParts[0]] = strVal;
+  }
+  return out;
+}
+
+function parseTomlSectionHeader(trimmed) {
+  if (trimmed.startsWith('[[') && trimmed.endsWith(']]')) return { kind: 'array', parts: [] };
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) return null;
+  return { kind: 'table', parts: splitTomlDottedPath(trimmed.slice(1, -1).trim()) };
 }
 
 function countBracketDelta(str) {
@@ -132,18 +154,50 @@ function countBracketDelta(str) {
       if (ch === "'") quote = '';
       continue;
     }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === '[' || ch === '{') delta += 1;
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '[' || ch === '{') delta += 1;
     else if (ch === ']' || ch === '}') delta -= 1;
   }
   return delta;
 }
 
+function assignParsedEntry(result, pathParts, rawVal) {
+  if (pathParts.length === 0) return;
+  const inlineObj = rawVal.startsWith('{') && rawVal.endsWith('}') ? parseTomlInlineTable(rawVal) : null;
+  const strVal = inlineObj ? null : parseTomlStringValue(rawVal);
+
+  if (pathParts.length === 1 && strVal !== null && ALLOWED_TOP_FIELDS.has(pathParts[0])) {
+    result[pathParts[0]] = strVal;
+    return;
+  }
+  if (pathParts[0] === 'model_providers' && pathParts[1]) {
+    const pid = pathParts[1];
+    if (!result.model_providers[pid]) result.model_providers[pid] = {};
+    if (pathParts.length === 2 && inlineObj) {
+      for (const [k, v] of Object.entries(inlineObj)) {
+        if (ALLOWED_PROVIDER_FIELDS.has(k)) result.model_providers[pid][k] = v;
+      }
+    } else if (pathParts.length === 3 && strVal !== null && ALLOWED_PROVIDER_FIELDS.has(pathParts[2])) {
+      result.model_providers[pid][pathParts[2]] = strVal;
+    }
+    return;
+  }
+  if (pathParts[0] === 'profiles' && pathParts[1]) {
+    const profId = pathParts[1];
+    if (!result.profiles[profId]) result.profiles[profId] = {};
+    if (pathParts.length === 2 && inlineObj) {
+      for (const [k, v] of Object.entries(inlineObj)) {
+        if (ALLOWED_PROFILE_FIELDS.has(k)) result.profiles[profId][k] = v;
+      }
+    } else if (pathParts.length === 3 && strVal !== null && ALLOWED_PROFILE_FIELDS.has(pathParts[2])) {
+      result.profiles[profId][pathParts[2]] = strVal;
+    }
+  }
+}
+
 /**
  * Parse the non-secret transport/model subset of ~/.codex/config.toml.
+ * Supports section headers, dotted keys, and single/multi-line inline tables.
  */
 export function parseCodexConfigToml(tomlText) {
   const result = {
@@ -151,20 +205,34 @@ export function parseCodexConfigToml(tomlText) {
     model_provider: null,
     model_reasoning_effort: null,
     profile: null,
+    openai_base_url: null,
+    base_url: null,
     model_providers: {},
     profiles: {},
   };
   if (typeof tomlText !== 'string' || !tomlText.trim()) return result;
 
   const lines = tomlText.replace(/^\uFEFF/, '').split(/\r?\n/);
-  let sectionType = 'top';
-  let sectionId = '';
+  let sectionPrefix = [];
+  let inOtherSection = false;
   let multilineDepth = 0;
+  let pendingTableParts = null;
+  let pendingTableBuf = '';
 
   for (const rawLine of lines) {
     const clean = stripTomlComment(rawLine).trim();
     if (!clean) continue;
 
+    if (pendingTableParts) {
+      pendingTableBuf += ` ${clean}`;
+      multilineDepth = Math.max(0, multilineDepth + countBracketDelta(clean));
+      if (multilineDepth === 0) {
+        assignParsedEntry(result, pendingTableParts, pendingTableBuf.trim());
+        pendingTableParts = null;
+        pendingTableBuf = '';
+      }
+      continue;
+    }
     if (multilineDepth > 0) {
       multilineDepth = Math.max(0, multilineDepth + countBracketDelta(clean));
       continue;
@@ -172,41 +240,38 @@ export function parseCodexConfigToml(tomlText) {
 
     const header = parseTomlSectionHeader(clean);
     if (header) {
-      if (header.kind === 'table' && header.parts.length === 2 && header.parts[0] === 'model_providers') {
-        sectionType = 'provider';
-        sectionId = header.parts[1];
-        if (!result.model_providers[sectionId]) result.model_providers[sectionId] = {};
-      } else if (header.kind === 'table' && header.parts.length === 2 && header.parts[0] === 'profiles') {
-        sectionType = 'profile';
-        sectionId = header.parts[1];
-        if (!result.profiles[sectionId]) result.profiles[sectionId] = {};
+      inOtherSection = false;
+      if (header.kind === 'table' && (header.parts[0] === 'model_providers' || header.parts[0] === 'profiles')) {
+        sectionPrefix = header.parts.slice(0, 2);
+        if (header.parts.length === 2) {
+          const bucket = header.parts[0] === 'model_providers' ? result.model_providers : result.profiles;
+          if (!bucket[header.parts[1]]) bucket[header.parts[1]] = {};
+        } else if (header.parts.length > 2) {
+          inOtherSection = true;
+        }
       } else {
-        sectionType = 'other';
-        sectionId = '';
+        sectionPrefix = [];
+        inOtherSection = true;
       }
       continue;
     }
+    if (inOtherSection) continue;
 
     const eqIdx = clean.indexOf('=');
     if (eqIdx <= 0) continue;
-    const key = unquoteTomlKey(clean.slice(0, eqIdx));
+    const keyParts = splitTomlDottedPath(clean.slice(0, eqIdx).trim());
+    const fullParts = sectionPrefix.length > 0 ? [...sectionPrefix, ...keyParts] : keyParts;
     const rawVal = clean.slice(eqIdx + 1).trim();
 
     if ((rawVal.startsWith('[') || rawVal.startsWith('{')) && countBracketDelta(rawVal) > 0) {
       multilineDepth = countBracketDelta(rawVal);
+      if (rawVal.startsWith('{')) {
+        pendingTableParts = fullParts;
+        pendingTableBuf = rawVal;
+      }
       continue;
     }
-
-    const strVal = parseTomlStringValue(rawVal);
-    if (strVal === null) continue;
-
-    if (sectionType === 'top' && ALLOWED_TOP_FIELDS.has(key)) {
-      result[key] = strVal;
-    } else if (sectionType === 'provider' && sectionId && ALLOWED_PROVIDER_FIELDS.has(key)) {
-      result.model_providers[sectionId][key] = strVal;
-    } else if (sectionType === 'profile' && sectionId && ALLOWED_PROFILE_FIELDS.has(key)) {
-      result.profiles[sectionId][key] = strVal;
-    }
+    assignParsedEntry(result, fullParts, rawVal);
   }
 
   if (result.profile && result.profiles[result.profile]) {
@@ -215,7 +280,6 @@ export function parseCodexConfigToml(tomlText) {
     if (prof.model_provider) result.model_provider = prof.model_provider;
     if (prof.model_reasoning_effort) result.model_reasoning_effort = prof.model_reasoning_effort;
   }
-
   return result;
 }
 
@@ -236,69 +300,57 @@ export function readCodexConfig(opts = {}) {
   const { codexHome, pathMod } = resolvePolicyPaths(opts);
   const configPath = pathMod.join(codexHome, 'config.toml');
   try {
-    if (!fsMod.existsSync(configPath)) {
-      return { exists: false, configPath, config: parseCodexConfigToml('') };
-    }
-    const text = fsMod.readFileSync(configPath, 'utf8');
-    return { exists: true, configPath, config: parseCodexConfigToml(text) };
+    if (!fsMod.existsSync(configPath)) return { exists: false, configPath, config: parseCodexConfigToml('') };
+    return { exists: true, configPath, config: parseCodexConfigToml(fsMod.readFileSync(configPath, 'utf8')) };
   } catch (err) {
-    return {
-      exists: false,
-      configPath,
-      config: parseCodexConfigToml(''),
-      readError: String(err?.message || err),
-    };
+    return { exists: false, configPath, config: parseCodexConfigToml(''), readError: String(err?.message || err) };
   }
 }
 
 export function isOfficialOpenAiHost(hostname) {
   const host = String(hostname || '').trim().toLowerCase().replace(/\.$/, '');
-  if (!host) return false;
-  return OFFICIAL_OPENAI_HOSTS.has(host) || host.endsWith('.openai.com');
+  return Boolean(host) && (OFFICIAL_OPENAI_HOSTS.has(host) || host.endsWith('.openai.com'));
 }
 
+function inspectUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname ? parsed.hostname.toLowerCase() : null;
+    return { valid: true, host, isOfficial: parsed.protocol === 'https:' && isOfficialOpenAiHost(host) };
+  } catch {
+    return { valid: false, host: null, isOfficial: false };
+  }
+}
+
+/**
+ * Fail-closed transport classifier:
+ * - Any non-'openai' providerId is ALWAYS treated as third-party relay (even if base_url is unset/unparsed).
+ * - Any non-official env.OPENAI_BASE_URL or configured base_url forces isThirdPartyRelay = true.
+ */
 export function classifyCodexTransport(config, opts = {}) {
   const env = opts.env || process.env;
   const rawProvider = String(config?.model_provider || '').trim();
   const providerId = rawProvider || 'openai';
+  const isDefaultOpenAiProvider = providerId.toLowerCase() === 'openai';
   const providerDef = config?.model_providers?.[providerId] || {};
-  const envBase = providerId.toLowerCase() === 'openai' ? String(env.OPENAI_BASE_URL || '').trim() : '';
-  const baseUrl = String(providerDef.base_url || envBase || '').trim() || null;
+  const envBase = String(env.OPENAI_BASE_URL || '').trim();
+  const configBase = String(providerDef.base_url || config?.openai_base_url || config?.base_url || '').trim();
+  const effectiveBase = envBase || configBase || null;
 
-  if (!baseUrl) {
-    return {
-      providerId,
-      providerName: providerDef.name || (providerId === 'openai' ? 'OpenAI' : providerId),
-      baseUrl: null,
-      wireApi: providerDef.wire_api || null,
-      host: null,
-      isThirdPartyRelay: false,
-    };
-  }
+  const envCheck = envBase ? inspectUrl(envBase) : null;
+  const baseCheck = effectiveBase ? inspectUrl(effectiveBase) : null;
+  const isThirdPartyRelay =
+    !isDefaultOpenAiProvider ||
+    Boolean(envCheck && !envCheck.isOfficial) ||
+    Boolean(baseCheck && !baseCheck.isOfficial);
 
-  let parsed = null;
-  try {
-    parsed = new URL(baseUrl);
-  } catch {
-    return {
-      providerId,
-      providerName: providerDef.name || providerId,
-      baseUrl,
-      wireApi: providerDef.wire_api || null,
-      host: null,
-      isThirdPartyRelay: true,
-    };
-  }
-
-  const host = parsed.hostname ? parsed.hostname.toLowerCase() : null;
-  const isOfficial = parsed.protocol === 'https:' && isOfficialOpenAiHost(host);
   return {
     providerId,
-    providerName: providerDef.name || providerId,
-    baseUrl,
+    providerName: providerDef.name || (isDefaultOpenAiProvider ? 'OpenAI' : providerId),
+    baseUrl: effectiveBase,
     wireApi: providerDef.wire_api || null,
-    host,
-    isThirdPartyRelay: !isOfficial,
+    host: baseCheck?.host || null,
+    isThirdPartyRelay,
   };
 }
 
@@ -306,9 +358,7 @@ function expandHomePrefix(rawPath, homeDir, pathMod) {
   const s = String(rawPath || '').trim();
   if (!s) return '';
   if (s === '~') return homeDir;
-  if (s.startsWith('~/') || s.startsWith('~\\')) {
-    return pathMod.join(homeDir, s.slice(2));
-  }
+  if (s.startsWith('~/') || s.startsWith('~\\')) return pathMod.join(homeDir, s.slice(2));
   return s;
 }
 
@@ -319,12 +369,8 @@ function canonicalizePath(rawPath, opts = {}) {
   if (!expanded) return '';
   const resolved = pathMod.resolve(expanded);
   try {
-    if (typeof fsMod.realpathSync?.native === 'function') {
-      return fsMod.realpathSync.native(resolved);
-    }
-    if (typeof fsMod.realpathSync === 'function') {
-      return fsMod.realpathSync(resolved);
-    }
+    if (typeof fsMod.realpathSync?.native === 'function') return fsMod.realpathSync.native(resolved);
+    if (typeof fsMod.realpathSync === 'function') return fsMod.realpathSync(resolved);
   } catch {}
   return resolved;
 }
@@ -335,7 +381,7 @@ function isDriveOrFsRoot(canonicalPath, platform) {
   return canonicalPath === '/';
 }
 
-function isPathWithin(targetPath, baseDir, platform = process.platform) {
+export function isPathWithin(targetPath, baseDir, platform = process.platform) {
   if (!targetPath || !baseDir) return false;
   const pathMod = platform === 'win32' ? path.win32 : path.posix;
   const norm = (p) => (platform === 'win32' ? String(p).replace(/\//g, '\\').toLowerCase() : String(p));
@@ -347,10 +393,10 @@ export function loadAllowedRepos(opts = {}) {
   const fsMod = opts.fsMod || fs;
   const env = opts.env || process.env;
   const { stateDir, platform, pathMod } = resolvePolicyPaths(opts);
-  const prefsPath = pathMod.join(stateDir, 'studio-prefs.json');
   const rawEntries = [];
 
   try {
+    const prefsPath = pathMod.join(stateDir, 'studio-prefs.json');
     if (fsMod.existsSync(prefsPath)) {
       const parsed = JSON.parse(fsMod.readFileSync(prefsPath, 'utf8'));
       if (Array.isArray(parsed?.codexRelayAllowedRepos)) {
@@ -365,8 +411,7 @@ export function loadAllowedRepos(opts = {}) {
   if (envRaw) {
     const splitter = platform === 'win32' ? /[;,]/ : /[:,]/;
     for (const part of envRaw.split(splitter)) {
-      const trimmed = part.trim();
-      if (trimmed) rawEntries.push(trimmed);
+      if (part.trim()) rawEntries.push(part.trim());
     }
   }
 
@@ -421,9 +466,7 @@ export function evaluateRepoAccess(targetCwd, opts = {}) {
   let isDir = false;
   try {
     isDir = Boolean(canonicalCwd && fsMod.statSync(canonicalCwd).isDirectory());
-  } catch {
-    isDir = false;
-  }
+  } catch {}
   if (!isDir) {
     return {
       allowed: false,
@@ -457,7 +500,7 @@ export function evaluateRepoAccess(targetCwd, opts = {}) {
     return {
       allowed: true,
       code: 'allowed_relay_allowlisted',
-      reason: `Repository allowlisted for third-party relay (${transport.providerId}: ${transport.baseUrl}).`,
+      reason: `Repository allowlisted for third-party relay (${transport.providerId}: ${transport.baseUrl || 'custom provider'}).`,
       cwd: canonicalCwd,
       gitRoot,
       transport,
@@ -470,8 +513,8 @@ export function evaluateRepoAccess(targetCwd, opts = {}) {
     allowed: false,
     code: 'relay_repo_not_allowlisted',
     reason:
-      `Blocked by third-party relay guard: provider '${transport.providerId}' (${transport.baseUrl || 'unknown'}) ` +
-      `is a non-OpenAI relay, and '${repoDisplay}' is not explicitly allowlisted (unlisted repos and ~/Research/** are never auto-allowed). ` +
+      `Blocked by third-party relay guard: provider '${transport.providerId}' (${transport.baseUrl || 'custom/unset base_url'}) ` +
+      `is treated as a non-OpenAI relay, and '${repoDisplay}' is not explicitly allowlisted (unlisted repos and ~/Research/** are never auto-allowed). ` +
       `To permit this repository, add '${repoDisplay}' to codexRelayAllowedRepos in AGY Studio Settings (studio-prefs.json) ` +
       `or set AGY_CODEX_ALLOWED_REPOS, or switch ~/.codex/config.toml to the official OpenAI direct endpoint.`,
     cwd: canonicalCwd,
@@ -488,9 +531,7 @@ export function redactMaskedOutput(text) {
     .trim();
 }
 
-/**
- * Probe Codex authentication status WITHOUT reading ~/.codex/auth.json secrets.
- */
+/** Probe Codex authentication status WITHOUT reading ~/.codex/auth.json secrets. */
 export function probeCodexAuthStatus(opts = {}) {
   const fsMod = opts.fsMod || fs;
   const env = opts.env || process.env;
@@ -550,11 +591,7 @@ export function probeCodexAuthStatus(opts = {}) {
     const errOut = [err?.stdout || '', err?.stderr || ''].filter(Boolean).join('\n');
     const errText = redactMaskedOutput(errOut);
     if (/logged\s+in|api\s+key\s+configured|authenticated/i.test(errText)) {
-      return {
-        configured: true,
-        method: 'codex_cli',
-        summary: errText.split(/\r?\n/)[0].slice(0, 160),
-      };
+      return { configured: true, method: 'codex_cli', summary: errText.split(/\r?\n/)[0].slice(0, 160) };
     }
     return fallbackFromLocal();
   }

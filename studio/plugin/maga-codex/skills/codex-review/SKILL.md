@@ -16,6 +16,7 @@ Run an independent, read-only cross-family backend code review via the `maga-cod
 - Treat Codex findings as an external peer review, never as ground truth.
 - Always read the cited `file:line` source and run relevant local tests to verify each finding before adopting or fixing it.
 - Codex runs under `--sandbox read-only --ephemeral` and cannot edit workspace files.
+- **Residual read risk**: `--sandbox read-only` blocks writes only (it can still read files outside `cwd` at the OS level), so the relay repo allowlist and cwd-contained `files` scoping remain essential.
 
 ## Workflow
 1. **Preflight (`codex_status`)**:

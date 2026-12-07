@@ -18,6 +18,7 @@ import {
   killAllActiveJobs,
   listActiveJobs,
   probeCodexBinary,
+  reapStaleRecordedPids,
   runCodexReview,
 } from './lib/codex-runner.mjs';
 
@@ -38,7 +39,7 @@ export const MCP_TOOLS = Object.freeze([
         files: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Optional list of focus file paths relative to cwd.',
+          description: 'Optional list of focus file paths contained within cwd.',
         },
         model: { type: 'string', description: 'Optional Codex model override.' },
         reasoning_effort: {
@@ -211,6 +212,9 @@ export function createMcpServer(opts = {}) {
   const output = opts.output || process.stdout;
   const runtimeOpts = { ...opts, jobRegistry: opts.jobRegistry || defaultActiveJobs };
   const killAllFn = runtimeOpts.killAllActiveJobsFn || killAllActiveJobs;
+  if (!runtimeOpts.skipStartupReap) {
+    void reapStaleRecordedPids(runtimeOpts).catch(() => {});
+  }
 
   let lineBuf = '';
   let shuttingDown = false;
