@@ -502,7 +502,9 @@ export function createTapSessionController({
           renderStudioPanels();
         }
         if (status === 'auth_expired') {
-          const hasDraft = Boolean((state.draftText && state.draftText.trim()) || state.draftMedia.length > 0);
+          const hasDraft = Boolean(
+            state.sendBusy || (state.draftText && state.draftText.trim()) || state.draftMedia.length > 0
+          );
           triggerGuardedAuthReload({ hasUnsentDraft: hasDraft });
         }
       },

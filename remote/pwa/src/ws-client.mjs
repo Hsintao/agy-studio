@@ -15,10 +15,14 @@ const MAX_BACKOFF_MS = 15_000;
 const AUTH_EXPIRED_RETRY_MS = 30_000;
 const INITIAL_SNAPSHOT_LIMIT = 40;
 
-function isCloudflareAuthRedirectResponse(res) {
+export function isCloudflareAuthRedirectResponse(res) {
   if (!res) return false;
   if (res.type === 'opaqueredirect') return true;
-  if (res.status === 301 || res.status === 302 || res.status === 303 || res.status === 307 || res.status === 308) {
+  const status = Number(res.status || 0);
+  // Reverse-proxy 5xx (502/503/504/52x) or 429 HTML error pages (e.g. Lucky/web, Nginx)
+  // during deploy/restart are transient gateway errors, NEVER Cloudflare Access redirects.
+  if (status >= 500 || status === 429) return false;
+  if (status === 301 || status === 302 || status === 303 || status === 307 || status === 308) {
     return true;
   }
   const url = String(res.url || '');
@@ -26,7 +30,7 @@ function isCloudflareAuthRedirectResponse(res) {
     return true;
   }
   const ct = String(res.headers?.get?.('content-type') || '').toLowerCase();
-  if (ct.includes('text/html')) {
+  if (ct.includes('text/html') && (status === 200 || status === 401 || status === 403)) {
     return true;
   }
   return false;
@@ -419,6 +423,11 @@ export function createRemoteWsClient(identity, handlers = {}) {
         if (isCloudflareAuthRedirectResponse(res)) {
           emitStatus('auth_expired', 'Cloudflare Access 登录态已过期');
           scheduleReconnect(AUTH_EXPIRED_RETRY_MS, '等待重新登录');
+          return;
+        }
+        if (res.status >= 500) {
+          emitStatus('reconnecting', `服务部署或重启中 (HTTP ${res.status})，正在自动重连…`);
+          scheduleReconnect(2_000, `服务重启中 (HTTP ${res.status})`);
           return;
         }
         const data = await res.json().catch(() => null);

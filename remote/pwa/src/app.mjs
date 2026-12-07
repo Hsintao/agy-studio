@@ -1676,20 +1676,27 @@ async function boot() {
     if (typeof navigator.serviceWorker.addEventListener === 'function') {
       navigator.serviceWorker.addEventListener('controllerchange', () => {
         if (!hadController || swReloading) return;
-        if (
-          state.pairingCode ||
-          state.pairingBusy ||
-          state.sendBusy ||
-          (state.draftText && state.draftText.trim()) ||
-          (Array.isArray(state.draftMedia) && state.draftMedia.length > 0)
-        ) {
+        const hasActiveWork = () =>
+          Boolean(
+            state.pairingCode ||
+              state.pairingBusy ||
+              state.sendBusy ||
+              (state.draftText && state.draftText.trim()) ||
+              (Array.isArray(state.draftMedia) && state.draftMedia.length > 0)
+          );
+        if (hasActiveWork()) {
           return;
         }
         swReloading = true;
         const attemptReload = (left = 8) => {
           fetch('/api/health', { cache: 'no-store' })
             .then((res) => {
-              if (res && res.ok) {
+              const ct = String(res?.headers?.get?.('content-type') || '').toLowerCase();
+              if (res && res.ok && !ct.includes('text/html')) {
+                if (hasActiveWork()) {
+                  swReloading = false;
+                  return;
+                }
                 window.location.reload();
               } else if (left > 0) {
                 setTimeout(() => attemptReload(left - 1), 2500);
