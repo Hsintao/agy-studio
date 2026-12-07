@@ -687,6 +687,42 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   };
 }
 
+function resolveLineageRootFromStore(lineage, cid) {
+  const safeCid = typeof cid === 'string' && SAFE_CID_RE.test(cid) ? path.basename(cid) : '';
+  if (!safeCid || !lineage || typeof lineage !== 'object') return safeCid;
+  const byTo = lineage.byTo && typeof lineage.byTo === 'object' ? lineage.byTo : null;
+  const byFrom = lineage.byFrom && typeof lineage.byFrom === 'object' ? lineage.byFrom : null;
+  let rootCid = safeCid;
+  let matched = false;
+  if (byTo || byFrom) {
+    const visited = new Set([safeCid]);
+    let cur = safeCid;
+    for (let hop = 0; hop < 32; hop += 1) {
+      const parentEdge = byTo?.[cur];
+      const parentCid =
+        typeof parentEdge?.fromCid === 'string' && SAFE_CID_RE.test(parentEdge.fromCid.trim())
+          ? path.basename(parentEdge.fromCid.trim())
+          : '';
+      if (!parentCid || visited.has(parentCid)) break;
+      matched = true;
+      visited.add(parentCid);
+      cur = parentCid;
+    }
+    rootCid = cur;
+    if (!matched && Array.isArray(byFrom?.[safeCid]) && byFrom[safeCid].length > 0) {
+      matched = true;
+    }
+  }
+  if (!matched && Array.isArray(lineage.edges)) {
+    const match = lineage.edges.find((e) => e && (e.toCid === safeCid || e.fromCid === safeCid));
+    if (match) {
+      const cand = typeof match.rootCid === 'string' ? match.rootCid.trim() : typeof match.fromCid === 'string' ? match.fromCid.trim() : '';
+      if (cand && SAFE_CID_RE.test(cand)) rootCid = path.basename(cand);
+    }
+  }
+  return rootCid;
+}
+
 /**
  * Distills a clean, zero-CoT `/boost` handoff brief from active failure signature,
  * Lineage Charter goals/guardrails, and bounded workspace diff stat.
@@ -715,19 +751,28 @@ export async function buildBoostHandoffBrief(payload = {}, opts = {}) {
   let guardrails = [];
   if (cid && stateDir) {
     const lineage = readJsonOrFallback(path.join(stateDir, 'handoff-lineage.json'), null);
-    const edges = Array.isArray(lineage?.edges) ? lineage.edges : [];
-    const match = edges.find((e) => e && (e.toCid === cid || e.fromCid === cid));
-    const rootCid = typeof match?.rootCid === 'string' && SAFE_CID_RE.test(match.rootCid)
-      ? match.rootCid
-      : typeof match?.fromCid === 'string' && SAFE_CID_RE.test(match.fromCid)
-        ? match.fromCid
-        : cid;
+    const rootCid = resolveLineageRootFromStore(lineage, cid);
     const charter = readJsonOrFallback(path.join(stateDir, 'lineage-charter', `${path.basename(rootCid)}.json`), null);
     if (charter && typeof charter === 'object') {
-      rootGoal = sanitizeInlineText(charter.rootGoal || charter.goal || '', 220);
-      const rawGuardrails = Array.isArray(charter.guardrails) ? charter.guardrails : [];
+      rootGoal = sanitizeInlineText(
+        charter.derivedSummary?.goal ||
+          charter.userGoalOverride ||
+          charter.rootUserGoal ||
+          charter.rootGoal ||
+          charter.goal ||
+          '',
+        220
+      );
+      const rawGuardrails =
+        Array.isArray(charter.derivedSummary?.guardrails) && charter.derivedSummary.guardrails.length > 0
+          ? charter.derivedSummary.guardrails
+          : Array.isArray(charter.guardrails) && charter.guardrails.length > 0
+            ? charter.guardrails
+            : Array.isArray(charter.userGuardrails)
+              ? charter.userGuardrails
+              : [];
       guardrails = rawGuardrails
-        .map((g) => sanitizeInlineText(typeof g === 'string' ? g : g?.text || '', 120))
+        .map((g) => sanitizeInlineText(typeof g === 'string' ? g : g?.rule || g?.text || '', 120))
         .filter(Boolean)
         .slice(0, 3);
     }

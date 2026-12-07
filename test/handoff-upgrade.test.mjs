@@ -32,13 +32,14 @@ const {
 const { buildCharterViewModel, redistillLineageCharter, syncAndBuildLineageCharter, updateLineageCharter } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'lineage-charter.mjs')).href
 );
-const { isNoiseUserTurn } = await import(
-  pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'charter-distill.mjs')).href
-);
 const {
   CHARTER_DISTILL_VERSION,
+  buildCleanFallbackCharter,
+  cleanCharterSnippet,
   collectChainDistillEvidence,
   distillCharterWithFlash,
+  isNoiseUserTurn,
+  parseCheckpointSections,
   sanitizeDistilledCharterPayload,
 } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'charter-distill.mjs')).href
@@ -1625,6 +1626,118 @@ test('Live Lineage Charter Card UI renders distill badge, currentState strip, st
   }
 });
 
+test('Live Lineage Charter Card UI renders pinnedTargets chips inside Goal section, updates viewSig & dismisses with ptgt id', async () => {
+  const { JSDOM } = await import('jsdom');
+  const { createLineageCharterCardView } = await import(
+    pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'lineage-charter-card.mjs')).href
+  );
+
+  const dom = new JSDOM('<!DOCTYPE html><body></body>');
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+
+  try {
+    const ops = [];
+    const card = createLineageCharterCardView({
+      onMutate: async (patch) => {
+        ops.push(patch);
+        return true;
+      },
+    });
+    dom.window.document.body.appendChild(card.el);
+
+    const baseView = {
+      rootCid: 'ui-ptgt-0',
+      cid: 'ui-ptgt-1',
+      revision: 1,
+      hopIndex: 1,
+      hopNodes: [
+        { hopIndex: 0, cid: 'ui-ptgt-0', title: 'Root', isCurrent: false },
+        { hopIndex: 1, cid: 'ui-ptgt-1', title: 'Now', isCurrent: true },
+      ],
+      rootGoal: 'Optimize model metrics',
+      effectiveGoal: 'Optimize model metrics',
+      currentState: '',
+      distillStatus: 'ready',
+      distilledAtMs: 123456,
+      milestones: [],
+      guardrails: [],
+      tombstones: [],
+      chainArtifacts: [],
+    };
+
+    // 1. Empty pinnedTargets -> row stays hidden / omitted
+    card.render({
+      cid: 'ui-ptgt-1',
+      expanded: true,
+      loading: false,
+      isZh: false,
+      view: { ...baseView, pinnedTargets: [] },
+    });
+    const targetsWrap = card.el.querySelector('.agy-hlb-targets');
+    assert.ok(targetsWrap && card.el.querySelector('.agy-hlb-sec-goal')?.contains(targetsWrap));
+    assert.equal(targetsWrap.hidden, true);
+    assert.equal(card.el.querySelectorAll('.agy-hlb-target-chip').length, 0);
+
+    // 2. Non-empty pinnedTargets -> viewSig updates and chips render inside Goal section
+    card.render({
+      cid: 'ui-ptgt-1',
+      expanded: true,
+      loading: false,
+      isZh: false,
+      view: {
+        ...baseView,
+        pinnedTargets: [
+          { id: 'ptgt:video1', key: 'video:gain', text: '视频>=2.0', hopIndex: 0 },
+          { id: 'ptgt:lat1', key: 'latency:ms', text: '延迟 <= 25ms', hopIndex: 1 },
+        ],
+      },
+    });
+    assert.equal(targetsWrap.hidden, false);
+    const chips = [...card.el.querySelectorAll('.agy-hlb-target-chip')];
+    assert.equal(chips.length, 2);
+    assert.equal(chips[0].querySelector('.agy-hlb-target-text')?.textContent, '视频>=2.0');
+    assert.equal(chips[1].querySelector('.agy-hlb-target-text')?.textContent, '延迟 <= 25ms');
+
+    // 3. Clicking × triggers dismiss RPC with t.id
+    chips[1].querySelector('.agy-hlb-target-rm')?.click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(ops, [{ op: 'dismiss', id: 'ptgt:lat1' }]);
+
+    // 4. Updating pinnedTargets text (same count/revision) invalidates viewSig and re-renders
+    card.render({
+      cid: 'ui-ptgt-1',
+      expanded: true,
+      loading: false,
+      isZh: false,
+      view: {
+        ...baseView,
+        pinnedTargets: [{ id: 'ptgt:video1', key: 'video:gain', text: '视频>=2.5', hopIndex: 1 }],
+      },
+    });
+    const updatedChips = [...card.el.querySelectorAll('.agy-hlb-target-chip')];
+    assert.equal(updatedChips.length, 1);
+    assert.equal(updatedChips[0].querySelector('.agy-hlb-target-text')?.textContent, '视频>=2.5');
+
+    // 5. Clearing pinnedTargets back to empty hides row again
+    card.render({
+      cid: 'ui-ptgt-1',
+      expanded: true,
+      loading: false,
+      isZh: false,
+      view: { ...baseView, pinnedTargets: [] },
+    });
+    assert.equal(targetsWrap.hidden, true);
+    assert.equal(card.el.querySelectorAll('.agy-hlb-target-chip').length, 0);
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    dom.window.close();
+  }
+});
+
 test('anchors-pill fetches getAnchorsStatus on route switch and mounts #agy-handoff-lineage-bar even while timer-waiting/busy', async () => {
   const { JSDOM } = await import('jsdom');
   const { createAnchorsPillRuntime } = await import(
@@ -2662,5 +2775,156 @@ test('A3 Charter Quantitative Target Retention: strict USER_EXPLICIT extraction,
   } finally {
     clearPendingHandoffNonces();
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Real-corpus hardening: stateDir DI isolation, cleanCharterSnippet bold/backtick repair, and amended duplicate step_index USER_INPUT coalescing', () => {
+  const { root, stateDir, brainDir, conversationsDir } = createTempHandoffEnv('agy-charter-hardening-');
+  const poisonRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-poison-state-'));
+  const prevEnvStateDir = process.env.ANTI_CLAUDE_STATE_DIR;
+  const writeTx = (cid, rows) => {
+    const p = path.join(brainDir, cid, '.system_generated', 'logs', 'transcript_full.jsonl');
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`, 'utf8');
+    return p;
+  };
+
+  try {
+    // 1. stateDir DI isolation when calling syncAndBuildLineageCharter without opts.stateDir / opts.lineageChain
+    clearPendingHandoffNonces();
+    process.env.ANTI_CLAUDE_STATE_DIR = poisonRoot;
+    registerPendingHandoffNonce({ nonce: 'e2e00001', fromCid: 'poison-root', compactionCount: 1 });
+    recordHandoffLineage(
+      { fromCid: 'poison-root', toCid: 'di-child', nonce: 'e2e00001', fromTitle: 'Poison', title: 'Poison · 续' },
+      { stateDir: poisonRoot }
+    );
+    registerPendingHandoffNonce({ nonce: 'e2e00002', fromCid: 'di-root', compactionCount: 1 });
+    recordHandoffLineage(
+      { fromCid: 'di-root', toCid: 'di-child', nonce: 'e2e00002', fromTitle: 'Real Root', title: 'Real Root · 续' },
+      { stateDir }
+    );
+    writeTx('di-root', [
+      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>DI_ROOT_GOAL_SENTINEL</USER_REQUEST>' },
+    ]);
+    writeTx('di-child', [
+      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Continue DI test</USER_REQUEST>' },
+    ]);
+    const diRes = syncAndBuildLineageCharter(
+      'di-child',
+      { stateDir, brainDir, conversationsDir },
+      { persist: false, opts: { skipDistill: true } }
+    );
+    assert.equal(diRes.rootCid, 'di-root');
+    assert.deepEqual(diRes.hopChainCids, ['di-root', 'di-child']);
+    assert.equal(diRes.rootUserGoal, 'DI_ROOT_GOAL_SENTINEL');
+
+    // 2. cleanCharterSnippet & fallback milestones: dangling `**:` / `:` and odd truncated backticks
+    assert.equal(
+      cleanCharterSnippet('- **Completed — Root-Cause Analysis**: details', 100),
+      'Completed — Root-Cause Analysis: details'
+    );
+    assert.equal(cleanCharterSnippet('- **Completed — Root-Cause Analysis**:', 100), 'Completed — Root-Cause Analysis');
+    assert.equal(cleanCharterSnippet('Completed — Root-Cause Analysis**:', 100), 'Completed — Root-Cause Analysis');
+
+    const longTickLine =
+      "Verified local Flash API config available via `loadProjectSuggestionsConfig()` -> `{ hasKey: true, model: 'gemini-3.8-flash' }`";
+    const truncatedTick = cleanCharterSnippet(longTickLine, 100, { stripUuid: true });
+    assert.ok(truncatedTick.length <= 100);
+    assert.ok(truncatedTick.endsWith('…'));
+    assert.equal((truncatedTick.match(/`/g) || []).length % 2, 0, `Odd backticks in: ${truncatedTick}`);
+    assert.ok(truncatedTick.includes('`loadProjectSuggestionsConfig()`'));
+
+    const parsedCp = parseCheckpointSections(
+      [
+        '## Progress',
+        '- **Completed — Root-Cause Analysis**:',
+        `- ${longTickLine}`,
+      ].join('\n')
+    );
+    const fb = buildCleanFallbackCharter({
+      hopNodes: [{ hopIndex: 0, cid: 'di-root', title: 'Test' }],
+      evidence: {
+        hops: [
+          {
+            hop: 'H0',
+            hopIndex: 0,
+            cid: 'di-root',
+            title: 'Test',
+            checkpoint: parsedCp,
+            latestSteps: [],
+            userTurns: [],
+            assistantTail: '',
+          },
+        ],
+      },
+      rootUserGoal: 'Test',
+    });
+    assert.ok(fb.milestones.length >= 2);
+    assert.equal(fb.milestones[0].text, 'Completed — Root-Cause Analysis');
+    for (const ms of fb.milestones) {
+      assert.equal(ms.text.endsWith('**:'), false, `Dangling **: in ${ms.text}`);
+      assert.equal(ms.text.endsWith(':'), false, `Dangling : in ${ms.text}`);
+      assert.equal((ms.text.match(/`/g) || []).length % 2, 0, `Unpaired backtick in ${ms.text}`);
+    }
+
+    // 3. Amended duplicate step_index USER_INPUT coalescing (single-pass & incremental watermark)
+    const txPath = writeTx('amend-hop', [
+      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Draft root goal</USER_REQUEST>' },
+      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Amended root goal</USER_REQUEST>' },
+      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'Which approach A or B?' },
+      {
+        step_index: 1086,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        content: '<USER_REQUEST>Partial draft 不要改</USER_REQUEST>',
+      },
+      {
+        step_index: 1086,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        content: '<USER_REQUEST>改为 Strategy B，必须严格对齐 baseline</USER_REQUEST>',
+      },
+    ]);
+    const amendRes = syncAndBuildLineageCharter(
+      'amend-hop',
+      { stateDir, brainDir, conversationsDir },
+      { persist: true, opts: { skipDistill: true } }
+    );
+    assert.equal(amendRes.rootUserGoal, 'Amended root goal');
+    const step1086Decs = amendRes.decisions.filter((d) => d.stepIdx === 1086);
+    assert.equal(step1086Decs.length, 1);
+    assert.equal(step1086Decs[0].userVerdict, '改为 Strategy B，必须严格对齐 baseline');
+    const step1086Grds = amendRes.guardrails.filter((g) => g.stepIdx === 1086);
+    assert.equal(step1086Grds.length, 1);
+    assert.equal(step1086Grds[0].rule, '改为 Strategy B，必须严格对齐 baseline');
+
+    // Incremental append amending an existing step_index must overwrite in-place across watermarks
+    fs.appendFileSync(
+      txPath,
+      `${JSON.stringify({
+        step_index: 1086,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        content: '<USER_REQUEST>改为 Strategy C，严禁跳过回归测试</USER_REQUEST>',
+      })}\n`,
+      'utf8'
+    );
+    const amendIncRes = syncAndBuildLineageCharter(
+      'amend-hop',
+      { stateDir, brainDir, conversationsDir },
+      { persist: true, opts: { skipDistill: true } }
+    );
+    const incDecs = amendIncRes.decisions.filter((d) => d.stepIdx === 1086);
+    assert.equal(incDecs.length, 1);
+    assert.equal(incDecs[0].userVerdict, '改为 Strategy C，严禁跳过回归测试');
+    const incGrds = amendIncRes.guardrails.filter((g) => g.stepIdx === 1086);
+    assert.equal(incGrds.length, 1);
+    assert.equal(incGrds[0].rule, '改为 Strategy C，严禁跳过回归测试');
+  } finally {
+    if (prevEnvStateDir === undefined) delete process.env.ANTI_CLAUDE_STATE_DIR;
+    else process.env.ANTI_CLAUDE_STATE_DIR = prevEnvStateDir;
+    clearPendingHandoffNonces();
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(poisonRoot, { recursive: true, force: true });
   }
 });

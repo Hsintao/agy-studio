@@ -251,6 +251,30 @@ function resolveGitWorktreeRootFromPath(candidatePath) {
   return null;
 }
 
+function parseCoalescedJsonlSteps(lines) {
+  const steps = [];
+  const userSlotByStepIdx = new Map();
+  for (const line of lines) {
+    let step;
+    try {
+      step = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!step || typeof step !== 'object') continue;
+    if (step.type === 'USER_INPUT' && Number.isInteger(step.step_index) && step.step_index >= 0) {
+      const prevSlot = userSlotByStepIdx.get(step.step_index);
+      if (prevSlot !== undefined) {
+        steps[prevSlot] = step;
+        continue;
+      }
+      userSlotByStepIdx.set(step.step_index, steps.length);
+    }
+    steps.push(step);
+  }
+  return steps;
+}
+
 function scanHopTranscriptSignals(cid, transcriptPath, { startOffset = 0, isRootHop = false } = {}) {
   const result = {
     nextOffset: startOffset,
@@ -286,19 +310,16 @@ function scanHopTranscriptSignals(cid, transcriptPath, { startOffset = 0, isRoot
       if (nHead > 0) {
         const headStr = headBuf.subarray(0, nHead).toString('utf8');
         const headLines = headStr.split(/\r?\n/).filter(Boolean);
-        for (const line of headLines) {
-          try {
-            const step = JSON.parse(line);
-            if ((step?.source === 'USER_EXPLICIT' || step?.source === 'USER') && step?.type === 'USER_INPUT') {
-              const rawLines = unwrapHandoffUserRequestLines(step.content);
-              if (!rawLines || STATUS_POLL_NOISE_RE.test(rawLines) || SYNTHETIC_SYSTEM_INPUT_RE.test(rawLines)) continue;
-              const unwrapped = stripHandoffPromptToUserFocus(rawLines).replace(/\s+/g, ' ').trim();
-              if (unwrapped) {
-                result.hopFirstGoal = sanitizeUntrustedSummaryBlock(redactSensitiveText(unwrapped), 900);
-                break;
-              }
+        for (const step of parseCoalescedJsonlSteps(headLines)) {
+          if ((step?.source === 'USER_EXPLICIT' || step?.source === 'USER') && step?.type === 'USER_INPUT') {
+            const rawLines = unwrapHandoffUserRequestLines(step.content);
+            if (!rawLines || STATUS_POLL_NOISE_RE.test(rawLines) || SYNTHETIC_SYSTEM_INPUT_RE.test(rawLines)) continue;
+            const unwrapped = stripHandoffPromptToUserFocus(rawLines).replace(/\s+/g, ' ').trim();
+            if (unwrapped) {
+              result.hopFirstGoal = sanitizeUntrustedSummaryBlock(redactSensitiveText(unwrapped), 900);
+              break;
             }
-          } catch {}
+          }
         }
       }
     }
@@ -337,14 +358,7 @@ function scanHopTranscriptSignals(cid, transcriptPath, { startOffset = 0, isRoot
     const lines = slice.subarray(startIdx, lastNl + 1).toString('utf8').split(/\r?\n/).filter(Boolean);
 
     let prevAssistantContent = '';
-    for (const line of lines) {
-      let step;
-      try {
-        step = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (!step || typeof step !== 'object') continue;
+    for (const step of parseCoalescedJsonlSteps(lines)) {
       const stepIdx = Number(step.step_index) || 0;
       if (stepIdx > result.lastStepIdx) result.lastStepIdx = stepIdx;
 
@@ -452,12 +466,30 @@ function scanHopTranscriptSignals(cid, transcriptPath, { startOffset = 0, isRoot
 
 function mergeDecisionsWithSupersession(existingDecisions, newDecisions) {
   const combined = [...existingDecisions];
-  const seenKeys = new Set(combined.map((d) => `${d.hopCid}:${d.stepIdx}`));
+  const idxByKey = new Map();
+  combined.forEach((d, idx) => idxByKey.set(`${d.hopCid}:${d.stepIdx}`, idx));
 
   for (const dec of newDecisions) {
     const idKey = `${dec.hopCid}:${dec.stepIdx}`;
-    if (seenKeys.has(idKey)) continue;
-    seenKeys.add(idKey);
+    const existingIdx = idxByKey.get(idKey);
+    if (existingIdx !== undefined) {
+      const prevEntry = combined[existingIdx];
+      combined[existingIdx] = {
+        ...dec,
+        proposalAnchor: dec.proposalAnchor || prevEntry.proposalAnchor || '',
+        supersededBy: prevEntry.supersededBy || dec.supersededBy || '',
+      };
+      if (dec.topicKey || dec.isPivot) {
+        for (let i = 0; i < existingIdx; i += 1) {
+          const prev = combined[i];
+          if (!prev.supersededBy && dec.topicKey && prev.topicKey && prev.topicKey === dec.topicKey) {
+            prev.supersededBy = `${dec.hopCid.slice(0, 8)}#${dec.stepIdx}`;
+          }
+        }
+      }
+      continue;
+    }
+    idxByKey.set(idKey, combined.length);
 
     if (dec.topicKey || dec.isPivot) {
       for (const prev of combined) {
@@ -475,11 +507,16 @@ function mergeDecisionsWithSupersession(existingDecisions, newDecisions) {
 
 function mergeGuardrails(existingGuardrails, newGuardrails) {
   const combined = [...existingGuardrails];
-  const seen = new Set(combined.map((g) => `${g.hopCid}:${g.stepIdx}`));
+  const idxByKey = new Map();
+  combined.forEach((g, idx) => idxByKey.set(`${g.hopCid}:${g.stepIdx}`, idx));
   for (const g of newGuardrails) {
     const k = `${g.hopCid}:${g.stepIdx}`;
-    if (seen.has(k)) continue;
-    seen.add(k);
+    const existingIdx = idxByKey.get(k);
+    if (existingIdx !== undefined) {
+      combined[existingIdx] = { ...g };
+      continue;
+    }
+    idxByKey.set(k, combined.length);
     combined.push({ ...g });
   }
   return combined.slice(-MAX_STORED_GUARDRAILS);
@@ -1206,12 +1243,15 @@ export function syncAndBuildLineageCharter(
     };
   }
 
-  const lineage = resolveHandoffLineageForCid(cid, opts);
+  const baseOpts = opts && typeof opts === 'object' ? opts : {};
+  const lineageOpts = baseOpts.stateDir ? baseOpts : { ...baseOpts, stateDir: paths.stateDir };
+  const lineage =
+    baseOpts.lineageChain !== undefined ? baseOpts.lineageChain : resolveHandoffLineageForCid(cid, lineageOpts);
   const chainTip = resolveLineageChainTip(cid, lineage, {
     brainDir: paths.brainDir,
-    conversationsDir: paths.conversationsDir || opts.conversationsDir || '',
+    conversationsDir: paths.conversationsDir || baseOpts.conversationsDir || '',
     currentTitle,
-    opts,
+    opts: lineageOpts,
   });
   const rootCid = chainTip.rootCid || cid;
   const tipCid = chainTip.tipCid || cid;
@@ -1308,11 +1348,15 @@ export function syncAndBuildLineageCharter(
       dirty = true;
     }
     if (scanned.kvAssertions.length > 0) {
-      const seenKv = new Set(doc.kvAssertions.map((x) => `${x.hopCid}:${x.stepIdx}:${x.key}:${x.value}`));
+      const idxByKv = new Map();
+      doc.kvAssertions.forEach((x, idx) => idxByKv.set(`${x.hopCid}:${x.stepIdx}:${x.key}`, idx));
       for (const kv of scanned.kvAssertions) {
-        const k = `${kv.hopCid}:${kv.stepIdx}:${kv.key}:${kv.value}`;
-        if (!seenKv.has(k)) {
-          seenKv.add(k);
+        const k = `${kv.hopCid}:${kv.stepIdx}:${kv.key}`;
+        const existingIdx = idxByKv.get(k);
+        if (existingIdx !== undefined) {
+          doc.kvAssertions[existingIdx] = kv;
+        } else {
+          idxByKv.set(k, doc.kvAssertions.length);
           doc.kvAssertions.push(kv);
         }
       }

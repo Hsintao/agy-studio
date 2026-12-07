@@ -23,6 +23,7 @@ import {
   buildPlanDelegationOverwrite,
   checkSubagentClusterGuard,
   checkSubagentRunCommandWaitGuard,
+  ensureFleetNudgeState,
   evaluateFleetPreInvocationNudge,
 } from '../studio/plugin/maga-opus-gate/hooks/lib/fleet-nudges.mjs';
 import { execFileSync } from 'node:child_process';
@@ -931,7 +932,7 @@ test('Unwrapped SSH/Docker/srun command families preserve remote read-only patro
   }
 });
 
-test('PreInvocation single-channel nudges handle cache_read_tokens+input_tokens (200k/300k), planner 6-step read spin, Rung-1 mutex & PostToolUse stepIdx dedup', () => {
+test('PreInvocation single-channel nudges handle cache_read_tokens+input_tokens (200k/300k), mode-aware 6/8 read spin, stable tail epoch, Rung-1 mutex & PostToolUse stepIdx dedup', () => {
   const dirs = makeTempDirs('fleet-nudges-');
   const transcriptPath = path.join(dirs.root, 'transcript.jsonl');
   const appendJsonl = (obj) => fs.appendFileSync(transcriptPath, `${JSON.stringify(obj)}\n`, 'utf8');
@@ -940,16 +941,111 @@ test('PreInvocation single-channel nudges handle cache_read_tokens+input_tokens 
   try {
     fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi', opusGateCheckpoints: { debug: true } }));
 
-    // 1. Planner 6 consecutive read_file steps after USER_INPUT -> Plan Exploration nudge once per epoch
+    // 1. User boundary requires >=8 explore steps (quiet at 6-7), fires Exploration copy once at 8; enter_plan_mode triggers Plan Exploration at 6
     const cidPlan = 'conv_nudge_plan_1';
     appendJsonl({ step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'Investigate main branch config' });
-    for (let s = 1; s <= 6; s += 1) {
+    for (let s = 1; s <= 7; s += 1) {
       appendJsonl({ step_index: s * 2 - 1, type: 'PLANNER_RESPONSE', status: 'DONE', input_tokens: 5000, cache_read_tokens: 20000, tool_calls: [{ name: 'read_file', args: { Path: `/repo/f${s}.py` } }] });
       appendJsonl({ step_index: s * 2, type: 'GENERIC', status: 'DONE', content: 'ok' });
+      if (s === 6 || s === 7) {
+        assert.deepEqual(
+          evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidPlan, transcriptPath }, opts),
+          {},
+          `USER_INPUT boundary must not nag prematurely at ${s} explore steps`
+        );
+      }
     }
-    const planNudge = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidPlan, transcriptPath }, opts);
-    assert.match(planNudge.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Plan Exploration\].*scout/);
+    appendJsonl({ step_index: 15, type: 'PLANNER_RESPONSE', status: 'DONE', input_tokens: 5000, cache_read_tokens: 20000, tool_calls: [{ name: 'read_file', args: { Path: '/repo/f8.py' } }] });
+    appendJsonl({ step_index: 16, type: 'GENERIC', status: 'DONE', content: 'ok' });
+    const userNudge = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidPlan, transcriptPath }, opts);
+    const userNudgeMsg = userNudge.injectSteps?.[0]?.systemMessage?.systemMessage || '';
+    assert.match(userNudgeMsg, /\[MAGA Fleet · Exploration\] 8 consecutive inline read\/search\/command steps without delegation\./);
+    assert.match(userNudgeMsg, /`scout`.*`runner`/);
+    assert.doesNotMatch(userNudgeMsg, /exit_plan_mode/);
     assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidPlan, transcriptPath }, opts), {}, 'same epoch fires only once');
+
+    // enter_plan_mode boundary triggers Plan Exploration at 6 steps once per epoch
+    const tpEnterPlan = path.join(dirs.root, 'enter-plan-transcript.jsonl');
+    const appendEnterPlan = (obj) => fs.appendFileSync(tpEnterPlan, `${JSON.stringify(obj)}\n`, 'utf8');
+    appendEnterPlan({ step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'Plan feature' });
+    appendEnterPlan({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'enter_plan_mode', args: {} }] });
+    for (let s = 1; s <= 6; s += 1) {
+      appendEnterPlan({ step_index: s * 2, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'read_file', args: { Path: `/repo/p${s}.mjs` } }] });
+      appendEnterPlan({ step_index: s * 2 + 1, type: 'GENERIC', status: 'DONE', content: 'ok' });
+    }
+    const enterPlanNudge = evaluateHookEvent(
+      { hookEventName: 'PreInvocation', conversationId: 'conv_enter_plan_6', transcriptPath: tpEnterPlan },
+      makeHookOpts(dirs, { transcriptPath: tpEnterPlan })
+    );
+    const enterPlanMsg = enterPlanNudge.injectSteps?.[0]?.systemMessage?.systemMessage || '';
+    assert.match(enterPlanMsg, /\[MAGA Fleet · Plan Exploration\] 6 consecutive inline read\/search steps/);
+    assert.match(enterPlanMsg, /exit_plan_mode/);
+    assert.deepEqual(
+      evaluateHookEvent(
+        { hookEventName: 'PreInvocation', conversationId: 'conv_enter_plan_6', transcriptPath: tpEnterPlan },
+        makeHookOpts(dirs, { transcriptPath: tpEnterPlan })
+      ),
+      {},
+      'enter_plan_mode epoch fires only once'
+    );
+
+    // Bug A regression: missing step_index across a growing >512KB sliding transcript tail must NOT re-trigger
+    const tpTail = path.join(dirs.root, 'sliding-tail-transcript.jsonl');
+    const padBlob = 'x'.repeat(2048);
+    const tailChunks = [];
+    for (let i = 0; i < 270; i += 1) {
+      tailChunks.push(JSON.stringify({ type: 'GENERIC', status: 'DONE', content: `old-${i}-${padBlob}` }));
+    }
+    tailChunks.push(JSON.stringify({ type: 'USER_INPUT', created_at: '2026-12-07T03:00:00Z', content: 'Investigate sliding tail' }));
+    for (let s = 1; s <= 8; s += 1) {
+      tailChunks.push(JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: `2026-12-07T03:00:0${s}Z`, tool_calls: [{ name: 'read_file', args: { Path: `/repo/t${s}.mjs` } }] }));
+      tailChunks.push(JSON.stringify({ type: 'GENERIC', content: `ok-${s}` }));
+    }
+    fs.writeFileSync(tpTail, `${tailChunks.join('\n')}\n`, 'utf8');
+    const cidTail = 'conv_sliding_tail_no_step_idx';
+    const optsTail = makeHookOpts(dirs, { transcriptPath: tpTail });
+    const tailFirst = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidTail, transcriptPath: tpTail }, optsTail);
+    assert.match(tailFirst.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Exploration\] 8 consecutive/);
+    const savedTailConv = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cidTail}.json`), 'utf8'));
+    assert.equal(typeof savedTailConv.fleetNudges?.plannerScoutEpoch, 'string');
+    assert.equal(ensureFleetNudgeState({ fleetNudges: { plannerScoutEpoch: savedTailConv.fleetNudges.plannerScoutEpoch } }).plannerScoutEpoch, savedTailConv.fleetNudges.plannerScoutEpoch);
+
+    // Grow file so tail-512KB slice shifts array index `i` of the SAME USER_INPUT row
+    for (let s = 9; s <= 14; s += 1) {
+      fs.appendFileSync(
+        tpTail,
+        [
+          JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: `2026-12-07T03:01:0${s - 9}Z`, tool_calls: [{ name: 'read_file', args: { Path: `/repo/t${s}.mjs` } }] }),
+          JSON.stringify({ type: 'GENERIC', content: `extra-${s}-${padBlob}` }),
+        ].join('\n') + '\n',
+        'utf8'
+      );
+    }
+    assert.deepEqual(
+      evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidTail, transcriptPath: tpTail }, optsTail),
+      {},
+      'sliding 512KB tail without step_index must keep deterministic epoch key and not re-trigger'
+    );
+
+    // New USER_INPUT without step_index starts a fresh epoch, and boundaryKind='start' requires >=8 steps
+    fs.appendFileSync(tpTail, `${JSON.stringify({ type: 'USER_INPUT', created_at: '2026-12-07T03:05:00Z', content: 'Investigate sliding tail' })}\n`, 'utf8');
+    for (let s = 1; s <= 8; s += 1) {
+      fs.appendFileSync(tpTail, `${JSON.stringify({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: `/repo/n${s}.mjs` } }] })}\n`, 'utf8');
+    }
+    assert.match(
+      evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidTail, transcriptPath: tpTail }, optsTail).injectSteps?.[0]?.systemMessage?.systemMessage || '',
+      /\[MAGA Fleet · Exploration\] 8 consecutive/
+    );
+
+    const tpStart = path.join(dirs.root, 'start-only-transcript.jsonl');
+    for (let s = 1; s <= 7; s += 1) {
+      fs.appendFileSync(tpStart, `${JSON.stringify({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: `/repo/s${s}.mjs` } }] })}\n`, 'utf8');
+    }
+    assert.equal(evaluateFleetPreInvocationNudge({}, tpStart), null, 'start boundary stays quiet at 7 explore steps');
+    fs.appendFileSync(tpStart, `${JSON.stringify({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: '/repo/s8.mjs' } }] })}\n`, 'utf8');
+    const convStart = {};
+    assert.match(evaluateFleetPreInvocationNudge(convStart, tpStart)?.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Exploration\] 8 consecutive/);
+    assert.equal(evaluateFleetPreInvocationNudge(convStart, tpStart), null);
 
     // 2. Context 200k / 300k bands + Rung-1 mutual exclusion
     const tpCtx = path.join(dirs.root, 'ctx-transcript.jsonl');

@@ -50,7 +50,7 @@ const SYNTHETIC_USER_PREFIX_RE =
   /^(?:\[(?:Message|board|plan review|MAGA\b|AGY Studio\b)|The following is a <SYSTEM_MESSAGE>)/i;
 
 const EXPLICIT_CORRECTION_RE =
-  /(?:不对|错了|改错|不要|别用|别再|别改|别把|改为|换成|不是这个|不是.{1,20}吗|重来|忘了|忘掉|太杂乱|太多了?|浮夸|没有多少|怎么看是|为什么.{0,12}(?:不是|没|会)|请改|应该用|应该改|去掉|删掉|清理掉|不然|注意.{0,10}(?:别|不要|不是))|\b(?:wrong|instead\s+of|use\s+\S+\s+instead|don['’]?t|do\s+not|shouldn['’]?t|revert|stop\s+doing|forgot|missed|broken|not\s+what|never\s+use|always\s+use|too\s+noisy|cluttered)\b/i;
+  /(?:不对|错了|改错|(?<!要)不要|别用|别再|别改|别把|改为|换成|不是这个|不是.{1,20}吗|重来|忘了|忘掉|太杂乱|太多了?|浮夸|没有多少|怎么看是|为什么.{0,12}(?:不是|没|会)|请改|应该用|应该改|去掉|删掉|清理掉|不然|注意.{0,10}(?:别|(?<!要)不要|不是))|\b(?:wrong|instead\s+of|use\s+\S+\s+instead|don['’]?t|do\s+not|shouldn['’]?t|revert|stop\s+doing|forgot|missed|broken|not\s+what|never\s+use|always\s+use|too\s+noisy|cluttered)\b/i;
 
 const ROT_SKIP_CHARS_RE = /[\s|'"`;&><*?{}\[\]$!\\()]/;
 const ROT_RULE_DOC_MAX = 25;
@@ -440,6 +440,115 @@ function readTranscriptLinesInjected(transcriptPath, fsImpl, maxBytes) {
   }
 }
 
+function parseCoalescedTranscriptSteps(loaded, { checkedFirstUserEcho = false, includeGenericHeaders = false } = {}) {
+  const steps = [];
+  const userSlotByStepIdx = new Map();
+  let lastEventMs = 0;
+  let seenFirstUser = checkedFirstUserEcho;
+
+  for (let i = 0; i < loaded.lines.length; i += 1) {
+    let raw;
+    try {
+      raw = JSON.parse(loaded.lines[i]);
+    } catch {
+      continue;
+    }
+    if (!raw || typeof raw !== 'object') continue;
+    const type = String(raw.type || '');
+    const source = String(raw.source || '');
+    const status = String(raw.status || '');
+    const hasExplicitStepIdx = Number.isInteger(raw.step_index) && raw.step_index >= 0;
+    const stepIndex = Number.isInteger(raw.step_index) ? raw.step_index : loaded.truncated ? i + 1 : i;
+    const createdAtMs = parseIsoTimestampMs(raw.created_at);
+    if (createdAtMs > lastEventMs) lastEventMs = createdAtMs;
+
+    if (type === 'USER_INPUT') {
+      if (!seenFirstUser) {
+        seenFirstUser = true;
+        if (isLearnEchoTranscript(raw.content)) {
+          return { skippedSelfEcho: true, steps: [], lastEventMs };
+        }
+      }
+      const rawStr = typeof raw.content === 'string' ? raw.content.trim() : '';
+      const rawSynthetic =
+        /^(?:The following is a <SYSTEM_MESSAGE>|\[(?:Message|board|plan review|MAGA\b|AGY Studio\b))/i.test(rawStr);
+      const cleanedRaw = source === 'USER_EXPLICIT' || source === 'USER' ? cleanHumanUserText(raw.content) : '';
+      const cleaned = source === 'USER_EXPLICIT' && !rawSynthetic ? cleanedRaw : '';
+      const isSynthetic =
+        rawSynthetic ||
+        !cleaned ||
+        SYNTHETIC_USER_PREFIX_RE.test(cleaned) ||
+        /<untrusted_(?:reference|historical_evidence)/i.test(cleaned);
+      const userStep = {
+        type,
+        source,
+        status,
+        stepIndex,
+        createdAtMs,
+        cleanedRaw,
+        cleaned,
+        isSynthetic,
+      };
+      if (hasExplicitStepIdx) {
+        const prevSlot = userSlotByStepIdx.get(raw.step_index);
+        if (
+          prevSlot !== undefined &&
+          (prevSlot === steps.length - 1 ||
+            (steps[prevSlot]?.cleanedRaw && userStep.cleanedRaw.startsWith(steps[prevSlot].cleanedRaw)))
+        ) {
+          steps[prevSlot] = userStep;
+          continue;
+        }
+        userSlotByStepIdx.set(raw.step_index, steps.length);
+      }
+      steps.push(userStep);
+      continue;
+    }
+
+    if (type === 'PLANNER_RESPONSE') {
+      // Strictly project ONLY tool_calls; never inspect thinking, rawThinking, thought, or content prose (I12).
+      const toolCalls = Array.isArray(raw.tool_calls)
+        ? raw.tool_calls
+            .filter((tc) => tc && typeof tc === 'object' && typeof tc.name === 'string')
+            .map((tc) => ({
+              id: typeof tc.id === 'string' ? tc.id : typeof tc.call_id === 'string' ? tc.call_id : '',
+              name: tc.name,
+              args: unwrapToolArgs(tc.args),
+            }))
+        : [];
+      steps.push({ type, source, status, stepIndex, createdAtMs, toolCalls });
+      continue;
+    }
+
+    if (type === 'GENERIC' && source === 'MODEL') {
+      const callId =
+        typeof raw.tool_call_id === 'string' ? raw.tool_call_id : typeof raw.call_id === 'string' ? raw.call_id : '';
+      if (includeGenericHeaders) {
+        // Inspect ONLY the header lines (timestamps + exitCode); never ingest tool output body (I11).
+        const header = parseGenericResultHeader(raw.content);
+        const ts = header.completedAtMs || header.createdAtMs || createdAtMs;
+        if (ts > lastEventMs) lastEventMs = ts;
+        steps.push({
+          type,
+          source,
+          status,
+          stepIndex,
+          createdAtMs: header.createdAtMs || createdAtMs,
+          completedAtMs: ts,
+          exitCode: header.exitCode,
+          isRunning: header.isRunning || status === 'RUNNING',
+          callId,
+        });
+      } else {
+        // Never inspect raw stdout/stderr bodies (I12 + firewall); keep only call status & ID.
+        steps.push({ type, source, status, stepIndex, createdAtMs, callId });
+      }
+    }
+  }
+
+  return { skippedSelfEcho: false, steps, lastEventMs };
+}
+
 export function harvestTranscriptSignals(
   cid,
   {
@@ -471,15 +580,14 @@ export function harvestTranscriptSignals(
   if (loaded.headEchoSentinel) return { ...empty, exists: true, skippedSelfEcho: true };
   if (!loaded.exists || (loaded.lines.length === 0 && loaded.headLines.length === 0)) return empty;
 
-  const steps = [];
   let checkedFirstUserEcho = false;
   let topicHeader = '';
-  const userInterventions = [];
-  let lastEventMs = 0;
+  let headStepZeroIntervention = null;
 
   // When a large transcript (>maxBytes) was tail-sliced, scan the 64KB head first so Step 0
   // self-echo sentinels (<LEARN> / [agy-learn-pack:v1]) and the session topicHeader are never missed.
   if (loaded.truncated && loaded.headLines.length > 0) {
+    let seenHeadStepIdx = null;
     for (let h = 0; h < loaded.headLines.length; h += 1) {
       let headRaw;
       try {
@@ -496,99 +604,48 @@ export function harvestTranscriptSignals(
           }
         }
         const headIdx = Number.isInteger(headRaw.step_index) ? headRaw.step_index : h;
+        if (seenHeadStepIdx !== null && headIdx !== seenHeadStepIdx) break;
+        seenHeadStepIdx = Number.isInteger(headRaw.step_index) && headRaw.step_index >= 0 ? headRaw.step_index : -1;
         const headSrc = String(headRaw.source || '');
-        if ((headSrc === 'USER_EXPLICIT' || headSrc === 'USER') && headIdx === 0 && !topicHeader) {
+        if ((headSrc === 'USER_EXPLICIT' || headSrc === 'USER') && headIdx === 0) {
           const cleanedHead = cleanHumanUserText(headRaw.content);
           if (cleanedHead) {
             topicHeader = redactCommandText(cleanedHead, 160);
-            if (isHumanCorrectionTurn(cleanedHead, 0) && userInterventions.length < maxUserTurns) {
-              userInterventions.push({
-                stepIndex: 0,
-                text: redactCommandText(cleanedHead, 280),
-                ts: parseIsoTimestampMs(headRaw.created_at),
-              });
-            }
+            headStepZeroIntervention = isHumanCorrectionTurn(cleanedHead, 0)
+              ? {
+                  stepIndex: 0,
+                  text: redactCommandText(cleanedHead, 280),
+                  ts: parseIsoTimestampMs(headRaw.created_at),
+                }
+              : null;
           }
         }
-        break;
+        if (seenHeadStepIdx < 0) break;
       }
     }
   }
 
-  for (let i = 0; i < loaded.lines.length; i += 1) {
-    let raw;
-    try {
-      raw = JSON.parse(loaded.lines[i]);
-    } catch {
-      continue;
-    }
-    if (!raw || typeof raw !== 'object') continue;
-    const type = String(raw.type || '');
-    const source = String(raw.source || '');
-    const status = String(raw.status || '');
-    const stepIndex = Number.isInteger(raw.step_index) ? raw.step_index : loaded.truncated ? i + 1 : i;
-    const createdAtMs = parseIsoTimestampMs(raw.created_at);
-    if (createdAtMs > lastEventMs) lastEventMs = createdAtMs;
+  const parsed = parseCoalescedTranscriptSteps(loaded, {
+    checkedFirstUserEcho,
+    includeGenericHeaders: true,
+  });
+  if (parsed.skippedSelfEcho) return { ...empty, exists: true, skippedSelfEcho: true };
 
-    if (type === 'USER_INPUT') {
-      if (!checkedFirstUserEcho) {
-        checkedFirstUserEcho = true;
-        if (isLearnEchoTranscript(raw.content)) {
-          return { ...empty, exists: true, skippedSelfEcho: true };
-        }
+  const { steps, lastEventMs } = parsed;
+  const userInterventions = headStepZeroIntervention ? [headStepZeroIntervention] : [];
+  for (const step of steps) {
+    if (step.type !== 'USER_INPUT' || (step.source !== 'USER_EXPLICIT' && step.source !== 'USER')) continue;
+    if (step.stepIndex === 0 && step.cleanedRaw && !topicHeader) {
+      topicHeader = redactCommandText(step.cleanedRaw, 160);
+    }
+    if (isHumanCorrectionTurn(step.cleanedRaw, step.stepIndex) && userInterventions.length < maxUserTurns) {
+      if (!(step.stepIndex === 0 && userInterventions.some((u) => u.stepIndex === 0))) {
+        userInterventions.push({
+          stepIndex: step.stepIndex,
+          text: redactCommandText(step.cleanedRaw, 280),
+          ts: step.createdAtMs,
+        });
       }
-      if (source === 'USER_EXPLICIT' || source === 'USER') {
-        const cleaned = cleanHumanUserText(raw.content);
-        if (stepIndex === 0 && !topicHeader && cleaned) {
-          topicHeader = redactCommandText(cleaned, 160);
-        }
-        if (isHumanCorrectionTurn(cleaned, stepIndex) && userInterventions.length < maxUserTurns) {
-          if (!(stepIndex === 0 && userInterventions.some((u) => u.stepIndex === 0))) {
-            userInterventions.push({
-              stepIndex,
-              text: redactCommandText(cleaned, 280),
-              ts: createdAtMs,
-            });
-          }
-        }
-      }
-      steps.push({ type, source, status, stepIndex, createdAtMs });
-      continue;
-    }
-
-    if (type === 'PLANNER_RESPONSE') {
-      // Strictly project ONLY tool_calls; never inspect thinking, rawThinking, or content prose (I12).
-      const toolCalls = Array.isArray(raw.tool_calls)
-        ? raw.tool_calls
-            .filter((tc) => tc && typeof tc === 'object' && typeof tc.name === 'string')
-            .map((tc) => ({
-              id: typeof tc.id === 'string' ? tc.id : typeof tc.call_id === 'string' ? tc.call_id : '',
-              name: tc.name,
-              args: unwrapToolArgs(tc.args),
-            }))
-        : [];
-      steps.push({ type, source, status, stepIndex, createdAtMs, toolCalls });
-      continue;
-    }
-
-    if (type === 'GENERIC' && source === 'MODEL') {
-      // Inspect ONLY the header lines (timestamps + exitCode); never ingest tool output body (I11).
-      const header = parseGenericResultHeader(raw.content);
-      const callId =
-        typeof raw.tool_call_id === 'string' ? raw.tool_call_id : typeof raw.call_id === 'string' ? raw.call_id : '';
-      const ts = header.completedAtMs || header.createdAtMs || createdAtMs;
-      if (ts > lastEventMs) lastEventMs = ts;
-      steps.push({
-        type,
-        source,
-        status,
-        stepIndex,
-        createdAtMs: header.createdAtMs || createdAtMs,
-        completedAtMs: ts,
-        exitCode: header.exitCode,
-        isRunning: header.isRunning || status === 'RUNNING',
-        callId,
-      });
     }
   }
 
@@ -881,66 +938,12 @@ export function extractCorrectionOutcomePairs(
     }
   }
 
-  const steps = [];
-  let lastEventMs = 0;
-
-  for (let i = 0; i < loaded.lines.length; i += 1) {
-    let raw;
-    try {
-      raw = JSON.parse(loaded.lines[i]);
-    } catch {
-      continue;
-    }
-    if (!raw || typeof raw !== 'object') continue;
-    const type = String(raw.type || '');
-    const source = String(raw.source || '');
-    const status = String(raw.status || '');
-    const stepIndex = Number.isInteger(raw.step_index) ? raw.step_index : loaded.truncated ? i + 1 : i;
-    const createdAtMs = parseIsoTimestampMs(raw.created_at);
-    if (createdAtMs > lastEventMs) lastEventMs = createdAtMs;
-
-    if (type === 'USER_INPUT') {
-      if (!checkedFirstUserEcho) {
-        checkedFirstUserEcho = true;
-        if (isLearnEchoTranscript(raw.content)) {
-          return { exists: true, skippedSelfEcho: true, pairs: [] };
-        }
-      }
-      const rawStr = typeof raw.content === 'string' ? raw.content.trim() : '';
-      const rawSynthetic =
-        /^(?:The following is a <SYSTEM_MESSAGE>|\[(?:Message|board|plan review|MAGA\b|AGY Studio\b))/i.test(rawStr);
-      const cleaned = source === 'USER_EXPLICIT' && !rawSynthetic ? cleanHumanUserText(raw.content) : '';
-      const isSynthetic =
-        rawSynthetic ||
-        !cleaned ||
-        SYNTHETIC_USER_PREFIX_RE.test(cleaned) ||
-        /<untrusted_(?:reference|historical_evidence)/i.test(cleaned);
-      steps.push({ type, source, status, stepIndex, createdAtMs, cleaned, isSynthetic });
-      continue;
-    }
-
-    if (type === 'PLANNER_RESPONSE') {
-      // Strictly project ONLY tool_calls; never inspect thinking, rawThinking, thought, or content prose (I12).
-      const toolCalls = Array.isArray(raw.tool_calls)
-        ? raw.tool_calls
-            .filter((tc) => tc && typeof tc === 'object' && typeof tc.name === 'string')
-            .map((tc) => ({
-              id: typeof tc.id === 'string' ? tc.id : typeof tc.call_id === 'string' ? tc.call_id : '',
-              name: tc.name,
-              args: unwrapToolArgs(tc.args),
-            }))
-        : [];
-      steps.push({ type, source, status, stepIndex, createdAtMs, toolCalls });
-      continue;
-    }
-
-    if (type === 'GENERIC' && source === 'MODEL') {
-      // Never inspect raw stdout/stderr bodies (I12 + firewall); keep only call status & ID.
-      const callId =
-        typeof raw.tool_call_id === 'string' ? raw.tool_call_id : typeof raw.call_id === 'string' ? raw.call_id : '';
-      steps.push({ type, source, status, stepIndex, createdAtMs, callId });
-    }
-  }
+  const parsed = parseCoalescedTranscriptSteps(loaded, {
+    checkedFirstUserEcho,
+    includeGenericHeaders: false,
+  });
+  if (parsed.skippedSelfEcho) return { exists: true, skippedSelfEcho: true, pairs: [] };
+  const { steps, lastEventMs } = parsed;
 
   const pairs = [];
   let episodeEdits = [];

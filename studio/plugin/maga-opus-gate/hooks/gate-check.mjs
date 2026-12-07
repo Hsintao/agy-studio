@@ -278,14 +278,47 @@ function foldTouchLog(conv, touchLogFile) {
   return dirty;
 }
 
+function resolveLineageRootFromStore(lineage, cid) {
+  const safeCid = getSafeCid(cid);
+  if (!safeCid || !lineage || typeof lineage !== 'object') {
+    return { rootCid: safeCid || cid, edgeMeta: null };
+  }
+  const byTo = lineage.byTo && typeof lineage.byTo === 'object' ? lineage.byTo : null;
+  const byFrom = lineage.byFrom && typeof lineage.byFrom === 'object' ? lineage.byFrom : null;
+  let rootCid = safeCid;
+  let edgeMeta = null;
+  if (byTo || byFrom) {
+    const visited = new Set([safeCid]);
+    let cur = safeCid;
+    for (let hop = 0; hop < 32; hop += 1) {
+      const parentEdge = byTo?.[cur];
+      const parentCid = getSafeCid(parentEdge?.fromCid);
+      if (!parentCid || visited.has(parentCid)) break;
+      if (!edgeMeta) edgeMeta = parentEdge;
+      visited.add(parentCid);
+      cur = parentCid;
+    }
+    rootCid = cur;
+    if (!edgeMeta && Array.isArray(byFrom?.[safeCid]) && byFrom[safeCid].length > 0) {
+      edgeMeta = byFrom[safeCid][byFrom[safeCid].length - 1];
+    }
+  }
+  if (rootCid === safeCid && !edgeMeta && Array.isArray(lineage.edges)) {
+    const match = lineage.edges.find((e) => e && (e.toCid === safeCid || e.fromCid === safeCid));
+    if (match) {
+      edgeMeta = match;
+      rootCid = getSafeCid(match.rootCid || match.fromCid || '') || safeCid;
+    }
+  }
+  return { rootCid, edgeMeta };
+}
+
 function detectDiscussPendingMarker(stateDir, cid, conv) {
   const lineage = stateDir ? readJsonSafe(path.join(stateDir, 'handoff-lineage.json'), null) : null;
-  const edges = Array.isArray(lineage?.edges) ? lineage.edges : [];
-  const match = edges.find((e) => e && (e.toCid === cid || e.fromCid === cid));
-  const rootCid = getSafeCid(match?.rootCid || match?.fromCid || '') || cid;
+  const { rootCid, edgeMeta } = resolveLineageRootFromStore(lineage, cid);
   const charter = rootCid && stateDir ? readJsonSafe(path.join(stateDir, 'lineage-charter', `${rootCid}.json`), null) : null;
-  if (match?.phase === 'DISCUSS_PENDING' || charter?.phaseOverride === 'DISCUSS_PENDING' || charter?.phase === 'DISCUSS_PENDING') {
-    const rev = charter?.revision ?? match?.ts ?? 1;
+  if (edgeMeta?.phase === 'DISCUSS_PENDING' || charter?.phaseOverride === 'DISCUSS_PENDING' || charter?.phase === 'DISCUSS_PENDING') {
+    const rev = charter?.revision ?? edgeMeta?.ts ?? 1;
     return { hash: sha1Short(`discuss:charter:${rootCid}:${rev}`), reason: 'DISCUSS_PENDING marker in Lineage Charter awaiting confirmation' };
   }
   const latestPlan = conv.lastPlanFile || conv.planFiles?.[conv.planFiles.length - 1] || '';
@@ -333,9 +366,10 @@ function detectSwarmModelFamily(norm) {
 
 /**
  * Guard `swarm` `add` / `model` declarations so workers named or briefed as Opus/Carbon
- * cannot silently fall back to the coordinator's default model when `model` is omitted or mismatched.
+ * cannot silently fall back to the coordinator's default model when `model` is omitted or mismatched,
+ * and unpinned generic workers on Carbon/Opus/Fleet sessions never silently inherit an expensive coordinator model.
  */
-export function evaluateSwarmModelDecl(args = {}) {
+export function evaluateSwarmModelDecl(args = {}, { parentModelName = '', fleetActive = false } = {}) {
   const safeArgs = args && typeof args === 'object' ? args : {};
   const action = String(safeArgs.action || '').trim().toLowerCase();
   if (action !== 'add' && action !== 'model') return { decision: 'allow' };
@@ -353,7 +387,19 @@ export function evaluateSwarmModelDecl(args = {}) {
       expected = /opus/i.test(fam) ? 'opus' : 'carbon';
     }
   }
-  if (!expected) return { decision: 'allow' };
+  if (!expected) {
+    if (
+      action === 'add' &&
+      !String(safeArgs.model || '').trim() &&
+      (fleetActive || /carbon|opus/i.test(String(parentModelName || '')))
+    ) {
+      const defaultModel = /^(?:verifier|audit|auditor|checker)(?:$|[-_\d])/i.test(name)
+        ? 'gemini-4-hydrogen-xhigh'
+        : 'gemini-4-neon-high';
+      return { decision: 'allow', overwrite: { model: defaultModel } };
+    }
+    return { decision: 'allow' };
+  }
 
   const norm = normalizeSwarmModelToken(safeArgs.model);
   const ok = expected === 'opus' ? /claudeopus/.test(norm) : /gemini4carbon/.test(norm);
@@ -431,7 +477,10 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
     const args = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
     if (toolName === 'swarm') {
       if (payload.isSubagent === true || payload.parentConversationId || payload.parent_conversation_id) return emptyResult;
-      return evaluateSwarmModelDecl(args);
+      return evaluateSwarmModelDecl(args, {
+        parentModelName: payload.modelName,
+        fleetActive: isFleetPluginActive(opts),
+      });
     }
   }
 
@@ -1262,11 +1311,8 @@ if (isDirectCli()) {
         cwd: args.cwd || process.cwd(),
       });
     } else {
-      let payload = {};
-      try {
-        rawStdin = fs.readFileSync(0, 'utf8').trim();
-        if (rawStdin) payload = JSON.parse(rawStdin);
-      } catch {}
+      rawStdin = fs.readFileSync(0, 'utf8').trim();
+      const payload = rawStdin ? JSON.parse(rawStdin) : {};
       result = evaluateHookEvent(payload);
     }
   } catch {
@@ -1274,7 +1320,7 @@ if (isDirectCli()) {
       ? { ok: false, error: 'error' }
       : isPreflight
         ? { action: 'skip', reason: 'error' }
-        : rawStdin.includes('PreToolUse')
+        : /PreToolUse/.test(rawStdin)
           ? { decision: 'allow' }
           : {};
   }

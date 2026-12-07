@@ -228,6 +228,12 @@ test('Pillar 1 & 3B (Pillar 2 Retired): UTF-8 checkpoint cursor, G>=3 nudge, Han
     const synced = syncAnchorsPlugin({}, { stateDir, pluginsDir });
     assert.equal(synced.ok, true);
     assert.equal(synced.installed, true);
+    assert.ok(synced.files.includes('hooks/lib/anchor-paths.mjs'), 'syncAnchorsPlugin copies hooks/lib/anchor-paths.mjs');
+    assert.equal(
+      fs.existsSync(path.join(pluginsDir, 'maga-anchors', 'hooks', 'lib', 'anchor-paths.mjs')),
+      true,
+      'synced hooks/lib/anchor-paths.mjs must exist on disk'
+    );
     assert.equal(fs.existsSync(path.join(stateDir, 'anchor-proposals')), false, 'syncAnchorsPlugin prunes retired anchor-proposals dir');
 
     // UTF-8 partial trailing line safety on CHECKPOINT scan
@@ -1385,7 +1391,26 @@ test('PreInvocation charter sync: injects once per charter revision on lineage h
     path.join(REPO_ROOT, 'studio', 'plugin', 'maga-anchors', 'hooks', 'anchor-guard.mjs'),
     'utf8'
   );
-  assert.equal(/from\s+['"]\.\.?\//.test(guardSrc), false, 'anchor-guard.mjs must have zero external relative imports');
+  assert.equal(/from\s+['"]\.\.\//.test(guardSrc), false, 'anchor-guard.mjs must have zero external ../ relative imports');
+  for (const m of guardSrc.matchAll(/^\s*(?:import|export)\s+(?:[^'"`;]*?\s+from\s+)?['"]([^'"]+)['"]/gm)) {
+    const spec = m[1];
+    assert.ok(
+      spec.startsWith('node:') || spec.startsWith('./lib/'),
+      `anchor-guard.mjs must stay standalone (node: or ./lib/* only): unexpected import '${spec}'`
+    );
+  }
+  const guardLines = guardSrc.split('\n').length;
+  assert.ok(guardLines < 1650, `anchor-guard.mjs must stay < 1650 lines (got ${guardLines})`);
+
+  const helperSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'studio', 'plugin', 'maga-anchors', 'hooks', 'lib', 'anchor-paths.mjs'),
+    'utf8'
+  );
+  assert.equal(/from\s+['"]\.\.?\//.test(helperSrc), false, 'hooks/lib/anchor-paths.mjs must have zero relative imports');
+  for (const m of helperSrc.matchAll(/^\s*(?:import|export)\s+(?:[^'"`;]*?\s+from\s+)?['"]([^'"]+)['"]/gm)) {
+    const spec = m[1];
+    assert.ok(spec.startsWith('node:'), `hooks/lib/anchor-paths.mjs must use Node built-ins only: unexpected import '${spec}'`);
+  }
 
   clearPendingHandoffNonces();
   const stateDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-preinv-state-')));
@@ -2048,6 +2073,68 @@ test('A1: Zombie standing cron self-revocation, archived soft notice, human sing
     assert.equal(splitDeny.decision, 'deny');
     assert.match(splitDeny.reason, /cid-successor-split/);
   } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('resolveAnchorPaths isolates explicit antigravityDir from ambient ANTI_CLAUDE_* env overrides', () => {
+  const root = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-anchor-paths-env-')));
+  const customDir = path.join(root, 'custom-ag');
+  const explicitState = path.join(root, 'explicit-state');
+  const envRoot = path.join(root, 'env-ag');
+  const envState = path.join(root, 'env-state');
+  const envBrain = path.join(root, 'env-brain');
+  const envConversations = path.join(root, 'env-conversations');
+  const envAnnotations = path.join(root, 'env-annotations');
+
+  const envKeys = [
+    'ANTI_CLAUDE_ANTIGRAVITY_DIR',
+    'ANTI_CLAUDE_STATE_DIR',
+    'ANTI_CLAUDE_BRAIN_DIR',
+    'ANTI_CLAUDE_CONVERSATIONS_DIR',
+    'ANTI_CLAUDE_ANNOTATIONS_DIR',
+  ];
+  const savedEnv = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
+
+  try {
+    process.env.ANTI_CLAUDE_ANTIGRAVITY_DIR = envRoot;
+    process.env.ANTI_CLAUDE_STATE_DIR = envState;
+    process.env.ANTI_CLAUDE_BRAIN_DIR = envBrain;
+    process.env.ANTI_CLAUDE_CONVERSATIONS_DIR = envConversations;
+    process.env.ANTI_CLAUDE_ANNOTATIONS_DIR = envAnnotations;
+
+    // (a) Explicit antigravityDir must not be hijacked by ambient ANTI_CLAUDE_* env vars
+    const fromCustom = resolveAnchorPaths({ antigravityDir: customDir });
+    assert.equal(fromCustom.antigravityDir, customDir);
+    assert.equal(fromCustom.stateDir, path.join(customDir, 'anti-claude'));
+    assert.equal(fromCustom.conversationsDir, path.join(customDir, 'conversations'));
+    assert.equal(fromCustom.brainDir, path.join(customDir, 'brain'));
+    assert.equal(fromCustom.annotationsDir, path.join(customDir, 'annotations'));
+
+    // (b) Without antigravityDir, all process.env.ANTI_CLAUDE_* overrides remain honored
+    const fromEnv = resolveAnchorPaths({});
+    assert.equal(fromEnv.antigravityDir, envRoot);
+    assert.equal(fromEnv.stateDir, envState);
+    assert.equal(fromEnv.brainDir, envBrain);
+    assert.equal(fromEnv.conversationsDir, envConversations);
+    assert.equal(fromEnv.annotationsDir, envAnnotations);
+
+    const fromEmptyAg = resolveAnchorPaths({ antigravityDir: '' });
+    assert.equal(fromEmptyAg.stateDir, envState);
+    assert.equal(fromEmptyAg.brainDir, envBrain);
+
+    // (c) Explicit stateDir alongside explicit antigravityDir wins for stateDir without leaking env to siblings
+    const withExplicitState = resolveAnchorPaths({ antigravityDir: customDir, stateDir: explicitState });
+    assert.equal(withExplicitState.antigravityDir, customDir);
+    assert.equal(withExplicitState.stateDir, explicitState);
+    assert.equal(withExplicitState.conversationsDir, path.join(customDir, 'conversations'));
+    assert.equal(withExplicitState.brainDir, path.join(customDir, 'brain'));
+    assert.equal(withExplicitState.annotationsDir, path.join(customDir, 'annotations'));
+  } finally {
+    for (const k of envKeys) {
+      if (savedEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = savedEnv[k];
+    }
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

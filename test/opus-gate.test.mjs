@@ -29,6 +29,7 @@ const {
   getOpusGateStatus,
   dismissOpusGateProposal,
   buildOpusHandoffBrief,
+  buildBoostHandoffBrief,
   writeOpusGateProposal,
   readOpusGateProposal,
   handleOpusGateRpc,
@@ -2315,6 +2316,94 @@ test('A2: PreToolUse(swarm) enforces Opus/Carbon model family even during active
     );
     assert.equal(offModeMismatch.systemMessage, '');
     assert.match(offModeMismatch.metadata?.user_markdown || '', /gemini-4-hydrogen-tiered-high/);
+
+    // 6. Unpinned generic worker safety net on Carbon/Opus/Fleet sessions prevents silent inheritance
+    assert.deepEqual(
+      evaluateSwarmModelDecl({ action: 'add', name: 'worker-1', brief: 'Edit files' }, { fleetActive: true }),
+      { decision: 'allow', overwrite: { model: 'gemini-4-neon-high' } }
+    );
+    for (const verifierName of ['verifier', 'verifier-1', 'audit', 'auditor-2', 'checker_1']) {
+      assert.deepEqual(
+        evaluateSwarmModelDecl(
+          { action: 'add', name: verifierName, brief: 'Verify diff' },
+          { parentModelName: 'Gemini 4 Carbon (High)' }
+        ),
+        { decision: 'allow', overwrite: { model: 'gemini-4-hydrogen-xhigh' } },
+        `${verifierName} defaults to gemini-4-hydrogen-xhigh`
+      );
+    }
+    assert.deepEqual(
+      evaluateSwarmModelDecl(
+        { action: 'add', name: 'worker-1', model: 'gemini-4-hydrogen-high', brief: 'Edit files' },
+        { parentModelName: 'Claude Opus 5.5 (High)', fleetActive: true }
+      ),
+      { decision: 'allow' },
+      'explicit model on generic worker stays untouched'
+    );
+    assert.equal(
+      evaluateSwarmModelDecl(
+        { action: 'add', name: 'review-opus', brief: 'Review plan' },
+        { parentModelName: 'Gemini 4 Carbon (High)', fleetActive: true }
+      ).decision,
+      'deny',
+      'review-opus without model is still denied first even when fleetActive/Carbon'
+    );
+    assert.equal(
+      evaluateSwarmModelDecl(
+        { action: 'add', name: 'review-carbon', brief: 'Review diff' },
+        { parentModelName: 'Claude Opus 5.5 (High)', fleetActive: true }
+      ).decision,
+      'deny',
+      'review-carbon without model is still denied first even when fleetActive/Opus'
+    );
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: 'conv_swarm_unpinned_carbon',
+          modelName: 'Gemini 4 Carbon (High)',
+          toolCall: { name: 'swarm', args: { action: 'add', name: 'worker-1', brief: 'Implement' } },
+        },
+        hookOpts({ fleetEnabled: false })
+      ),
+      { decision: 'allow', overwrite: { model: 'gemini-4-neon-high' } }
+    );
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: 'conv_swarm_unpinned_opus',
+          modelName: 'Claude Opus 5.5 (High)',
+          toolCall: { name: 'swarm', args: { action: 'add', name: 'verifier-1', brief: 'Verify tests' } },
+        },
+        hookOpts({ fleetEnabled: false })
+      ),
+      { decision: 'allow', overwrite: { model: 'gemini-4-hydrogen-xhigh' } }
+    );
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: 'conv_swarm_pinned_fleet',
+          modelName: 'Gemini 4 Carbon (High)',
+          toolCall: { name: 'swarm', args: { action: 'add', name: 'worker-1', model: 'gemini-4-neon-high', brief: 'Implement' } },
+        },
+        hookOpts({ fleetEnabled: true })
+      ),
+      { decision: 'allow' }
+    );
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: 'conv_swarm_non_carbon_no_fleet',
+          modelName: 'Gemini 4 Neon (High)',
+          toolCall: { name: 'swarm', args: { action: 'add', name: 'worker-1', brief: 'Implement' } },
+        },
+        hookOpts({ fleetEnabled: false })
+      ),
+      { decision: 'allow' }
+    );
   } finally {
     dirs.cleanup();
   }
@@ -3274,4 +3363,172 @@ test('opus-gate-pill & autonomy-pill hold pending review proposals until subagen
       studioPrefs.dispose();
     }
   });
+});
+
+test('gate-check & buildBoostHandoffBrief resolve 2-hop byTo/byFrom lineage, v3 charter fields & PreToolUse malformed JSON fail-open', async () => {
+  const dirs = makeTempDirs('og-shadow-e2e-');
+  try {
+    const hop0 = 'conv_hop0_root';
+    const hop1 = 'conv_hop1_mid';
+    const hop2 = 'conv_hop2_tip';
+    const hookOpts = (extra = {}) => ({
+      stateDir: dirs.stateDir,
+      studioPrefsFile: dirs.studioPrefsFile,
+      quotaStateFile: dirs.quotaStateFile,
+      proposalsDir: dirs.proposalsDir,
+      pluginDataDir: dirs.pluginDataDir,
+      now: 996_000,
+      ...extra,
+    });
+
+    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateModel: 'opus' }));
+    fs.writeFileSync(
+      dirs.quotaStateFile,
+      JSON.stringify({ schema: 1, updatedAt: 996_000, claude: { fiveHourRemainingPct: 90, weeklyRemainingPct: 90 } })
+    );
+    fs.mkdirSync(path.join(dirs.stateDir, 'lineage-charter'), { recursive: true });
+    fs.mkdirSync(dirs.proposalsDir, { recursive: true });
+
+    // Real production handoff-lineage.json schema ({ schema: 1, byFrom, byTo }) across 2 hops
+    fs.writeFileSync(
+      path.join(dirs.stateDir, 'handoff-lineage.json'),
+      JSON.stringify({
+        schema: 1,
+        byFrom: {
+          [hop0]: [{ toCid: hop1, title: 'Hop 1', ts: 1000, nonce: 'aaaa1111', compactionCount: 0 }],
+          [hop1]: [{ toCid: hop2, title: 'Hop 2', ts: 2000, nonce: 'bbbb2222', compactionCount: 1 }],
+        },
+        byTo: {
+          [hop1]: { fromCid: hop0, fromTitle: 'Root', ts: 1000, nonce: 'aaaa1111' },
+          [hop2]: { fromCid: hop1, fromTitle: 'Hop 1', ts: 2000, nonce: 'bbbb2222' },
+        },
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dirs.stateDir, 'lineage-charter', `${hop0}.json`),
+      JSON.stringify({
+        schema: 1,
+        rootCid: hop0,
+        phase: 'DISCUSS_PENDING',
+        revision: 4,
+        userGoalOverride: 'User fallback goal',
+        derivedSummary: {
+          distillVersion: 3,
+          goal: 'Keep multi-hop lineage charter aligned across handoffs',
+          guardrails: [
+            { id: 'g1', rule: 'Never skip hermetic worktree tests' },
+            { id: 'g2', rule: 'Preserve zero-CoT privacy' },
+          ],
+        },
+      }),
+      'utf8'
+    );
+
+    // 1. Stop hook on hop2 walks 2 hops back to hop0 charter and detects DISCUSS_PENDING
+    const stopRes = evaluateHookEvent(
+      { hookEventName: 'Stop', conversationId: hop2, terminationReason: 'NO_TOOL_CALL' },
+      hookOpts()
+    );
+    assert.equal(stopRes.decision, 'continue');
+    assert.match(stopRes.reason || '', /\[MAGA Review Gate · plan\].*DISCUSS_PENDING/);
+
+    // Cycle guard: corrupted cycle in byTo terminates safely without infinite loop
+    const cycleA = 'conv_cycle_a';
+    const cycleB = 'conv_cycle_b';
+    fs.writeFileSync(
+      path.join(dirs.stateDir, 'handoff-lineage.json'),
+      JSON.stringify({
+        schema: 1,
+        byFrom: { [cycleA]: [{ toCid: cycleB, ts: 1 }], [cycleB]: [{ toCid: cycleA, ts: 2 }] },
+        byTo: { [cycleA]: { fromCid: cycleB, ts: 2 }, [cycleB]: { fromCid: cycleA, ts: 1 } },
+      }),
+      'utf8'
+    );
+    assert.deepEqual(
+      evaluateHookEvent({ hookEventName: 'Stop', conversationId: cycleA, terminationReason: 'NO_TOOL_CALL' }, hookOpts()),
+      {}
+    );
+
+    // Restore 2-hop lineage and check buildBoostHandoffBrief reading v3 derivedSummary.goal + guardrails[].rule
+    fs.writeFileSync(
+      path.join(dirs.stateDir, 'handoff-lineage.json'),
+      JSON.stringify({
+        schema: 1,
+        byFrom: {
+          [hop0]: [{ toCid: hop1, title: 'Hop 1', ts: 1000 }],
+          [hop1]: [{ toCid: hop2, title: 'Hop 2', ts: 2000 }],
+        },
+        byTo: {
+          [hop1]: { fromCid: hop0, fromTitle: 'Root', ts: 1000 },
+          [hop2]: { fromCid: hop1, fromTitle: 'Hop 1', ts: 2000 },
+        },
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dirs.proposalsDir, `${hop2}.json`),
+      JSON.stringify({
+        kind: 'debug',
+        escalationRung: 2,
+        recommendBoost: true,
+        errorSig: 'ERR_LINEAGE_SCHEMA',
+        errorSigCount: 4,
+        ts: Date.now(),
+        dismissed: false,
+      }),
+      'utf8'
+    );
+    const briefRes = await buildBoostHandoffBrief(
+      { cascadeId: hop2 },
+      { stateDir: dirs.stateDir, proposalsDir: dirs.proposalsDir, allowAnyDir: true }
+    );
+    assert.equal(briefRes.ok, true);
+    assert.match(briefRes.brief, /Keep multi-hop lineage charter aligned across handoffs/);
+    assert.match(briefRes.brief, /Never skip hermetic worktree tests/);
+    assert.match(briefRes.brief, /Preserve zero-CoT privacy/);
+
+    // Also verify userGoalOverride + charter.guardrails[].rule fallback when derivedSummary absent (on hop0 itself)
+    fs.writeFileSync(
+      path.join(dirs.stateDir, 'lineage-charter', `${hop0}.json`),
+      JSON.stringify({
+        schema: 1,
+        rootCid: hop0,
+        userGoalOverride: 'User pinned v3 goal override',
+        guardrails: [{ hopCid: hop0, stepIdx: 1, rule: 'Stay inside sibling worktree' }],
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dirs.proposalsDir, `${hop0}.json`),
+      JSON.stringify({ kind: 'debug', errorSig: 'ERR_ROOT_FALLBACK', errorSigCount: 3, ts: Date.now(), dismissed: false }),
+      'utf8'
+    );
+    const rootBrief = await buildBoostHandoffBrief(
+      { cascadeId: hop0 },
+      { stateDir: dirs.stateDir, proposalsDir: dirs.proposalsDir, allowAnyDir: true }
+    );
+    assert.match(rootBrief.brief, /User pinned v3 goal override/);
+    assert.match(rootBrief.brief, /Stay inside sibling worktree/);
+
+    // 2. CLI subprocess malformed JSON fail-open: PreToolUse emits {"decision":"allow"}, non-PreToolUse emits {}
+    const gateCliPath = path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'gate-check.mjs');
+    const preMalformed = spawnSync(process.execPath, [gateCliPath], {
+      input: '{"hookEventName":"PreToolUse", broken',
+      encoding: 'utf8',
+      env: { ...process.env, ANTI_CLAUDE_STATE_DIR: dirs.stateDir },
+    });
+    assert.equal(preMalformed.status, 0);
+    assert.deepEqual(JSON.parse(preMalformed.stdout.trim()), { decision: 'allow' });
+
+    const stopMalformed = spawnSync(process.execPath, [gateCliPath], {
+      input: '{"hookEventName":"Stop", broken',
+      encoding: 'utf8',
+      env: { ...process.env, ANTI_CLAUDE_STATE_DIR: dirs.stateDir },
+    });
+    assert.equal(stopMalformed.status, 0);
+    assert.deepEqual(JSON.parse(stopMalformed.stdout.trim()), {});
+  } finally {
+    dirs.cleanup();
+  }
 });

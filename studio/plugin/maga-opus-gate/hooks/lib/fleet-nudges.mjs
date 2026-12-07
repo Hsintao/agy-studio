@@ -8,7 +8,7 @@
  */
 import fs from 'node:fs';
 import { extractRemoteSubcommands, readTranscriptTailUtf8 } from './escalation.mjs';
-import { isComplexPlanText, sanitizePromptText } from './git-landing.mjs';
+import { isComplexPlanText, sanitizePromptText, sha1Short } from './git-landing.mjs';
 
 const PLAN_MENTIONS_DELEGATION_RE =
   /(?:Execution license:|\binvoke_subagent\b|\bsubagents?\b|子代理|`(?:runner|scout|worker|verifier)`|\b(?:runner|scout|worker|verifier)\s+subagent\b)/i;
@@ -42,10 +42,13 @@ const PLAN_EXPLORE_TOOLS = new Set([
 
 export function ensureFleetNudgeState(conv) {
   const src = conv?.fleetNudges && typeof conv.fleetNudges === 'object' ? conv.fleetNudges : {};
+  const epoch = src.plannerScoutEpoch;
+  const plannerScoutEpoch =
+    Number.isInteger(epoch) || (typeof epoch === 'string' && epoch.length > 0) ? epoch : -1;
   const state = {
     ctx200kSent: Boolean(src.ctx200kSent),
     ctx300kSent: Boolean(src.ctx300kSent),
-    plannerScoutEpoch: Number.isInteger(src.plannerScoutEpoch) ? src.plannerScoutEpoch : -1,
+    plannerScoutEpoch,
   };
   if (conv && typeof conv === 'object') conv.fleetNudges = state;
   return state;
@@ -269,10 +272,20 @@ function getPromptContextTokens(row) {
   return inTok + cacheTok;
 }
 
+function buildBoundaryEpochKey(row, boundaryKind, boundaryTc = null) {
+  if (Number.isInteger(row?.step_index)) return row.step_index;
+  const ts = String(row?.created_at ?? row?.createdAt ?? row?.timestamp ?? '').trim();
+  const contentHead = typeof row?.content === 'string' ? row.content.slice(0, 80) : '';
+  const tcAnchor = boundaryTc
+    ? `${String(boundaryTc.id || '')}:${String(boundaryTc.name || '')}:${JSON.stringify(boundaryTc.args || '').slice(0, 80)}`
+    : '';
+  return `${boundaryKind}:${sha1Short(ts || contentHead || tcAnchor)}`;
+}
+
 /**
  * Single-channel `PreInvocation` delegation nudge:
  * 1) Context >= 200k / >= 300k while recent 10 planner steps are >=70% noisy `run_command`/`read_file` with 0 subagents.
- * 2) Planner mode spinning >= 6 pure read/research turns since last user/plan/edit/subagent boundary.
+ * 2) Read-spin check: >=6 pure explore steps after `enter_plan_mode`, or >=8 after `user`/`start` boundary.
  */
 export function evaluateFleetPreInvocationNudge(conv, transcriptPath, { fsModule = fs } = {}) {
   const st = ensureFleetNudgeState(conv);
@@ -331,14 +344,14 @@ export function evaluateFleetPreInvocationNudge(conv, transcriptPath, { fsModule
     };
   }
 
-  // 2. Planner / pre-edit read-spin check (>=6 consecutive pure explore steps since boundary)
+  // 2. Planner / pre-edit read-spin check (>=6 after enter_plan_mode, >=8 after user/start)
   let boundaryIdx = 0;
   let boundaryKind = 'start';
   let exploreStreak = 0;
   for (let i = rows.length - 1; i >= 0; i -= 1) {
     const r = rows[i];
     if (PLAN_BOUNDARY_TYPES.has(r.type)) {
-      boundaryIdx = Number.isInteger(r.step_index) ? r.step_index : i;
+      boundaryIdx = buildBoundaryEpochKey(r, 'user');
       boundaryKind = 'user';
       break;
     }
@@ -351,7 +364,7 @@ export function evaluateFleetPreInvocationNudge(conv, transcriptPath, { fsModule
     for (const tc of tcs) {
       const name = String(tc?.name || '');
       if (PLAN_BOUNDARY_TOOLS.has(name) || EDIT_TOOLS.has(name)) {
-        boundaryIdx = Number.isInteger(r.step_index) ? r.step_index : i;
+        boundaryIdx = buildBoundaryEpochKey(r, name, tc);
         boundaryKind = name;
         hitBoundaryTool = true;
         onlyExplore = false;
@@ -373,19 +386,24 @@ export function evaluateFleetPreInvocationNudge(conv, transcriptPath, { fsModule
     }
   }
 
+  const minExploreStreak = boundaryKind === 'enter_plan_mode' ? 6 : 8;
   if (
     (boundaryKind === 'user' || boundaryKind === 'enter_plan_mode' || boundaryKind === 'start') &&
-    exploreStreak >= 6 &&
+    exploreStreak >= minExploreStreak &&
     st.plannerScoutEpoch !== boundaryIdx
   ) {
     st.plannerScoutEpoch = boundaryIdx;
+    const msg =
+      boundaryKind === 'enter_plan_mode'
+        ? `[MAGA Fleet · Plan Exploration] ${exploreStreak} consecutive inline read/search steps without delegation. ` +
+          'Spawn parallel `scout` subagent(s) (`model: "flash"`) for independent branch/log/codebase lookups and include `scout`/`runner`/`worker` steps in your `exit_plan_mode` plan.'
+        : `[MAGA Fleet · Exploration] ${exploreStreak} consecutive inline read/search/command steps without delegation. ` +
+          'Spawn parallel `scout` subagent(s) (`model: "flash"`) for multi-file/log/doc lookups or `runner` (`model: "pro"`) for iterative checks.';
     return {
       injectSteps: [
         {
           systemMessage: {
-            systemMessage:
-              `[MAGA Fleet · Plan Exploration] ${exploreStreak} consecutive inline read/search steps without delegation. ` +
-              'Spawn parallel `scout` subagent(s) (`model: "flash"`) for independent branch/log/codebase lookups and include `scout`/`runner`/`worker` steps in your `exit_plan_mode` plan.',
+            systemMessage: msg,
           },
         },
       ],

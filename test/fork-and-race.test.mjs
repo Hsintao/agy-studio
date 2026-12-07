@@ -472,9 +472,14 @@ test('landRaceWinner automatically prunes clean unmerged loser on success, while
     const firstLandGate = new Promise((resolve) => {
       releaseFirstLand = resolve;
     });
+    let markLandStarted = null;
+    const landStarted = new Promise((resolve) => {
+      markLandStarted = resolve;
+    });
     const slowLandOpts = {
       ...opts,
       landWorktreeFn: async (payload) => {
+        markLandStarted();
         landCalls += 1;
         await firstLandGate;
         return {
@@ -492,7 +497,7 @@ test('landRaceWinner automatically prunes clean unmerged loser on success, while
       },
     };
     const pLandA = landRaceWinner({ raceId: prep3.race.raceId, winnerId: 'a', pruneLosers: false }, slowLandOpts);
-    await new Promise((r) => setTimeout(r, 20));
+    await landStarted;
     const resLandB = await landRaceWinner({ raceId: prep3.race.raceId, winnerId: 'b', pruneLosers: false }, slowLandOpts);
     assert.equal(resLandB.ok, false);
     assert.equal(resLandB.error, 'race_land_in_progress');
