@@ -6,7 +6,6 @@ import esbuild from 'esbuild';
 import { REPO, gitLsFiles, readSrc } from './helpers/repo.mjs';
 
 const UNSAFE_DOM_RE = /\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/;
-const INLINE_STYLE_ATTR_RE = /\bstyle\s*=/;
 
 // Legacy studio/modules that render HTML templates intentionally; all other studio/modules/*.mjs must stay Pure-DOM.
 const HTML_TEMPLATE_STUDIO_MODULES = new Set([
@@ -53,10 +52,6 @@ test('L0 Static: Pure-DOM safety (zero unsafe HTML sinks in Remote PWA & Pure-DO
   for (const rel of pureDomStudioMods) {
     const code = stripJsComments(readSrc(rel));
     assert.equal(UNSAFE_DOM_RE.test(code), false, `Pure-DOM module ${rel} must not use unsafe HTML sinks`);
-    if (rel.startsWith('studio/modules/fork-race')) {
-      assert.equal(INLINE_STYLE_ATTR_RE.test(code), false, `${rel} must not inject inline style=`);
-      assert.equal(/\bnew\s+MutationObserver\b/.test(code), false, `${rel} must not spawn MutationObserver`);
-    }
   }
 
   const noObserverMods = gitLsFiles(['studio/modules/settings', 'studio/modules/studio-settings.mjs', 'user/src/modules']).filter(

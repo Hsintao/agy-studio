@@ -1,7 +1,7 @@
 /**
- * Standalone Project Governance Onboarding & Self-Evolution UI Controller.
+ * Standalone Project Governance UI Controller (`mode` + `gates` + `initProjectGit` + `/grill-me` Customize).
  * Renders the Cockpit Governance Card (for both Git & non-Git directories, independent of worktrees),
- * binds adopt / upgrade / relax / replay / init-git / /grill-me / dismiss / rollback actions,
+ * binds init-git / mode / gates / /grill-me / dismiss actions,
  * and computes Topbar governance chip state (`#agy-conv-project-bar .ag-cpb-gov`).
  */
 export function createProjectGovernanceUi(ctx) {
@@ -20,56 +20,46 @@ export function createProjectGovernanceUi(ctx) {
     return pState.pdWorkflowPolicyByProj?.[dirPath] || wsStatus?.workflowPolicy || pState.projectsWorkspaceStatusMap?.[dirPath]?.workflowPolicy || null;
   }
 
-  function isFpDismissed(dirPath, fp, badge) {
+  function isDismissed(dirPath, badge) {
     if (!dirPath) return false;
-    if (fp && pState.pdGovDismissedFpByProj?.[dirPath] === fp) return true;
+    if (pState.pdGovDismissedFpByProj?.[dirPath]) return true;
     return Boolean(badge?.dismissed);
   }
 
-  function formatArchetypeLabel(arch) {
-    const map = {
-      app: L('应用工程', 'App'),
-      infra: L('运维基建', 'Infra'),
-      exploration: L('实验探索', 'Exploration'),
-      prototype: L('原型工具', 'Prototype'),
-      docs: L('文档写作', 'Docs'),
-      unclassified: L('待识别', 'Unclassified'),
-    };
-    return map[arch] || arch || map.unclassified;
+  function formatModeLabel(mode) {
+    if (mode === 'worktree-only') return L('工作树隔离', 'Worktree-Only');
+    if (mode === 'protect-main') return L('保护主干', 'Protect main');
+    return L('观察记录', 'Observe');
   }
 
-  function formatModeLabel(mode, plain = false) {
-    if (plain) {
-      if (mode === 'worktree-only') return L('隔离运行', 'Isolated');
-      if (mode === 'protect-main') return L('保护主干', 'Protect main');
-      return L('宽松记录', 'Flexible');
-    }
-    return mode || 'observe';
+  function buildModeSegHtml(activeMode, attrName, busy) {
+    const modes = [
+      ['observe', L('观察', 'Observe')],
+      ['protect-main', L('护主干', 'Protect Main')],
+      ['worktree-only', L('工作树', 'Worktree')],
+    ];
+    return `<div class="ag-pd-wt-policy-seg" role="radiogroup" aria-label="${escapeHtml(L('Git 工作流保护级别', 'Git Workflow tier'))}">
+      ${modes
+        .map(
+          ([m, lbl]) =>
+            `<button type="button" class="ag-pd-wt-policy-btn" role="radio" ${attrName}="${m}" aria-checked="${activeMode === m ? 'true' : 'false'}"${busy ? ' disabled' : ''}>${escapeHtml(lbl)}</button>`
+        )
+        .join('')}
+    </div>`;
   }
 
-  function buildReplaySummaryTxt(dirPath, plain) {
-    const replayRes = pState.pdGovReplayByProj?.[dirPath] || null;
-    if (!replayRes || !replayRes.ok) return '';
-    if (replayRes.emptyHistory) {
-      return ` · ${L('暂无历史操作记录', 'No prior command history')}`;
-    }
-    const total = Number(replayRes.summary?.toolCallsEvaluated || 0);
-    const newlyBlocked = Number(replayRes.summary?.newlyFlaggedCount || 0);
-    const newlyAllowed = Number(replayRes.summary?.newlyAllowedCount || 0);
-    return plain
-      ? ` · ${L(`参考过去 ${total} 次操作：将多提醒 ${newlyBlocked} 次，减少打扰 ${newlyAllowed} 次`, `Checked ${total} past actions: +${newlyBlocked} prompts, -${newlyAllowed} relaxed`)}`
-      : ` · ${L(`回放 ${total} 次操作：新增拦截 ${newlyBlocked} 次，放行 ${newlyAllowed} 次`, `Replay ${total} calls: +${newlyBlocked} flagged, -${newlyAllowed} relaxed`)}`;
-  }
-
-  function formatLocalizedEvoReason(evo) {
-    if (!evo || typeof evo !== 'object') return '';
-    if (evo.direction === 'down' && Number(evo.hitCount) > 0) {
-      return L(
-        `近 7 天在 ${Number(evo.sessionCount || 0)} 个会话中拦截了 ${Number(evo.hitCount)} 次操作`,
-        `Past 7d: ${Number(evo.hitCount)} blocks across ${Number(evo.sessionCount || 0)} sessions`
-      );
-    }
-    return '';
+  function buildGateRowHtml(label, gateKey, options, activeVal, busy) {
+    return `<div class="ag-pd-wt-policy-row">
+      <span class="ag-pd-wt-policy-lbl">${escapeHtml(label)}</span>
+      <div class="ag-pd-wt-policy-seg" role="radiogroup" aria-label="${escapeHtml(label)}">
+        ${options
+          .map(
+            ([val, txt]) =>
+              `<button type="button" class="ag-pd-wt-policy-btn" role="radio" data-ag-pd-gov-gate="${gateKey}" data-ag-pd-gov-val="${val}" aria-checked="${activeVal === val ? 'true' : 'false'}"${busy ? ' disabled' : ''}>${escapeHtml(txt)}</button>`
+          )
+          .join('')}
+      </div>
+    </div>`;
   }
 
   function buildCockpitGovernanceCardHtml({ project, wsStatus, hasLocalDir }) {
@@ -82,36 +72,25 @@ export function createProjectGovernanceUi(ctx) {
       effectiveWs?.git || (Array.isArray(effectiveWs?.worktrees) && effectiveWs.worktrees.length > 0)
     );
 
-    const busy = Boolean(
-      pState.pdWtBusyKey === project.dirPath ||
-        pState.pdGovInitBusyByProj?.[project.dirPath] ||
-        pState.pdGovRollbackBusyByProj?.[project.dirPath]
-    );
-    const replayBusy = Boolean(pState.pdGovReplayBusyByProj?.[project.dirPath]);
-    const snapshotCount = Number(wfPolicy.snapshotMeta?.count || 0);
-    const evo = wfPolicy.gitState === 'ready' && wfPolicy.source === 'project' ? wfPolicy.evolution || null : null;
-    const rec = wfPolicy.source === 'default' ? wfPolicy.recommendation || null : null;
-
+    const busy = Boolean(pState.pdWtBusyKey === project.dirPath || pState.pdGovInitBusyByProj?.[project.dirPath]);
     const showNonGit =
       wfPolicy.gitState === 'none' &&
       !hasConfirmedGit &&
       wfPolicy.source === 'default' &&
-      Boolean(rec) &&
-      !isFpDismissed(project.dirPath, rec?.fingerprint, wfPolicy);
-    const showEvo = Boolean(evo) && !isFpDismissed(project.dirPath, evo?.fingerprint, null);
-
-    const rollbackBtnHtml =
-      snapshotCount > 0
-        ? `<button type="button" class="ag-pd-wt-nudge-btn ag-pd-gov-undo-btn" data-ag-pd-gov-rollback="true"${busy ? ' disabled' : ''}>${escapeHtml(L('撤销上次变更', 'Undo last change'))}</button>`
-        : '';
+      !isDismissed(project.dirPath, wfPolicy);
 
     if (showNonGit) {
       const initBusy = Boolean(pState.pdGovInitBusyByProj?.[project.dirPath]);
+      const initMode = pState.pdGovInitModeByProj?.[project.dirPath] || wfPolicy.mode || 'observe';
       const initLbl = initBusy ? L('初始化中…', 'Initializing…') : L('初始化 Git', 'Init Git');
       return `<div class="ag-pd-section ag-pd-gov-card" data-ag-pd-gov-card="true" data-kind="nogit">
         <div class="ag-pd-sec-hdr">
           <span class="ag-pd-sec-title">${L('协作与保护', 'Governance')}</span>
           <span class="ag-pd-gov-pill" data-kind="nogit">${escapeHtml(L('未初始化 Git', 'No Git'))}</span>
+        </div>
+        <div class="ag-pd-wt-policy-row">
+          <span class="ag-pd-wt-policy-lbl">${escapeHtml(L('初始级别', 'Tier'))}</span>
+          ${buildModeSegHtml(initMode, 'data-ag-pd-gov-init-mode', busy)}
         </div>
         <div class="ag-pd-wt-nudge ag-pd-gov-nudge" data-kind="nogit">
           <span class="ag-pd-wt-nudge-txt">${escapeHtml(L('当前目录尚未初始化 Git', 'Not a Git repository yet'))}</span>
@@ -124,81 +103,61 @@ export function createProjectGovernanceUi(ctx) {
       </div>`;
     }
 
-    if (showEvo) {
-      const plain = Boolean(evo.plainLanguageMode);
-      const fromLbl = formatModeLabel(evo.currentMode, plain);
-      const toLbl = formatModeLabel(evo.suggestedMode, plain);
-      const topReason = formatLocalizedEvoReason(evo);
-      const baseTxt = L(
-        `规则摩擦较多：建议从 ${fromLbl} 放宽至 ${toLbl}${topReason ? `（${topReason}）` : ''}`,
-        `Frequent blocks: relax ${fromLbl} -> ${toLbl}${topReason ? ` (${topReason})` : ''}`
-      );
-      const replayTxt = buildReplaySummaryTxt(project.dirPath, plain);
-      const acceptLbl = L('采纳放宽', 'Apply relax');
-      const replayBtnLbl = replayBusy
-        ? L('分析中…', 'Analyzing…')
-        : plain
-          ? L('看看会有什么不同', 'See difference')
-          : L('回放检验', 'Replay check');
-      return `<div class="ag-pd-section ag-pd-gov-card" data-ag-pd-gov-card="true" data-kind="down">
+    if (wfPolicy.gitState === 'ready' || hasConfirmedGit) {
+      const curMode = wfPolicy.mode || 'observe';
+      const gates = wfPolicy.gates && typeof wfPolicy.gates === 'object' ? wfPolicy.gates : {};
+      const reviewVal = gates.review || 'inherit';
+      const locksVal = gates.shellLocks || 'hook';
+      const remoteVal = gates.remoteKill || 'guarded';
+      return `<div class="ag-pd-section ag-pd-gov-card is-compact" data-ag-pd-gov-card="true" data-kind="policy">
         <div class="ag-pd-sec-hdr">
           <span class="ag-pd-sec-title">${L('协作与保护', 'Governance')}</span>
-          <span class="ag-pd-gov-pill" data-kind="down">${escapeHtml(L('建议放宽', 'Relax'))}</span>
+          <span class="ag-pd-gov-pill" data-kind="policy">${escapeHtml(formatModeLabel(curMode))}</span>
         </div>
-        <div class="ag-pd-wt-nudge ag-pd-gov-nudge" data-kind="down">
-          <span class="ag-pd-wt-nudge-txt">${escapeHtml(`${baseTxt}${replayTxt}`)}</span>
-          <div class="ag-pd-wt-nudge-acts">
-            <button type="button" class="ag-pd-wt-nudge-btn is-strong" data-ag-pd-gov-accept-evo="true"${busy ? ' disabled' : ''}>${escapeHtml(acceptLbl)}</button>
-            <button type="button" class="ag-pd-wt-nudge-btn" data-ag-pd-gov-replay="true"${busy || replayBusy ? ' disabled' : ''}>${escapeHtml(replayBtnLbl)}</button>
-            ${rollbackBtnHtml}
-            <button type="button" class="ag-pd-wt-nudge-btn" data-ag-pd-gov-dismiss="true"${busy ? ' disabled' : ''}>${escapeHtml(L('忽略此变化', 'Ignore'))}</button>
-          </div>
+        <div class="ag-pd-wt-policy-row">
+          <span class="ag-pd-wt-policy-lbl">${escapeHtml(L('护栏级别', 'Mode'))}</span>
+          ${buildModeSegHtml(curMode, 'data-ag-pd-gov-mode', busy)}
         </div>
-      </div>`;
-    }
-
-    if (snapshotCount > 0) {
-      const archLbl = formatArchetypeLabel(wfPolicy.archetype);
-      const modeLbl = formatModeLabel(wfPolicy.mode, false);
-      return `<div class="ag-pd-section ag-pd-gov-card is-compact" data-ag-pd-gov-card="true" data-kind="undo">
-        <div class="ag-pd-gov-undo-row">
-          <span class="ag-pd-gov-undo-meta">${escapeHtml(L(`已应用：${archLbl} · ${modeLbl}`, `Active: ${archLbl} · ${modeLbl}`))}</span>
-          ${rollbackBtnHtml}
+        ${buildGateRowHtml(
+          L('审查关卡', 'Review'),
+          'review',
+          [
+            ['inherit', L('全局', 'Global')],
+            ['off', L('关', 'Off')],
+            ['semi', L('半自动', 'Semi')],
+            ['auto', L('自动', 'Auto')],
+          ],
+          reviewVal,
+          busy
+        )}
+        ${buildGateRowHtml(
+          L('脚本锁', 'Locks'),
+          'shellLocks',
+          [
+            ['hook', L('Hook', 'Hook')],
+            ['launcher', L('启动器', 'Launcher')],
+          ],
+          locksVal,
+          busy
+        )}
+        ${buildGateRowHtml(
+          L('远端安全', 'Remote'),
+          'remoteKill',
+          [
+            ['guarded', L('共享护栏', 'Guarded')],
+            ['dedicated', L('独占自主', 'Dedicated')],
+          ],
+          remoteVal,
+          busy
+        )}
+        <div class="ag-pd-wt-policy-row">
+          <span class="ag-pd-wt-policy-lbl">${escapeHtml(L('交互定制', 'Interactive'))}</span>
+          <button type="button" class="ag-pd-wt-policy-custom" data-ag-pd-gov-customize="true"${busy ? ' disabled' : ''}>${escapeHtml(L('对话定制 (/grill-me)', 'Customize (/grill-me)'))}</button>
         </div>
       </div>`;
     }
 
     return '';
-  }
-
-  function triggerRollback(dirPath, onRefreshStatus) {
-    if (!dirPath || pState.pdGovRollbackBusyByProj?.[dirPath] || typeof window.__agProjectCall !== 'function') return;
-    pState.pdGovRollbackBusyByProj[dirPath] = true;
-    pHooks.renderProjectsView?.();
-    Promise.resolve(window.__agProjectCall('rollbackProjectGovernance', { dirPath }, 6000))
-      .then((res) => {
-        pState.pdGovRollbackBusyByProj[dirPath] = false;
-        if (rtState.disposed) return;
-        if (!res || !res.ok) {
-          showProjectsFloatingNotice(res?.error || L('撤销治理变更失败', 'Rollback failed'));
-          pHooks.renderProjectsView?.();
-          return;
-        }
-        if (res.workflowPolicy) {
-          pState.pdWorkflowPolicyByProj[dirPath] = res.workflowPolicy;
-        }
-        delete pState.pdGovReplayByProj[dirPath];
-        delete pState.pdGovDismissedFpByProj[dirPath];
-        const restoredLbl = res.restoredEntry?.mode || L('默认观察', 'default observe');
-        showProjectsFloatingNotice(L(`已撤销并恢复为 ${restoredLbl}`, `Rolled back to ${restoredLbl}`));
-        onRefreshStatus?.('', true);
-        pHooks.syncConvProjectTopbar?.();
-        pHooks.renderProjectsView?.();
-      })
-      .catch(() => {
-        pState.pdGovRollbackBusyByProj[dirPath] = false;
-        pHooks.renderProjectsView?.();
-      });
   }
 
   function bindCockpitGovernanceEvents({ el, project, onRefreshStatus, startNewChatInProject }) {
@@ -218,24 +177,23 @@ export function createProjectGovernanceUi(ctx) {
             pHooks.renderProjectsView?.();
             return;
           }
-          const prevSnapCount = Number(pState.pdWorkflowPolicyByProj?.[dirPath]?.snapshotMeta?.count || 0);
-          pState.pdWorkflowPolicyByProj[dirPath] = {
+          const policyMap = (pState.pdWorkflowPolicyByProj ||= {});
+          const prevWf = policyMap[dirPath] || {};
+          const nextGates = payload.gatesPatch
+            ? { ...(prevWf.gates || {}), ...payload.gatesPatch }
+            : payload.gates !== undefined
+              ? payload.gates
+              : prevWf.gates || null;
+          policyMap[dirPath] = {
+            ...prevWf,
             gitState: 'ready',
-            mode: payload.mode,
+            mode: payload.mode || prevWf.mode || 'observe',
             source: 'project',
             localGuardrailActive: false,
-            archetype: payload.archetype,
-            traits: payload.traits,
-            gates: payload.gates,
-            evolution: null,
-            snapshotMeta: res.snapshotMeta || { count: Math.min(10, prevSnapCount + 1), latestTs: Date.now(), latestReason: payload.overrideReason || '' },
+            gates: nextGates,
           };
-          delete pState.pdGovReplayByProj[dirPath];
-          delete pState.govOnboardingByProj[dirPath];
-          showProjectsFloatingNotice(noticeMsg, {
-            actionLabel: L('撤销', 'Undo'),
-            onAction: () => triggerRollback(dirPath, onRefreshStatus),
-          });
+          if (pState.govOnboardingByProj) delete pState.govOnboardingByProj[dirPath];
+          showProjectsFloatingNotice(noticeMsg);
           onRefreshStatus?.('', true);
           pHooks.syncConvProjectTopbar?.();
           pHooks.renderProjectsView?.();
@@ -246,34 +204,38 @@ export function createProjectGovernanceUi(ctx) {
         });
     };
 
+    el.querySelectorAll('[data-ag-pd-gov-init-mode]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const mode = btn.getAttribute('data-ag-pd-gov-init-mode') || 'observe';
+        (pState.pdGovInitModeByProj ||= {})[dirPath] = mode;
+        pHooks.renderProjectsView?.();
+      });
+    });
+
     el.querySelectorAll('[data-ag-pd-gov-init-git]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
         const wf = resolvePolicyBadge(dirPath);
-        const rec = wf?.recommendation;
-        if (!rec || pState.pdGovInitBusyByProj?.[dirPath] || typeof window.__agProjectCall !== 'function') return;
-        pState.pdGovInitBusyByProj[dirPath] = true;
+        if (pState.pdGovInitBusyByProj?.[dirPath] || typeof window.__agProjectCall !== 'function') return;
+        const mode = pState.pdGovInitModeByProj?.[dirPath] || wf?.mode || 'observe';
+        (pState.pdGovInitBusyByProj ||= {})[dirPath] = true;
         pHooks.renderProjectsView?.();
         Promise.resolve(
           window.__agProjectCall(
             'initProjectGit',
             {
               dirPath,
-              mode: rec.mode,
-              archetype: rec.archetype,
-              traits: rec.traits,
-              gates: rec.gates,
-              ...(Array.isArray(rec.suggestedLocalOnlyPaths) && rec.suggestedLocalOnlyPaths.length > 0
-                ? { localOnlyPaths: rec.suggestedLocalOnlyPaths }
-                : {}),
+              mode,
               overrideReason: 'initProjectGit from cockpit',
             },
             10000
           )
         )
           .then((res) => {
-            pState.pdGovInitBusyByProj[dirPath] = false;
+            (pState.pdGovInitBusyByProj ||= {})[dirPath] = false;
             if (rtState.disposed) return;
             if (!res || !res.ok) {
               if (res?.error === 'already_git') {
@@ -285,77 +247,51 @@ export function createProjectGovernanceUi(ctx) {
               pHooks.renderProjectsView?.();
               return;
             }
-            if (res.workflowPolicy) {
-              pState.pdWorkflowPolicyByProj[dirPath] = res.workflowPolicy;
-            }
-            delete pState.pdGovReplayByProj[dirPath];
-            delete pState.govOnboardingByProj[dirPath];
+            (pState.pdWorkflowPolicyByProj ||= {})[dirPath] = res.workflowPolicy || {
+              gitState: 'ready',
+              mode: res.appliedMode || mode,
+              source: 'project',
+              localGuardrailActive: false,
+              gates: null,
+            };
+            if (pState.pdGovInitModeByProj) delete pState.pdGovInitModeByProj[dirPath];
+            if (pState.govOnboardingByProj) delete pState.govOnboardingByProj[dirPath];
             const msg = res.downgradedFromWorktree
               ? L(
                   '已初始化 Git 并启用 protect-main（缺少 Git 提交身份，已自动降级以保障可用性）',
                   'Initialized Git with protect-main (downgraded from worktree-only: missing Git commit identity)'
                 )
-              : L(`已初始化 Git 并启用 ${res.appliedMode}`, `Initialized Git with ${res.appliedMode}`);
-            showProjectsFloatingNotice(msg, {
-              actionLabel: L('撤销', 'Undo'),
-              onAction: () => triggerRollback(dirPath, onRefreshStatus),
-            });
+              : L(`已初始化 Git 并启用 ${res.appliedMode || mode}`, `Initialized Git with ${res.appliedMode || mode}`);
+            showProjectsFloatingNotice(msg);
             onRefreshStatus?.('', true);
             pHooks.syncConvProjectTopbar?.();
             pHooks.renderProjectsView?.();
           })
           .catch(() => {
-            pState.pdGovInitBusyByProj[dirPath] = false;
+            (pState.pdGovInitBusyByProj ||= {})[dirPath] = false;
             pHooks.renderProjectsView?.();
           });
       });
     });
 
-    el.querySelectorAll('[data-ag-pd-gov-accept]').forEach((btn) => {
+    el.querySelectorAll('[data-ag-pd-gov-mode]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        const wf = resolvePolicyBadge(dirPath);
-        const rec = wf?.recommendation;
-        if (!rec) return;
-        applyPolicyPayload(
-          {
-            dirPath,
-            mode: rec.mode,
-            archetype: rec.archetype,
-            traits: rec.traits,
-            gates: rec.gates,
-            ...(Array.isArray(rec.suggestedLocalOnlyPaths) && rec.suggestedLocalOnlyPaths.length > 0
-              ? { localOnlyPaths: rec.suggestedLocalOnlyPaths }
-              : {}),
-            overrideReason: 'adopt governance recommendation',
-          },
-          L(`已启用 ${rec.mode}`, `Applied ${rec.mode}`)
-        );
+        const mode = btn.getAttribute('data-ag-pd-gov-mode') || '';
+        if (!mode) return;
+        applyPolicyPayload({ dirPath, mode }, L(`Git 护栏：${formatModeLabel(mode)}`, `Git guard: ${formatModeLabel(mode)}`));
       });
     });
 
-    el.querySelectorAll('[data-ag-pd-gov-accept-evo]').forEach((btn) => {
+    el.querySelectorAll('[data-ag-pd-gov-gate][data-ag-pd-gov-val]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        const wf = resolvePolicyBadge(dirPath);
-        const evo = wf?.evolution;
-        if (!evo) return;
-        applyPolicyPayload(
-          {
-            dirPath,
-            mode: evo.suggestedMode,
-            archetype: evo.suggestedArchetype,
-            traits: evo.suggestedTraits,
-            gates: evo.suggestedGates,
-            ...(Array.isArray(evo.suggestedLocalOnlyPaths) && evo.suggestedLocalOnlyPaths.length > 0
-              ? { localOnlyPaths: evo.suggestedLocalOnlyPaths }
-              : {}),
-            overrideReason: `evolution:${evo.direction}:${evo.suggestedMode}`,
-          },
-          L(`已放宽策略为 ${evo.suggestedMode}`, `Relaxed guard to ${evo.suggestedMode}`)
-        );
+        const gateKey = btn.getAttribute('data-ag-pd-gov-gate') || '';
+        const val = btn.getAttribute('data-ag-pd-gov-val') || '';
+        if (!gateKey || !val) return;
+        applyPolicyPayload({ dirPath, gatesPatch: { [gateKey]: val } }, L('已更新项目护栏门禁', 'Updated project governance gate'));
       });
     });
 
@@ -364,52 +300,10 @@ export function createProjectGovernanceUi(ctx) {
         e.preventDefault();
         e.stopPropagation();
         const prompt = L(
-          `请加载 project-governance skill，结合 /grill-me 方式帮我定制本项目（${project.name}）的协作与保护规则：先探测目录结构与周边特征，再向我确认关键偏好。`,
-          `Please load the project-governance skill and use a quick /grill-me flow to customize governance and collaboration rules for this project (${project.name}). Probe the folder structure first, then ask concise preference questions.`
+          `请加载 project-governance skill，结合 /grill-me 方式帮我定制本项目（${project.name}）的协作与保护规则：先检查目录结构与仓库状态，再向我确认关键偏好。`,
+          `Please load the project-governance skill and use a quick /grill-me flow to customize governance and collaboration rules for this project (${project.name}). Inspect the folder structure first, then ask concise preference questions.`
         );
         (startNewChatInProject || pHooks.startNewChatInProject)?.(project, prompt);
-      });
-    });
-
-    el.querySelectorAll('[data-ag-pd-gov-replay]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const wf = resolvePolicyBadge(dirPath);
-        const cand = wf?.evolution || wf?.recommendation;
-        if (!cand || pState.pdGovReplayBusyByProj?.[dirPath] || typeof window.__agProjectCall !== 'function') return;
-        const isEvo = Boolean(wf?.evolution);
-        pState.pdGovReplayBusyByProj[dirPath] = true;
-        pHooks.renderProjectsView?.();
-        Promise.resolve(
-          window.__agProjectCall(
-            'replayProjectGovernance',
-            {
-              dirPath,
-              candidateMode: isEvo ? cand.suggestedMode : cand.mode,
-              candidateArchetype: isEvo ? cand.suggestedArchetype : cand.archetype,
-              candidateTraits: isEvo ? cand.suggestedTraits : cand.traits,
-              candidateGates: isEvo ? cand.suggestedGates : cand.gates,
-              candidateLocalOnlyPaths: cand.suggestedLocalOnlyPaths,
-            },
-            12000
-          )
-        )
-          .then((res) => {
-            pState.pdGovReplayBusyByProj[dirPath] = false;
-            if (rtState.disposed) return;
-            if (!res || !res.ok || !res.replay) {
-              showProjectsFloatingNotice(res?.error || L('回放分析失败', 'Replay check failed'));
-              pHooks.renderProjectsView?.();
-              return;
-            }
-            pState.pdGovReplayByProj[dirPath] = res.replay;
-            pHooks.renderProjectsView?.();
-          })
-          .catch(() => {
-            pState.pdGovReplayBusyByProj[dirPath] = false;
-            pHooks.renderProjectsView?.();
-          });
       });
     });
 
@@ -417,34 +311,15 @@ export function createProjectGovernanceUi(ctx) {
       btn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        const wf = resolvePolicyBadge(dirPath);
-        const evo = wf?.source === 'project' ? wf?.evolution : null;
-        const rec = wf?.source === 'default' ? wf?.recommendation : null;
-        const fp = evo?.fingerprint || rec?.fingerprint || `manual:${wf?.mode || 'observe'}`;
-        const direction = evo ? evo.direction : 'init';
-        const reason = evo?.reasons?.[0] || rec?.reasons?.[0] || '';
-        pState.pdGovDismissedFpByProj[dirPath] = fp;
-        if (wf && pState.pdWorkflowPolicyByProj?.[dirPath]) {
+        (pState.pdGovDismissedFpByProj ||= {})[dirPath] = 'dismissed';
+        if (pState.pdWorkflowPolicyByProj?.[dirPath]) {
           pState.pdWorkflowPolicyByProj[dirPath] = {
             ...pState.pdWorkflowPolicyByProj[dirPath],
-            ...(evo ? { evolution: null } : { dismissed: true }),
+            dismissed: true,
           };
         }
         pHooks.syncConvProjectTopbar?.();
         pHooks.renderProjectsView?.();
-        if (typeof window.__agProjectCall === 'function') {
-          Promise.resolve(
-            window.__agProjectCall('dismissGovernanceEvolution', { dirPath, fingerprint: fp, direction, reason }, 5000)
-          ).catch(() => {});
-        }
-      });
-    });
-
-    el.querySelectorAll('[data-ag-pd-gov-rollback]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        triggerRollback(dirPath, onRefreshStatus);
       });
     });
   }
@@ -459,24 +334,12 @@ export function createProjectGovernanceUi(ctx) {
       cachedWs?.git || (Array.isArray(cachedWs?.worktrees) && cachedWs.worktrees.length > 0)
     );
 
-    const evo = wfPolicy.gitState === 'ready' && wfPolicy.source === 'project' ? wfPolicy.evolution || null : null;
-    if (evo && !isFpDismissed(project.dirPath, evo.fingerprint, null)) {
-      const label = L('治理: 建议放宽 · 查看', 'Guard: Relax · View');
-      const evoReason = formatLocalizedEvoReason(evo);
-      const title = evoReason
-        ? `${evoReason} · ${L('点击在项目驾驶舱处理', 'Click to review in Project Cockpit')}`
-        : L('点击在项目驾驶舱查看治理演化建议', 'Click to review governance suggestion in Cockpit');
-      return { show: true, kind: evo.direction, label, title, sig: `1:${evo.direction}:${evo.fingerprint}` };
-    }
-
-    const rec = wfPolicy.source === 'default' ? wfPolicy.recommendation || null : null;
     const isFresh = Boolean(pState.govOnboardingByProj?.[project.dirPath]);
     if (
       wfPolicy.gitState === 'none' &&
       !hasConfirmedGit &&
       isFresh &&
-      rec &&
-      !isFpDismissed(project.dirPath, rec.fingerprint, wfPolicy)
+      !isDismissed(project.dirPath, wfPolicy)
     ) {
       const label = L('未初始化 Git · 设置', 'No Git · Setup');
       const title = L('新项目初始化 · 点击前往驾驶舱确认或定制规则', 'New project setup · Click to configure governance');
@@ -485,7 +348,7 @@ export function createProjectGovernanceUi(ctx) {
         kind: 'onboarding',
         label,
         title,
-        sig: `1:onboard:${rec.fingerprint || rec.mode}`,
+        sig: `1:onboard:${wfPolicy.mode || 'observe'}`,
       };
     }
 

@@ -1604,7 +1604,7 @@ html[data-agy-motion="off"] #agy-maga-settings-trigger svg {
   color: var(--ms-muted);
 }
 
-.agy-ms-profile-traits {
+.agy-ms-profile-summary {
   margin-top: auto;
   padding-top: 3px;
   font-size: 10px;

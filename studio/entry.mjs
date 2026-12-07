@@ -17,7 +17,6 @@ import { createStepPlanBarRuntime } from './modules/step-plan-bar.mjs';
 import { createVerifyLandSignalRuntime } from './modules/verify-land-signal.mjs';
 import { cleanupLegacyRow1Pills, createAutonomyPillRuntime } from './modules/autonomy-pill.mjs';
 import { createProjectUsageRuntime } from './modules/project-usage.mjs';
-import { createForkRaceRuntime } from './modules/fork-race.mjs';
 import { createResumeBannerRuntime } from './modules/resume-banner.mjs';
 import { createScrollbarClampRuntime } from './modules/scrollbar-clamp.mjs';
 import { createStudioPrefsRuntime } from './modules/studio-prefs.mjs';
@@ -94,7 +93,6 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   const usage = createOverviewUsageRuntime({ motionThemes, studioPrefs });
   const overviewDigest = createOverviewDigestRuntime({ studioPrefs });
   const projectUsage = createProjectUsageRuntime({ motionThemes, studioPrefs });
-  const forkRace = createForkRaceRuntime();
   let autonomyPill = null;
   let handoffLineageBar = null;
   let stepPlanBar = null;
@@ -201,7 +199,6 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   kernel.register({ id: 'overview-usage', ...usage });
   kernel.register({ id: 'overview-digest', ...overviewDigest });
   kernel.register({ id: 'project-usage', ...projectUsage });
-  kernel.register({ id: 'fork-race', ...forkRace });
   kernel.register({ id: 'studio-settings', ...studioSettings });
 
   const offPrefsSync = studioPrefs.subscribe((_, reason) => {
