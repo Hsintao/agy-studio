@@ -288,37 +288,42 @@ test('studio-prefs supports 3-mode stepStreamMode (inline default) & sidebar pro
     assert.equal(dom.window.document.documentElement.getAttribute('data-agy-sb-cap-total'), '10');
     assert.ok(events.includes('cap'));
 
-    const streamHtml = renderL2Stream(prefsRt.get(), { modules: { claudeUxCodeFold: true } }, { studioPrefs: prefsRt, L: (_zh, en) => en });
-    assert.match(streamHtml, /data-ms-seg-val="inline"[^>]*aria-checked="true"/);
-    assert.match(streamHtml, /data-ms-seg-val="compact"/);
-    assert.match(streamHtml, /data-ms-seg-val="verbose"/);
-    assert.doesNotMatch(streamHtml, /对齐 Remote|Remote-like|matches Remote/i);
-    assert.match(streamHtml, /agy-ms-stream-preview[^>]*data-mode="inline"[^>]*data-hide-thinking="1"/);
-    assert.match(streamHtml, /agy-ms-sp-prose/);
-    assert.match(streamHtml, /agy-ms-sp-action is-summary/);
-    assert.match(streamHtml, /Explored files, Edited file, Ran command · 28s/);
-    assert.doesNotMatch(streamHtml, /Worked for 28s · Explored/);
-    assert.doesNotMatch(streamHtml, /agy-ms-sp-think/);
+    const streamEl = renderL2Stream(prefsRt.get(), { modules: { claudeUxCodeFold: true } }, { studioPrefs: prefsRt, L: (_zh, en) => en });
+    assert.equal(streamEl.querySelector('[data-ms-seg-val="inline"]')?.getAttribute('aria-checked'), 'true');
+    assert.ok(streamEl.querySelector('[data-ms-seg-val="compact"]'));
+    assert.ok(streamEl.querySelector('[data-ms-seg-val="verbose"]'));
+    assert.doesNotMatch(streamEl.textContent || '', /对齐 Remote|Remote-like|matches Remote/i);
+    const prevEl = streamEl.querySelector('.agy-ms-stream-preview');
+    assert.equal(prevEl?.getAttribute('data-mode'), 'inline');
+    assert.equal(prevEl?.getAttribute('data-hide-thinking'), '1');
+    assert.ok(streamEl.querySelector('.agy-ms-sp-prose'));
+    assert.ok(streamEl.querySelector('.agy-ms-sp-action.is-summary'));
+    assert.match(streamEl.textContent || '', /Explored files, Edited file, Ran command · 28s/);
+    assert.doesNotMatch(streamEl.textContent || '', /Worked for 28s · Explored/);
+    assert.equal(streamEl.querySelector('.agy-ms-sp-think'), null);
 
     await prefsRt.setStepStreamMode('compact');
-    const compactHtml = renderL2Stream(prefsRt.get(), { modules: { claudeUxCodeFold: true } }, { studioPrefs: prefsRt, L: (_zh, en) => en });
-    assert.match(compactHtml, /agy-ms-stream-preview[^>]*data-mode="compact"/);
-    assert.match(compactHtml, /agy-ms-sp-folded-tag/);
-    assert.doesNotMatch(compactHtml, /agy-ms-sp-detail-box/);
+    const compactEl = renderL2Stream(prefsRt.get(), { modules: { claudeUxCodeFold: true } }, { studioPrefs: prefsRt, L: (_zh, en) => en });
+    assert.equal(compactEl.querySelector('.agy-ms-stream-preview')?.getAttribute('data-mode'), 'compact');
+    assert.ok(compactEl.querySelector('.agy-ms-sp-folded-tag'));
+    assert.equal(compactEl.querySelector('.agy-ms-sp-detail-box'), null);
 
     await prefsRt.setStepStreamMode('verbose');
     prefsRt.patch({ hideThinkingProse: false }, { skipDaemon: true });
-    const verboseHtml = renderL2Stream(prefsRt.get(), { modules: { claudeUxCodeFold: true } }, { studioPrefs: prefsRt, L: (_zh, en) => en });
-    assert.match(verboseHtml, /agy-ms-stream-preview[^>]*data-mode="verbose"[^>]*data-hide-thinking="0"/);
-    assert.match(verboseHtml, /agy-ms-sp-detail-box/);
-    assert.match(verboseHtml, /agy-ms-sp-think/);
+    const verboseEl = renderL2Stream(prefsRt.get(), { modules: { claudeUxCodeFold: true } }, { studioPrefs: prefsRt, L: (_zh, en) => en });
+    const verbosePrev = verboseEl.querySelector('.agy-ms-stream-preview');
+    assert.equal(verbosePrev?.getAttribute('data-mode'), 'verbose');
+    assert.equal(verbosePrev?.getAttribute('data-hide-thinking'), '0');
+    assert.ok(verboseEl.querySelector('.agy-ms-sp-detail-box'));
+    assert.ok(verboseEl.querySelector('.agy-ms-sp-think'));
     prefsRt.patch({ hideThinkingProse: true }, { skipDaemon: true });
     await prefsRt.setStepStreamMode('inline');
 
-    const wsHtml = renderL2Workspace(prefsRt.get(), { modules: { claudeUxHideSidebarProjects: false } }, { state: {}, L: (_zh, en) => en });
-    assert.match(wsHtml, /data-ms-key="sidebarProjectCapEnabled"/);
-    assert.match(wsHtml, /data-ms-seg-key="sidebarProjectMaxPerProject"/);
-    assert.match(wsHtml, /data-ms-seg-key="sidebarProjectMaxTotal"/);
+    const wsHost = dom.window.document.createElement('div');
+    wsHost.appendChild(renderL2Workspace(prefsRt.get(), { modules: { claudeUxHideSidebarProjects: false } }, { state: {}, L: (_zh, en) => en }));
+    assert.ok(wsHost.querySelector('[data-ms-key="sidebarProjectCapEnabled"]'));
+    assert.ok(wsHost.querySelector('[data-ms-seg-key="sidebarProjectMaxPerProject"]'));
+    assert.ok(wsHost.querySelector('[data-ms-seg-key="sidebarProjectMaxTotal"]'));
 
     prefsRt.dispose();
   });

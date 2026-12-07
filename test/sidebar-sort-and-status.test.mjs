@@ -338,18 +338,20 @@ test('prefs-schema, studio-prefs & settings view handle sidebarProjectSortMode a
     assert.equal(dom.window.document.documentElement.getAttribute('data-agy-sb-sort'), 'recent');
     assert.equal(dom.window.document.documentElement.getAttribute('data-agy-sb-sort-cd'), '300');
 
-    const recentWsHtml = renderL2Workspace(prefsRt.get(), { modules: { claudeUxHideSidebarProjects: false } }, { state: {}, L: (_zh, en) => en });
-    assert.match(recentWsHtml, /data-ms-seg-key="sidebarProjectSortMode"/);
-    assert.match(recentWsHtml, /data-ms-seg-key="sidebarProjectSortCooldownSec"/);
+    const recentWsHost = dom.window.document.createElement('div');
+    recentWsHost.appendChild(renderL2Workspace(prefsRt.get(), { modules: { claudeUxHideSidebarProjects: false } }, { state: {}, L: (_zh, en) => en }));
+    assert.ok(recentWsHost.querySelector('[data-ms-seg-key="sidebarProjectSortMode"]'));
+    assert.ok(recentWsHost.querySelector('[data-ms-seg-key="sidebarProjectSortCooldownSec"]'));
 
     prefsRt.patch({ sidebarProjectSortMode: 'fixed', sidebarProjectSortCooldownSec: 60 }, { skipDaemon: true });
     assert.equal(dom.window.document.documentElement.getAttribute('data-agy-sb-sort'), 'fixed');
     assert.equal(dom.window.document.documentElement.getAttribute('data-agy-sb-sort-cd'), '60');
     assert.ok(events.includes('changed'));
 
-    const fixedWsHtml = renderL2Workspace(prefsRt.get(), { modules: { claudeUxHideSidebarProjects: false } }, { state: {}, L: (_zh, en) => en });
-    assert.match(fixedWsHtml, /data-ms-seg-key="sidebarProjectSortMode"/);
-    assert.doesNotMatch(fixedWsHtml, /data-ms-seg-key="sidebarProjectSortCooldownSec"/);
+    const fixedWsHost = dom.window.document.createElement('div');
+    fixedWsHost.appendChild(renderL2Workspace(prefsRt.get(), { modules: { claudeUxHideSidebarProjects: false } }, { state: {}, L: (_zh, en) => en }));
+    assert.ok(fixedWsHost.querySelector('[data-ms-seg-key="sidebarProjectSortMode"]'));
+    assert.equal(fixedWsHost.querySelector('[data-ms-seg-key="sidebarProjectSortCooldownSec"]'), null);
 
     prefsRt.dispose();
   });

@@ -583,7 +583,7 @@ test('subagent-footer mounts smart main pill for active/unread children, auto-re
     const mainPill = env.doc.getElementById('agy-main-subagent-pill');
     assert.ok(mainPill, 'Main pill mounts when an active subagent exists');
     assert.equal(mainPill.getAttribute('data-agy-sub-state'), 'running');
-    assert.match(mainPill.innerHTML, /Codebase Scout/, 'Main pill displays human role name');
+    assert.match(mainPill.querySelector('.agy-sub-name')?.textContent || '', /Codebase Scout/, 'Main pill displays human role name');
     assert.equal(mainPill.getAttribute('data-has-count'), '0', 'Killed history child does not inflate active badge count');
 
     // When all children become aged-out completed with no open side panel, main pill auto-exits cleanly
@@ -623,15 +623,15 @@ test('subagent-footer mounts smart main pill for active/unread children, auto-re
     assert.equal(mPill.getAttribute('data-agy-icon-only'), null);
     assert.equal(cPill.getAttribute('data-agy-icon-only'), null);
     assert.equal(sPill.getAttribute('data-agy-icon-only'), null);
-    assert.ok(mPill.innerHTML.includes('agy-sub-mname-full'));
-    assert.ok(mPill.innerHTML.includes('agy-sub-mname-short'));
-    assert.ok(mPill.innerHTML.includes('>Sonnet High<'));
-    assert.ok(cPill.innerHTML.includes('agy-sub-ctx-full'));
-    assert.ok(cPill.innerHTML.includes('agy-sub-ctx-pct'));
-    assert.ok(sPill.innerHTML.includes('agy-sub-spd-full'));
-    assert.ok(sPill.innerHTML.includes('agy-sub-spd-tight'));
-    assert.ok(sPill.innerHTML.includes('agy-sub-spd-sep'));
-    assert.ok(sPill.innerHTML.includes('agy-sub-spd-ttft'));
+    assert.ok(mPill.querySelector('.agy-sub-mname-full'));
+    assert.ok(mPill.querySelector('.agy-sub-mname-short'));
+    assert.equal(mPill.querySelector('.agy-sub-effort')?.textContent, 'Sonnet High');
+    assert.ok(cPill.querySelector('.agy-sub-ctx-full'));
+    assert.ok(cPill.querySelector('.agy-sub-ctx-pct'));
+    assert.ok(sPill.querySelector('.agy-sub-spd-full'));
+    assert.ok(sPill.querySelector('.agy-sub-spd-tight'));
+    assert.ok(sPill.querySelector('.agy-sub-spd-sep'));
+    assert.ok(sPill.querySelector('.agy-sub-spd-ttft'));
     rt.dispose();
   });
 });
@@ -1680,7 +1680,7 @@ test('subagent-footer, resume-banner and footer-unified recognize data-ag-ux-lan
       const sPill = subLeft.querySelector('[data-agy-sub-pill="speed"]');
       assert.ok(cPill && sPill, 'side-panel subagent pills mount');
       assert.match(cPill.title, /子代理上下文/, 'side-panel ctx tooltip switches to Chinese');
-      assert.match(sPill.innerHTML, /生成中…/, 'side-panel speed label switches to Chinese');
+      assert.match(sPill.querySelector('.agy-sub-spd-full')?.textContent || '', /生成中…/, 'side-panel speed label switches to Chinese');
       subRt.dispose();
 
       // Footer-unified Chinese Compacting check
@@ -5040,7 +5040,7 @@ test('studio/shared/prefs-schema.mjs is the single source of truth across build,
 test('usage-card-core scopes model breakdown to active Day/Week/Month bucket and supports bar/KPI linkage', async () => {
   const {
     computeModelView,
-    buildUsageBodyHtml,
+    buildUsageBody,
     resolveUsageInteraction,
   } = await import('../studio/modules/usage-card-core.mjs');
   const { createOverviewUsageRuntime } = await import('../studio/modules/overview-usage.mjs');
@@ -5258,11 +5258,11 @@ test('usage-card-core scopes model breakdown to active Day/Week/Month bucket and
     assert.equal(segEn.getAttribute('data-lang'), 'en');
     assert.deepEqual([...segEn.querySelectorAll('button')].map((b) => b.textContent), ['D', 'W', 'M']);
 
-    // Verify buildUsageBodyHtml static output for English historical slot
-    const enHtml = buildUsageBodyHtml({ data: sampleData, today, period: 'month', shift: 0, selectedBarIdx: 10, colorForModel }).bodyHtml;
-    assert.match(enHtml, /2026-10/);
-    assert.match(enHtml, />This month</);
-    assert.match(enHtml, />Selected 8\.0k · 8 req</);
+    // Verify buildUsageBody Pure-DOM output for English historical slot
+    const enBody = buildUsageBody({ data: sampleData, today, period: 'month', shift: 0, selectedBarIdx: 10, colorForModel, doc: d }).bodyEl;
+    assert.match(enBody.querySelector('.agy-usage-breakdown-title')?.textContent || '', /2026-10/);
+    assert.equal(enBody.querySelector('[data-agy-usage-action="reset-current"]')?.textContent, 'This month');
+    assert.equal(enBody.querySelector('.agy-usage-foot > span')?.textContent, 'Selected 8.0k · 8 req');
 
     // Pure opacity focus on chart bars (no boxy full-height gray column background)
     const usageCss = readFileSync(path.join(REPO, 'studio', 'styles', 'overview-usage.css'), 'utf8');
@@ -6361,11 +6361,20 @@ test('overview-digest: zero-DOM defaults (empty/snoozed/disabled), Pure-DOM card
   assert.equal(/backdrop-filter/i.test(usageCss), false);
   assert.match(usageCss, /#ag-claude-ov-sections #agy-ov-digest-card/);
 
-  const wsEn = renderL2Workspace({ ...DEFAULT_STUDIO_PREFS, maintenanceDigestEnabled: true }, { modules: {} }, { state: {}, L: (_z, e) => e });
-  assert.match(wsEn, /data-ms-key="maintenanceDigestEnabled"/);
-  assert.match(wsEn, /Overview Maintenance Digest/);
-  const wsZh = renderL2Workspace({ ...DEFAULT_STUDIO_PREFS, maintenanceDigestEnabled: false }, { modules: {} }, { state: {}, L: (z) => z });
-  assert.match(wsZh, /Overview 智能维护简报/);
+  const wsDom = new JSDOM('<!doctype html><html><body></body></html>');
+  const wsDoc = wsDom.window.document;
+  try {
+    const wsEnHost = wsDoc.createElement('div');
+    wsEnHost.appendChild(renderL2Workspace({ ...DEFAULT_STUDIO_PREFS, maintenanceDigestEnabled: true }, { modules: {} }, { state: {}, L: (_z, e) => e, doc: wsDoc }));
+    assert.ok(wsEnHost.querySelector('[data-ms-key="maintenanceDigestEnabled"]'));
+    assert.match(wsEnHost.textContent || '', /Overview Maintenance Digest/);
+
+    const wsZhHost = wsDoc.createElement('div');
+    wsZhHost.appendChild(renderL2Workspace({ ...DEFAULT_STUDIO_PREFS, maintenanceDigestEnabled: false }, { modules: {} }, { state: {}, L: (z) => z, doc: wsDoc }));
+    assert.match(wsZhHost.textContent || '', /Overview 智能维护简报/);
+  } finally {
+    wsDom.window.close();
+  }
 
   const dom = new JSDOM(
     `<!doctype html><html><body>

@@ -151,12 +151,19 @@ test('opusGateCarbonFallback pref parity, Settings toggle, opt-in Carbon fallbac
   assert.equal(sanitizeStudioPrefs({ opusGateCarbonFallback: true }).opusGateCarbonFallback, true);
   assert.equal(sanitizeStudioPrefs({ opusGateCarbonFallback: 'yes' }).opusGateCarbonFallback, false);
 
-  const settingsHtml = renderL3OpusGate(
-    { ...DEFAULT_STUDIO_PREFS, opusGateCarbonFallback: true },
-    { L: (zh, en) => `${zh}|${en}` }
+  const settingsDom = new JSDOM('<!doctype html><html><body></body></html>');
+  const settingsDoc = settingsDom.window.document;
+  const settingsHost = settingsDoc.createElement('div');
+  settingsHost.appendChild(
+    renderL3OpusGate(
+      { ...DEFAULT_STUDIO_PREFS, opusGateCarbonFallback: true },
+      { L: (zh, en) => `${zh}|${en}`, doc: settingsDoc }
+    )
   );
-  assert.match(settingsHtml, /data-ms-key="opusGateCarbonFallback"/);
-  assert.match(settingsHtml, /aria-checked="true"/);
+  const fallbackSwitch = settingsHost.querySelector('[data-ms-key="opusGateCarbonFallback"]');
+  assert.ok(fallbackSwitch);
+  assert.equal(fallbackSwitch.getAttribute('aria-checked'), 'true');
+  settingsDom.window.close();
 
   const dirs = makeTempWorkspace('agy-pw-gate-');
   try {

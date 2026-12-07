@@ -324,28 +324,32 @@ test('Phase 3 desktop Settings UI: L1 card, L2 Remote Control view, QR SVG, XSS 
     };
 
     // L1 includes Remote Control drill row
-    const l1Html = viewsMod.renderL1(
-      { customizeModelList: false, hiddenModels: [], hideThinkingProse: false, overviewUsageEnabled: true, motionLevel: 'full' },
-      { modules: { i18n: false, claudeUxHideSidebarProjects: false }, cjkFontScale: '95' },
-      { executors: [] },
-      {
-        studioPrefs: { getHostPref: () => 0, getStepStreamMode: () => 'compact' },
-        state,
-        L,
-      }
+    const l1Host = dom.window.document.createElement('div');
+    l1Host.appendChild(
+      viewsMod.renderL1(
+        { customizeModelList: false, hiddenModels: [], hideThinkingProse: false, overviewUsageEnabled: true, motionLevel: 'full' },
+        { modules: { i18n: false, claudeUxHideSidebarProjects: false }, cjkFontScale: '95' },
+        { executors: [] },
+        {
+          studioPrefs: { getHostPref: () => 0, getStepStreamMode: () => 'compact' },
+          state,
+          L,
+        }
+      )
     );
-    assert.ok(l1Html.includes('data-ms-nav="remote"'));
-    assert.ok(l1Html.includes('Remote Control'));
+    assert.ok(l1Host.querySelector('[data-ms-nav="remote"]'));
+    assert.ok((l1Host.textContent || '').includes('Remote Control'));
 
     // L2 escapes XSS in device name & renders Cloudflare inputs cleanly
     const root = dom.window.document.getElementById('root');
     const rerender = () => {
-      root.innerHTML = remViewMod.renderL2Remote(state, { L });
+      root.replaceChildren(remViewMod.renderL2Remote(state, { L }));
     };
     rerender();
+    assert.equal(root.querySelector('img'), null, 'device name must never parse as HTML');
     assert.equal(root.innerHTML.includes('<img src=x'), false, 'device name HTML must be escaped');
     assert.ok(root.innerHTML.includes('&lt;img src=x onerror=alert(1)&gt;'));
-    assert.ok(root.innerHTML.includes('https://agy.example.com'));
+    assert.equal(root.querySelector('[data-ms-remote-input="publicUrl"]')?.value, 'https://agy.example.com');
 
     // Click Pair button -> generates inline QR SVG in DOM
     const pairBtn = root.querySelector('[data-ms-remote-action="pair"]');
@@ -441,33 +445,45 @@ test('Android APK custom UA tag defaults to disabled and honors Settings config 
   assert.equal(pOff.uaTag, '');
 
   // 4. Settings L2 view hides UA input when toggle is off and reveals it when toggled on
-  const htmlOff = remViewMod.renderL2Remote({ remoteStatus: st0 }, { L: (zh) => zh });
-  assert.ok(htmlOff.includes('data-ms-key="androidIncludeUaTag"'));
-  assert.equal(htmlOff.includes('data-ms-remote-input="androidUaTag"'), false);
-  const htmlOn = remViewMod.renderL2Remote({ remoteStatus: saved }, { L: (zh) => zh });
-  assert.ok(htmlOn.includes('data-ms-remote-input="androidUaTag"'));
-  assert.ok(htmlOn.includes('AGYRemote/test-tag-1234'));
+  const { JSDOM } = await import('jsdom');
+  const viewDom = new JSDOM('<!doctype html><html><body></body></html>');
+  const viewDoc = viewDom.window.document;
+  try {
+    const mountRemote = (remoteStatus) => {
+      const box = viewDoc.createElement('div');
+      box.appendChild(remViewMod.renderL2Remote({ remoteStatus }, { L: (zh) => zh, doc: viewDoc }));
+      return box;
+    };
 
-  // 5. Reverse-proxy local mode hides IP fields and defaults to 127.0.0.1; LAN mode auto-fills blank listenIp
-  const tok = 'a'.repeat(64);
-  const localProxy = await rpcMod.saveRemoteControlConfig(
-    { transport: 'trusted-proxy', publicUrl: 'https://agy.example.com:8443', proxyLocation: 'local', proxyToken: tok },
-    { remoteDir, pwaDistDir, onConfigChanged: () => {}, detectedLanIps: ['fd00::20'] }
-  );
-  assert.equal(localProxy.ok, true);
-  assert.equal(localProxy.config.proxyListenIp, '127.0.0.1');
-  assert.equal(localProxy.config.proxyPeerIp, '127.0.0.1');
-  const htmlLocal = remViewMod.renderL2Remote({ remoteStatus: localProxy }, { L: (zh) => zh });
-  assert.equal(htmlLocal.includes('data-ms-remote-input="proxyListenIp"'), false, 'local mode hides LAN IP fields');
-  assert.ok(htmlLocal.includes('http://127.0.0.1:18791'));
+    const boxOff = mountRemote(st0);
+    assert.ok(boxOff.querySelector('[data-ms-key="androidIncludeUaTag"]'));
+    assert.equal(boxOff.querySelector('[data-ms-remote-input="androidUaTag"]'), null);
+    const boxOn = mountRemote(saved);
+    assert.equal(boxOn.querySelector('[data-ms-remote-input="androidUaTag"]')?.value, 'AGYRemote/test-tag-1234');
 
-  const lanProxy = await rpcMod.saveRemoteControlConfig(
-    { transport: 'trusted-proxy', publicUrl: 'https://agy.example.com:8443', proxyLocation: 'lan', proxyListenIp: '', proxyPeerIp: 'fd00::30' },
-    { remoteDir, pwaDistDir, onConfigChanged: () => {}, detectedLanIps: ['fd00::20'] }
-  );
-  assert.equal(lanProxy.ok, true);
-  assert.equal(lanProxy.config.proxyListenIp, 'fd00::20', 'blank listenIp auto-fills detected host IP');
-  assert.equal(lanProxy.config.proxyPeerIp, 'fd00::30');
-  const htmlLan = remViewMod.renderL2Remote({ remoteStatus: lanProxy }, { L: (zh) => zh });
-  assert.ok(htmlLan.includes('data-ms-remote-input="proxyListenIp"'), 'LAN mode reveals LAN IP fields');
+    // 5. Reverse-proxy local mode hides IP fields and defaults to 127.0.0.1; LAN mode auto-fills blank listenIp
+    const tok = 'a'.repeat(64);
+    const localProxy = await rpcMod.saveRemoteControlConfig(
+      { transport: 'trusted-proxy', publicUrl: 'https://agy.example.com:8443', proxyLocation: 'local', proxyToken: tok },
+      { remoteDir, pwaDistDir, onConfigChanged: () => {}, detectedLanIps: ['fd00::20'] }
+    );
+    assert.equal(localProxy.ok, true);
+    assert.equal(localProxy.config.proxyListenIp, '127.0.0.1');
+    assert.equal(localProxy.config.proxyPeerIp, '127.0.0.1');
+    const boxLocal = mountRemote(localProxy);
+    assert.equal(boxLocal.querySelector('[data-ms-remote-input="proxyListenIp"]'), null, 'local mode hides LAN IP fields');
+    assert.ok((boxLocal.textContent || '').includes('http://127.0.0.1:18791'));
+
+    const lanProxy = await rpcMod.saveRemoteControlConfig(
+      { transport: 'trusted-proxy', publicUrl: 'https://agy.example.com:8443', proxyLocation: 'lan', proxyListenIp: '', proxyPeerIp: 'fd00::30' },
+      { remoteDir, pwaDistDir, onConfigChanged: () => {}, detectedLanIps: ['fd00::20'] }
+    );
+    assert.equal(lanProxy.ok, true);
+    assert.equal(lanProxy.config.proxyListenIp, 'fd00::20', 'blank listenIp auto-fills detected host IP');
+    assert.equal(lanProxy.config.proxyPeerIp, 'fd00::30');
+    const boxLan = mountRemote(lanProxy);
+    assert.ok(boxLan.querySelector('[data-ms-remote-input="proxyListenIp"]'), 'LAN mode reveals LAN IP fields');
+  } finally {
+    viewDom.window.close();
+  }
 });

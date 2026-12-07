@@ -7,14 +7,8 @@ import { REPO, gitLsFiles, readSrc } from './helpers/repo.mjs';
 
 const UNSAFE_DOM_RE = /\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/;
 
-// Legacy studio/modules that render HTML templates intentionally; all other studio/modules/*.mjs must stay Pure-DOM.
-const HTML_TEMPLATE_STUDIO_MODULES = new Set([
-  'studio/modules/overview-usage.mjs',
-  'studio/modules/project-usage.mjs',
-  'studio/modules/studio-settings.mjs',
-  'studio/modules/subagent/pills.mjs',
-  'studio/modules/usage-card-core.mjs',
-]);
+// All studio/modules/*.mjs must stay Pure-DOM (zero innerHTML/outerHTML/insertAdjacentHTML/document.write).
+const HTML_TEMPLATE_STUDIO_MODULES = new Set([]);
 
 function stripJsComments(src) {
   return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
@@ -45,13 +39,28 @@ test('L0 Static: Pure-DOM safety (zero unsafe HTML sinks in Remote PWA & Pure-DO
     assert.equal(UNSAFE_DOM_RE.test(src), false, `Unsafe DOM HTML API forbidden in ${rel}`);
   }
 
-  const pureDomStudioMods = gitLsFiles(['studio/modules', 'studio/shared/autonomy-icons.mjs']).filter(
+  const pureDomStudioMods = gitLsFiles(['studio/modules', 'studio/shared/autonomy-icons.mjs', 'studio/shared/dom-kit.mjs']).filter(
     (rel) => rel.endsWith('.mjs') && !HTML_TEMPLATE_STUDIO_MODULES.has(rel)
   );
   assert.ok(pureDomStudioMods.length >= 15);
   for (const rel of pureDomStudioMods) {
     const code = stripJsComments(readSrc(rel));
     assert.equal(UNSAFE_DOM_RE.test(code), false, `Pure-DOM module ${rel} must not use unsafe HTML sinks`);
+  }
+
+  // Enforce Pure-DOM & reject cryptic ae69b8f hand-minification helpers across all settings/*.mjs on disk
+  const settingsDir = path.join(REPO, 'studio', 'modules', 'settings');
+  const settingsFiles = fs.readdirSync(settingsDir).filter((f) => f.endsWith('.mjs'));
+  assert.ok(settingsFiles.length >= 5);
+  for (const fname of settingsFiles) {
+    const rel = `studio/modules/settings/${fname}`;
+    const code = stripJsComments(readSrc(rel));
+    assert.equal(UNSAFE_DOM_RE.test(code), false, `Settings module ${rel} must not use unsafe HTML sinks`);
+    assert.equal(
+      /\b(?:dv|sp|bt|sw|swList|seg|dr|optG)\s*\(/.test(code) || /\bconst\s+(?:dv|sp|bt|sw|swList|seg|dr|optG)\b/.test(code),
+      false,
+      `${rel} must use semantic Pure-DOM helpers instead of cryptic dv/sp/bt/sw/dr/optG shorthands`
+    );
   }
 
   const noObserverMods = gitLsFiles(['studio/modules/settings', 'studio/modules/studio-settings.mjs', 'user/src/modules']).filter(
