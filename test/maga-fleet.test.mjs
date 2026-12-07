@@ -163,6 +163,10 @@ test('L0 Static: maga-fleet agent frontmatter, tool allowlist, max_depth=1, rule
   const rulesText = fs.readFileSync(rulesPath, 'utf8');
   assert.ok(rulesStat.size > 0 && rulesStat.size <= 1000, `maga-fleet rules/AGENTS.md must be <=1000B, got ${rulesStat.size}`);
   assert.match(rulesText, /subagent or swarm worker.*do NOT spawn/i);
+  assert.match(rulesText, /opus-gate[^\n]*skill/i);
+  assert.match(rulesText, /user `\/swarm`/);
+  assert.match(rulesText, /gemini-4-neon-high/);
+  assert.match(rulesText, /workspace:"share"/);
 
   for (const helperRel of ['escalation.mjs', 'fleet-nudges.mjs']) {
     const src = fs.readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'lib', helperRel), 'utf8');
