@@ -718,11 +718,38 @@ export function createRemoteTapModule(rt, modelApi = null) {
     const rawSteps = Array.isArray(traj?.trajectory?.steps) ? traj.trajectory.steps : [];
     const total = rawSteps.length;
     const beforeIdx = Number.isInteger(opts?.beforeIdx) && opts.beforeIdx >= 0 ? opts.beforeIdx : null;
+    const rawLimit = Number.isInteger(Number(opts?.limit)) && Number(opts.limit) > 0 ? Number(opts.limit) : null;
+    const requestedLimit =
+      rawLimit !== null ? Math.max(20, Math.min(MAX_STEPS_SNAPSHOT, rawLimit)) : MAX_STEPS_SNAPSHOT;
     const endIdx = beforeIdx !== null ? Math.min(total, beforeIdx) : total;
-    const startIdx = endIdx > MAX_STEPS_SNAPSHOT ? endIdx - MAX_STEPS_SNAPSHOT : 0;
-    const steps = [];
+    const fetchWindow =
+      beforeIdx === null && rawLimit !== null && requestedLimit < MAX_STEPS_SNAPSHOT
+        ? Math.min(MAX_STEPS_SNAPSHOT, Math.max(requestedLimit, 100))
+        : requestedLimit;
+    let startIdx = endIdx > fetchWindow ? endIdx - fetchWindow : 0;
+    let steps = [];
     for (let i = startIdx; i < endIdx; i++) {
       steps.push(extractStepRecord(rawSteps[i], i));
+    }
+    if (beforeIdx === null && rawLimit !== null && steps.length > requestedLimit) {
+      let visibleCount = 0;
+      let cutOffset = steps.length - requestedLimit;
+      for (let i = steps.length - 1; i >= 0; i--) {
+        const s = steps[i];
+        const t = String(s?.type || '');
+        if (t === 'USER_INPUT' || t === '14' || ((t === 'PLANNER_RESPONSE' || t === '15') && String(s?.text || '').trim())) {
+          visibleCount += 1;
+        }
+        const count = steps.length - i;
+        if ((count >= requestedLimit && visibleCount >= 3) || count >= fetchWindow) {
+          cutOffset = i;
+          break;
+        }
+      }
+      if (cutOffset > 0) {
+        startIdx += cutOffset;
+        steps = steps.slice(cutOffset);
+      }
     }
 
     let activeStepIndices = null;

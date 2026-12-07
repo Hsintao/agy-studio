@@ -13,6 +13,7 @@ const RESUME_PROBE_MS = 2_500;
 const BASE_BACKOFF_MS = 800;
 const MAX_BACKOFF_MS = 15_000;
 const AUTH_EXPIRED_RETRY_MS = 30_000;
+const INITIAL_SNAPSHOT_LIMIT = 40;
 
 function isCloudflareAuthRedirectResponse(res) {
   if (!res) return false;
@@ -239,11 +240,10 @@ export function createRemoteWsClient(identity, handlers = {}) {
   const syncWatchOnServer = async () => {
     if (!desiredWatchId || !UUID_RE.test(desiredWatchId) || !connected) return;
     activeWatchId = desiredWatchId;
+    const snapPromise = request('convo.snapshot', { cascadeId: desiredWatchId, limit: INITIAL_SNAPSHOT_LIMIT });
+    request('convo.watch', { cascadeId: desiredWatchId, watch: true }).catch(() => {});
     try {
-      await request('convo.watch', { cascadeId: desiredWatchId, watch: true });
-    } catch {}
-    try {
-      const snap = await request('convo.snapshot', { cascadeId: desiredWatchId });
+      const snap = await snapPromise;
       handlers.onSnapshot?.(desiredWatchId, snap);
     } catch (err) {
       handlers.onError?.(err);
@@ -669,7 +669,7 @@ export function createRemoteWsClient(identity, handlers = {}) {
     if (!connected) return null;
 
     activeWatchId = nextId;
-    const snapPromise = request('convo.snapshot', { cascadeId: nextId });
+    const snapPromise = request('convo.snapshot', { cascadeId: nextId, limit: INITIAL_SNAPSHOT_LIMIT });
     request('convo.watch', { cascadeId: nextId, watch: true }).catch(() => {});
     return snapPromise;
   }
@@ -685,6 +685,9 @@ export function createRemoteWsClient(identity, handlers = {}) {
     const params = { cascadeId };
     if (Number.isInteger(opts?.beforeIdx) && opts.beforeIdx >= 0) {
       params.beforeIdx = opts.beforeIdx;
+    }
+    if (Number.isInteger(opts?.limit) && opts.limit >= 10 && opts.limit <= 200) {
+      params.limit = opts.limit;
     }
     return request('convo.snapshot', params);
   }

@@ -481,27 +481,69 @@ export function applySnapshotByteBudget(snapshot, maxBytes = MAX_SNAPSHOT_BYTES)
   return out;
 }
 
+function isVisibleChatStep(step) {
+  if (!step) return false;
+  const t = String(step.type || '');
+  if (t === 'USER_INPUT' || t === '14') return true;
+  if (t === 'PLANNER_RESPONSE' || t === '15') {
+    return Boolean(String(step.text || '').trim());
+  }
+  return false;
+}
+
+function selectAdaptiveInitialTail(steps, requestedLimit, maxExpandedLimit) {
+  if (!Array.isArray(steps) || steps.length <= requestedLimit) return steps;
+  const minVisible = 3;
+  let visibleCount = 0;
+  let cutIdx = steps.length - requestedLimit;
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    if (isVisibleChatStep(steps[i])) visibleCount += 1;
+    const count = steps.length - i;
+    if ((count >= requestedLimit && visibleCount >= minVisible) || count >= maxExpandedLimit) {
+      cutIdx = i;
+      break;
+    }
+  }
+  return steps.slice(cutIdx);
+}
+
 export function readConversationSnapshotFromDisk(
   cascadeId,
-  { antigravityDir = path.join(HOME, '.gemini', 'antigravity'), beforeIdx = null } = {}
+  { antigravityDir = path.join(HOME, '.gemini', 'antigravity'), beforeIdx = null, limit = null } = {}
 ) {
   if (!UUID_RE.test(String(cascadeId || ''))) {
     return { ok: false, error: 'invalid_cascade_id' };
   }
   const hasBefore = Number.isInteger(beforeIdx) && beforeIdx >= 0;
+  const rawLimit = Number.isInteger(Number(limit)) ? Number(limit) : null;
+  const requestedLimit =
+    rawLimit !== null && rawLimit > 0 ? Math.max(20, Math.min(MAX_SNAPSHOT_STEPS, rawLimit)) : MAX_SNAPSHOT_STEPS;
+  const adaptiveExpandCap =
+    !hasBefore && rawLimit !== null && requestedLimit < MAX_SNAPSHOT_STEPS
+      ? Math.min(MAX_SNAPSHOT_STEPS, Math.max(requestedLimit, 100))
+      : requestedLimit;
+
   const convDir = path.join(antigravityDir, 'conversations');
   const brainDir = path.join(antigravityDir, 'brain');
   const dbPath = path.join(convDir, `${cascadeId}.db`);
   const transcriptPath = path.join(brainDir, cascadeId, '.system_generated', 'logs', 'transcript.jsonl');
   const safeDb = isPathInsideDir(convDir, dbPath) && fs.existsSync(dbPath);
   const safeTx = isPathInsideDir(brainDir, transcriptPath) && fs.existsSync(transcriptPath);
-  const txMap = safeTx ? readTranscriptTailMap(transcriptPath) : new Map();
+  let txMap = null;
+  const getTxMap = () => {
+    if (txMap === null) {
+      txMap = safeTx ? readTranscriptTailMap(transcriptPath) : new Map();
+    }
+    return txMap;
+  };
 
   let steps = [];
   let status = 'IDLE';
   let hasMore = false;
   let activeStepIndices = null;
   let activeOlderTasks = [];
+  let latestStepPlan = null;
+  let dbCheckedPlan = false;
 
   if (safeDb && DatabaseSync) {
     let db = null;
@@ -509,16 +551,22 @@ export function readConversationSnapshotFromDisk(
       db = openReadOnlySqlite(dbPath);
       if (db) {
         const mapRowToStep = (row) => {
-          const tx = txMap.get(row.idx);
           const pb = decodeProtoStepFields(row);
-          const stepType = mapDiskStepType(row.step_type, tx?.type);
+          const stepType = mapDiskStepType(row.step_type);
+          const needsTxFallback =
+            (stepType === 'USER_INPUT' && !pb.text) ||
+            (stepType === 'PLANNER_RESPONSE' && !pb.text && pb.toolCalls.length === 0) ||
+            (stepType === 'TOOL_CALL' && pb.toolCalls.length === 0) ||
+            pb.toolCalls.some((tc) => isEmptyToolArgs(tc.args)) ||
+            !pb.createdAt;
+          const tx = needsTxFallback && safeTx ? getTxMap().get(row.idx) : null;
+          const finalType = mapDiskStepType(row.step_type, tx?.type);
           const normStatus = mapDiskStepStatus(row.status, tx?.status);
           const rawTxContent = typeof tx?.content === 'string' ? tx.content : '';
-          const txContent = stepType === 'USER_INPUT' ? unwrapTranscriptUserText(rawTxContent) : rawTxContent;
+          const txContent = finalType === 'USER_INPUT' ? unwrapTranscriptUserText(rawTxContent) : rawTxContent;
           const txThinking = typeof tx?.thinking === 'string' ? tx.thinking : '';
-          const text = pb.text || txContent;
-          const thinking = pb.thinking || txThinking;
-          const txTools = Array.isArray(tx?.tool_calls) && tx.tool_calls.length > 0 ? normalizeTranscriptToolCalls(tx.tool_calls) : [];
+          const txTools =
+            Array.isArray(tx?.tool_calls) && tx.tool_calls.length > 0 ? normalizeTranscriptToolCalls(tx.tool_calls) : [];
           let toolCalls = pb.toolCalls;
           if (pb.toolCalls.length === 0) {
             toolCalls = txTools;
@@ -530,31 +578,42 @@ export function readConversationSnapshotFromDisk(
               return match && !isEmptyToolArgs(match.args) ? { ...tc, args: match.args } : tc;
             });
           }
+          // Avoid duplicating TOOL_CALL output from transcript.jsonl into step.text when toolCalls already carry it.
+          const allowTxText = finalType !== 'TOOL_CALL' || toolCalls.length === 0;
+          const text = pb.text || (allowTxText ? txContent : '');
+          const thinking = pb.thinking || txThinking;
           return {
             idx: Number(row.idx),
-            type: stepType,
+            type: finalType,
             status: normStatus,
-            createdAt: tx?.created_at || pb.createdAt || '',
+            createdAt: pb.createdAt || tx?.created_at || '',
             text: truncateText(text),
             thinking: truncateText(thinking),
             toolCalls,
             error: pb.error
           };
         };
+        const fetchLimit = adaptiveExpandCap;
         const rows = hasBefore
           ? db
               .prepare(
                 'SELECT idx, step_type, status, metadata, error_details, step_payload FROM steps WHERE idx < ? ORDER BY idx DESC LIMIT ?'
               )
-              .all(beforeIdx, MAX_SNAPSHOT_STEPS + 1)
+              .all(beforeIdx, fetchLimit + 1)
           : db
               .prepare(
                 'SELECT idx, step_type, status, metadata, error_details, step_payload FROM steps ORDER BY idx DESC LIMIT ?'
               )
-              .all(MAX_SNAPSHOT_STEPS + 1);
-        hasMore = rows.length > MAX_SNAPSHOT_STEPS;
-        const slice = (hasMore ? rows.slice(0, MAX_SNAPSHOT_STEPS) : rows).reverse();
-        steps = slice.map(mapRowToStep);
+              .all(fetchLimit + 1);
+        const rawHasMore = rows.length > fetchLimit;
+        const decodedAll = (rawHasMore ? rows.slice(0, fetchLimit) : rows).reverse().map(mapRowToStep);
+        if (!hasBefore && rawLimit !== null && requestedLimit < decodedAll.length) {
+          steps = selectAdaptiveInitialTail(decodedAll, requestedLimit, adaptiveExpandCap);
+          hasMore = rawHasMore || steps.length < decodedAll.length;
+        } else {
+          steps = decodedAll;
+          hasMore = rawHasMore;
+        }
         if (!hasBefore) {
           const minWindowIdx = steps.length > 0 ? steps[0].idx : Infinity;
           const activeRows = db
@@ -568,6 +627,11 @@ export function readConversationSnapshotFromDisk(
             .filter((r) => Number(r.idx) < minWindowIdx)
             .slice(-16)
             .map(mapRowToStep);
+          latestStepPlan = extractLatestStepPlanFromStepsList(steps);
+          if (!latestStepPlan && hasMore) {
+            latestStepPlan = extractLatestStepPlanFromOpenDb(db);
+          }
+          dbCheckedPlan = true;
         }
       }
     } catch {
@@ -578,25 +642,28 @@ export function readConversationSnapshotFromDisk(
     }
   }
 
-  if (steps.length === 0 && txMap.size > 0) {
-    let entries = Array.from(txMap.values()).sort((a, b) => a.step_index - b.step_index);
-    if (hasBefore) entries = entries.filter((tx) => tx.step_index < beforeIdx);
-    hasMore = entries.length > MAX_SNAPSHOT_STEPS;
-    const slice = hasMore ? entries.slice(-MAX_SNAPSHOT_STEPS) : entries;
-    steps = slice.map((tx) => {
-      const stepType = String(tx.type || 'GENERIC');
-      const rawContent = String(tx.content || '');
-      return {
-        idx: Number(tx.step_index),
-        type: stepType,
-        status: String(tx.status || 'DONE'),
-        createdAt: String(tx.created_at || ''),
-        text: truncateText(stepType === 'USER_INPUT' ? unwrapTranscriptUserText(rawContent) : rawContent),
-        thinking: truncateText(tx.thinking || ''),
-        toolCalls: normalizeTranscriptToolCalls(tx.tool_calls),
-        error: null
-      };
-    });
+  if (steps.length === 0 && safeTx) {
+    const fallbackTxMap = getTxMap();
+    if (fallbackTxMap.size > 0) {
+      let entries = Array.from(fallbackTxMap.values()).sort((a, b) => a.step_index - b.step_index);
+      if (hasBefore) entries = entries.filter((tx) => tx.step_index < beforeIdx);
+      hasMore = entries.length > requestedLimit;
+      const slice = hasMore ? entries.slice(-requestedLimit) : entries;
+      steps = slice.map((tx) => {
+        const stepType = String(tx.type || 'GENERIC');
+        const rawContent = String(tx.content || '');
+        return {
+          idx: Number(tx.step_index),
+          type: stepType,
+          status: String(tx.status || 'DONE'),
+          createdAt: String(tx.created_at || ''),
+          text: truncateText(stepType === 'USER_INPUT' ? unwrapTranscriptUserText(rawContent) : rawContent),
+          thinking: truncateText(tx.thinking || ''),
+          toolCalls: normalizeTranscriptToolCalls(tx.tool_calls),
+          error: null
+        };
+      });
+    }
   }
 
   const lastStep = steps.length > 0 ? steps[steps.length - 1] : null;
@@ -604,8 +671,10 @@ export function readConversationSnapshotFromDisk(
     status = 'RUNNING';
   }
 
-  let latestStepPlan = extractLatestStepPlanFromStepsList(steps);
-  if (!hasBefore && !latestStepPlan && hasMore) {
+  if (!latestStepPlan) {
+    latestStepPlan = extractLatestStepPlanFromStepsList(steps);
+  }
+  if (!hasBefore && !latestStepPlan && hasMore && !dbCheckedPlan) {
     latestStepPlan = extractLatestStepPlanFromDisk(cascadeId, { antigravityDir });
   }
 

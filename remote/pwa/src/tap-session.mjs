@@ -108,12 +108,21 @@ export function createTapSessionController({
         if (!ov || !wsClient || reqSeq !== studioOverviewSeq) return;
         if (reqCid && state.selectedId !== reqCid) return;
         clearStudioOverviewRetry();
+        const prevOv = state.studioOverview;
+        const selCid = state.selectedId;
+        const prevBranch = selCid ? prevOv?.worktreeByCid?.[selCid]?.branch || '' : '';
+        const nextBranch = selCid ? ov?.worktreeByCid?.[selCid]?.branch || '' : '';
+        const prevHideThink = (prevOv?.studioPrefs?.hideThinkingProse ?? state.modelCatalog?.studioPrefs?.hideThinkingProse) !== false;
+        const nextHideThink = (ov?.studioPrefs?.hideThinkingProse ?? state.modelCatalog?.studioPrefs?.hideThinkingProse) !== false;
+        const timelineImpactChanged = prevBranch !== nextBranch || prevHideThink !== nextHideThink;
         state.studioOverview = ov;
         if (state.identity) {
           renderStudioPanels();
           renderFilterChips();
           renderSidebarList();
-          renderDetailTimeline();
+          if (timelineImpactChanged) {
+            renderDetailTimeline();
+          }
           renderMoreMenu();
           syncComposerControls();
         }
@@ -184,7 +193,7 @@ export function createTapSessionController({
     state.loadingOlderCid = cascadeId;
     if (state.selectedId === cascadeId) renderDetailTimeline();
     try {
-      const older = await wsClient.fetchSnapshot(cascadeId, { beforeIdx });
+      const older = await wsClient.fetchSnapshot(cascadeId, { beforeIdx, limit: 80 });
       if (state.selectedId !== cascadeId) return;
       const cur = state.snapshots.get(cascadeId);
       const refs = getWorkspaceRefs?.();
@@ -227,7 +236,7 @@ export function createTapSessionController({
     state.snapshotError = '';
     if (state.selectedId === cascadeId) renderDetailTimeline();
     try {
-      const snap = await wsClient.fetchSnapshot(cascadeId);
+      const snap = await wsClient.fetchSnapshot(cascadeId, { limit: 40 });
       applySnapshot(cascadeId, snap);
     } catch (err) {
       if (state.selectedId === cascadeId) {
@@ -255,7 +264,7 @@ export function createTapSessionController({
         const targetId = state.selectedId;
         if (forceOv || Date.now() - lastOverviewRefreshAt > 1200) refreshStudioOverview(targetId);
         wsClient
-          .fetchSnapshot(targetId)
+          .fetchSnapshot(targetId, { limit: 60 })
           .then((snap) => {
             applySnapshot(targetId, snap);
             if (state.selectedId === targetId) {
@@ -302,24 +311,28 @@ export function createTapSessionController({
     renderWorkspace();
 
     if (!wsClient) return;
+    // Dispatch snapshot & watch FIRST so timeline payload is never queued behind secondary metadata RPCs
+    const watchPromise = wsClient.watchConversation(cascadeId);
     refreshStudioOverview(cascadeId);
     refreshModels(cascadeId);
-    wsClient
-      .fetchResumeState(cascadeId)
-      .then((rs) => {
-        if (state.selectedId === cascadeId && rs) {
-          state.resumeState = rs;
-          syncComposerControls();
-        }
-      })
-      .catch(() => {});
     try {
-      const snap = await wsClient.watchConversation(cascadeId);
+      const snap = await watchPromise;
       if (snap && state.selectedId === cascadeId) {
         applySnapshot(cascadeId, snap);
         state.snapshotLoading = false;
         renderDetailTimeline();
         syncComposerControls();
+        if (snap.resumeState === undefined) {
+          wsClient
+            .fetchResumeState(cascadeId)
+            .then((rs) => {
+              if (state.selectedId === cascadeId && rs) {
+                state.resumeState = rs;
+                syncComposerControls();
+              }
+            })
+            .catch(() => {});
+        }
       }
     } catch (err) {
       if (state.selectedId === cascadeId) {
@@ -377,7 +390,7 @@ export function createTapSessionController({
         state.inboxOpen ||
         (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals') ||
         !state.inboxData ||
-        nowMs - lastBgInboxRefreshAt >= 15000
+        nowMs - lastBgInboxRefreshAt >= 45000
       ) {
         lastBgInboxRefreshAt = nowMs;
         refreshDecisionInbox({ force: false });
