@@ -38,10 +38,7 @@ import {
 import { collectUsageStatsAsync } from '../../../studio/daemon/usage-service.mjs';
 import { isCascadeWriteActiveOrRecent } from './cascade-lock.mjs';
 
-export const SILENT_RESUME_SENTINEL = '\u2063\u200B\u2063';
-export const SILENT_RESUME_PROMPT =
-  `${SILENT_RESUME_SENTINEL}Please resume from where the task was interrupted — ` +
-  'quickly verify the current state and continue the remaining steps.';
+export { SILENT_RESUME_PROMPT, SILENT_RESUME_SENTINEL } from '../../../remote/shared/protocol.mjs';
 
 const MAX_OVERVIEW_PROJECTS = 12;
 const PROPOSAL_ID_RE = /^[A-Za-z0-9._:-]{4,128}$/;

@@ -3,6 +3,7 @@
  * Stable Distilled ID Inheritance & Race-Free Charter Merging
  * (`studio/daemon/charter-evidence.mjs`).
  */
+import { transcriptPaths } from '../../core/shared/transcript.mjs';
 import { redactSensitiveText } from '../../core/shared/redact.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -57,7 +58,7 @@ function pickNewestForkedChild(children, visited, { brainDir = '', conversations
     const fileMtime = Math.max(
       conversationsDir ? readMtimeMs(path.join(conversationsDir, `${edge.toCid}.db`)) : 0,
       conversationsDir ? readMtimeMs(path.join(conversationsDir, `${edge.toCid}.db-wal`)) : 0,
-      brainDir ? readMtimeMs(path.join(brainDir, edge.toCid, '.system_generated', 'logs', 'transcript_full.jsonl')) : 0
+      brainDir ? readMtimeMs(transcriptPaths(edge.toCid, { brainDir }).full) : 0
     );
     const edgeTs = Number(edge.ts) > 0 ? Number(edge.ts) : 0;
     if (
@@ -76,7 +77,7 @@ function pickNewestForkedChild(children, visited, { brainDir = '', conversations
 /**
  * Walks backward & forward across `handoff-lineage.json` from `cid` to resolve the
  * full `rootCid -> ... -> tipCid` lineage chain, selecting the most recently active
- * branch on forks via `.db`/`.db-wal`/`transcript_full.jsonl` mtime with `edge.ts` fallback.
+ * branch on forks via `.db`/`.db-wal`/full transcript mtime with `edge.ts` fallback.
  */
 export function resolveLineageChainTip(
   rawCid,

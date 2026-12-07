@@ -7,6 +7,7 @@
  * - Executes user-click-only Milestone Handoff (`ConversationService/CreateConversation` with
  *   sanitized `<untrusted_reference>` wrapping and HTTP 200 + `conversation.id` read-back verification)
  */
+import { transcriptPaths } from '../../core/shared/transcript.mjs';
 import { redactSensitiveText } from '../../core/shared/redact.mjs';
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -611,7 +612,7 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
     }
   }
 
-  const transcriptFullPath = path.join(paths.brainDir, cid, '.system_generated', 'logs', 'transcript_full.jsonl');
+  const transcriptFullPath = transcriptPaths(cid, { brainDir: paths.brainDir }).full;
   const [gitSnapshot, txCtx, activeParentSchedules] = await Promise.all([
     opts.gitSnapshotOverride !== undefined
       ? Promise.resolve(opts.gitSnapshotOverride)

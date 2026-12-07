@@ -88,19 +88,6 @@ const MAX_PROPOSAL_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_DIFF_SNIPPET_LINES = 250;
 const MAX_DIFF_SNIPPET_CHARS = 12_000;
 const PLUGIN_NAME = 'maga-opus-gate';
-const PLUGIN_FILES = [
-  'plugin.json',
-  'hooks.json',
-  'rules/AGENTS.md',
-  'skills/opus-gate/SKILL.md',
-  'hooks/gate-check.mjs',
-  'hooks/lib/git-landing.mjs',
-  'hooks/lib/core.gen.mjs',
-  'hooks/lib/escalation.mjs',
-  'hooks/lib/fleet-nudges.mjs',
-  'hooks/lib/quota-probe.mjs',
-  'hooks/lib/proposal-builder.mjs',
-];
 const REQUIRED_PLUGIN_FILES = [
   'plugin.json',
   'hooks.json',
@@ -111,7 +98,16 @@ const REQUIRED_PLUGIN_FILES = [
   'hooks/lib/fleet-nudges.mjs',
   'hooks/lib/quota-probe.mjs',
   'hooks/lib/proposal-builder.mjs',
+  'hooks/lib/conversation-state.mjs',
+  'hooks/lib/gate-preflight.mjs',
+  'hooks/roles/review-gate.mjs',
+  'hooks/roles/fleet-nudges.mjs',
+  'hooks/roles/escalation.mjs',
+  'hooks/roles/subagent-wait.mjs',
+  'hooks/roles/swarm-model-guard.mjs',
+  'hooks/roles/plan-license.mjs',
 ];
+const OPUS_GATE_PLUGIN_FILES = [...REQUIRED_PLUGIN_FILES, 'rules/AGENTS.md', 'skills/opus-gate/SKILL.md'];
 const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/gate-check.mjs']);
 
 export const OPUS_GATE_ACTIONS = new Set([
@@ -276,7 +272,7 @@ export function syncOpusGatePlugin({ remove = false } = {}, opts = {}) {
   return syncManagedPlugin(
     {
       pluginName: PLUGIN_NAME,
-      pluginFiles: PLUGIN_FILES,
+      pluginFiles: OPUS_GATE_PLUGIN_FILES,
       requiredFiles: REQUIRED_PLUGIN_FILES,
       executableFiles: EXECUTABLE_PLUGIN_FILES,
       remove,

@@ -526,7 +526,7 @@ function analyzePrimaryBranchSwitch(inv, protectedBranches) {
 
 function buildWtCommandHint(ctx, opts = {}) {
   if (opts?.isLocalRepoHook) {
-    return 'npm run wt:new -- <type>/<slug>';
+    return `the repo's documented worktree command (or node ${WT_CLI_DISPLAY_PATH} / git worktree add)`;
   }
   const repoDir = ctx?.mainRoot || '<repo>';
   return `node ${WT_CLI_DISPLAY_PATH} new feat/<slug> --repo "${repoDir}"`;

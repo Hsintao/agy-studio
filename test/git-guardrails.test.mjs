@@ -1271,7 +1271,7 @@ test('local repo guardrail scopes forcedPolicy strictly to owning repo and never
       localOpts
     );
     assert.equal(ownEditDeny.decision, 'deny');
-    assert.match(ownEditDeny.reason, /npm run wt:new/);
+    assert.match(ownEditDeny.reason, /worktree command|wt\.mjs|git worktree add/);
 
     // 2. Owning repo linked sibling worktree is allowed
     const ownWtAllow = evaluateHookPayloadWithOptions(

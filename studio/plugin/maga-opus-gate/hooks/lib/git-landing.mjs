@@ -15,7 +15,7 @@ export function sha1Short(text) {
 }
 
 export const HIGH_RISK_PATH_RE =
-  /(?:^|[\\/])(?:kernel|dom|cdp-[^\\/]+|daemon|prefs-bundle|build|cli|auth|security|migration|schema)\.(?:m?js|ts|sql)$|package\.json$|hooks\.json$/i;
+  /(?:^|[\\/])(?:auth|security|migration|schema|daemon|build|cli)\.(?:m?js|ts|sql)$|package\.json$|package-lock\.json$|pnpm-lock\.yaml$|yarn\.lock$|hooks\.json$/i;
 const GIT_DEADLINE_MS = 3000;
 const realpathNative = fs.realpathSync.native || fs.realpathSync;
 
@@ -72,6 +72,36 @@ export function findGitRootSync(startPath) {
     cur = parent;
   }
   return '';
+}
+
+function configStrings(value) {
+  return Array.isArray(value) ? value.filter((item) => typeof item === 'string').map((item) => item.trim()).filter(Boolean) : [];
+}
+
+/** Repo-relative paths/globs, command token prefixes, regex sources and executable basenames. */
+export function loadReviewGateConfig(cwd) {
+  const root = typeof cwd === 'string' ? findGitRootSync(cwd) : '';
+  const config = root ? readJsonSafe(path.join(root, '.agents', 'review-gate.json'), null) : null;
+  const longRunningPatterns = [];
+  for (const pattern of configStrings(config?.longRunningPatterns)) {
+    try { longRunningPatterns.push(new RegExp(pattern, 'i')); } catch {}
+  }
+  return {
+    highRiskPaths: configStrings(config?.highRiskPaths).map((p) => p.replace(/\\/g, '/').replace(/^\.\//, '')),
+    deployCommands: configStrings(config?.deployCommands),
+    longRunningPatterns,
+    hazardBins: new Set(configStrings(config?.hazardBins).map((bin) => bin.toLowerCase())),
+  };
+}
+
+export function isHighRiskPath(relPath, config) {
+  if (HIGH_RISK_PATH_RE.test(relPath)) return true;
+  const normalized = relPath.replace(/\\/g, '/');
+  return config?.highRiskPaths.some((pattern) => normalized === pattern || path.posix.matchesGlob?.(normalized, pattern)) || false;
+}
+
+export function matchesLongRunning(text, config) {
+  return config?.longRunningPatterns.some((pattern) => pattern.test(text)) || false;
 }
 
 function parsePorcelainZ(bufText) {
@@ -326,7 +356,7 @@ function resolveCdTarget(baseDir, rawTarget, platform = process.platform) {
 /**
  * Inspect a shell command string for high-impact landing operations (`git merge`, `git push`, `npm run deploy`).
  */
-export function detectLandingAction(commandLine, fallbackCwd = '', platform = process.platform) {
+export function detectLandingAction(commandLine, fallbackCwd = '', platform = process.platform, repoPolicy) {
   const raw = String(commandLine || '');
   if (!raw.trim()) return null;
   const isWin = platform === 'win32';
@@ -337,6 +367,8 @@ export function detectLandingAction(commandLine, fallbackCwd = '', platform = pr
         ? resolveAbsPath(fallbackCwd) || fallbackCwd
         : '';
   const segs = splitCommandSegments(raw, platform);
+  const startDir = curDir;
+  const initialPolicy = repoPolicy || loadReviewGateConfig(startDir);
 
   for (const seg of segs) {
     let tokens = tokenizeSegment(seg, platform);
@@ -382,6 +414,13 @@ export function detectLandingAction(commandLine, fallbackCwd = '', platform = pr
       if (arg) curDir = resolveCdTarget(curDir, arg, platform);
       continue;
     }
+
+    const policy = curDir === startDir ? initialPolicy : loadReviewGateConfig(curDir);
+    const configured = policy.deployCommands.find((command) => {
+      const prefix = tokenizeSegment(command, platform);
+      return prefix.length > 0 && prefix.every((token, index) => token === tokens[index]);
+    });
+    if (configured) return { action: 'deploy', repoDir: curDir, sourceRef: '', label: configured };
 
     if (cmdBase === 'git') {
       let repoDir = curDir;
@@ -549,6 +588,7 @@ export function inspectGitSummary(
       diffHash: sha1Short(''),
     };
   }
+  const repoPolicy = loadReviewGateConfig(gitRoot);
   const deadline = Date.now() + GIT_DEADLINE_MS;
   const gitEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
   const execGitIn = (dir, args) => {
@@ -669,7 +709,7 @@ export function inspectGitSummary(
     const cleanRel = rel.split(path.sep).join('/');
     changedRelByAbs[abs] = cleanRel;
     if (byRel.has(rel)) perFileLines[abs] = byRel.get(rel);
-    if (HIGH_RISK_PATH_RE.test(cleanRel) && !gitHighRisk.includes(cleanRel)) gitHighRisk.push(cleanRel);
+    if (isHighRiskPath(cleanRel, repoPolicy) && !gitHighRisk.includes(cleanRel)) gitHighRisk.push(cleanRel);
   }
   for (const [rel, lines] of byRel.entries()) {
     const abs = realpathSafe(path.join(gitRoot, rel));
@@ -680,7 +720,7 @@ export function inspectGitSummary(
       changedAbsFiles.push(abs);
       changedRelByAbs[abs] = cleanRel;
     }
-    if (HIGH_RISK_PATH_RE.test(cleanRel) && !gitHighRisk.includes(cleanRel)) gitHighRisk.push(cleanRel);
+    if (isHighRiskPath(cleanRel, repoPolicy) && !gitHighRisk.includes(cleanRel)) gitHighRisk.push(cleanRel);
   }
   for (const [rel, lines] of branchByRel.entries()) {
     const abs = realpathSafe(path.join(gitRoot, rel));
@@ -691,7 +731,7 @@ export function inspectGitSummary(
       changedAbsFiles.push(abs);
       changedRelByAbs[abs] = cleanRel;
     }
-    if (HIGH_RISK_PATH_RE.test(cleanRel) && !gitHighRisk.includes(cleanRel)) gitHighRisk.push(cleanRel);
+    if (isHighRiskPath(cleanRel, repoPolicy) && !gitHighRisk.includes(cleanRel)) gitHighRisk.push(cleanRel);
   }
 
   let total = 0;

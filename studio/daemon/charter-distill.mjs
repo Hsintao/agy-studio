@@ -9,6 +9,7 @@
  * - Distills coherent `goal`, `currentState`, staged `milestones`, `guardrails`, and `tombstones` via
  *   `gemini-3.8-flash` (`loadProjectSuggestionsConfig`), plus clean deterministic fallback when offline.
  */
+import { parseTranscriptLine, readTranscriptTailSync, transcriptPaths } from '../../core/shared/transcript.mjs';
 import { redactSensitiveText } from '../../core/shared/redact.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -194,55 +195,31 @@ export function parseCheckpointSections(rawCheckpoint) {
   };
 }
 
-function readBoundedLines(transcriptPath) {
-  let st;
+function readBoundedSteps(transcriptPath) {
+  const headSteps = [];
+  let fd;
   try {
-    st = fs.statSync(transcriptPath);
+    const stat = fs.statSync(transcriptPath);
+    if (stat.isFile() && stat.size > MAX_TAIL_BYTES) {
+      fd = fs.openSync(transcriptPath, 'r');
+      const buffer = Buffer.alloc(Math.min(stat.size, MAX_HEAD_BYTES));
+      const bytesRead = fs.readSync(fd, buffer, 0, buffer.length, 0);
+      const end = buffer.subarray(0, bytesRead).lastIndexOf(10);
+      if (end >= 0) headSteps.push(...buffer.toString('utf8', 0, end).split('\n').map(parseTranscriptLine).filter(Boolean));
+    }
   } catch {
-    return [];
-  }
-  if (!st.isFile() || st.size <= 0) return [];
-
-  const fd = fs.openSync(transcriptPath, 'r');
-  const headLines = [];
-  const tailLines = [];
-  try {
-    if (st.size > MAX_TAIL_BYTES) {
-      const headLen = Math.min(st.size, MAX_HEAD_BYTES);
-      const hBuf = Buffer.allocUnsafe(headLen);
-      const hRead = fs.readSync(fd, hBuf, 0, headLen, 0);
-      if (hRead > 0) {
-        const hStr = hBuf.subarray(0, hRead).toString('utf8');
-        const cut = hStr.lastIndexOf('\n');
-        const valid = cut > 0 ? hStr.slice(0, cut) : hStr;
-        headLines.push(...valid.split(/\r?\n/).filter(Boolean));
-      }
-    }
-
-    const readStart = st.size > MAX_TAIL_BYTES ? st.size - MAX_TAIL_BYTES : 0;
-    const readLen = st.size - readStart;
-    const tBuf = Buffer.allocUnsafe(readLen);
-    const tRead = fs.readSync(fd, tBuf, 0, readLen, readStart);
-    if (tRead > 0) {
-      let tStr = tBuf.subarray(0, tRead).toString('utf8');
-      if (readStart > 0) {
-        const nl = tStr.indexOf('\n');
-        tStr = nl >= 0 ? tStr.slice(nl + 1) : '';
-      }
-      tailLines.push(...tStr.split(/\r?\n/).filter(Boolean));
-    }
+    // Keep the bounded tail available if the head read failed.
   } finally {
-    try {
-      fs.closeSync(fd);
-    } catch {}
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
   }
-  return [...headLines, ...tailLines];
+  return headSteps.concat(readTranscriptTailSync(transcriptPath, { maxBytes: MAX_TAIL_BYTES }));
 }
 
 function scanHopDistillEvidence(hopNode, brainDir) {
   const cid = hopNode.cid;
-  const tfPath = path.join(brainDir, cid, '.system_generated', 'logs', 'transcript_full.jsonl');
-  const lines = readBoundedLines(tfPath);
+  const tfPath = transcriptPaths(cid, { brainDir })?.full;
 
   let latestCheckpointRaw = '';
   let latestSteps = [];
@@ -252,14 +229,7 @@ function scanHopDistillEvidence(hopNode, brainDir) {
 
   const parsedSteps = [];
   const userSlotByStepIdx = new Map();
-  for (const line of lines) {
-    let step;
-    try {
-      step = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (!step || typeof step !== 'object') continue;
+  for (const step of readBoundedSteps(tfPath)) {
     if (step.type === 'USER_INPUT' && Number.isInteger(step.step_index) && step.step_index >= 0) {
       const prevSlot = userSlotByStepIdx.get(step.step_index);
       if (prevSlot !== undefined) {
@@ -397,7 +367,7 @@ export function collectChainDistillEvidence(
     const node = list[i];
     if (!node?.cid || !paths?.brainDir) continue;
     const isSealedAncestor = Number(node.hopIndex) < list.length - 1;
-    const tfPath = path.join(paths.brainDir, node.cid, '.system_generated', 'logs', 'transcript_full.jsonl');
+    const tfPath = transcriptPaths(node.cid, { brainDir: paths.brainDir })?.full;
     let curSize = -1;
     try {
       const st = fs.statSync(tfPath, { throwIfNoEntry: false });

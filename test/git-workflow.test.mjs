@@ -206,6 +206,21 @@ test('global git-guard enforces 3 tiers (observe, protect-main, worktree-only), 
   }
 });
 
+test('Local Worktree-Only guidance uses the documented command and portable worktree tools', (t) => {
+  const repo = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'workflow-hint-')));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  git(repo, ['init', '-b', 'main']);
+  const result = evaluateHookPayloadWithOptions({ hookEventName: 'SessionStart', cwd: repo }, {
+    isLocalRepoHook: true,
+    localRepoRoot: repo,
+    forcedPolicy: { mode: 'worktree-only', protectedBranches: ['main'] },
+    stateDir: repo,
+  });
+  const guidance = result.injectSteps[0].systemMessage.systemMessage;
+  assert.match(guidance, /repo's documented worktree command/);
+  assert.match(guidance, /maga-git-workflow\/bin\/wt\.mjs \/ git worktree add/);
+});
+
 test('self-tampering, anti-forgery defer check, submodule separation, parser hardening, args.Cwd, and deny ring buffer', () => {
   const mainRepo = createTempRepo('main', true);
   const subSource = createTempRepo('main', true);

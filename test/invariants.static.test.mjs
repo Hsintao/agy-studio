@@ -155,21 +155,20 @@ test('L0 Static: user bundle stays untracked, all user/src modules are reachable
   assert.deepEqual(unreachable, [], `Orphaned user/src module(s) not reachable from user/src/entry.mjs: ${unreachable.join(', ')}`);
 
   // Remote gateway & shared must use Node built-ins or relative imports only
-  // Remote gateway & shared must use Node built-ins or relative imports only
   for (const rel of gitLsFiles(['remote/gateway', 'remote/shared']).filter((f) => f.endsWith('.mjs'))) {
     const src = readSrc(rel);
     importRe.lastIndex = 0;
     let m;
     while ((m = importRe.exec(src)) !== null) {
       const spec = m[1];
-      assert.ok(spec.startsWith('./') || spec === '../shared/fs-paths.mjs', `Unexpected relative import '${spec}' in ${rel}`);
+      assert.ok(spec.startsWith('./') || spec.startsWith('../shared/'), `Unexpected relative import '${spec}' in ${rel}`);
     }
     const bareImportRe = /^\s*import\s+(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/gm;
     let bm;
     while ((bm = bareImportRe.exec(src)) !== null) {
       const spec = bm[1];
       assert.ok(
-        spec.startsWith('node:') || spec.startsWith('./') || spec === '../shared/fs-paths.mjs',
+        spec.startsWith('node:') || spec.startsWith('./') || spec.startsWith('../shared/'),
         `Third-party import '${spec}' forbidden in ${rel}`
       );
     }
