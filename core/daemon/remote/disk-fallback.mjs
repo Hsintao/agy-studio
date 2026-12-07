@@ -511,11 +511,13 @@ export function readConversationSnapshotFromDisk(
         const mapRowToStep = (row) => {
           const tx = txMap.get(row.idx);
           const pb = decodeProtoStepFields(row);
+          const stepType = mapDiskStepType(row.step_type, tx?.type);
           const normStatus = mapDiskStepStatus(row.status, tx?.status);
-          const txContent = typeof tx?.content === 'string' ? tx.content : '';
+          const rawTxContent = typeof tx?.content === 'string' ? tx.content : '';
+          const txContent = stepType === 'USER_INPUT' ? unwrapTranscriptUserText(rawTxContent) : rawTxContent;
           const txThinking = typeof tx?.thinking === 'string' ? tx.thinking : '';
-          const text = pb.text ? (txContent.length > pb.text.length ? txContent : pb.text) : txContent;
-          const thinking = pb.thinking ? (txThinking.length > pb.thinking.length ? txThinking : pb.thinking) : txThinking;
+          const text = pb.text || txContent;
+          const thinking = pb.thinking || txThinking;
           const txTools = Array.isArray(tx?.tool_calls) && tx.tool_calls.length > 0 ? normalizeTranscriptToolCalls(tx.tool_calls) : [];
           let toolCalls = pb.toolCalls;
           if (pb.toolCalls.length === 0) {
@@ -530,7 +532,7 @@ export function readConversationSnapshotFromDisk(
           }
           return {
             idx: Number(row.idx),
-            type: mapDiskStepType(row.step_type, tx?.type),
+            type: stepType,
             status: normStatus,
             createdAt: tx?.created_at || pb.createdAt || '',
             text: truncateText(text),
@@ -581,16 +583,20 @@ export function readConversationSnapshotFromDisk(
     if (hasBefore) entries = entries.filter((tx) => tx.step_index < beforeIdx);
     hasMore = entries.length > MAX_SNAPSHOT_STEPS;
     const slice = hasMore ? entries.slice(-MAX_SNAPSHOT_STEPS) : entries;
-    steps = slice.map((tx) => ({
-      idx: Number(tx.step_index),
-      type: String(tx.type || 'GENERIC'),
-      status: String(tx.status || 'DONE'),
-      createdAt: String(tx.created_at || ''),
-      text: truncateText(tx.content || ''),
-      thinking: truncateText(tx.thinking || ''),
-      toolCalls: normalizeTranscriptToolCalls(tx.tool_calls),
-      error: null
-    }));
+    steps = slice.map((tx) => {
+      const stepType = String(tx.type || 'GENERIC');
+      const rawContent = String(tx.content || '');
+      return {
+        idx: Number(tx.step_index),
+        type: stepType,
+        status: String(tx.status || 'DONE'),
+        createdAt: String(tx.created_at || ''),
+        text: truncateText(stepType === 'USER_INPUT' ? unwrapTranscriptUserText(rawContent) : rawContent),
+        thinking: truncateText(tx.thinking || ''),
+        toolCalls: normalizeTranscriptToolCalls(tx.tool_calls),
+        error: null
+      };
+    });
   }
 
   const lastStep = steps.length > 0 ? steps[steps.length - 1] : null;
@@ -816,6 +822,14 @@ function isEmptyToolArgs(raw) {
   if (typeof raw !== 'string') return true;
   const s = raw.trim();
   return !s || s === '{}' || s === 'null' || s === '[]';
+}
+
+function unwrapTranscriptUserText(raw) {
+  const s = String(raw || '');
+  if (!s) return '';
+  const m = s.match(/<USER_REQUEST>\r?\n?([\s\S]*)\r?\n?<\/USER_REQUEST>/);
+  if (m) return m[1].trim();
+  return s.replace(/\s*<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>\s*$/g, '').trim();
 }
 
 export function enrichSnapshotToolArgsFromDisk(

@@ -104,6 +104,9 @@ test('readConversationSnapshotFromDisk preserves full SQLite protobuf text over 
     fs.mkdirSync(convDir, { recursive: true });
     fs.mkdirSync(logsDir, { recursive: true });
 
+    const userCleanText = '帮我提一个 PR';
+    const userInner19 = encodeLenDelimited(2, Buffer.from(userCleanText, 'utf8'));
+    const userPayload = encodeLenDelimited(19, userInner19);
     const fullText = 'A'.repeat(4200);
     const truncatedTxText = 'A'.repeat(1200) + '...';
     const inner20 = encodeLenDelimited(8, Buffer.from(fullText, 'utf8'));
@@ -121,26 +124,43 @@ test('readConversationSnapshotFromDisk preserves full SQLite protobuf text over 
       );
     `);
     const ins = db.prepare('INSERT INTO steps (idx, step_type, status, metadata, error_details, step_payload) VALUES (?, ?, ?, NULL, NULL, ?)');
-    ins.run(0, 14, 3, null);
+    ins.run(0, 14, 3, userPayload);
     ins.run(1, 15, 3, payload);
+    ins.run(2, 14, 3, null);
     db.close();
 
     fs.writeFileSync(
       path.join(logsDir, 'transcript.jsonl'),
-      JSON.stringify({
-        step_index: 1,
-        type: 'PLANNER_RESPONSE',
-        status: 'DONE',
-        content: truncatedTxText,
-        truncated_fields: ['content'],
-      }) + '\n',
+      [
+        JSON.stringify({
+          step_index: 0,
+          type: 'USER_INPUT',
+          status: 'DONE',
+          content: `<USER_REQUEST>\n${userCleanText}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-07.\n</ADDITIONAL_METADATA>`,
+        }),
+        JSON.stringify({
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          content: truncatedTxText,
+          truncated_fields: ['content'],
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: 'USER_INPUT',
+          status: 'DONE',
+          content: '<USER_REQUEST>\n仅从日志兜底的用户消息\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nmeta\n</ADDITIONAL_METADATA>',
+        }),
+      ].join('\n') + '\n',
       'utf8'
     );
 
     const snap = readConversationSnapshotFromDisk(cid, { antigravityDir: tmpDir });
-    assert.equal(snap.totalSteps, 2);
-    assert.equal(snap.steps.length, 2);
+    assert.equal(snap.totalSteps, 3);
+    assert.equal(snap.steps.length, 3);
+    assert.equal(snap.steps[0].text, userCleanText, 'USER_INPUT should prefer clean SQLite text over XML-wrapped transcript.jsonl');
     assert.equal(snap.steps[1].text.length, fullText.length, 'should keep full SQLite protobuf text instead of truncated transcript');
+    assert.equal(snap.steps[2].text, '仅从日志兜底的用户消息', 'USER_INPUT transcript fallback should unwrap <USER_REQUEST> and strip <ADDITIONAL_METADATA>');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
