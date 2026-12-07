@@ -52,7 +52,19 @@ export function createRpcClient(options = {}) {
     const explicitTimeout = typeof opts === 'number' ? opts : opts?.timeoutMs;
     const timeoutMs = explicitTimeout ?? RPC_CONTRACT[canonical]?.timeoutMs ?? 5000;
     try {
-      return await bridgeCall(canonical, payload ?? {}, timeoutMs);
+      const res = await bridgeCall(canonical, payload ?? {}, timeoutMs);
+      const legacyAlias = RPC_CONTRACT[canonical]?.legacy?.[0];
+      if (
+        legacyAlias &&
+        legacyAlias !== canonical &&
+        res &&
+        res.ok === false &&
+        typeof res.error === 'string' &&
+        res.error.startsWith('unknown_action')
+      ) {
+        return await bridgeCall(legacyAlias, payload ?? {}, timeoutMs);
+      }
+      return res;
     } catch (err) {
       return {
         ok: false,

@@ -195,17 +195,33 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     }
   }
 
-  function sendSaveRpc(payload) {
+  let saveSeq = 0;
+
+  function stripUiPrefsFields(obj) {
+    if (!obj || typeof obj !== 'object') return obj;
+    const out = Object.assign({}, obj);
+    delete out.uiModules;
+    delete out.cjkFontScale;
+    delete out.uiState;
+    delete out.uiPrefsUpdatedAt;
+    return out;
+  }
+
+  function sendSaveRpc(payload, seq = ++saveSeq) {
     if (disposed || !desktopRpc.isAvailable()) return;
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = 0;
+    }
     desktopRpc.studio.prefs
       .save(payload)
       .then((res) => {
-        if (disposed) return;
+        if (disposed || seq !== saveSeq) return;
         if (!res || !res.ok) {
           if (retryTimer) clearTimeout(retryTimer);
           retryTimer = setTimeout(() => {
             retryTimer = 0;
-            if (!disposed && desktopRpc.isAvailable()) {
+            if (!disposed && seq === saveSeq && desktopRpc.isAvailable()) {
               desktopRpc.studio.prefs.save(payload);
             }
           }, 450);
@@ -222,17 +238,22 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
   }
 
   function scheduleDaemonSave(payload, immediate = false) {
+    const seq = ++saveSeq;
     if (saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = 0;
     }
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = 0;
+    }
     if (immediate) {
-      sendSaveRpc(payload);
+      sendSaveRpc(payload, seq);
       return;
     }
     saveTimer = setTimeout(() => {
       saveTimer = 0;
-      sendSaveRpc(payload);
+      if (seq === saveSeq) sendSaveRpc(payload, seq);
     }, 60);
   }
 
@@ -391,7 +412,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
           pushSidecarPrefs(state);
           notify('daemon-hydrate');
         } else if (state.updatedAt > remote.updatedAt) {
-          sendSaveRpc({ replace: true, prefs: state, updatedAt: state.updatedAt });
+          sendSaveRpc({ replace: true, prefs: stripUiPrefsFields(state), updatedAt: state.updatedAt });
         }
       });
   }

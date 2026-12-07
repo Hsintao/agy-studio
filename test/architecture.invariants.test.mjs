@@ -197,10 +197,15 @@ test('Law 6: dependency direction and thin gate orchestrator', async () => {
 test('Law 7: use z-index tokens and keep desktop !important declarations within budget', () => {
   const desktopStyles = [...gitLsFiles(['studio/styles/*.css']), 'user/custom.css'];
   const cssCode = (file) => readSrc(file).replace(/\/\*[\s\S]*?\*\//g, '');
+  const validZValue =
+    /^(?:auto|inherit|initial|unset|revert|-\d+|[+]?[0-5]|var\(\s*--agy-z-[a-z0-9-]+(?:\s*,\s*(?:[+-]?\d+|var\(\s*--agy-z-[a-z0-9-]+\s*\)))?\s*\))$/i;
   for (const file of [...desktopStyles, 'core/base.css']) {
     if (file === 'studio/styles/00-tokens.css') continue;
-    const declarations = cssCode(file).matchAll(/(?:^|[;{])\s*z-index\s*:\s*([+-]?\d+)\s*(?=[;}!]|$)/gi);
-    for (const [, value] of declarations) assert.ok(Number(value) <= 5, `${file}: z-index ${value}`);
+    const declarations = cssCode(file).matchAll(/(?:^|[;{])\s*z-index\s*:\s*([^;}!]+?)(?:\s*!\s*important)?\s*(?=[;}]|$)/gi);
+    for (const [, rawValue] of declarations) {
+      const value = rawValue.trim();
+      assert.match(value, validZValue, `${file}: disallowed z-index '${value}' (use 0-5 or var(--agy-z-*))`);
+    }
   }
   const count = desktopStyles.reduce((total, file) => total + [...cssCode(file).matchAll(/!\s*important\b/gi)].length, 0);
   assert.ok(count <= baseline.cssImportantMax, `Desktop !important declarations ${count} > ${baseline.cssImportantMax}`);

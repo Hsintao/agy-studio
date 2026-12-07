@@ -167,7 +167,7 @@ function sanitizeQuotaSnapshot(raw) {
 }
 
 export function readRemoteStudioPrefs(opts = {}) {
-  const p = loadStudioPrefs(opts);
+  const p = loadStudioPrefs({ ...opts, migrate: false });
   const sidebarModules = opts.studioPrefsFile ? p.uiModules : getActiveConfig().modules;
   return {
     customizeModelList: Boolean(p.customizeModelList),

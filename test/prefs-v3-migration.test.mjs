@@ -170,3 +170,46 @@ test('older Remote and Android preference payloads can carry retired keys', (t) 
     assert.equal(readRemoteStudioPrefs(paths).showEffortBar, false);
   }
 });
+
+test('stale Studio replace snapshot never overwrites newer UI preferences, and read-only load does not migrate disk', (t) => {
+  const paths = prefsPaths(t);
+  saveStudioPrefs({ showEffortBar: true, updatedAt: 1000 }, paths);
+  const uiRes = saveUiPrefs({ modules: { claudeUxProjects: false }, cjkFontScale: '100', updatedAt: 5000 }, paths);
+  assert.equal(uiRes.ok, true);
+
+  // Stale Studio snapshot with older/missing uiPrefsUpdatedAt must preserve newer UI preferences
+  const rep = saveStudioPrefs({
+    replace: true,
+    prefs: { showEffortBar: false, uiModules: { claudeUxProjects: true }, cjkFontScale: null, uiPrefsUpdatedAt: 1000 },
+    updatedAt: 2000,
+  }, paths);
+  assert.equal(rep.ok, true);
+  assert.equal(rep.prefs.showEffortBar, false);
+  assert.equal(rep.prefs.uiModules.claudeUxProjects, false);
+  assert.equal(rep.prefs.cjkFontScale, '100');
+
+  // Read-only loadStudioPrefs({ migrate: false }) leaves legacy ui-prefs.json untouched on disk
+  const roPaths = prefsPaths(t);
+  fs.writeFileSync(roPaths.uiPrefsFile, JSON.stringify({ modules: { i18n: true }, cjkFontScale: '95', updatedAt: 100 }), 'utf8');
+  const roPrefs = loadStudioPrefs({ ...roPaths, migrate: false });
+  assert.equal(roPrefs.uiModules.i18n, true);
+  assert.equal(fs.existsSync(roPaths.uiPrefsFile), true, 'migrate:false must not rename ui-prefs.json');
+  assert.equal(fs.existsSync(`${roPaths.uiPrefsFile}.v2.bak`), false);
+});
+
+test('manual newer user/config.json wins over stale ui-prefs.json during v3 migration', (t) => {
+  const paths = prefsPaths(t);
+  const userConfigFile = path.join(paths.dir, 'user', 'config.json');
+  fs.mkdirSync(path.dirname(userConfigFile), { recursive: true });
+  fs.writeFileSync(paths.uiPrefsFile, JSON.stringify({
+    modules: { claudeUxProjects: true },
+    updatedAt: 1000,
+  }), 'utf8');
+  fs.writeFileSync(userConfigFile, JSON.stringify({
+    modules: { claudeUxProjects: false },
+  }), 'utf8');
+  const future = new Date(Date.now() + 60_000);
+  fs.utimesSync(userConfigFile, future, future);
+  const migrated = loadStudioPrefs({ ...paths, userConfigFile });
+  assert.equal(migrated.uiModules.claudeUxProjects, false);
+});

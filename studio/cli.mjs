@@ -276,7 +276,7 @@ export async function runDoctor() {
   const fastIoPluginInstalled = isFastIoPluginInstalled();
   const fastIoLegacyRulePresent = hasLegacyFastIoAgentsMdRule(AGENTS_MD);
   const hasFastIo = fastIoPluginInstalled || fastIoLegacyRulePresent;
-  const studioPrefs = loadStudioPrefs();
+  const studioPrefs = loadStudioPrefs({ migrate: false });
   let codexStatus = probeLocalCodexStatus({ studioPrefs });
   if (codexStatus.codexAvailable || codexStatus.isThirdPartyRelay) {
     try {
@@ -511,7 +511,7 @@ if (isMainModule) {
       const gitWorkflowPluginRes = syncGitWorkflowPlugin();
       const anchorsPluginRes = syncAnchorsPlugin();
       const fleetPluginRes = syncFleetPlugin();
-      const studioPrefs = loadStudioPrefs();
+      const studioPrefs = loadStudioPrefs({ migrate: false });
       const codexPluginRes =
         studioPrefs.codexPluginEnabled === true
           ? syncCodexPlugin()
@@ -520,7 +520,7 @@ if (isMainModule) {
     } else if (cmd === 'deploy') {
       const res = await deployStudio({ allowNonMain: allowNonMainDeploy });
       const shouldSyncPlugins = Boolean(res?.ok && !allowNonMainDeploy && !res?.deployedFrom?.preview);
-      const studioPrefs = loadStudioPrefs();
+      const studioPrefs = loadStudioPrefs({ migrate: false });
       const fastIoPluginRes = shouldSyncPlugins
         ? reconcileFastIoRules({ mode: 'auto', agentsMdPath: AGENTS_MD })
         : { ok: true, skipped: true, reason: 'preview_deploy' };

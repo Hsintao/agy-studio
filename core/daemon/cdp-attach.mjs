@@ -260,12 +260,13 @@ export async function attachTarget(page, endpoint, opts = {}) {
     }
   };
 
-  entry.updateNewDocScript = async () => {
+  const runUpdateNewDocScriptOnce = async () => {
     if (!entry.hostConfirmed) return;
     const activeConfig = getActiveConfig();
     if (entry.newDocScriptId) {
-      await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: entry.newDocScriptId }).catch(() => {});
+      const prevId = entry.newDocScriptId;
       entry.newDocScriptId = null;
+      await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: prevId }).catch(() => {});
     }
     if (!activeConfig.enabled) return;
     const hostMode = page.type === 'iframe' ? resolveParentHostTheme(page) : null;
@@ -273,6 +274,28 @@ export async function attachTarget(page, endpoint, opts = {}) {
     if (!scriptSource) return;
     const res = await send('Page.addScriptToEvaluateOnNewDocument', { source: scriptSource }).catch(() => null);
     entry.newDocScriptId = res?.result?.identifier || null;
+  };
+
+  entry._docScriptInFlight = null;
+  entry._docScriptQueued = false;
+  entry.updateNewDocScript = async () => {
+    if (!entry.hostConfirmed) return;
+    if (entry._docScriptInFlight) {
+      entry._docScriptQueued = true;
+      return entry._docScriptInFlight;
+    }
+    entry._docScriptInFlight = (async () => {
+      try {
+        do {
+          entry._docScriptQueued = false;
+          await runUpdateNewDocScriptOnce();
+        } while (entry._docScriptQueued && entry.hostConfirmed);
+      } finally {
+        entry._docScriptInFlight = null;
+        entry._docScriptQueued = false;
+      }
+    })();
+    return entry._docScriptInFlight;
   };
 
   entry.injectNow = async (issueRpcAuth = true) => {

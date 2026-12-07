@@ -276,3 +276,66 @@ test('Prefs v3 UI alignment: visible modelEffortPicker toggle, 3-style orchestra
     }
   );
 });
+
+test('createRpcClient retries once with registered legacy alias on unknown_action (preview deploy vs main daemon)', async () => {
+  const seen = [];
+  const client = createRpcClient({
+    call: async (action, payload, timeoutMs) => {
+      seen.push({ action, payload, timeoutMs });
+      if (action === 'studio.prefs.get') {
+        return { ok: false, error: 'unknown_action:studio.prefs.get' };
+      }
+      if (action === 'getStudioPrefs') {
+        return { ok: true, prefs: { showEffortBar: true } };
+      }
+      return { ok: false, error: 'unexpected' };
+    },
+  });
+  const res = await client.studio.prefs.get({});
+  assert.equal(res.ok, true);
+  assert.equal(res.prefs.showEffortBar, true);
+  assert.deepEqual(
+    seen.map((s) => s.action),
+    ['studio.prefs.get', 'getStudioPrefs']
+  );
+});
+
+test('studio-prefs supersedes pending retry timer when a newer patch arrives', async () => {
+  const { JSDOM } = await import('jsdom');
+  const { createStudioPrefsRuntime } = await import('../studio/modules/studio-prefs.mjs');
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1/' });
+  const saved = { window: globalThis.window, document: globalThis.document, localStorage: globalThis.localStorage };
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.localStorage = dom.window.localStorage;
+  const savedWrites = [];
+  let attempt = 0;
+  let latestSaved = { showEffortBar: true, updatedAt: 1 };
+  dom.window.__agProjectCall = async (action, payload) => {
+    if (action === 'studio.prefs.get') return { ok: true, prefs: latestSaved };
+    if (action === 'studio.prefs.save') {
+      attempt += 1;
+      const val = payload.replace ? payload.prefs?.showEffortBar : payload.showEffortBar;
+      savedWrites.push(val);
+      if (attempt === 1) return { ok: false, error: 'rpc_timeout' };
+      latestSaved = { showEffortBar: val, updatedAt: payload.updatedAt };
+      return { ok: true, prefs: latestSaved };
+    }
+    return { ok: true };
+  };
+  const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { showEffortBar: true, updatedAt: 1 } });
+  try {
+    studioPrefs.patch({ showEffortBar: false }, { immediate: true });
+    await new Promise((r) => setTimeout(r, 30));
+    studioPrefs.patch({ showEffortBar: true }, { immediate: true });
+    await new Promise((r) => setTimeout(r, 520));
+    assert.deepEqual(savedWrites, [false, true], 'superseded retry must not replay stale false after newer true');
+    assert.equal(studioPrefs.get().showEffortBar, true);
+  } finally {
+    studioPrefs.dispose();
+    globalThis.window = saved.window;
+    globalThis.document = saved.document;
+    globalThis.localStorage = saved.localStorage;
+    dom.window.close();
+  }
+});

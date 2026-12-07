@@ -123,21 +123,52 @@ function readConfigModules(userConfigFile) {
   return sanitizeUiPrefsPatch({ uiModules: config?.modules }).uiModules;
 }
 
+function isManualConfigNewerThan(userConfigFile, uiUpdatedAt) {
+  if (!(Number(uiUpdatedAt) > 0)) return false;
+  try {
+    const st = fs.statSync(userConfigFile, { throwIfNoEntry: false });
+    if (st && st.mtimeMs > Number(uiUpdatedAt) + 500) {
+      const userRaw = readTextOrEmpty(userConfigFile);
+      const baseRaw = readTextOrEmpty(BASE_CONFIG_FILE);
+      if (userRaw && userRaw !== baseRaw) return true;
+    }
+  } catch {}
+  return false;
+}
+
 function loadPrefs(paths, studioPrefs, migrateOnDisk) {
   if (studioPrefs?.schemaVersion === STUDIO_PREFS_SCHEMA_VERSION) return sanitizeStudioPrefs(studioPrefs);
   const { studioPrefsFile, uiPrefsFile, userConfigFile } = paths;
   const legacy = readLegacyUiPrefs(uiPrefsFile);
+  const configModules = readConfigModules(userConfigFile);
+  const manualConfigNewer = Boolean(legacy?.prefs && isManualConfigNewerThan(userConfigFile, legacy.prefs.updatedAt));
+  let effectiveLegacyUi = legacy?.prefs || null;
+  if (manualConfigNewer && effectiveLegacyUi) {
+    const mergedMods = {
+      ...(effectiveLegacyUi.modules && typeof effectiveLegacyUi.modules === 'object' ? effectiveLegacyUi.modules : {}),
+      ...configModules,
+    };
+    const cfg = readJsonOrFallback(userConfigFile, null);
+    effectiveLegacyUi = {
+      ...effectiveLegacyUi,
+      modules: mergedMods,
+      ...(cfg?.cjkFontScale ? { cjkFontScale: cfg.cjkFontScale } : {}),
+    };
+  }
   const baseline = legacy?.prefs ? {
     ...studioPrefs,
-    uiModules: { ...readConfigModules(userConfigFile), ...studioPrefs?.uiModules },
+    uiModules: { ...configModules, ...studioPrefs?.uiModules },
   } : studioPrefs;
-  const { prefs, report } = migratePrefsToV3({ studioPrefs: baseline, uiPrefs: legacy?.prefs });
+  const { prefs, report } = migratePrefsToV3({ studioPrefs: baseline, uiPrefs: effectiveLegacyUi });
   if (!migrateOnDisk || !legacy) return prefs;
 
   // Keep the original until both the backup and the v3 document have committed.
   const backup = `${uiPrefsFile}.v2.bak`;
   if (!fs.existsSync(backup)) writeAtomicUtf8(backup, legacy.raw);
-  if (report.includes('step_unfold_default_applied') || (report.includes('ui_prefs_merged') && !prefs.uiPrefsUpdatedAt)) {
+  if (
+    !manualConfigNewer &&
+    (report.includes('step_unfold_default_applied') || (report.includes('ui_prefs_merged') && !prefs.uiPrefsUpdatedAt))
+  ) {
     prefs.uiPrefsUpdatedAt = Math.max(Date.now(), (prefs.uiPrefsUpdatedAt || 0) + 1);
   }
   writeAtomicUtf8(studioPrefsFile, `${JSON.stringify(prefs, null, 2)}\n`);
@@ -150,6 +181,9 @@ export function loadStudioPrefs(opts = {}) {
   const existing = readJsonOrFallback(paths.studioPrefsFile, null);
   if (existing?.schemaVersion === STUDIO_PREFS_SCHEMA_VERSION || !fs.existsSync(paths.uiPrefsFile)) {
     return sanitizeStudioPrefs(existing);
+  }
+  if (opts.migrate === false) {
+    return loadPrefs(paths, existing, false);
   }
   const locked = withFileLock(paths.studioPrefsFile, () =>
     loadPrefs(paths, readJsonOrFallback(paths.studioPrefsFile, null), true), { busyError: 'prefs_locked' });
@@ -200,15 +234,30 @@ export function saveStudioPrefs(payload, opts = {}) {
   const src = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
   return updateStudioPrefs(opts, (cur, userConfigFile) => {
     const raw = src.reset === true ? {} : src.replace === true ? (src.prefs ?? src) : src;
-    const patch = sanitizeUiPrefsPatch(raw);
+    const incomingUiTs = Number(raw?.uiPrefsUpdatedAt ?? src.uiPrefsUpdatedAt ?? 0);
+    const preserveNewerUi =
+      src.replace === true &&
+      cur.uiPrefsUpdatedAt > 0 &&
+      (!Number.isFinite(incomingUiTs) || incomingUiTs < cur.uiPrefsUpdatedAt);
+    const patch = preserveNewerUi ? { uiModules: {}, uiState: {} } : sanitizeUiPrefsPatch(raw);
+    const hasUiWrite =
+      !preserveNewerUi &&
+      (Object.keys(patch.uiModules).length > 0 || Object.keys(patch.uiState).length > 0 || 'cjkFontScale' in patch);
     const updatedAt = nextTimestamp(cur.updatedAt, src.updatedAt);
+    const baseRaw = preserveNewerUi ? { ...raw } : raw;
+    if (preserveNewerUi) {
+      delete baseRaw.uiModules;
+      delete baseRaw.cjkFontScale;
+      delete baseRaw.uiState;
+      delete baseRaw.uiPrefsUpdatedAt;
+    }
     const merged = {
       ...(src.reset === true || src.replace === true ? {} : cur),
-      ...raw,
+      ...baseRaw,
       ...mergeUiPrefs(cur, patch, userConfigFile),
       updatedAt,
     };
-    if (Object.keys(patch.uiModules).length || Object.keys(patch.uiState).length || 'cjkFontScale' in patch) {
+    if (hasUiWrite) {
       merged.uiPrefsUpdatedAt = nextTimestamp(cur.uiPrefsUpdatedAt, src.updatedAt);
     }
     return sanitizeStudioPrefs(merged);
