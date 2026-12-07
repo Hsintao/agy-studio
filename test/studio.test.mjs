@@ -2302,15 +2302,15 @@ test('Projects Cockpit renders left Hero, interactive Git dirty/commit drawers, 
     };
     w.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'listContexts') {
+      if (action === 'project.context.list' || action === 'listContexts') {
         const contexts = {};
         for (const p of payload.paths || []) contexts[p] = { ...sampleCtx, dirPath: p };
         return { ok: true, contexts, projectMtimes: {} };
       }
-      if (action === 'readContext') {
+      if (action === 'project.context.read' || action === 'readContext') {
         return { ...sampleCtx, dirPath: payload.dirPath };
       }
-      if (action === 'readProjectWorkspaceStatus') {
+      if (action === 'project.workspace.read' || action === 'readProjectWorkspaceStatus') {
         return {
           ok: true,
           dirPath: payload.dirPath,
@@ -2327,7 +2327,7 @@ test('Projects Cockpit renders left Hero, interactive Git dirty/commit drawers, 
           fetchedAt: Date.now(),
         };
       }
-      if (action === 'readGitCommitDetail') {
+      if (action === 'git.commit.read' || action === 'readGitCommitDetail') {
         return {
           ok: true,
           fullHash: 'abc1234567890abcdef1234567890',
@@ -2340,8 +2340,8 @@ test('Projects Cockpit renders left Hero, interactive Git dirty/commit drawers, 
           totalFiles: 1,
         };
       }
-      if (action === 'openExternalUrl') return { ok: true, url: payload.url };
-      if (action === 'revealFile') return { ok: true };
+      if (action === 'host.url.open' || action === 'openExternalUrl') return { ok: true, url: payload.url };
+      if (action === 'host.file.reveal' || action === 'revealFile') return { ok: true };
       return { ok: false };
     };
 
@@ -2449,7 +2449,7 @@ test('Projects Cockpit renders left Hero, interactive Git dirty/commit drawers, 
     assert.ok(remoteBtn, 'renders clickable remote repo chip for remote project');
     remoteBtn.click();
     assert.ok(
-      rpcCalls.some((c) => c.action === 'openExternalUrl' && c.payload?.url === 'https://github.com/LiWithDream/MAGA'),
+      rpcCalls.some((c) => (c.action === 'host.url.open' || c.action === 'openExternalUrl') && c.payload?.url === 'https://github.com/LiWithDream/MAGA'),
       'clicking remote chip invokes openExternalUrl'
     );
 
@@ -2637,7 +2637,7 @@ test('Stage 6: createProjectUsageRuntime renders detail usage card, hero badge, 
     const rpcCalls = [];
     w.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'getUsageStats' && payload?.projectGroups) {
+      if ((action === 'studio.usage.get' || action === 'getUsageStats') && payload?.projectGroups) {
         return {
           ok: true,
           generatedAt: Date.now(),
@@ -2648,7 +2648,7 @@ test('Stage 6: createProjectUsageRuntime renders detail usage card, hero badge, 
           },
         };
       }
-      if (action === 'getUsageStats' && Array.isArray(payload?.conversationIds)) {
+      if ((action === 'studio.usage.get' || action === 'getUsageStats') && Array.isArray(payload?.conversationIds)) {
         return {
           ok: true,
           generatedAt: Date.now(),
@@ -3292,7 +3292,7 @@ test('project-usage.mjs re-renders detail card & hero badge on zh <-> en UI lang
 
   try {
     w.__agProjectCall = async (action) => {
-      if (action === 'getUsageStats') {
+      if (action === 'studio.usage.get' || action === 'getUsageStats') {
         return {
           ok: true,
           generatedAt: Date.now(),
@@ -5166,7 +5166,7 @@ test('usage-card-core scopes model breakdown to active Day/Week/Month bucket and
 
   try {
     w.__agProjectCall = async (action) => {
-      if (action === 'getUsageStats') {
+      if (action === 'studio.usage.get' || action === 'getUsageStats') {
         return {
           ok: true,
           generatedAt: Date.now(),
@@ -5800,17 +5800,17 @@ test('Conversation-switch SWR isolation: core runtime metrics cache, subagent fo
       if (payload?.cascadeId === 'swr-A' && delayA) {
         return new Promise((resolve) => resolveDelayedA.push(resolve));
       }
-      if (action === 'getResumeState') {
+      if (action === 'conversation.resumeState.get' || action === 'getResumeState') {
         return Promise.resolve(payload.cascadeId === 'swr-A' ? { ok: true, interrupted: true, reason: 'canceled', lastIdx: 4 } : { ok: true, interrupted: false });
       }
-      if (action === 'getOpusGateStatus') {
+      if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
         return Promise.resolve(
           payload.cascadeId === 'swr-A'
             ? { ok: true, proposal: { kind: 'risk', reason: 'Diff check', diffHash: 'h1', ts: 10 }, quotaState: null }
             : { ok: true, proposal: null, quotaState: null }
         );
       }
-      if (action === 'getAutoCompactStatus') {
+      if (action === 'compact.status.get' || action === 'getAutoCompactStatus') {
         return Promise.resolve(
           payload.cascadeId === 'swr-A'
             ? { ok: true, request: { id: 'ac-1', ctxPct: 86, kind: 'threshold' } }
@@ -6458,11 +6458,11 @@ test('overview-digest: zero-DOM defaults (empty/snoozed/disabled), Pure-DOM card
     };
     dom.window.__agProjectCall = async (act, payload) => {
       rpcCalls.push({ act, payload });
-      if (act === 'getMaintenanceDigest') return digestState;
-      if (act === 'archiveStaleConversations') return archiveResult;
-      if (act === 'buildLearnPack') return { ok: true, empty: false, packId: 'pk-1', prompt: '[agy-learn-pack:v1] Distill', nextWatermarkMs: 2000, targetHashes: { a: '1' } };
-      if (act === 'recordLearnPackSession') return { ok: true };
-      if (act === 'snoozeMaintenanceDigest') return { ok: true, snoozedUntilMs: Date.now() + 7 * 86_400_000 };
+      if (act === 'maintenance.digest.get' || act === 'getMaintenanceDigest') return digestState;
+      if (act === 'maintenance.conversations.archive' || act === 'archiveStaleConversations') return archiveResult;
+      if (act === 'project.learnPack.build' || act === 'buildLearnPack') return { ok: true, empty: false, packId: 'pk-1', prompt: '[agy-learn-pack:v1] Distill', nextWatermarkMs: 2000, targetHashes: { a: '1' } };
+      if (act === 'project.learnSession.record' || act === 'recordLearnPackSession') return { ok: true };
+      if (act === 'maintenance.digest.snooze' || act === 'snoozeMaintenanceDigest') return { ok: true, snoozedUntilMs: Date.now() + 7 * 86_400_000 };
       return { ok: false };
     };
 
@@ -6491,11 +6491,11 @@ test('overview-digest: zero-DOM defaults (empty/snoozed/disabled), Pure-DOM card
     };
     const origProjectCall = dom.window.__agProjectCall;
     dom.window.__agProjectCall = async (act, payload) => {
-      if (act === 'archiveStaleConversations' && payload?.dryRun === true) {
+      if ((act === 'maintenance.conversations.archive' || act === 'archiveStaleConversations') && payload?.dryRun === true) {
         rpcCalls.push({ act, payload });
         return { ok: true, dryRun: true, candidates: ['stale-1'], archived: [], skipped: [] };
       }
-      if (act === 'refreshMaintenanceDigest') {
+      if (act === 'maintenance.digest.refresh' || act === 'refreshMaintenanceDigest') {
         rpcCalls.push({ act, payload });
         digestState = { ...digestState, generatedAtMs: 2000, actionableCount: 2, staleChats: [] };
         return digestState;
@@ -6505,21 +6505,21 @@ test('overview-digest: zero-DOM defaults (empty/snoozed/disabled), Pure-DOM card
     card.querySelector('[data-agy-digest-action="archive"]').click();
     await new Promise((r) => setTimeout(r, 30));
     assert.deepEqual(rendererArchived, [{ cid: 'stale-1', archived: true }]);
-    assert.ok(rpcCalls.some((c) => c.act === 'archiveStaleConversations' && c.payload?.dryRun === true));
-    assert.ok(rpcCalls.some((c) => c.act === 'refreshMaintenanceDigest'));
+    assert.ok(rpcCalls.some((c) => (c.act === 'maintenance.conversations.archive' || c.act === 'archiveStaleConversations') && c.payload?.dryRun === true));
+    assert.ok(rpcCalls.some((c) => c.act === 'maintenance.digest.refresh' || c.act === 'refreshMaintenanceDigest'));
     assert.match(card.querySelector('.agy-digest-status')?.textContent || '', /Archived 1 chats/);
     assert.equal(card.querySelector('[data-agy-digest-action="archive"]'), null);
 
     // Distill Rules -> calls buildLearnPack, launches chat & records session
     card.querySelector('[data-agy-digest-action="distill"]').click();
     await new Promise((r) => setTimeout(r, 25));
-    const buildCall = rpcCalls.find((c) => c.act === 'buildLearnPack');
+    const buildCall = rpcCalls.find((c) => c.act === 'project.learnPack.build' || c.act === 'buildLearnPack');
     assert.ok(buildCall, 'calls buildLearnPack');
     assert.equal(buildCall.payload.projectId, 'proj-1');
     assert.equal(buildCall.payload.dirPath, '/repo');
     assert.equal(launched.length, 1);
     assert.equal(launched[0].matchToken, '[agy-learn-pack:v1]');
-    assert.ok(rpcCalls.some((c) => c.act === 'recordLearnPackSession' && c.payload.cid === 'conv-learn-1'));
+    assert.ok(rpcCalls.some((c) => (c.act === 'project.learnSession.record' || c.act === 'recordLearnPackSession') && c.payload.cid === 'conv-learn-1'));
 
     // Collapse & expand toggle
     card.querySelector('[data-agy-digest-action="toggle"]').click();
@@ -6530,7 +6530,7 @@ test('overview-digest: zero-DOM defaults (empty/snoozed/disabled), Pure-DOM card
     // Snooze 7d -> calls snoozeMaintenanceDigest({ days: 7 }) and removes card immediately
     card.querySelector('[data-agy-digest-action="snooze"]').click();
     await new Promise((r) => setTimeout(r, 15));
-    assert.ok(rpcCalls.some((c) => c.act === 'snoozeMaintenanceDigest' && c.payload?.days === 7));
+    assert.ok(rpcCalls.some((c) => (c.act === 'maintenance.digest.snooze' || c.act === 'snoozeMaintenanceDigest') && c.payload?.days === 7));
     assert.equal(doc.getElementById(CARD_ID), null);
 
     // Turning pref off removes card immediately even if re-anchored

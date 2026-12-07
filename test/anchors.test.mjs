@@ -704,13 +704,13 @@ test('Unified Autonomy popover Handoff UI: 1-click launch, double-submit lock, r
     dom.window.__ag_last_metrics = { cascadeId: 'conv-ui-handoff-1', metrics: { compactionCount: 4 } };
     dom.window.__agProjectCall = (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'getAnchorsStatus') {
+      if (action === 'anchors.status.get' || action === 'getAnchorsStatus') {
         return new Promise((resolve) => {
           pendingStatusResolve = () =>
             resolve({ ok: true, compactionCount: 4, proposals: [], repoRoot: '/tmp/maga' });
         });
       }
-      if (action === 'createMilestoneHandoff') {
+      if (action === 'anchors.handoff.create' || action === 'createMilestoneHandoff') {
         return Promise.resolve({
           ok: true,
           mode: 'prompt_ready',
@@ -811,7 +811,7 @@ test('Unified Autonomy popover Handoff UI: 1-click launch, double-submit lock, r
       await new Promise((r) => setTimeout(r, 25));
       const createRpcCount = rpcCalls
         .slice(rpcCountBefore)
-        .filter((c) => c.action === 'createMilestoneHandoff').length;
+        .filter((c) => c.action === 'anchors.handoff.create' || c.action === 'createMilestoneHandoff').length;
       assert.equal(createRpcCount, 1, 'module-scope lock prevents duplicate launches');
       assert.equal(launchCalls.length - launchCountBefore, 1, 'module-scope lock allows only one launch call');
       assert.notEqual(menu.getAttribute('data-open'), 'true');

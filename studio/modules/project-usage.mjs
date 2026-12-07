@@ -6,6 +6,7 @@
 import { markOwn, setAttr, setStyle } from '../core/dom.mjs';
 import { isZhUi, L } from '../core/env.mjs';
 import { h } from '../shared/dom-kit.mjs';
+import { desktopRpc } from '../shared/rpc-client.mjs';
 import {
   SPANS,
   fmtTokens,
@@ -326,7 +327,7 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
 
   function fetchDetailUsage(target, force = false) {
     if (disposed || !target || target.chatIds.length === 0) return;
-    if (typeof window.__agProjectCall !== 'function') return;
+    if (!desktopRpc.isAvailable()) return;
     const { cacheKey, chatIds } = target;
     if (detailInFlight.has(cacheKey)) return;
     const now = Date.now();
@@ -338,7 +339,8 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
     if (liveBefore && liveBefore.cacheKey === cacheKey) renderDetailCard(liveBefore);
 
     const activeId = window.__ag_last_metrics?.cascadeId || '';
-    Promise.resolve(window.__agProjectCall('getUsageStats', { conversationIds: chatIds, force, activeId }, 12000))
+    desktopRpc.studio.usage
+      .get({ conversationIds: chatIds, force, activeId })
       .then((res) => {
         if (disposed) return;
         if (res && res.ok) {
@@ -348,7 +350,6 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
           detailCache.set(cacheKey, { data: res, ts: Date.now() });
         }
       })
-      .catch(() => {})
       .finally(() => {
         detailInFlight.delete(cacheKey);
         if (disposed) return;
@@ -474,7 +475,7 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
 
     applyGridBadges(view);
 
-    if (!hasAnyIds || typeof window.__agProjectCall !== 'function') return;
+    if (!hasAnyIds || !desktopRpc.isAvailable()) return;
     const stale = now - gridCache.ts >= CACHE_TTL_MS;
     if (!missingOrChanged && !stale) return;
 
@@ -485,7 +486,8 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
     const seq = ++gridReqSeq;
 
     const activeId = window.__ag_last_metrics?.cascadeId || '';
-    Promise.resolve(window.__agProjectCall('getUsageStats', { projectGroups, activeId }, 12000))
+    desktopRpc.studio.usage
+      .get({ projectGroups, activeId })
       .then((res) => {
         if (disposed || seq !== gridReqSeq || !res || !res.ok || !res.byProject) return;
         for (const [pid, stat] of Object.entries(res.byProject)) {

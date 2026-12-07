@@ -1,6 +1,8 @@
 /**
  * Enhanced Right Overview Panel (compact shortcuts, live context & cache, dual-window quotas, subagents & skills).
  */
+import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
+
 export function createOverviewPanelModule(rt, metricsQuota) {
   const { FEAT, L, FILE_MANAGER_EN, state: rtState, later, cancelLater, escapeHtml, hooks } = rt;
   const {
@@ -206,21 +208,19 @@ export function createOverviewPanelModule(rt, metricsQuota) {
   }
 
   function ensureOverviewSnapshot(dirPath, cid = '', force = false) {
-    if (typeof window.__agProjectCall !== 'function') return null;
+    if (!desktopRpc.isAvailable()) return null;
     const key = getSnapshotCacheKey(dirPath, cid);
     const now = Date.now();
     const cached = ovSnapshotCache.get(key);
     if (!force && cached && now - cached.ts < 15000) return cached.data;
     if (!ovSnapshotInFlight.has(key)) {
-      const p = Promise.resolve(
-        window.__agProjectCall('getOverviewSnapshot', { dirPath: dirPath || '', cid: cid || '', force: Boolean(force) }, 6000)
-      )
+      const p = desktopRpc.studio.overview
+        .get({ dirPath: dirPath || '', cid: cid || '', force: Boolean(force) })
         .then((res) => {
           if (rtState.disposed || !res || !res.ok) return;
           ovSnapshotCache.set(key, { ts: Date.now(), data: res });
           if (FEAT.overviewPanel) renderOverviewPanel(false);
         })
-        .catch(() => {})
         .finally(() => {
           ovSnapshotInFlight.delete(key);
         });
@@ -261,8 +261,11 @@ export function createOverviewPanelModule(rt, metricsQuota) {
       }
     } else if (action === 'finder') {
       const effectiveDir = resolveEffectiveOverviewDir(ws);
-      if (effectiveDir && typeof window.__agProjectCall === 'function') {
-        window.__agProjectCall('revealFile', { targetPath: effectiveDir, dirPath: ws.dirPath || effectiveDir, openFolder: true }, 5000);
+      if (effectiveDir && desktopRpc.isAvailable()) {
+        desktopRpc.host.file.reveal(
+          { targetPath: effectiveDir, dirPath: ws.dirPath || effectiveDir, openFolder: true },
+          { timeoutMs: 5000 }
+        );
       }
     } else if (action === 'copy-path') {
       const effectiveDir = resolveEffectiveOverviewDir(ws);
@@ -277,8 +280,8 @@ export function createOverviewPanelModule(rt, metricsQuota) {
         openProjectInstructionsModal(ws.project);
       } else {
         const globalPath = actionEl.getAttribute('data-path') || '';
-        if (globalPath && typeof window.__agProjectCall === 'function') {
-          window.__agProjectCall('revealFile', { targetPath: globalPath, dirPath: '' }, 5000);
+        if (globalPath && desktopRpc.isAvailable()) {
+          desktopRpc.host.file.reveal({ targetPath: globalPath, dirPath: '' }, { timeoutMs: 5000 });
         }
       }
     } else if (action === 'compact') {
@@ -305,20 +308,23 @@ export function createOverviewPanelModule(rt, metricsQuota) {
       fetchQuotaSummary(true);
     } else if (action === 'reveal-path') {
       const targetPath = actionEl.getAttribute('data-path') || '';
-      if (targetPath && typeof window.__agProjectCall === 'function') {
+      if (targetPath && desktopRpc.isAvailable()) {
         const effectiveDir = resolveEffectiveOverviewDir(ws);
-        window.__agProjectCall('revealFile', { targetPath, dirPath: ws.dirPath || effectiveDir || '' }, 5000);
+        desktopRpc.host.file.reveal(
+          { targetPath, dirPath: ws.dirPath || effectiveDir || '' },
+          { timeoutMs: 5000 }
+        );
       }
     } else if (action === 'open-plugins') {
       const pluginsBtn = document.querySelector('button[data-testid="overview-panel-row-plugins"]');
       if (pluginsBtn) pluginsBtn.click();
     } else if (action === 'open-skills-dir') {
-      if (typeof window.__agProjectCall === 'function') {
-        window.__agProjectCall('openSkillsDir', {}, 5000);
+      if (desktopRpc.isAvailable()) {
+        desktopRpc.host.skills.open();
       }
     } else if (action === 'open-agents-dir') {
-      if (typeof window.__agProjectCall === 'function') {
-        window.__agProjectCall('openAgentsDir', {}, 5000);
+      if (desktopRpc.isAvailable()) {
+        desktopRpc.host.agents.open();
       }
     } else if (action === 'toggle-connectors-more') {
       ovCollapseState.connectorsExtra = !ovCollapseState.connectorsExtra;

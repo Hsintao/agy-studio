@@ -21,6 +21,7 @@ import {
 } from './sidebar-dnd.mjs';
 import { createSidebarRecentRowMenu } from './sidebar/recent-row-menu.mjs';
 import { createSidebarHideNativeProjects } from './sidebar/hide-native-projects.mjs';
+import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
 
 export function createSidebarRecentsModule(rt) {
   const { FEAT, L, CFG_UI_STATE, trustLocalOverrides, docRoot, state: rtState, frame, later, escapeHtml, persistUiPrefsToDaemon, hooks } = rt;
@@ -119,8 +120,8 @@ export function createSidebarRecentsModule(rt) {
       hooks.refreshProjectsViewIfOpen?.();
     },
     callRpc: (action, payload, timeoutMs) =>
-      typeof window !== 'undefined' && typeof window.__agProjectCall === 'function'
-        ? window.__agProjectCall(action, payload, timeoutMs)
+      desktopRpc.isAvailable()
+        ? desktopRpc.call(action, payload, { timeoutMs })
         : Promise.resolve(null),
   });
 

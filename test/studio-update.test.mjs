@@ -1044,7 +1044,7 @@ test('Settings UI update-view & update-events: XSS escape, inline confirm flow, 
     let pollTick = 0;
     const toasts = [];
     const mockRpc = async (action) => {
-      if (action === 'startStudioUpdate') {
+      if (action === 'studio.update.start' || action === 'startStudioUpdate') {
         return {
           ok: true,
           started: true,
@@ -1052,7 +1052,7 @@ test('Settings UI update-view & update-events: XSS escape, inline confirm flow, 
           status: { inProgress: true, phase: 'restarting', installMode: 'prebuilt', fromVersion: '1.6.0', toVersion: '1.7.0' },
         };
       }
-      if (action === 'getStudioUpdateStatus') {
+      if (action === 'studio.update.get' || action === 'getStudioUpdateStatus') {
         pollTick += 1;
         if (pollTick <= 2) return null; // Simulate 2 transient daemon restart disconnects
         return {

@@ -7,6 +7,7 @@
  *   actionable `verify_land` slot into `#agy-autonomy-pill` when settled.
  */
 import { getActiveRouteCid, isComposerRunning, isConversationBusy, L } from '../core/env.mjs';
+import { createRpcClient, desktopRpc } from '../shared/rpc-client.mjs';
 
 const CONV_MAP_TTL_MS = 10_000;
 const STATUS_TTL_MS = 15_000;
@@ -43,11 +44,7 @@ function isLinkedWorktreeRecord(rec) {
 
 export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, callProject, clock } = {}) {
   const nowFn = typeof clock?.now === 'function' ? () => clock.now() : () => Date.now();
-  const invoke = (action, payload, timeoutMs = 8000) => {
-    const fn = callProject || (typeof window !== 'undefined' ? window.__agProjectCall : null);
-    if (typeof fn !== 'function') return Promise.resolve(null);
-    return Promise.resolve(fn(action, payload, timeoutMs)).catch(() => null);
-  };
+  const rpc = typeof callProject === 'function' ? createRpcClient({ call: callProject }) : desktopRpc;
 
   let disposed = false;
   let prevCid = '';
@@ -102,7 +99,7 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
       return convMapCache.entries?.[cid] || null;
     }
     if (!convMapCache.promise) {
-      convMapCache.promise = invoke('getConvWorktreeMap', {}, 4000).then((res) => {
+      convMapCache.promise = rpc.git.worktreeBindings.get().then((res) => {
         convMapCache.promise = null;
         if (!disposed && res?.ok && res.entries && typeof res.entries === 'object') {
           convMapCache.entries = res.entries;
@@ -135,8 +132,7 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
         emitChange();
         return null;
       }
-      const res = await invoke(
-        'getTopbarVerifyLandStatus',
+      const res = await rpc.git.landingStatus.get(
         {
           cid,
           repoRoot: rec.repoRoot || '',
@@ -144,7 +140,7 @@ export function createVerifyLandSignalRuntime({ studioPrefs, onStateChange, call
           worktreePath: rec.worktreePath,
           force: false,
         },
-        8000
+        { timeoutMs: 8000 }
       );
       if (disposed || (genByCid.get(cid) || 0) !== reqGen) return null;
       if (!res?.ok || !res.isLinkedWorktree) {

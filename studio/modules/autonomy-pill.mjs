@@ -9,6 +9,7 @@ import { markOwn, setAttr, setLeafText, setStyle } from '../core/dom.mjs';
 import { getActiveRouteCid, isComposerRunning, isConversationBusy, isHandoffBusy, isZhUi, L } from '../core/env.mjs';
 import { createAutonomyIconSvg, renderAutonomyIconInto } from '../shared/autonomy-icons.mjs';
 import { resolveAutonomyProfileState } from '../shared/prefs-schema.mjs';
+import { desktopRpc } from '../shared/rpc-client.mjs';
 import { appendHandoffCardsToFragment, computeHandoffCardSig } from './autonomy-handoff-card.mjs';
 import { appendBoostEscalateCardToFragment, computeBoostCardSig } from './boost-escalate-card.mjs';
 import { REVIEWER_META, normalizeReviewerModel } from './opus-gate-pill.mjs';
@@ -466,9 +467,8 @@ export function createAutonomyPillRuntime({
     if (disposed || !canvas) return;
     const prefs = studioPrefs?.get?.() || {};
     const motionLevel = prefs.motionLevel || 'full';
-    const effortMotion = prefs.effortMotion || 'full';
     fxMediaReduced = Boolean(typeof window === 'object' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
-    const staticOnly = motionLevel === 'off' || effortMotion === 'off' || fxMediaReduced;
+    const staticOnly = motionLevel === 'off' || fxMediaReduced;
 
     if (fxCanvas === canvas && fxActiveModel === model && (fxRaf || fxDelayTimer || fxTickFn || staticOnly)) {
       if (staticOnly) {
@@ -530,11 +530,10 @@ export function createAutonomyPillRuntime({
       }
       const curPrefs = studioPrefs?.get?.() || {};
       const curMotion = curPrefs.motionLevel || 'full';
-      const curEffort = curPrefs.effortMotion || 'full';
       if (fxFrameCounter % 60 === 0) {
         fxMediaReduced = Boolean(typeof window === 'object' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
       }
-      if (curMotion === 'off' || curEffort === 'off' || fxMediaReduced) {
+      if (curMotion === 'off' || fxMediaReduced) {
         paintFxFrame(canvas, fxActiveModel, false);
         stopFxLoop();
         return;
@@ -620,18 +619,18 @@ export function createAutonomyPillRuntime({
   }
 
   function syncActivatedPlugins(prev, after) {
-    if (typeof window?.__agProjectCall !== 'function') return;
+    if (!desktopRpc.isAvailable()) return;
     if (prev?.opusGateMode === 'off' && after?.opusGateMode !== 'off') {
-      window.__agProjectCall('syncOpusGatePlugin', {}, 5000).catch(() => {});
+      desktopRpc.opus.plugin.sync();
     }
     if (prev?.autoCompactMode === 'off' && after?.autoCompactMode !== 'off') {
-      window.__agProjectCall('syncAutoCompactPlugin', {}, 5000).catch(() => {});
+      desktopRpc.compact.plugin.sync();
     }
     if (prev?.anchorsMode === 'off' && after?.anchorsMode !== 'off') {
-      window.__agProjectCall('syncAnchorsPlugin', {}, 5000).catch(() => {});
+      desktopRpc.anchors.plugin.sync();
     }
     if (prev?.autonomyProfile === 'solo' && after?.autonomyProfile !== 'solo') {
-      window.__agProjectCall('syncFleetPlugin', {}, 5000).catch(() => {});
+      desktopRpc.fleet.plugin.sync();
     }
   }
 
@@ -1811,9 +1810,8 @@ export function createAutonomyPillRuntime({
     if (fxCanvas && fxActiveModel && fxTickFn && !fxRaf && !fxDelayTimer && fxCanvas.isConnected && typeof requestAnimationFrame === 'function') {
       const curPrefs = studioPrefs?.get?.() || {};
       const curMotion = curPrefs.motionLevel || 'full';
-      const curEffort = curPrefs.effortMotion || 'full';
       fxMediaReduced = Boolean(typeof window === 'object' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
-      if (curMotion !== 'off' && curEffort !== 'off' && !fxMediaReduced) {
+      if (curMotion !== 'off' && !fxMediaReduced) {
         fxLastTs = 0;
         fxLastDrawTs = 0;
         fxRaf = requestAnimationFrame(fxTickFn);

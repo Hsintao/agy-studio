@@ -9,6 +9,7 @@
 import { markOwn } from '../core/dom.mjs';
 import { isZhUi, L } from '../core/env.mjs';
 import { h } from '../shared/dom-kit.mjs';
+import { desktopRpc } from '../shared/rpc-client.mjs';
 import {
   SPANS,
   fmtTokens,
@@ -238,7 +239,7 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
 
   function fetchUsage(force = false) {
     if (disposed || fetchInFlight) return;
-    if (typeof window.__agProjectCall !== 'function') return;
+    if (!desktopRpc.isAvailable()) return;
     const now = Date.now();
     if (!force && usageData && now - lastFetchTs < CACHE_TTL_MS) return;
 
@@ -247,7 +248,8 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
     if (shouldSpin) setRefreshSpin(true);
     let dataUpdated = false;
     const activeId = window.__ag_last_metrics?.cascadeId || '';
-    Promise.resolve(window.__agProjectCall('getUsageStats', { force, activeId }, 12000))
+    desktopRpc.studio.usage
+      .get({ force, activeId })
       .then((res) => {
         if (disposed) return;
         if (res && res.ok) {
@@ -256,7 +258,6 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
           dataUpdated = true;
         }
       })
-      .catch(() => {})
       .finally(() => {
         fetchInFlight = false;
         if (!disposed) {

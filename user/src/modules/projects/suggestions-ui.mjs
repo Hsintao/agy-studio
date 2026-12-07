@@ -3,6 +3,8 @@
  * - Reads disk-cached suggestions first, then refreshes via Gemini 3.8 Flash when fingerprint changes
  * - Performs token-saving cold-start handoff (auto-switches Worktree + fills condensed anchor prompt)
  */
+import { desktopRpc } from '../../../../studio/shared/rpc-client.mjs';
+
 export function createProjectSuggestionsController(ctx) {
   const { FEAT, L, rtState, pState, pHooks } = ctx;
 
@@ -22,16 +24,15 @@ export function createProjectSuggestionsController(ctx) {
 
   function runRefresh(project, { force = false } = {}) {
     const dirPath = project?.dirPath;
-    if (!dirPath || typeof window.__agProjectCall !== 'function') return;
+    if (!dirPath || !desktopRpc.isAvailable()) return;
     if (pState.projectSuggestionsBusyDirs.has(dirPath)) return;
     pState.projectSuggestionsBusyDirs.add(dirPath);
     renderIfViewingProject(project.id);
 
     const lang = FEAT.i18n ? 'zh' : 'en';
     const chats = buildChatsBriefInput(project);
-    Promise.resolve(
-      window.__agProjectCall('getProjectSuggestions', { dirPath, chats, lang, cacheOnly: false, force }, 30000)
-    )
+    desktopRpc.project.suggestions
+      .get({ dirPath, chats, lang, cacheOnly: false, force })
       .then((res) => {
         pState.projectSuggestionsBusyDirs.delete(dirPath);
         if (rtState.disposed || !res || typeof res !== 'object') {
@@ -49,15 +50,11 @@ export function createProjectSuggestionsController(ctx) {
           });
         }
         renderIfViewingProject(project.id);
-      })
-      .catch(() => {
-        pState.projectSuggestionsBusyDirs.delete(dirPath);
-        renderIfViewingProject(project.id);
       });
   }
 
   function loadProjectSuggestions(project, { force = false } = {}) {
-    if (rtState.disposed || !project || !project.dirPath || typeof window.__agProjectCall !== 'function') return;
+    if (rtState.disposed || !project || !project.dirPath || !desktopRpc.isAvailable()) return;
     if (force) {
       runRefresh(project, { force: true });
       return;
@@ -68,9 +65,8 @@ export function createProjectSuggestionsController(ctx) {
     const chats = buildChatsBriefInput(project);
     const prevSig = JSON.stringify(pState.projectSuggestionsMap[dirPath] || null);
 
-    Promise.resolve(
-      window.__agProjectCall('getProjectSuggestions', { dirPath, chats, lang, cacheOnly: true }, 6000)
-    )
+    desktopRpc.project.suggestions
+      .get({ dirPath, chats, lang, cacheOnly: true }, { timeoutMs: 6000 })
       .then((res) => {
         if (rtState.disposed || !res || typeof res !== 'object') return;
         pState.projectSuggestionsMap[dirPath] = res;
@@ -80,8 +76,7 @@ export function createProjectSuggestionsController(ctx) {
         if (res.needsRefresh && res.hasApiKey && res.enabled && res.autoRefresh) {
           runRefresh(project, { force: false });
         }
-      })
-      .catch(() => {});
+      });
   }
 
   function applySuggestion({ suggestion, project, el, compInput, syncSend, dispatchPrompt, shiftKey, onRefreshStatus }) {

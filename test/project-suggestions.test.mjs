@@ -499,14 +499,14 @@ test('Frontend cockpit UI, suggestions controller & MAGA settings integration', 
 
     win.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'getProjectSuggestions') {
+      if (action === 'project.suggestions.get' || action === 'getProjectSuggestions') {
         if (payload.cacheOnly) {
           return { ok: true, hasApiKey: true, enabled: true, autoRefresh: true, needsRefresh: true, suggestions: [] };
         }
         return { ok: true, hasApiKey: true, enabled: true, autoRefresh: true, needsRefresh: false, suggestions: [aiSuggestion] };
       }
-      if (action === 'getProjectSuggestionsConfig') return cfgState;
-      if (action === 'saveProjectSuggestionsConfig') {
+      if (action === 'project.suggestionsConfig.get' || action === 'getProjectSuggestionsConfig') return cfgState;
+      if (action === 'project.suggestionsConfig.save' || action === 'saveProjectSuggestionsConfig') {
         cfgState = {
           ...cfgState,
           enabled: typeof payload.enabled === 'boolean' ? payload.enabled : cfgState.enabled,
@@ -518,7 +518,7 @@ test('Frontend cockpit UI, suggestions controller & MAGA settings integration', 
         };
         return cfgState;
       }
-      if (action === 'testProjectSuggestionsConfig') {
+      if (action === 'project.suggestionsConfig.test' || action === 'testProjectSuggestionsConfig') {
         return { ok: true, model: payload.model || cfgState.model, latencyMs: 120 };
       }
       return { ok: true };
@@ -568,7 +568,7 @@ test('Frontend cockpit UI, suggestions controller & MAGA settings integration', 
     // Load triggers cacheOnly then background refresh
     suggCtrl.loadProjectSuggestions(project, { force: false });
     await new Promise((r) => setTimeout(r, 30));
-    assert.equal(rpcCalls.filter((c) => c.action === 'getProjectSuggestions').length, 2);
+    assert.equal(rpcCalls.filter((c) => c.action === 'project.suggestions.get' || c.action === 'getProjectSuggestions').length, 2);
     assert.equal(ctx.pState.projectSuggestionsMap['/tmp/repo'].suggestions.length, 1);
 
     const aiHtml = wsUi.buildQuickActionsStripHtml({

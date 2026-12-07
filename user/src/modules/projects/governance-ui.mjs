@@ -4,6 +4,8 @@
  * binds init-git / mode / gates / /grill-me / dismiss actions,
  * and computes Topbar governance chip state (`#agy-conv-project-bar .ag-cpb-gov`).
  */
+import { desktopRpc } from '../../../../studio/shared/rpc-client.mjs';
+
 export function createProjectGovernanceUi(ctx) {
   const {
     L,
@@ -165,10 +167,11 @@ export function createProjectGovernanceUi(ctx) {
     const dirPath = project.dirPath;
 
     const applyPolicyPayload = (payload, noticeMsg) => {
-      if (pState.pdWtBusyKey || typeof window.__agProjectCall !== 'function') return;
+      if (pState.pdWtBusyKey || !desktopRpc.isAvailable()) return;
       pState.pdWtBusyKey = dirPath;
       pHooks.renderProjectsView?.();
-      Promise.resolve(window.__agProjectCall('setGitWorkflowPolicy', payload, 6000))
+      desktopRpc.git.policy
+        .set(payload)
         .then((res) => {
           pState.pdWtBusyKey = '';
           if (rtState.disposed) return;
@@ -197,10 +200,6 @@ export function createProjectGovernanceUi(ctx) {
           onRefreshStatus?.('', true);
           pHooks.syncConvProjectTopbar?.();
           pHooks.renderProjectsView?.();
-        })
-        .catch(() => {
-          pState.pdWtBusyKey = '';
-          pHooks.renderProjectsView?.();
         });
     };
 
@@ -219,21 +218,16 @@ export function createProjectGovernanceUi(ctx) {
         e.preventDefault();
         e.stopPropagation();
         const wf = resolvePolicyBadge(dirPath);
-        if (pState.pdGovInitBusyByProj?.[dirPath] || typeof window.__agProjectCall !== 'function') return;
+        if (pState.pdGovInitBusyByProj?.[dirPath] || !desktopRpc.isAvailable()) return;
         const mode = pState.pdGovInitModeByProj?.[dirPath] || wf?.mode || 'observe';
         (pState.pdGovInitBusyByProj ||= {})[dirPath] = true;
         pHooks.renderProjectsView?.();
-        Promise.resolve(
-          window.__agProjectCall(
-            'initProjectGit',
-            {
-              dirPath,
-              mode,
-              overrideReason: 'initProjectGit from cockpit',
-            },
-            10000
-          )
-        )
+        desktopRpc.git.repo
+          .init({
+            dirPath,
+            mode,
+            overrideReason: 'initProjectGit from cockpit',
+          })
           .then((res) => {
             (pState.pdGovInitBusyByProj ||= {})[dirPath] = false;
             if (rtState.disposed) return;

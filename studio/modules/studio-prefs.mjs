@@ -12,6 +12,7 @@ import {
   resolveAutonomyProfileState,
   sanitizeStudioPrefs,
 } from '../shared/prefs-schema.mjs';
+import { desktopRpc } from '../shared/rpc-client.mjs';
 
 export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEffects, cfgMods, pendingHostSeed } = {}) {
   const PREFS_CACHE_KEY = 'agy_studio_prefs_cache_v1';
@@ -32,7 +33,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     'orchestratorMode',
     'orchestrator3dStyle',
     'orchestratorIcon',
-    'effortMotion',
+    'motionLevel',
   ];
   const EFFORT_LOCAL_TO_PREF = {
     theme: 'effortTheme',
@@ -43,7 +44,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     orchestratorMode: 'orchestratorMode',
     orchestrator3dStyle: 'orchestrator3dStyle',
     orchestratorIcon: 'orchestratorIcon',
-    motion: 'effortMotion',
+    motion: 'motionLevel',
   };
   const BASE_MODULE_DEFAULTS = {
     i18n: false,
@@ -149,11 +150,19 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     }
   }
 
+  function deriveSidecarMotion(motionLevel) {
+    return motionLevel === 'reduced' || motionLevel === 'off' ? 'fast' : 'full';
+  }
+
   function pushSidecarPrefs(cur) {
     if (typeof effortEffects !== 'function') return;
     applyingSidecar = true;
     try {
-      effortEffects().applySidecarPrefs(cur, window);
+      const sidecarPrefs =
+        cur && typeof cur === 'object'
+          ? { ...cur, effortMotion: deriveSidecarMotion(cur.motionLevel) }
+          : cur;
+      effortEffects().applySidecarPrefs(sidecarPrefs, window);
     } catch {} finally {
       applyingSidecar = false;
     }
@@ -187,16 +196,17 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
   }
 
   function sendSaveRpc(payload) {
-    if (disposed || typeof window !== 'object' || typeof window.__agProjectCall !== 'function') return;
-    Promise.resolve(window.__agProjectCall('saveStudioPrefs', payload, 5000))
+    if (disposed || !desktopRpc.isAvailable()) return;
+    desktopRpc.studio.prefs
+      .save(payload)
       .then((res) => {
         if (disposed) return;
         if (!res || !res.ok) {
           if (retryTimer) clearTimeout(retryTimer);
           retryTimer = setTimeout(() => {
             retryTimer = 0;
-            if (!disposed && typeof window.__agProjectCall === 'function') {
-              window.__agProjectCall('saveStudioPrefs', payload, 5000).catch(() => {});
+            if (!disposed && desktopRpc.isAvailable()) {
+              desktopRpc.studio.prefs.save(payload);
             }
           }, 450);
           return;
@@ -208,8 +218,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
             writeLocalCache(state);
           }
         }
-      })
-      .catch(() => {});
+      });
   }
 
   function scheduleDaemonSave(payload, immediate = false) {
@@ -236,26 +245,16 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
   }
 
   function syncCodexPluginIfChanged(prevEnabled, nextEnabled) {
-    if (
-      Boolean(prevEnabled) === Boolean(nextEnabled) ||
-      typeof window !== 'object' ||
-      typeof window.__agProjectCall !== 'function'
-    ) {
+    if (Boolean(prevEnabled) === Boolean(nextEnabled) || !desktopRpc.isAvailable()) {
       return;
     }
-    Promise.resolve(
-      window.__agProjectCall('syncCodexPlugin', { remove: !nextEnabled }, 5000)
-    ).catch(() => {});
+    desktopRpc.codex.plugin.sync({ remove: !nextEnabled });
   }
 
   function patch(partial, { skipDaemon = false, immediate = false, reason = 'patch' } = {}) {
     if (!partial || typeof partial !== 'object') return state;
     const prevCodexPluginEnabled = Boolean(state.codexPluginEnabled);
     const rawPatch = Object.assign({}, partial);
-    if ('motionLevel' in rawPatch && !('effortMotion' in rawPatch)) {
-      rawPatch.effortMotion =
-        rawPatch.motionLevel === 'reduced' || rawPatch.motionLevel === 'off' ? 'fast' : 'full';
-    }
     const nextTs = Math.max(Date.now(), (state.updatedAt || 0) + 1);
     const next = sanitizeLocal(Object.assign({}, state, rawPatch, { updatedAt: nextTs }));
     state = next;
@@ -348,7 +347,22 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     if (!detail || typeof detail !== 'object') return;
     const delta = {};
     for (const [localKey, prefKey] of Object.entries(EFFORT_LOCAL_TO_PREF)) {
-      if (localKey in detail && detail[localKey] !== state[prefKey]) {
+      if (!(localKey in detail)) continue;
+      if (localKey === 'motion') {
+        const nextMotion =
+          detail.motion === 'fast'
+            ? state.motionLevel === 'off'
+              ? 'off'
+              : 'reduced'
+            : detail.motion === 'full'
+              ? 'full'
+              : null;
+        if (nextMotion && nextMotion !== state.motionLevel) {
+          delta[prefKey] = nextMotion;
+        }
+        continue;
+      }
+      if (detail[localKey] !== state[prefKey]) {
         delta[prefKey] = detail[localKey];
       }
     }
@@ -364,8 +378,9 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
   // Pull latest daemon snapshot once shortly after boot in case another tab saved recently
   let hydrateTimer = 0;
   function hydrateFromDaemon() {
-    if (disposed || typeof window !== 'object' || typeof window.__agProjectCall !== 'function') return;
-    Promise.resolve(window.__agProjectCall('getStudioPrefs', {}, 4000))
+    if (disposed || !desktopRpc.isAvailable()) return;
+    desktopRpc.studio.prefs
+      .get()
       .then((res) => {
         if (disposed || !res || !res.ok || !res.prefs) return;
         const remote = sanitizeLocal(res.prefs);
@@ -378,8 +393,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
         } else if (state.updatedAt > remote.updatedAt) {
           sendSaveRpc({ replace: true, prefs: state, updatedAt: state.updatedAt });
         }
-      })
-      .catch(() => {});
+      });
   }
   if (typeof window === 'object' && window) {
     hydrateTimer = setTimeout(() => {
@@ -409,8 +423,8 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     }
   }
   function clearPendingHostSeedRemote() {
-    if (!disposed && typeof window === 'object' && typeof window.__agProjectCall === 'function') {
-      window.__agProjectCall('clearPendingHostSeed', {}, 4000).catch(() => {});
+    if (!disposed && desktopRpc.isAvailable()) {
+      desktopRpc.studio.hostSeed.clear();
     }
   }
   function applyPendingHostSeedOnce() {
@@ -469,6 +483,11 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
       for (const k of Object.keys(modules)) {
         if (k in cfg) modules[k] = Boolean(cfg[k]);
       }
+      if (state.uiModules && typeof state.uiModules === 'object') {
+        for (const k of Object.keys(modules)) {
+          if (typeof state.uiModules[k] === 'boolean') modules[k] = state.uiModules[k];
+        }
+      }
       const raw = typeof localStorage === 'object' && localStorage ? localStorage.getItem(MODS_STORAGE_KEY) : null;
       if (raw) {
         const parsed = JSON.parse(raw);
@@ -478,9 +497,16 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
       }
     } catch {}
     const scaleAttr = typeof document === 'object' ? document.documentElement?.getAttribute?.('data-ag-cjk-scale') : '';
+    const stateScale = typeof state.cjkFontScale === 'string' ? state.cjkFontScale : '';
+    const cjkFontScale =
+      scaleAttr === '94.5' || scaleAttr === '95' || scaleAttr === '100'
+        ? scaleAttr
+        : stateScale === '94.5' || stateScale === '95' || stateScale === '100'
+          ? stateScale
+          : '95';
     return {
       modules,
-      cjkFontScale: scaleAttr === '94.5' || scaleAttr === '95' || scaleAttr === '100' ? scaleAttr : '95',
+      cjkFontScale,
     };
   }
 
@@ -490,6 +516,10 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     if (bridge && typeof bridge.setModule === 'function') {
       try {
         bridge.setModule(modKey, val);
+        if (state.uiModules && typeof state.uiModules === 'object') {
+          state = Object.assign({}, state, { uiModules: { ...state.uiModules, [modKey]: val } });
+          writeLocalCache(state);
+        }
         notify('base-module');
         return true;
       } catch {}
@@ -502,8 +532,12 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
         parsed._ts = Date.now();
         localStorage.setItem(MODS_STORAGE_KEY, JSON.stringify(parsed));
       }
-      if (typeof window.__agProjectCall === 'function') {
-        window.__agProjectCall('saveUiPrefs', { updatedAt: Date.now(), modules: { [modKey]: val } }, 4000).catch(() => {});
+      if (state.uiModules && typeof state.uiModules === 'object') {
+        state = Object.assign({}, state, { uiModules: { ...state.uiModules, [modKey]: val } });
+        writeLocalCache(state);
+      }
+      if (desktopRpc.isAvailable()) {
+        desktopRpc.studio.uiPrefs.save({ updatedAt: Date.now(), modules: { [modKey]: val } }, { timeoutMs: 4000 });
       }
     } catch {}
     notify('base-module');
@@ -511,13 +545,30 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
   }
 
   function setCjkScale(rawScale) {
+    const normScale = rawScale === '94.5' || rawScale === '95' || rawScale === '100' ? String(rawScale) : null;
     const bridge = typeof window === 'object' ? window.__agClaudeUxBridge : null;
     if (bridge && typeof bridge.setCjkScale === 'function') {
       try {
         bridge.setCjkScale(rawScale);
+        if (normScale && Object.prototype.hasOwnProperty.call(state, 'cjkFontScale')) {
+          state = Object.assign({}, state, { cjkFontScale: normScale });
+          writeLocalCache(state);
+        }
         notify('cjk-scale');
         return true;
       } catch {}
+    }
+    if (normScale && Object.prototype.hasOwnProperty.call(state, 'cjkFontScale')) {
+      state = Object.assign({}, state, { cjkFontScale: normScale });
+      writeLocalCache(state);
+      if (typeof document === 'object' && document?.documentElement) {
+        document.documentElement.setAttribute('data-ag-cjk-scale', normScale);
+      }
+      if (desktopRpc.isAvailable()) {
+        desktopRpc.studio.uiPrefs.save({ updatedAt: Date.now(), cjkFontScale: normScale }, { timeoutMs: 4000 });
+      }
+      notify('cjk-scale');
+      return true;
     }
     return false;
   }

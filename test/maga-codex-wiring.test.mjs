@@ -795,7 +795,7 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
     const rpcCalls = [];
     dom.window.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'getOpusGateStatus') {
+      if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
         return {
           ok: true,
           pluginInstalled: true,
@@ -811,9 +811,9 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
     const autonomy = createAutonomyPillRuntime({ studioPrefs, reviewController: pillRuntime });
     try {
       studioPrefs.patch({ codexPluginEnabled: true });
-      assert.ok(rpcCalls.some((c) => c.action === 'syncCodexPlugin' && c.payload.remove === false));
+      assert.ok(rpcCalls.some((c) => (c.action === 'codex.plugin.sync' || c.action === 'syncCodexPlugin') && c.payload.remove === false));
       studioPrefs.patch({ codexPluginEnabled: false });
-      assert.ok(rpcCalls.some((c) => c.action === 'syncCodexPlugin' && c.payload.remove === true));
+      assert.ok(rpcCalls.some((c) => (c.action === 'codex.plugin.sync' || c.action === 'syncCodexPlugin') && c.payload.remove === true));
 
       // Verify Settings UI codexPluginEnabled switch + 1-click active-repo toggle + manual input add/remove
       const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -844,20 +844,20 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
       settingsRoot.querySelector('[data-ms-kind="studio"][data-ms-key="codexPluginEnabled"]').click();
       await tick();
       assert.equal(studioPrefs.get().codexPluginEnabled, true);
-      assert.ok(rpcCalls.some((c) => c.action === 'syncCodexPlugin' && c.payload.remove === false));
+      assert.ok(rpcCalls.some((c) => (c.action === 'codex.plugin.sync' || c.action === 'syncCodexPlugin') && c.payload.remove === false));
 
       renderSettings('/tmp/active-ws');
       settingsRoot.querySelector('[data-ms-kind="studio"][data-ms-key="codexPluginEnabled"]').click();
       await tick();
       assert.equal(studioPrefs.get().codexPluginEnabled, false);
-      assert.ok(rpcCalls.some((c) => c.action === 'syncCodexPlugin' && c.payload.remove === true));
+      assert.ok(rpcCalls.some((c) => (c.action === 'codex.plugin.sync' || c.action === 'syncCodexPlugin') && c.payload.remove === true));
 
       rpcCalls.length = 0;
       renderSettings('/tmp/active-ws');
       settingsRoot.querySelector('[data-ms-kind="studio"][data-ms-key="codexExecEnabled"]').click();
       await tick();
       assert.equal(studioPrefs.get().codexExecEnabled, true);
-      assert.equal(rpcCalls.some((c) => c.action === 'syncCodexPlugin'), false);
+      assert.equal(rpcCalls.some((c) => c.action === 'codex.plugin.sync' || c.action === 'syncCodexPlugin'), false);
 
       dom.window.__agProjectCall = async (action, payload) => {
         rpcCalls.push({ action, payload });
