@@ -141,10 +141,10 @@ export function resolveConversationProjectInfo(state, c) {
 function buildConversationRow(state, c, onSelectConversation, { showProjectSub = false, onOpenConvoActions = null, unreadSet = null } = {}) {
   const waitCount = getEffectiveWaitingCount(state, c);
   const statusInfo = normalizeRunStatus(c.status);
-  const bgActive = !isRunningStatus(c.status) && hasBackgroundTasks(c);
-  const runningActive = isRunningStatus(c.status) || bgActive;
-  const isUnread = !runningActive && waitCount === 0 && Boolean(unreadSet?.has?.(c.id));
-  const dotTone = waitCount > 0 ? 'warn' : runningActive ? 'info' : isUnread ? 'ok' : statusInfo.tone === 'danger' ? 'danger' : 'neutral';
+  const fgRunning = isRunningStatus(c.status);
+  const bgActive = !fgRunning && hasBackgroundTasks(c);
+  const isUnread = !fgRunning && waitCount === 0 && Boolean(unreadSet?.has?.(c.id));
+  const dotTone = waitCount > 0 ? 'warn' : fgRunning ? 'info' : isUnread ? 'ok' : bgActive ? 'info' : statusInfo.tone === 'danger' ? 'danger' : 'neutral';
   const isSelected = state.selectedId === c.id;
   const wtMeta = state.studioOverview?.worktreeByCid?.[c.id] || null;
   const projInfo = showProjectSub ? resolveConversationProjectInfo(state, c) : null;
@@ -176,7 +176,8 @@ function buildConversationRow(state, c, onSelectConversation, { showProjectSub =
       el('span', {
         className: 'rc-convo-dot',
         'data-tone': dotTone,
-        'data-running': runningActive && waitCount === 0 ? 'true' : 'false',
+        'data-running': fgRunning && waitCount === 0 ? 'true' : 'false',
+        'data-bg': bgActive && waitCount === 0 ? 'true' : 'false',
         'data-unread': isUnread ? 'true' : 'false',
       }),
       el('span', { className: 'rc-convo-title', text: c.title || c.summary || c.id.slice(0, 8) }),
@@ -240,7 +241,7 @@ function toUnreadSet(unreadIds, state) {
 function isConversationUnread(state, c, unreadSet) {
   if (!c || !c.id) return false;
   if (getEffectiveWaitingCount(state, c) > 0) return true;
-  if (isRunningStatus(c.status) || hasBackgroundTasks(c)) return false;
+  if (isRunningStatus(c.status)) return false;
   return Boolean(unreadSet?.has?.(c.id));
 }
 
@@ -669,7 +670,7 @@ export function renderSidebarListView({
         }
         const g = groups.get(info.key);
         g.items.push(c);
-        if (isRunningStatus(c.status) || hasBackgroundTasks(c)) g.hasRunning = true;
+        if (isRunningStatus(c.status)) g.hasRunning = true;
       }
 
       const rawVisibleGroups = Array.from(groups.values()).filter((g) => (hasFilter ? g.items.length > 0 : true));

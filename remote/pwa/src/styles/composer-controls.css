@@ -1086,6 +1086,9 @@ button.rc-footer-pill:disabled {
 .rc-step-plan-count {
   font-size: 11px;
   padding: 1px 7px;
+  background: var(--rc-accent-soft);
+  color: var(--rc-accent);
+  border-color: transparent;
 }
 
 .rc-step-plan-chevron {

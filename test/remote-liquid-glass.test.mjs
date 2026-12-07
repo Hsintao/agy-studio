@@ -316,7 +316,7 @@ test('mobile project filter uses custom Liquid Glass picker sheet instead of nat
   }
 });
 
-test('sidebar conversation dot shows animated running indicator, green unread dot, and gray read dot', () => {
+test('sidebar conversation dot shows spinning ring for active chat, calm hollow ring for background-only, green unread dot, and gray read dot', () => {
   const dom = new JSDOM('<!doctype html><html><body><div id="list" class="rc-scroll-list"></div></body></html>', {
     url: 'http://localhost/',
   });
@@ -331,8 +331,9 @@ test('sidebar conversation dot shows animated running indicator, green unread do
       sidebarGroupBy: 'recent',
       selectedProjectId: '',
       conversations: [
-        { id: '11111111-1111-4111-8111-111111111111', title: 'Running Chat', status: 'RUNNING', lastModifiedTime: '2026-12-07T06:04:00Z', waitingSteps: [] },
-        { id: '22222222-2222-4222-8222-222222222222', title: 'Bg Task Chat', status: 'IDLE', backgroundRunning: true, lastModifiedTime: '2026-12-07T06:03:00Z', waitingSteps: [] },
+        { id: '11111111-1111-4111-8111-111111111111', title: 'Running Chat', status: 'RUNNING', lastModifiedTime: '2026-12-07T06:05:00Z', waitingSteps: [] },
+        { id: '22222222-2222-4222-8222-222222222222', title: 'Bg Task Read', status: 'IDLE', backgroundRunning: true, lastModifiedTime: '2026-12-07T06:04:00Z', waitingSteps: [] },
+        { id: '55555555-5555-4555-8555-555555555555', title: 'Bg Task Unread', status: 'IDLE', backgroundRunning: true, lastModifiedTime: '2026-12-07T06:03:00Z', waitingSteps: [] },
         { id: '33333333-3333-4333-8333-333333333333', title: 'Unread Idle Chat', status: 'IDLE', lastModifiedTime: '2026-12-07T06:02:00Z', waitingSteps: [] },
         { id: '44444444-4444-4444-8444-444444444444', title: 'Read Idle Chat', status: 'IDLE', lastModifiedTime: '2026-12-07T06:01:00Z', waitingSteps: [] },
       ],
@@ -341,25 +342,34 @@ test('sidebar conversation dot shows animated running indicator, green unread do
       state,
       refs: { sidebarList: listEl },
       resolvedLayoutMode: 'mobile',
-      unreadIds: new Set(['33333333-3333-4333-8333-333333333333']),
+      unreadIds: new Set(['33333333-3333-4333-8333-333333333333', '55555555-5555-4555-8555-555555555555']),
       onSelectConversation: () => {},
     });
     const dots = Array.from(listEl.querySelectorAll('.rc-convo-dot'));
-    assert.equal(dots.length, 4);
-    // 1. Running -> animated info spinner
+    assert.equal(dots.length, 5);
+    // 1. Foreground running -> spinning ring
     assert.equal(dots[0].getAttribute('data-tone'), 'info');
     assert.equal(dots[0].getAttribute('data-running'), 'true');
-    // 2. Background task active -> animated info spinner
+    assert.equal(dots[0].getAttribute('data-bg'), 'false');
+    // 2. Background-only (read) -> calm hollow breathing ring (NOT spinning)
     assert.equal(dots[1].getAttribute('data-tone'), 'info');
-    assert.equal(dots[1].getAttribute('data-running'), 'true');
-    // 3. Idle + unread -> green (ok)
+    assert.equal(dots[1].getAttribute('data-running'), 'false');
+    assert.equal(dots[1].getAttribute('data-bg'), 'true');
+    // 3. Background-only + unread -> green core inside blue ring (NOT spinning)
     assert.equal(dots[2].getAttribute('data-tone'), 'ok');
     assert.equal(dots[2].getAttribute('data-running'), 'false');
+    assert.equal(dots[2].getAttribute('data-bg'), 'true');
     assert.equal(dots[2].getAttribute('data-unread'), 'true');
-    // 4. Idle + read -> gray (neutral)
-    assert.equal(dots[3].getAttribute('data-tone'), 'neutral');
+    // 4. Idle + unread -> green (ok)
+    assert.equal(dots[3].getAttribute('data-tone'), 'ok');
     assert.equal(dots[3].getAttribute('data-running'), 'false');
-    assert.equal(dots[3].getAttribute('data-unread'), 'false');
+    assert.equal(dots[3].getAttribute('data-bg'), 'false');
+    assert.equal(dots[3].getAttribute('data-unread'), 'true');
+    // 5. Idle + read -> gray (neutral)
+    assert.equal(dots[4].getAttribute('data-tone'), 'neutral');
+    assert.equal(dots[4].getAttribute('data-running'), 'false');
+    assert.equal(dots[4].getAttribute('data-bg'), 'false');
+    assert.equal(dots[4].getAttribute('data-unread'), 'false');
   } finally {
     dom.window.close();
     globalThis.document = prevDoc;

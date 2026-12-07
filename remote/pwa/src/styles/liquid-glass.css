@@ -14,8 +14,6 @@ html,body{max-width:100%;overflow-x:hidden}
 [data-layout-mode="mobile"] .rc-pinned-items .rc-convo-title{font-size:15.5px;font-weight:600}
 [data-layout-mode="mobile"] .rc-proj-folder-icon{color:var(--rc-accent);opacity:.88}
 [data-layout-mode="mobile"] .rc-detail-head .rc-btn{border-radius:999px;padding:0 11px;min-height:32px;font-size:13px;background:var(--rc-surface);border:1px solid var(--rc-border)}
-[data-layout-mode="mobile"] .rc-step-plan-count{background:var(--rc-accent-soft);color:var(--rc-accent);border-color:transparent}
-[data-layout-mode="mobile"] .rc-turbo-inline[data-confirmed="true"]{display:inline-flex;align-self:flex-start;padding:3px 10px;border-radius:999px;background:var(--rc-green-soft);color:var(--rc-green)}
 [data-layout-mode="desktop"] .rc-more-menu{align-items:flex-start;justify-content:flex-end;padding:54px 10px 12px}
 [data-layout-mode="desktop"] .rc-more-sheet{width:min(326px,calc(100vw - 20px));border-radius:18px;transform-origin:top right}
 .rc-more-seg-block{padding:12px 14px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid var(--rc-border)}
