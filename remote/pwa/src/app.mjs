@@ -42,12 +42,15 @@ import {
   applyLiquidGlassLevel,
   applyProjectGapPref,
   applyWallpaperPrefs,
+  backfillCustomThemes,
   compressCustomWallpaperFile,
   deleteCustomTheme,
   formatCustomThemeDesc,
   getVisualThemePack,
   getWallpaperSummaryLabel,
   getWallpaperToneLabel,
+  normalizeLayoutPref,
+  normalizeListStyle,
   readActiveCustomThemeId,
   readCustomThemes,
   readInitialAppearanceTuning,
@@ -78,6 +81,7 @@ import {
   readStoredPref,
   renderConnectionNoticeBar,
   renderSlashCommandBar,
+  saveComposerFooterVis,
   saveConversationDraft,
   saveNewChatTurboDefault,
   saveTurboConfirmedCid,
@@ -521,7 +525,10 @@ function captureCurrentThemeSnapshot(extra = {}) {
   return {
     theme: state.themePref,
     palette: state.palettePref,
+    listStyle: state.sidebarGroupBy,
+    layout: state.layoutPref,
     glass: state.liquidGlassPref,
+    glassLevel: state.liquidGlassLevel,
     wallpaper: state.wallpaperId,
     customUrl: state.wallpaperId === 'custom' ? state.wallpaperCustomUrl : '',
     opacity: state.wallpaperOpacity,
@@ -529,11 +536,24 @@ function captureCurrentThemeSnapshot(extra = {}) {
     radius: state.cardRadiusPx,
     surfaceAlpha: state.surfaceAlpha,
     projectGap: state.projectGapPx,
+    composerFooter: { ...(state.composerFooterVis || { context: true, speed: true, quota: true }) },
     ...extra,
   };
 }
 
+function ensureCustomThemesBackfilled() {
+  const res = backfillCustomThemes(captureCurrentThemeSnapshot());
+  if (!res.changed) return false;
+  state.customThemes = res.list;
+  if (state.activeCustomThemeId && !res.list.some((t) => t.id === state.activeCustomThemeId)) {
+    state.activeCustomThemeId = '';
+    writeActiveCustomThemeId('');
+  }
+  return true;
+}
+
 function syncActiveCustomTheme() {
+  ensureCustomThemesBackfilled();
   if (!state.activeCustomThemeId) return null;
   const cur = (state.customThemes || []).find((t) => t.id === state.activeCustomThemeId);
   if (!cur) {
@@ -564,6 +584,10 @@ function applyThemeSpec(pack, isCustom = false) {
     writeStoredPref(STORAGE_KEYS.liquidGlass, nextGlass ? 'on' : 'off');
     applyLiquidGlassPref(nextGlass);
   }
+  if (isCustom && pack.glassLevel !== undefined) {
+    state.liquidGlassLevel = applyLiquidGlassLevel(pack.glassLevel);
+    writeLiquidGlassLevel(state.liquidGlassLevel);
+  }
   if (pack.wallpaper === 'custom' && pack.customUrl) {
     state.wallpaperCustomUrl = pack.customUrl;
     writeWallpaperPrefs({ customUrl: pack.customUrl });
@@ -582,6 +606,23 @@ function applyThemeSpec(pack, isCustom = false) {
   const tuned = applyAppearanceTuning(tuneReq);
   Object.assign(state, tuned);
   writeAppearanceTuning(tuned);
+  if (isCustom) {
+    if (pack.layout !== undefined) {
+      state.layoutPref = normalizeLayoutPref(pack.layout);
+      writeStoredPref(STORAGE_KEYS.layoutPref, state.layoutPref);
+      applyLayoutAttrs();
+    }
+    if (pack.listStyle !== undefined) {
+      state.sidebarGroupBy = normalizeListStyle(pack.listStyle);
+      writeStoredPref(STORAGE_KEYS.sidebarGroupBy, state.sidebarGroupBy);
+      renderFilterChips();
+      renderSidebarList();
+    }
+    if (pack.composerFooter !== undefined) {
+      state.composerFooterVis = saveComposerFooterVis(pack.composerFooter);
+      syncComposerControls();
+    }
+  }
   setActionNotice(isCustom ? `已应用自定义主题：${pack.name}` : `已切换主题：${pack.name}（${pack.desc}）`);
 }
 
@@ -600,12 +641,17 @@ const moreMenuCtrl = createMoreMenuController({
     const next = applyLiquidGlassLevel(lvl);
     state.liquidGlassLevel = next;
     writeLiquidGlassLevel(next);
+    syncActiveCustomTheme();
     const meta = GLASS_LEVELS.find((x) => x.id === next);
     setActionNotice(`液态效果已切至：${meta ? meta.hint : next}`);
   },
   onApplyThemePack: (packId) => applyThemeSpec(getVisualThemePack(packId), false),
-  onApplyCustomTheme: (id) => applyThemeSpec((state.customThemes || []).find((t) => t.id === id), true),
+  onApplyCustomTheme: (id) => {
+    ensureCustomThemesBackfilled();
+    applyThemeSpec((state.customThemes || []).find((t) => t.id === id), true);
+  },
   onSaveCustomTheme: (name) => {
+    ensureCustomThemesBackfilled();
     const res = saveCustomTheme(captureCurrentThemeSnapshot({ name }), state.customThemes);
     if (!res.ok) {
       setActionNotice('本地存储空间不足，请先删除旧主题或换较小壁纸后再保存');
@@ -626,6 +672,7 @@ const moreMenuCtrl = createMoreMenuController({
     }
     setActionNotice(`已删除主题：${res.removed.name}`);
   },
+  onOpenAppearanceSection: ensureCustomThemesBackfilled,
   onThemeConfigEdited: syncActiveCustomTheme,
   onSelectWallpaper: (nextId) => {
     const applied = applyWallpaperPrefs({
@@ -789,6 +836,7 @@ function ensureWorkspaceShell() {
         const next = order[(order.indexOf(state.layoutPref) + 1) % order.length];
         state.layoutPref = next;
         writeStoredPref(STORAGE_KEYS.layoutPref, next);
+        syncActiveCustomTheme();
         applyLayoutAttrs();
         renderSidebarList();
       },
@@ -1405,6 +1453,7 @@ function renderFilterChips() {
     onSelectGroupBy: (id) => {
       state.sidebarGroupBy = id;
       writeStoredPref(STORAGE_KEYS.sidebarGroupBy, id);
+      syncActiveCustomTheme();
       renderFilterChips();
       renderSidebarList();
     },

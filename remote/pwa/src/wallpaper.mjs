@@ -104,6 +104,38 @@ export function matchVisualThemePack({ themePref = 'auto', palettePref = 'defaul
   return '';
 }
 
+const CUSTOM_THEME_SCALAR_KEYS = Object.freeze([
+  'theme',
+  'palette',
+  'listStyle',
+  'layout',
+  'glass',
+  'glassLevel',
+  'wallpaper',
+  'opacity',
+  'blur',
+  'radius',
+  'surfaceAlpha',
+  'projectGap',
+]);
+
+export function normalizeListStyle(raw) {
+  return raw === 'project' || raw === 'recent' ? raw : 'auto';
+}
+
+export function normalizeLayoutPref(raw) {
+  return raw === 'desktop' || raw === 'mobile' ? raw : 'auto';
+}
+
+export function normalizeComposerFooter(raw) {
+  const o = raw && typeof raw === 'object' ? raw : {};
+  return {
+    context: o.context !== false,
+    speed: o.speed !== false,
+    quota: o.quota !== false,
+  };
+}
+
 export function normalizeCustomTheme(raw, idx = 0) {
   if (!raw || typeof raw !== 'object') return null;
   const nm = String(raw.name || '').trim().slice(0, 24) || `我的主题 ${idx + 1}`;
@@ -117,7 +149,10 @@ export function normalizeCustomTheme(raw, idx = 0) {
     name: nm,
     theme: th,
     palette: pal,
+    listStyle: normalizeListStyle(raw.listStyle),
+    layout: normalizeLayoutPref(raw.layout),
     glass: raw.glass !== false,
+    glassLevel: normalizeGlassLevel(raw.glassLevel),
     wallpaper: wp,
     customUrl: wp === 'custom' ? cu : '',
     opacity: normalizeWallpaperOpacity(raw.opacity),
@@ -125,6 +160,7 @@ export function normalizeCustomTheme(raw, idx = 0) {
     radius: normalizeCardRadiusPx(raw.radius),
     surfaceAlpha: normalizeSurfaceAlpha(raw.surfaceAlpha),
     projectGap: normalizeProjectGapPx(raw.projectGap),
+    composerFooter: normalizeComposerFooter(raw.composerFooter),
   };
 }
 
@@ -146,6 +182,78 @@ export function readCustomThemes() {
     return out;
   } catch {
     return [];
+  }
+}
+
+export function backfillCustomThemes(currentSnapshot = {}) {
+  try {
+    const rawStr = safeReadLs(WALLPAPER_STORAGE_KEYS.customThemes, '');
+    if (!rawStr) return { list: [], changed: false };
+    const arr = JSON.parse(rawStr);
+    if (!Array.isArray(arr)) return { list: [], changed: false };
+    const snap = currentSnapshot && typeof currentSnapshot === 'object' ? currentSnapshot : {};
+    const snapFooter = normalizeComposerFooter(snap.composerFooter ?? snap.composerFooterVis);
+    const snapValues = {
+      theme: snap.theme ?? snap.themePref,
+      palette: snap.palette ?? snap.palettePref,
+      listStyle: snap.listStyle ?? snap.sidebarGroupBy,
+      layout: snap.layout ?? snap.layoutPref,
+      glass: snap.glass ?? snap.liquidGlassPref,
+      glassLevel: snap.glassLevel ?? snap.liquidGlassLevel,
+      wallpaper: snap.wallpaper ?? snap.wallpaperId,
+      opacity: snap.opacity ?? snap.wallpaperOpacity,
+      blur: snap.blur ?? snap.wallpaperBlurPx,
+      radius: snap.radius ?? snap.cardRadiusPx,
+      surfaceAlpha: snap.surfaceAlpha,
+      projectGap: snap.projectGap ?? snap.projectGapPx,
+    };
+    const out = [];
+    const seen = new Set();
+    let changed = false;
+    for (let i = 0; i < arr.length && out.length < MAX_CUSTOM_THEMES; i += 1) {
+      const raw = arr[i];
+      if (!raw || typeof raw !== 'object') continue;
+      const merged = { ...raw };
+      for (const k of CUSTOM_THEME_SCALAR_KEYS) {
+        if (!Object.prototype.hasOwnProperty.call(raw, k) || raw[k] === undefined || raw[k] === null) {
+          if (snapValues[k] !== undefined) {
+            merged[k] = snapValues[k];
+            if (k === 'wallpaper' && snapValues[k] === 'custom' && (raw.customUrl === undefined || raw.customUrl === null)) {
+              merged.customUrl = snap.customUrl ?? snap.wallpaperCustomUrl ?? '';
+            }
+          }
+          changed = true;
+        }
+      }
+      if (!raw.composerFooter || typeof raw.composerFooter !== 'object') {
+        merged.composerFooter = { ...snapFooter };
+        changed = true;
+      } else {
+        const cf = { ...raw.composerFooter };
+        for (const sk of ['context', 'speed', 'quota']) {
+          if (
+            !Object.prototype.hasOwnProperty.call(raw.composerFooter, sk) ||
+            raw.composerFooter[sk] === undefined ||
+            raw.composerFooter[sk] === null
+          ) {
+            cf[sk] = snapFooter[sk];
+            changed = true;
+          }
+        }
+        merged.composerFooter = cf;
+      }
+      const norm = normalizeCustomTheme(merged, out.length);
+      if (norm && !seen.has(norm.id)) {
+        seen.add(norm.id);
+        out.push(norm);
+      }
+    }
+    if (changed) {
+      safeWriteLs(WALLPAPER_STORAGE_KEYS.customThemes, out.length ? JSON.stringify(out) : '');
+    }
+    return { list: out, changed };
+  } catch {
+    return { list: readCustomThemes(), changed: false };
   }
 }
 
@@ -193,7 +301,10 @@ export function writeActiveCustomThemeId(id) {
 export function matchCustomTheme(s = {}, list = []) {
   const th = s.themePref === 'light' || s.themePref === 'dark' ? s.themePref : 'auto';
   const pal = String(s.palettePref || 'default');
+  const ls = normalizeListStyle(s.listStyle ?? s.sidebarGroupBy);
+  const ly = normalizeLayoutPref(s.layoutPref ?? s.layout);
   const gl = s.liquidGlassPref !== false;
+  const gll = normalizeGlassLevel(s.liquidGlassLevel ?? s.glassLevel);
   const wp = String(s.wallpaperId || 'none');
   const cu = wp === 'custom' ? sanitizeCustomWallpaperUrl(s.wallpaperCustomUrl || '') : '';
   const op = normalizeWallpaperOpacity(s.wallpaperOpacity);
@@ -201,18 +312,26 @@ export function matchCustomTheme(s = {}, list = []) {
   const rd = normalizeCardRadiusPx(s.cardRadiusPx);
   const al = normalizeSurfaceAlpha(s.surfaceAlpha);
   const gp = normalizeProjectGapPx(s.projectGapPx);
+  const cf = normalizeComposerFooter(s.composerFooterVis ?? s.composerFooter);
   for (const t of Array.isArray(list) ? list : []) {
+    const tcf = normalizeComposerFooter(t.composerFooter);
     if (
       t.theme === th &&
       t.palette === pal &&
+      normalizeListStyle(t.listStyle) === ls &&
+      normalizeLayoutPref(t.layout) === ly &&
       Boolean(t.glass) === gl &&
+      normalizeGlassLevel(t.glassLevel) === gll &&
       t.wallpaper === wp &&
       (wp !== 'custom' || t.customUrl === cu) &&
       t.opacity === op &&
       t.blur === bl &&
       t.radius === rd &&
       t.surfaceAlpha === al &&
-      t.projectGap === gp
+      t.projectGap === gp &&
+      tcf.context === cf.context &&
+      tcf.speed === cf.speed &&
+      tcf.quota === cf.quota
     ) {
       return t.id;
     }
@@ -575,28 +694,25 @@ export function buildWallpaperPickerGroups({
       );
 
       const valPill = el('span', { className: 'rc-range-val', text: `${normOp}%` });
-      const slider = el('input', {
-        type: 'range',
-        className: 'rc-range',
-        min: String(MIN_WALLPAPER_OPACITY),
-        max: String(MAX_WALLPAPER_OPACITY),
-        step: '1',
-        value: String(normOp),
-        'aria-label': '背景遮罩浓度',
-        onClick: (ev) => ev?.stopPropagation?.(),
-        onInput: (ev) => {
-          ev?.stopPropagation?.();
-          const nextOp = normalizeWallpaperOpacity(ev?.target?.value);
-          const hit = matchWallpaperToneForOpacity(nextOp);
-          valPill.textContent = `${nextOp}%`;
-          for (const btn of segBtns) {
-            btn.setAttribute('aria-checked', btn.getAttribute('data-wp-tone-opt') === hit ? 'true' : 'false');
-          }
+      const syncOpacityUi = (nextOp) => {
+        const hit = matchWallpaperToneForOpacity(nextOp);
+        valPill.textContent = `${nextOp}%`;
+        for (const btn of segBtns) {
+          btn.setAttribute('aria-checked', btn.getAttribute('data-wp-tone-opt') === hit ? 'true' : 'false');
+        }
+      };
+      const slider = createScrollSafeRange({
+        min: MIN_WALLPAPER_OPACITY,
+        max: MAX_WALLPAPER_OPACITY,
+        value: normOp,
+        ariaLabel: '背景遮罩浓度',
+        normalize: normalizeWallpaperOpacity,
+        onLive: (nextOp) => {
+          syncOpacityUi(nextOp);
           onSelectOpacity?.(nextOp, { commit: false });
         },
-        onChange: (ev) => {
-          ev?.stopPropagation?.();
-          const nextOp = normalizeWallpaperOpacity(ev?.target?.value);
+        onCommit: (nextOp) => {
+          syncOpacityUi(nextOp);
           onSelectOpacity?.(nextOp, { commit: true });
         },
       });
@@ -726,29 +842,158 @@ export function buildWallpaperPickerGroups({
   return groups;
 }
 
+function createScrollSafeRange({ min, max, value, ariaLabel, normalize, onLive, onCommit }) {
+  let curVal = String(normalize(value));
+  let tActive = false;
+  let tAxis = '';
+  let tStartX = 0;
+  let tStartY = 0;
+  let tStartScroll = 0;
+  let tMovedVal = null;
+  let tGuardUntil = 0;
+
+  const mapTouchX = (sl, clientX) => {
+    const rect = sl.getBoundingClientRect?.();
+    if (rect && rect.width > 0) {
+      const pad = Math.min(10, rect.width * 0.1);
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left - pad) / Math.max(1, rect.width - pad * 2)));
+      return normalize(min + ratio * (max - min));
+    }
+    return normalize(sl.value);
+  };
+
+  let sl = null;
+  const finishTouch = (ev) => {
+    if (!tActive) return;
+    const committed = ev?.type !== 'touchcancel' && tAxis === 'x' && tMovedVal !== null;
+    const hadLive = tMovedVal !== null;
+    const finalVal = tMovedVal;
+    tActive = false;
+    tAxis = '';
+    tMovedVal = null;
+    tGuardUntil = Date.now() + 350;
+    if (committed) {
+      curVal = String(finalVal);
+      if (sl) sl.value = curVal;
+      onCommit?.(finalVal);
+    } else {
+      if (sl) sl.value = curVal;
+      if (hadLive) onLive?.(normalize(curVal));
+    }
+  };
+
+  sl = el('input', {
+    type: 'range',
+    className: 'rc-range',
+    min: String(min),
+    max: String(max),
+    step: '1',
+    value: curVal,
+    'aria-label': ariaLabel,
+    onClick: (ev) => ev?.stopPropagation?.(),
+    onPointerDown: (ev) => {
+      if (ev?.pointerType === 'touch') {
+        tActive = true;
+        tAxis = '';
+        tMovedVal = null;
+        sl.value = curVal;
+      }
+    },
+    onPointerCancel: (ev) => {
+      if (ev?.pointerType === 'touch') finishTouch({ type: 'touchcancel' });
+    },
+    onInput: (ev) => {
+      ev?.stopPropagation?.();
+      if (tActive || Date.now() < tGuardUntil) {
+        if (tAxis !== 'x') sl.value = curVal;
+        return;
+      }
+      const v = normalize(ev?.target?.value);
+      curVal = String(v);
+      onLive?.(v);
+    },
+    onChange: (ev) => {
+      ev?.stopPropagation?.();
+      if (tActive || Date.now() < tGuardUntil) {
+        if (tAxis !== 'x') sl.value = curVal;
+        return;
+      }
+      const v = normalize(ev?.target?.value);
+      curVal = String(v);
+      onCommit?.(v);
+    },
+  });
+
+  sl.addEventListener(
+    'touchstart',
+    (ev) => {
+      const t = ev.touches?.[0];
+      if (!t) return;
+      tActive = true;
+      tAxis = '';
+      tMovedVal = null;
+      tStartX = t.clientX;
+      tStartY = t.clientY;
+      tStartScroll = sl.closest?.('.rc-more-body')?.scrollTop || 0;
+      sl.value = curVal;
+    },
+    { passive: true }
+  );
+
+  sl.addEventListener(
+    'touchmove',
+    (ev) => {
+      if (!tActive) return;
+      const t = ev.touches?.[0];
+      if (!t) return;
+      const dx = Math.abs(t.clientX - tStartX);
+      const dy = Math.abs(t.clientY - tStartY);
+      const ds = Math.abs((sl.closest?.('.rc-more-body')?.scrollTop || 0) - tStartScroll);
+      if (!tAxis) {
+        if (ds > 2 || (dy > 6 && dy >= dx * 0.85)) {
+          tAxis = 'y';
+        } else if (dx >= 8 && dx > dy * 1.35) {
+          tAxis = 'x';
+        }
+      }
+      if (tAxis === 'x') {
+        if (ev.cancelable) ev.preventDefault();
+        const v = mapTouchX(sl, t.clientX);
+        sl.value = String(v);
+        if (v !== tMovedVal) {
+          tMovedVal = v;
+          onLive?.(v);
+        }
+      } else {
+        sl.value = curVal;
+      }
+    },
+    { passive: false }
+  );
+
+  sl.addEventListener('touchend', finishTouch, { passive: true });
+  sl.addEventListener('touchcancel', finishTouch, { passive: true });
+  return sl;
+}
+
 function buildRangeSliderBlock(o) {
   if (!o.onSelect) return null;
   const u = o.unit || '';
   const cur = o.normalize(o.value);
   const vp = el('span', { className: 'rc-range-val', text: `${cur}${u}` });
-  const sl = el('input', {
-    type: 'range',
-    className: 'rc-range',
-    min: String(o.min),
-    max: String(o.max),
-    step: '1',
-    value: String(cur),
-    'aria-label': o.ariaLabel || o.title,
-    onClick: (ev) => ev?.stopPropagation?.(),
-    onInput: (ev) => {
-      ev?.stopPropagation?.();
-      const v = o.normalize(ev?.target?.value);
+  const sl = createScrollSafeRange({
+    min: o.min,
+    max: o.max,
+    value: cur,
+    ariaLabel: o.ariaLabel || o.title,
+    normalize: o.normalize,
+    onLive: (v) => {
       vp.textContent = `${v}${u}`;
       o.onSelect(v, { commit: false });
     },
-    onChange: (ev) => {
-      ev?.stopPropagation?.();
-      o.onSelect(o.normalize(ev?.target?.value), { commit: true });
+    onCommit: (v) => {
+      vp.textContent = `${v}${u}`;
+      o.onSelect(v, { commit: true });
     },
   });
   return el(
@@ -899,9 +1144,9 @@ export function buildCustomThemeBlock({
     form,
     list.length
       ? el('div', { className: 'rc-tp-strip' }, ...cards)
-      : el('div', { className: 'rc-ct-empty', text: '调好外观、配色、壁纸、模糊度、圆角、通透度与间距后，点「+ 保存当前」即可存为专属主题，随时一键应用。' }),
+      : el('div', { className: 'rc-ct-empty', text: '调好本页所有显示与界面配置（外观、配色、列表、视图、玻璃、壁纸与底栏）后，点「+ 保存当前」即可存为专属主题。' }),
     activeTheme
-      ? el('div', { className: 'rc-ct-empty', text: `正在使用「${activeTheme.name}」，修改下方主题配置将自动更新保存。` })
+      ? el('div', { className: 'rc-ct-empty', text: `正在使用「${activeTheme.name}」，修改本页任意显示配置将自动更新保存。` })
       : null
   );
 }

@@ -1628,42 +1628,18 @@ export function renderSlashCommandBar(
 }
 
 export function createMoreMenuController({
-  state,
-  getMenuEl,
-  getWsClient,
-  renderMenu,
-  formatPresetBadge,
-  layoutButtonLabel,
-  themeButtonLabel = null,
-  writeThemePref = null,
-  writePalettePref = null,
+  state, getMenuEl, getWsClient, renderMenu, formatPresetBadge, layoutButtonLabel,
+  themeButtonLabel = null, writeThemePref = null, writePalettePref = null,
   writeLiquidGlassPref = null, onSelectGlassLevel = null,
-  onApplyThemePack = null,
-  onApplyCustomTheme = null,
-  onSaveCustomTheme = null,
-  onDeleteCustomTheme = null,
-  onThemeConfigEdited = null,
-  onSelectWallpaper = null,
-  onSelectWallpaperTone = null,
-  onSelectWallpaperOpacity = null,
-  onSelectWallpaperBlur = null,
-  onSelectCardRadius = null,
-  onSelectSurfaceAlpha = null,
-  onPickCustomWallpaper = null,
-  onSelectProjectGap = null,
-  getLayoutMode = null,
-  onToggleDesktopOverview = null,
-  onToggleSidebarGroupBy = null,
-  onToggleNewChatTurboDefault = null,
-  alertManager,
-  setActionNotice,
-  writeLayoutPref,
-  applyLayoutAttrs,
-  renderSidebarList,
-  renderStudioPanels,
-  syncComposerControls = null,
-  refreshAllData,
-  handleUnpairDevice,
+  onApplyThemePack = null, onApplyCustomTheme = null, onSaveCustomTheme = null, onDeleteCustomTheme = null,
+  onOpenAppearanceSection = null, onThemeConfigEdited = null,
+  onSelectWallpaper = null, onSelectWallpaperTone = null, onSelectWallpaperOpacity = null,
+  onSelectWallpaperBlur = null, onSelectCardRadius = null, onSelectSurfaceAlpha = null,
+  onPickCustomWallpaper = null, onSelectProjectGap = null,
+  getLayoutMode = null, onToggleDesktopOverview = null, onToggleSidebarGroupBy = null,
+  onToggleNewChatTurboDefault = null, alertManager, setActionNotice,
+  writeLayoutPref, applyLayoutAttrs, renderSidebarList, renderStudioPanels,
+  syncComposerControls = null, refreshAllData, handleUnpairDevice,
 }) {
   let activeSection = '';
   let appearanceRev = 0;
@@ -1693,6 +1669,9 @@ export function createMoreMenuController({
       section: activeSection,
       onSelectSection: (nextSection) => {
         activeSection = nextSection || '';
+        if (['appearance', 'wallpaper', 'palette', 'composerFooter'].includes(activeSection) && onOpenAppearanceSection?.()) {
+          appearanceRev += 1;
+        }
         render();
       },
       onClose: () => {
@@ -1708,6 +1687,7 @@ export function createMoreMenuController({
       newChatTurboEnabled: Boolean(state.newChatTurboDefault),
       alertsEnabled: typeof alertManager.isEnabled === 'function' ? alertManager.isEnabled() : true,
       keepAliveEnabled: keepAliveOn,
+      listStyle: state.sidebarGroupBy || 'auto',
       listStyleLabel:
         typeof onToggleSidebarGroupBy === 'function'
           ? state.sidebarGroupBy === 'auto'
@@ -1812,6 +1792,7 @@ export function createMoreMenuController({
       onSelectProjectGap:
         typeof onSelectProjectGap === 'function' ? (gap, opts) => onSelectProjectGap(gap, opts) : null,
       isDarkTheme,
+      layoutPref: state.layoutPref || 'auto',
       layoutLabel: layoutButtonLabel(state.layoutPref),
       overviewLabel: isDesktopMode
         ? state.overviewCollapsed
@@ -1830,6 +1811,7 @@ export function createMoreMenuController({
               const next = saveComposerFooterVis({ ...cur, [key]: cur[key] === false });
               state.composerFooterVis = next;
               syncComposerControls();
+              onThemeConfigEdited?.();
               render();
               const names = { context: '上下文占用', speed: 'Token 速度', quota: '剩余额度' };
               setActionNotice(`${next[key] ? '已显示' : '已隐藏'}输入框底部：${names[key]}`);
@@ -1846,6 +1828,7 @@ export function createMoreMenuController({
         typeof onToggleSidebarGroupBy === 'function'
           ? () => {
               onToggleSidebarGroupBy();
+              onThemeConfigEdited?.();
               render();
             }
           : null,
@@ -1962,6 +1945,7 @@ export function createMoreMenuController({
         const next = order[(order.indexOf(state.layoutPref) + 1) % order.length];
         state.layoutPref = next;
         writeLayoutPref(next);
+        onThemeConfigEdited?.();
         state.moreMenuOpen = false;
         applyLayoutAttrs();
         renderSidebarList();

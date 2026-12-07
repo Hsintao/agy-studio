@@ -457,6 +457,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
     deviceLine = '',
     role = 'observe',
     presetLabel = '',
+    listStyle = 'auto',
     listStyleLabel = '',
     newChatTurboLabel = '',
     newChatTurboEnabled = null,
@@ -494,6 +495,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
     onPickCustomWallpaper = null,
     onSelectProjectGap = null,
     isDarkTheme = true,
+    layoutPref = 'auto',
     layoutLabel = '',
     overviewLabel = '查看配额与概览',
     alertLabel = '',
@@ -821,6 +823,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
                       className: 'rc-theme-seg-btn',
                       role: 'radio',
                       'aria-checked': activeGlassLevel === opt.id ? 'true' : 'false',
+                      'data-glass-level-opt': opt.id,
                       text: opt.label,
                       onClick: (ev) => {
                         ev?.stopPropagation?.();
@@ -886,7 +889,10 @@ export function renderMobileMoreMenu(container, opts = {}) {
       {
         themePref,
         palettePref: paletteId,
+        listStyle,
+        layoutPref,
         liquidGlassPref: liquidGlassWanted !== false,
+        liquidGlassLevel: activeGlassLevel,
         wallpaperId,
         wallpaperCustomUrl,
         wallpaperOpacity,
@@ -894,6 +900,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
         cardRadiusPx,
         surfaceAlpha,
         projectGapPx,
+        composerFooterVis: footerVis,
       },
       customThemes
     );
@@ -1022,7 +1029,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
   const nativeSub = nativeVersion ? `v${nativeVersion} · 后台监听 / 更新` : '保活、服务器与更新';
 
   const categories = [
-    appearanceThemePackGroup.length > 0 || appearanceCustomThemeGroup.length > 0 || appearancePrimary.length > 0 || appearanceGlassCard.length > 0 || appearanceSecondary.length > 0
+    appearanceThemePackGroup.length > 0 || appearanceCustomThemeGroup.length > 0 || appearancePrimary.length > 0 || appearanceGlassCard.length > 0 || appearanceTuningGroup.length > 0 || appearanceSecondary.length > 0
       ? {
           id: 'appearance',
           icon: 'appearance',
