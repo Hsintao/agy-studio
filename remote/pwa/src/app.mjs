@@ -37,7 +37,9 @@ import {
   renderResumeBanner,
 } from './studio-panel.mjs';
 import {
+  GLASS_LEVELS,
   applyAppearanceTuning,
+  applyLiquidGlassLevel,
   applyProjectGapPref,
   applyWallpaperPrefs,
   compressCustomWallpaperFile,
@@ -50,9 +52,11 @@ import {
   readCustomThemes,
   readInitialAppearanceTuning,
   readInitialWallpaperPrefs,
+  readLiquidGlassLevel,
   saveCustomTheme,
   writeActiveCustomThemeId,
   writeAppearanceTuning,
+  writeLiquidGlassLevel,
   writeProjectGap,
   writeWallpaperPrefs,
 } from './wallpaper.mjs';
@@ -160,6 +164,7 @@ const state = {
   themePref: initialThemePref, // auto | light | dark
   palettePref: initialPalettePref,
   liquidGlassPref: initialLiquidGlassPref,
+  liquidGlassLevel: readLiquidGlassLevel(),
   wallpaperId: initialWallpaperId,
   wallpaperTone: initialWallpaperTone,
   wallpaperOpacity: initialWallpaperOpacity,
@@ -591,6 +596,13 @@ const moreMenuCtrl = createMoreMenuController({
   writeThemePref: (v) => writeStoredPref(STORAGE_KEYS.themePref, v),
   writePalettePref: (v) => writeStoredPref(STORAGE_KEYS.palettePref, normalizePaletteId(v)),
   writeLiquidGlassPref: (v) => writeStoredPref(STORAGE_KEYS.liquidGlass, v ? 'on' : 'off'),
+  onSelectGlassLevel: (lvl) => {
+    const next = applyLiquidGlassLevel(lvl);
+    state.liquidGlassLevel = next;
+    writeLiquidGlassLevel(next);
+    const meta = GLASS_LEVELS.find((x) => x.id === next);
+    setActionNotice(`液态效果已切至：${meta ? meta.hint : next}`);
+  },
   onApplyThemePack: (packId) => applyThemeSpec(getVisualThemePack(packId), false),
   onApplyCustomTheme: (id) => applyThemeSpec((state.customThemes || []).find((t) => t.id === id), true),
   onSaveCustomTheme: (name) => {
@@ -1671,6 +1683,7 @@ const tapSession = createTapSessionController({
 async function boot() {
   applyThemePref(state.themePref, state.palettePref);
   applyLiquidGlassPref(state.liquidGlassPref);
+  applyLiquidGlassLevel(state.liquidGlassLevel);
   applyWallpaperPrefs({
     id: state.wallpaperId,
     tone: state.wallpaperTone,

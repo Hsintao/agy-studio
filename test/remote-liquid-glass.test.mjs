@@ -219,6 +219,9 @@ test('liquid-glass.css enforces performance constraint (no backdrop-filter on sc
   assert.match(mobileCss, /\.rc-more-body\s*\{[^}]*min-height:\s*0/);
   assert.match(mobileCss, /\[data-mobile-view=detail\]\s*\.rc-notice-bar\s*\{[^}]*--rc-inset-top/);
   assert.match(css, /\[data-mobile-view="list"\]\s*\.rc-main\{margin-bottom:calc\(76px/);
+  assert.match(css, /\[data-glass-level=low\]\{--g-b:8px;--g-s:125%\}/);
+  assert.match(css, /\[data-glass-level=high\]\{--g-b:26px;--g-s:170%\}/);
+  assert.match(css, /backdrop-filter:blur\(var\(--g-b,16px\)\) saturate\(var\(--g-s,150%\)\)/);
   assert.match(css, /:is\(\.rc-more-sheet,\.rc-modal-card\)\{background:linear-gradient\(150deg,var\(--g-m\)\)/);
   assert.match(css, /\.rc-convo-sheet[^}]*backdrop-filter:blur\(/);
   assert.match(css, /\[data-glass="on"\] :is\(\.rc-convo-sheet,\.rc-inbox-modal\)/);

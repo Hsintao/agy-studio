@@ -15,7 +15,9 @@ import {
   deflateWsPayload,
   encodeClosePayload,
   encodeWsFrame,
+  filterSummariesDeltaForWatcher,
   inflateWsPayload,
+  seedWatcherConvoSigs,
   writeHttpRejection,
 } from './ws-codec.mjs';
 
@@ -275,13 +277,22 @@ export function createWsServer({
 
   function deliverFrameToClient(client, frame) {
     if (client.closed) return;
+    let outFrame = frame;
+    if (client.watcherOnly && outFrame && typeof outFrame === 'object') {
+      if (outFrame.kind === 'stream') return;
+      if (outFrame.kind === 'summaries' && client.watcherConvoSigs) {
+        const filtered = filterSummariesDeltaForWatcher(outFrame.data, client.watcherConvoSigs);
+        if (!filtered) return;
+        outFrame = { ...outFrame, data: filtered };
+      }
+    }
     if (client.bufferingWelcome) {
       if (client.welcomeBuffer.length < MAX_WELCOME_BUFFER_SIZE) {
-        client.welcomeBuffer.push(frame);
+        client.welcomeBuffer.push(outFrame);
       }
       return;
     }
-    client.sendJson(frame);
+    client.sendJson(outFrame);
   }
 
   function recordAndBroadcastTap(payload) {
@@ -537,6 +548,9 @@ export function createWsServer({
       };
     }
     const conversations = Array.isArray(listPayload?.conversations) ? listPayload.conversations : [];
+    if (client.watcherOnly && client.watcherConvoSigs) {
+      seedWatcherConvoSigs(client.watcherConvoSigs, conversations);
+    }
 
     client.sendJson({
       type: 'welcome',
@@ -1464,6 +1478,7 @@ export function createWsServer({
       clientKey,
       companionCapable: false,
       watchedCids: new Set(),
+      watcherConvoSigs: new Map(),
       socketDestroyed: () => socket.destroyed,
       markAlive() {
         client.lastRxAt = now();

@@ -5,6 +5,7 @@
  */
 import { appendNodes, clearNode, el } from './ui-helpers.mjs';
 import {
+  GLASS_LEVELS,
   buildAppearanceTuningBlocks,
   buildCustomThemeBlock,
   buildThemePackStrip,
@@ -13,6 +14,7 @@ import {
   getWallpaperToneLabel,
   matchCustomTheme,
   matchVisualThemePack,
+  normalizeGlassLevel,
 } from './wallpaper.mjs';
 
 export function formatCompactTokens(n) {
@@ -466,6 +468,8 @@ export function renderMobileMoreMenu(container, opts = {}) {
     liquidGlassWanted = null,
     liquidGlassEffective = null,
     liquidGlassFallback = false,
+    liquidGlassLevel = 'medium',
+    onSelectGlassLevel = null,
     wallpaperId = 'none',
     wallpaperTone = 'balanced',
     wallpaperOpacity = 82,
@@ -559,6 +563,7 @@ export function renderMobileMoreMenu(container, opts = {}) {
     liquidGlassWanted === null ? '' : liquidGlassWanted ? 1 : 0,
     liquidGlassEffective === null ? '' : liquidGlassEffective ? 1 : 0,
     liquidGlassFallback ? 1 : 0,
+    normalizeGlassLevel(liquidGlassLevel),
     wallpaperId || 'none',
     wallpaperCustomUrl ? wallpaperCustomUrl.length : 0,
     activeCustomThemeId || '',
@@ -781,11 +786,15 @@ export function renderMobileMoreMenu(container, opts = {}) {
   ].filter(Boolean);
 
   const glassOnForSwitch = liquidGlassWanted !== null ? Boolean(liquidGlassWanted) : true;
+  const activeGlassLevel = normalizeGlassLevel(liquidGlassLevel);
+  const activeGlassMeta = GLASS_LEVELS.find((x) => x.id === activeGlassLevel) || GLASS_LEVELS[1];
   const glassSummaryText =
     liquidGlassWanted !== null
       ? liquidGlassEffective === false && liquidGlassWanted
         ? '液态玻璃 关'
-        : `液态玻璃 ${glassOnForSwitch ? '开' : '关'}`
+        : glassOnForSwitch
+          ? `液态玻璃 开·${activeGlassMeta.label}`
+          : '液态玻璃 关'
       : '';
   const appearanceGlassCard =
     onToggleLiquidGlass && liquidGlassWanted !== null
@@ -793,13 +802,42 @@ export function renderMobileMoreMenu(container, opts = {}) {
           mkSwitchRow('液态玻璃', glassOnForSwitch, onToggleLiquidGlass, {
             desc: '顶栏、底栏、输入区、卡片和弹窗使用半透明毛玻璃效果。',
           }),
+          glassOnForSwitch && onSelectGlassLevel
+            ? el(
+                'div',
+                { className: 'rc-more-seg-block' },
+                el(
+                  'div',
+                  { className: 'rc-range-head' },
+                  el('span', { className: 'rc-more-row-title', text: '液态效果强度' }),
+                  el('span', { className: 'rc-range-val', text: activeGlassMeta.hint })
+                ),
+                el(
+                  'div',
+                  { className: 'rc-theme-seg', role: 'radiogroup', 'aria-label': '液态效果强度' },
+                  ...GLASS_LEVELS.map((opt) =>
+                    el('button', {
+                      type: 'button',
+                      className: 'rc-theme-seg-btn',
+                      role: 'radio',
+                      'aria-checked': activeGlassLevel === opt.id ? 'true' : 'false',
+                      text: opt.label,
+                      onClick: (ev) => {
+                        ev?.stopPropagation?.();
+                        onSelectGlassLevel(opt.id);
+                      },
+                    })
+                  )
+                )
+              )
+            : null,
           el('div', {
             className: 'rc-more-card-note',
             text: liquidGlassFallback
               ? '当前设备不支持模糊或系统开启了“降低透明度”，已按关闭显示。'
-              : '设备不支持模糊效果，或系统开启了“降低透明度”时，会自动按关闭显示。',
+              : '低档 (8px) 最省电、中档 (16px) 均衡、高档 (26px) 质感最强。',
           }),
-        ]
+        ].filter(Boolean)
       : [];
 
   const paletteItems =

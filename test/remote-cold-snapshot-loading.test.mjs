@@ -583,3 +583,102 @@ test('ws-server dispatches READ_METHODS concurrently and supports RFC 7692 perme
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('watcher power filter drops stream chunks and pure stepCount ticks while forwarding status/approval transitions', async () => {
+  const {
+    filterSummariesDeltaForWatcher,
+    seedWatcherConvoSigs,
+  } = await import('../remote/gateway/ws-codec.mjs');
+
+  const sigMap = new Map();
+  const cid = '77777777-8888-4999-8aaa-bbbbbbbbbbbb';
+  seedWatcherConvoSigs(sigMap, [
+    {
+      id: cid,
+      title: 'Long Task',
+      status: 'RUNNING',
+      turnActive: true,
+      backgroundRunning: false,
+      stepCount: 100,
+      lastModifiedTime: '2026-12-07T12:00:00Z',
+      waitingSteps: [],
+    },
+  ]);
+
+  // 1. Pure stepCount / timestamp tick -> dropped (null)
+  const tickFiltered = filterSummariesDeltaForWatcher(
+    {
+      changed: [
+        {
+          id: cid,
+          title: 'Long Task',
+          status: 'RUNNING',
+          turnActive: true,
+          backgroundRunning: false,
+          stepCount: 101,
+          lastModifiedTime: '2026-12-07T12:00:02Z',
+          waitingSteps: [],
+        },
+      ],
+    },
+    sigMap
+  );
+  assert.equal(tickFiltered, null, 'pure stepCount tick must be suppressed for locked-screen watcher');
+
+  // 2. Waiting approval arrives -> MUST forward immediately
+  const waitFiltered = filterSummariesDeltaForWatcher(
+    {
+      changed: [
+        {
+          id: cid,
+          title: 'Long Task',
+          status: 'WAITING',
+          turnActive: true,
+          backgroundRunning: false,
+          stepCount: 102,
+          waitingSteps: [{ stepIndex: 102, interactionCase: 'permission', toolName: 'run_command', commandLine: 'rm -rf' }],
+        },
+      ],
+    },
+    sigMap
+  );
+  assert.ok(waitFiltered && waitFiltered.changed.length === 1, 'approval waiting step must pass through');
+
+  // 3. Task finishes (RUNNING/WAITING -> IDLE) -> MUST forward immediately
+  const doneFiltered = filterSummariesDeltaForWatcher(
+    {
+      changed: [
+        {
+          id: cid,
+          title: 'Long Task',
+          status: 'IDLE',
+          turnActive: false,
+          backgroundRunning: false,
+          stepCount: 103,
+          waitingSteps: [],
+        },
+      ],
+    },
+    sigMap
+  );
+  assert.ok(doneFiltered && doneFiltered.changed.length === 1, 'completion transition must pass through');
+
+  // 4. Subsequent identical IDLE tick -> dropped
+  const idleTick = filterSummariesDeltaForWatcher(
+    {
+      changed: [
+        {
+          id: cid,
+          title: 'Long Task',
+          status: 'IDLE',
+          turnActive: false,
+          backgroundRunning: false,
+          stepCount: 104,
+          waitingSteps: [],
+        },
+      ],
+    },
+    sigMap
+  );
+  assert.equal(idleTick, null);
+});

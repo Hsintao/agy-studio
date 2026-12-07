@@ -15,8 +15,15 @@ export const WALLPAPER_STORAGE_KEYS = Object.freeze({
   projectGap: 'ui.projectGap',
   customThemes: 'ui.customThemes',
   activeCustomTheme: 'ui.activeCustomTheme',
+  glassLevel: 'ui.liquidGlassLevel',
 });
 export const MAX_CUSTOM_THEMES = 12;
+export const DEFAULT_GLASS_LEVEL = 'medium';
+export const GLASS_LEVELS = Object.freeze([
+  { id: 'low', label: '低', blurPx: 8, satPct: 125, hint: '低 · 8px 省电' },
+  { id: 'medium', label: '中', blurPx: 16, satPct: 150, hint: '中 · 16px 均衡' },
+  { id: 'high', label: '高', blurPx: 26, satPct: 170, hint: '高 · 26px 极致' },
+]);
 
 export const VISUAL_THEME_PACKS = Object.freeze(
   [
@@ -341,6 +348,29 @@ export function writeProjectGap(gap) {
 
 export function applyProjectGapPref(gap) {
   return applyAppearanceTuning({ projectGapPx: gap }).projectGapPx;
+}
+
+export function normalizeGlassLevel(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  return s === 'low' || s === 'high' ? s : DEFAULT_GLASS_LEVEL;
+}
+
+export function readLiquidGlassLevel() {
+  return normalizeGlassLevel(safeReadLs(WALLPAPER_STORAGE_KEYS.glassLevel, DEFAULT_GLASS_LEVEL));
+}
+
+export function writeLiquidGlassLevel(level) {
+  const norm = normalizeGlassLevel(level);
+  safeWriteLs(WALLPAPER_STORAGE_KEYS.glassLevel, norm);
+  return norm;
+}
+
+export function applyLiquidGlassLevel(level) {
+  const norm = normalizeGlassLevel(level);
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.setAttribute('data-glass-level', norm);
+  }
+  return norm;
 }
 
 export function sanitizeCustomWallpaperUrl(url) {
