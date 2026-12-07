@@ -943,7 +943,7 @@ test('opus-gate-pill renders generic label, supports per-click Carbon/Opus switc
 
     window.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'getOpusGateStatus') {
+      if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
         return {
           ok: true,
           pluginInstalled: true,
@@ -963,7 +963,7 @@ test('opus-gate-pill renders generic label, supports per-click Carbon/Opus switc
           },
         };
       }
-      if (action === 'buildOpusHandoffBrief') {
+      if (action === 'opus.handoff.build' || action === 'buildOpusHandoffBrief') {
         const model = payload.model === 'carbon' ? 'carbon' : 'opus';
         return {
           ok: true,
@@ -974,7 +974,7 @@ test('opus-gate-pill renders generic label, supports per-click Carbon/Opus switc
           swarmPrompt: `[MAGA Review Gate · risk] model=${model}`,
         };
       }
-      if (action === 'dismissOpusGateProposal') {
+      if (action === 'opus.proposal.dismiss' || action === 'dismissOpusGateProposal') {
         return { ok: true };
       }
       return { ok: false };
@@ -1045,8 +1045,8 @@ test('opus-gate-pill renders generic label, supports per-click Carbon/Opus switc
 
       assert.equal(submittedPrompts.length, 1);
       assert.match(submittedPrompts[0], /MAGA Review Gate.*model=carbon/);
-      assert.ok(rpcCalls.some((c) => c.action === 'buildOpusHandoffBrief' && c.payload.model === 'carbon'));
-      assert.ok(rpcCalls.some((c) => c.action === 'dismissOpusGateProposal'));
+      assert.ok(rpcCalls.some((c) => (c.action === 'opus.handoff.build' || c.action === 'buildOpusHandoffBrief') && c.payload.model === 'carbon'));
+      assert.ok(rpcCalls.some((c) => c.action === 'opus.proposal.dismiss' || c.action === 'dismissOpusGateProposal'));
       assert.equal(pill.getAttribute('data-state'), 'idle');
 
       // Manual trigger opens unified autonomy menu
@@ -2014,7 +2014,7 @@ test('opus-gate-pill localizes pre-landing and pre-plan proposal reasons in zh-C
       ts: Date.now(),
     };
     window.__agProjectCall = async (action) => {
-      if (action === 'getOpusGateStatus') {
+      if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
         return {
           ok: true,
           pluginInstalled: true,
@@ -3313,7 +3313,7 @@ test('opus-gate-pill & autonomy-pill hold pending review proposals until subagen
   await withMockDom(dom, async () => {
     let fetchedCount = 0;
     window.__agProjectCall = async (action, payload) => {
-      if (action === 'getOpusGateStatus') {
+      if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
         if (payload?.cascadeId === cid) fetchedCount += 1;
         return {
           ok: true,

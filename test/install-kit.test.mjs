@@ -564,10 +564,11 @@ test('studio-prefs applies one-time pendingHostSeed via host setPrefValue and cl
     rt = createStudioPrefsRuntime({
       pendingHostSeed: { verboseConversationSteps: false, createdAt: 1700000001 },
     });
-    await waitFor(() => rpcCalls.includes('clearPendingHostSeed'), { label: 'clearPendingHostSeed RPC' });
+    const isClearSeedRpc = (action) => action === 'studio.hostSeed.clear' || action === 'clearPendingHostSeed';
+    await waitFor(() => rpcCalls.some(isClearSeedRpc), { label: 'studio.hostSeed.clear RPC' });
     assert.equal(hostState.verboseConversationSteps, false, 'pendingHostSeed applied via host prefStore');
     assert.equal(lsStore.get('agy_host_seed_applied_v1'), '1700000001', 'localStorage marks seed token applied');
-    assert.ok(rpcCalls.includes('clearPendingHostSeed'), 'daemon clearPendingHostSeed RPC invoked once applied');
+    assert.ok(rpcCalls.some(isClearSeedRpc), 'daemon studio.hostSeed.clear RPC invoked once applied');
 
     // Simulate user turning verbose back ON and reloading while pendingHostSeed was not yet cleared on disk
     hostState.verboseConversationSteps = true;

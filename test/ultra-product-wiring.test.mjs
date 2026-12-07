@@ -351,7 +351,7 @@ test('JSDOM Autonomy Menu offers 1-click Review with Carbon High primary CTA whe
       };
       dom.window.__agProjectCall = async (action, payload) => {
         rpcCalls.push({ action, payload });
-        if (action === 'getOpusGateStatus') {
+        if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
           return {
             ok: true,
             pluginInstalled: true,
@@ -372,10 +372,10 @@ test('JSDOM Autonomy Menu offers 1-click Review with Carbon High primary CTA whe
             },
           };
         }
-        if (action === 'buildOpusHandoffBrief') {
+        if (action === 'opus.handoff.build' || action === 'buildOpusHandoffBrief') {
           return { ok: true, swarmPrompt: `[MAGA Review Gate] model=${payload.model}` };
         }
-        if (action === 'dismissOpusGateProposal') return { ok: true };
+        if (action === 'opus.proposal.dismiss' || action === 'dismissOpusGateProposal') return { ok: true };
         return { ok: false };
       };
 
@@ -401,7 +401,7 @@ test('JSDOM Autonomy Menu offers 1-click Review with Carbon High primary CTA whe
         carbonCta.click();
         await new Promise((r) => setTimeout(r, 30));
         assert.equal(submitted, 1);
-        assert.ok(rpcCalls.some((c) => c.action === 'buildOpusHandoffBrief' && c.payload.model === 'carbon'));
+        assert.ok(rpcCalls.some((c) => (c.action === 'opus.handoff.build' || c.action === 'buildOpusHandoffBrief') && c.payload.model === 'carbon'));
       } finally {
         autonomy.dispose();
         reviewRt.dispose();

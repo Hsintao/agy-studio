@@ -1816,14 +1816,16 @@ test('[Pinned Sidebar Single-Line] hides redundant project folder subtitle line 
   }
 });
 
-test('[Language Persistence Across Ephemeral Port Restarts] persists Chinese/English UI mode & CJK scale to daemon ui-prefs.json across random 127.0.0.1:<port> restarts and discards stale reused-port localStorage', { skip: skipDom }, async () => {
+test('[Language Persistence Across Ephemeral Port Restarts] persists Chinese/English UI mode & CJK scale to daemon v3 studio-prefs.json without recreating ui-prefs.json across random 127.0.0.1:<port> restarts and discards stale reused-port localStorage', { skip: skipDom }, async () => {
   const daemon = await import(pathToFileURL(path.join(REPO, 'core', 'daemon.mjs')).href);
   const customJsSrc = fs.readFileSync(path.join(REPO, 'user', 'custom.js'), 'utf8');
   const uiPrefsPath = path.join(HERMETIC_DAEMON_STATE, 'ui-prefs.json');
+  const studioPrefsPath = path.join(HERMETIC_DAEMON_STATE, 'studio-prefs.json');
   const userDir = path.join(HERMETIC_DAEMON_STATE, 'user');
   fs.mkdirSync(userDir, { recursive: true });
   fs.copyFileSync(path.join(REPO, 'user', 'config.json'), path.join(userDir, 'config.json'));
   fs.rmSync(uiPrefsPath, { force: true });
+  fs.rmSync(studioPrefsPath, { force: true });
 
   const openSimulatedWindow = (port, preseedLocalStorage = null) => {
     daemon.rebuildBundleIfNeeded();
@@ -1873,15 +1875,18 @@ test('[Language Persistence Across Ephemeral Port Restarts] persists Chinese/Eng
   let dom3 = null;
   let dom4 = null;
   try {
-    /* 1. Boot on port 51016 with legacy unsynced localStorage { i18n: true } -> auto-migrates to ui-prefs.json */
+    /* 1. Boot on port 51016 with legacy unsynced localStorage { i18n: true } -> auto-migrates to v3 studio-prefs.json without recreating ui-prefs.json */
     dom1 = openSimulatedWindow(51016, { i18n: true, cjkFontScale: '94.5' });
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(dom1.window.document.documentElement.getAttribute('data-ag-ux-lang'), 'zh');
     assert.equal(dom1.window.document.documentElement.getAttribute('data-ag-cjk-scale'), '94.5');
-    assert.equal(fs.existsSync(uiPrefsPath), true, 'auto-migrates existing session localStorage to ui-prefs.json');
-    const saved1 = JSON.parse(fs.readFileSync(uiPrefsPath, 'utf8'));
-    assert.equal(saved1.modules.i18n, true);
+    assert.equal(fs.existsSync(uiPrefsPath), false, 'Prefs v3 never recreates legacy ui-prefs.json');
+    assert.equal(fs.existsSync(studioPrefsPath), true, 'auto-migrates existing session localStorage to v3 studio-prefs.json');
+    const saved1 = JSON.parse(fs.readFileSync(studioPrefsPath, 'utf8'));
+    assert.equal(saved1.schemaVersion, 3);
+    assert.equal(saved1.uiModules.i18n, true);
     assert.equal(saved1.cjkFontScale, '94.5');
+    assert.ok(Number(saved1.uiPrefsUpdatedAt) > 0, 'records positive uiPrefsUpdatedAt timestamp');
 
     /* 2. Simulate Antigravity restart on a brand-new ephemeral port 58432 (empty localStorage) -> stays Chinese! */
     dom2 = openSimulatedWindow(58432);
@@ -1902,14 +1907,16 @@ test('[Language Persistence Across Ephemeral Port Restarts] persists Chinese/Eng
     dom2.window.__agClaudeUxBridge.setModule('i18n', false);
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(dom2.window.document.documentElement.getAttribute('data-ag-ux-lang'), 'en');
-    const saved2 = JSON.parse(fs.readFileSync(uiPrefsPath, 'utf8'));
-    assert.equal(saved2.modules.i18n, false, 'persists English selection to disk');
+    assert.equal(fs.existsSync(uiPrefsPath), false, 'Prefs v3 still never recreates ui-prefs.json on module toggle');
+    const saved2 = JSON.parse(fs.readFileSync(studioPrefsPath, 'utf8'));
+    assert.equal(saved2.uiModules.i18n, false, 'persists English selection to v3 studio-prefs.json');
+    assert.equal(saved2.cjkFontScale, '94.5', 'preserves CJK font scale across partial uiModules save');
 
     /* 4. Restart on BOTH a new port (61200) AND a reused old port (51016 with stale _ts) -> both boot in English! */
     dom3 = openSimulatedWindow(61200);
     assert.equal(dom3.window.document.documentElement.getAttribute('data-ag-ux-lang'), 'en');
 
-    dom4 = openSimulatedWindow(51016, { i18n: true, _ts: saved1.updatedAt });
+    dom4 = openSimulatedWindow(51016, { i18n: true, _ts: saved1.uiPrefsUpdatedAt });
     assert.equal(
       dom4.window.document.documentElement.getAttribute('data-ag-ux-lang'),
       'en',
@@ -1921,6 +1928,7 @@ test('[Language Persistence Across Ephemeral Port Restarts] persists Chinese/Eng
     if (dom3) dom3.window.close();
     if (dom4) dom4.window.close();
     fs.rmSync(uiPrefsPath, { force: true });
+    fs.rmSync(studioPrefsPath, { force: true });
   }
 });
 

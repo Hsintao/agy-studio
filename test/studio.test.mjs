@@ -4956,60 +4956,53 @@ test('OWN_FOOTER_PILL_IDS stays aligned with CSS exclusions and allows auto-comp
   });
 });
 
-test('syncLiveConfigForStudio preserves valid user cjkFontScale, defaults missing/invalid to 95, and migrates stepUnfold once without clobbering user choices', () => {
+test('syncLiveConfigForStudio preserves valid user cjkFontScale, defaults missing/invalid to 95, and honors user claudeUxStepUnfold while migratePrefsToV3 owns stepUnfoldDefaultMigrated', async () => {
+  const { migratePrefsToV3 } = await import('../studio/shared/prefs-schema.mjs');
   const dir = mkdtempSync(path.join(tmpdir(), 'agy-cjk-sync-'));
   try {
     const cfgPath = path.join(dir, 'config.json');
     const uiPrefsPath = path.join(dir, 'ui-prefs.json');
     for (const scale of ['94.5', '95', '100']) {
       writeFileSync(cfgPath, JSON.stringify({ cjkFontScale: scale, modules: { claudeUxStepUnfold: true } }), 'utf8');
-      writeFileSync(uiPrefsPath, JSON.stringify({ modules: { claudeUxStepUnfold: false } }), 'utf8');
-      syncLiveConfigForStudio({ configPath: cfgPath, uiPrefsPath });
-      const savedCfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
-      const savedUi = JSON.parse(readFileSync(uiPrefsPath, 'utf8'));
-      assert.equal(savedCfg.cjkFontScale, scale, `must preserve cjkFontScale=${scale}`);
-      assert.equal(savedCfg.modules.claudeUxStepUnfold, true, 'must not clobber claudeUxStepUnfold back to false');
-      assert.equal(savedUi.modules.claudeUxStepUnfold, true, 'one-time migration restores inline briefs default');
-      assert.equal(savedUi.stepUnfoldDefaultMigrated, true);
+      syncLiveConfigForStudio({ configPath: cfgPath });
+      const savedTrue = JSON.parse(readFileSync(cfgPath, 'utf8'));
+      assert.equal(savedTrue.cjkFontScale, scale, `must preserve cjkFontScale=${scale}`);
+      assert.equal(savedTrue.modules.claudeUxStepUnfold, true);
 
-      // Subsequent deploy preserves explicit Compact mode (`false`) once migrated
-      writeFileSync(uiPrefsPath, JSON.stringify({ stepUnfoldDefaultMigrated: true, modules: { claudeUxStepUnfold: false } }), 'utf8');
-      syncLiveConfigForStudio({ configPath: cfgPath, uiPrefsPath });
-      assert.equal(JSON.parse(readFileSync(uiPrefsPath, 'utf8')).modules.claudeUxStepUnfold, false);
+      // Honors explicit Compact mode (`false`) without clobbering or creating ui-prefs.json
+      writeFileSync(cfgPath, JSON.stringify({ cjkFontScale: scale, modules: { claudeUxStepUnfold: false } }), 'utf8');
+      syncLiveConfigForStudio({ configPath: cfgPath });
+      const savedFalse = JSON.parse(readFileSync(cfgPath, 'utf8'));
+      assert.equal(savedFalse.cjkFontScale, scale, `must preserve cjkFontScale=${scale}`);
+      assert.equal(savedFalse.modules.claudeUxStepUnfold, false, 'must honor explicit claudeUxStepUnfold=false');
+      assert.equal(existsSync(uiPrefsPath), false, 'must not create legacy ui-prefs.json');
     }
 
     writeFileSync(cfgPath, JSON.stringify({ cjkFontScale: '80', modules: {} }), 'utf8');
-    syncLiveConfigForStudio({ configPath: cfgPath, uiPrefsPath });
+    syncLiveConfigForStudio({ configPath: cfgPath });
+    const afterInvalid = JSON.parse(readFileSync(cfgPath, 'utf8'));
+    assert.equal(afterInvalid.cjkFontScale, '95');
+    assert.equal(afterInvalid.modules.claudeUxStepUnfold, true);
+
+    writeFileSync(cfgPath, JSON.stringify({ modules: {} }), 'utf8');
+    syncLiveConfigForStudio({ configPath: cfgPath });
     const afterMissing = JSON.parse(readFileSync(cfgPath, 'utf8'));
     assert.equal(afterMissing.cjkFontScale, '95');
     assert.equal(afterMissing.modules.claudeUxStepUnfold, true);
 
-    writeFileSync(cfgPath, JSON.stringify({ modules: {} }), 'utf8');
-    syncLiveConfigForStudio({ configPath: cfgPath, uiPrefsPath });
-    assert.equal(JSON.parse(readFileSync(cfgPath, 'utf8')).cjkFontScale, '95');
+    // One-time stepUnfoldDefaultMigrated transition now lives inside migratePrefsToV3
+    const firstMig = migratePrefsToV3({
+      studioPrefs: { schema: 2 },
+      uiPrefs: { updatedAt: 100, modules: { claudeUxStepUnfold: false } },
+    });
+    assert.equal(firstMig.prefs.uiModules.claudeUxStepUnfold, true, 'one-time v3 migration restores inline briefs default');
+    assert.ok(firstMig.report.includes('step_unfold_default_applied'));
 
-    // Missing ui-prefs.json + legacy config.json `false`: creates migrated ui-prefs.json with bumped updatedAt & updates config.json once
-    const freshCfgPath = path.join(dir, 'fresh-config.json');
-    const missingUiPrefsPath = path.join(dir, 'nested', 'ui-prefs.json');
-    writeFileSync(freshCfgPath, JSON.stringify({ cjkFontScale: '95', modules: { claudeUxStepUnfold: false } }), 'utf8');
-    syncLiveConfigForStudio({ configPath: freshCfgPath, uiPrefsPath: missingUiPrefsPath });
-    const migratedFreshCfg = JSON.parse(readFileSync(freshCfgPath, 'utf8'));
-    const createdUiPrefs = JSON.parse(readFileSync(missingUiPrefsPath, 'utf8'));
-    assert.equal(migratedFreshCfg.modules.claudeUxStepUnfold, true);
-    assert.equal(createdUiPrefs.stepUnfoldDefaultMigrated, true);
-    assert.equal(createdUiPrefs.modules.claudeUxStepUnfold, true);
-    assert.ok(Number(createdUiPrefs.updatedAt) > 0, 'bumps ui-prefs updatedAt to override stale localStorage');
-
-    // Subsequent deploy with explicit Compact (`false`) preserves user choice in both files
-    writeFileSync(freshCfgPath, JSON.stringify({ cjkFontScale: '95', modules: { claudeUxStepUnfold: false } }), 'utf8');
-    writeFileSync(
-      missingUiPrefsPath,
-      JSON.stringify({ schema: 1, updatedAt: createdUiPrefs.updatedAt, stepUnfoldDefaultMigrated: true, modules: { claudeUxStepUnfold: false } }),
-      'utf8'
-    );
-    syncLiveConfigForStudio({ configPath: freshCfgPath, uiPrefsPath: missingUiPrefsPath });
-    assert.equal(JSON.parse(readFileSync(freshCfgPath, 'utf8')).modules.claudeUxStepUnfold, false);
-    assert.equal(JSON.parse(readFileSync(missingUiPrefsPath, 'utf8')).modules.claudeUxStepUnfold, false);
+    const explicitMig = migratePrefsToV3({
+      studioPrefs: { schema: 2 },
+      uiPrefs: { updatedAt: 200, stepUnfoldDefaultMigrated: true, modules: { claudeUxStepUnfold: false } },
+    });
+    assert.equal(explicitMig.prefs.uiModules.claudeUxStepUnfold, false, 'preserves explicit Compact mode when already migrated');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -5024,7 +5017,11 @@ test('studio/shared/prefs-schema.mjs is the single source of truth across build,
 
   const rt = createStudioPrefsRuntime({});
   try {
-    const rtKeys = Object.keys(rt.get()).filter((k) => k !== 'schema' && k !== 'updatedAt').sort();
+    const rtState = rt.get();
+    assert.equal(rtState.schemaVersion, 3);
+    const rtKeys = Object.keys(rtState)
+      .filter((k) => k !== 'schema' && k !== 'schemaVersion' && k !== 'updatedAt')
+      .sort();
     assert.deepEqual(rtKeys, Object.keys(schemaDefaults).sort());
   } finally {
     rt.dispose();

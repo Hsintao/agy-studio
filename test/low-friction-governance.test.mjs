@@ -556,8 +556,8 @@ test('Fleet non-blocking migration, research-cluster opus-gate suppression & tai
   const cid = 'conv-handoff-tail-01';
 
   try {
-    // 1. Persisted v2.0 `schema: 1` `fleet` with `opusGateMode: 'auto'` migrates once to `schema: 2` `'semi'`,
-    // while an explicit `schema: 2` user override back to `'auto'` under `fleet` is respected and persisted.
+    // 1. Persisted `schema: 1` `fleet` with `opusGateMode: 'auto'` migrates once to v3 (`schema: 3`, `schemaVersion: 3`) `'semi'`,
+    // while an explicit `schema: 2`+ user override back to `'auto'` under `fleet` is respected and persisted.
     const migrated = sanitizeStudioPrefs({
       schema: 1,
       autonomyProfile: 'fleet',
@@ -567,7 +567,8 @@ test('Fleet non-blocking migration, research-cluster opus-gate suppression & tai
       autoCompactHighWaterPct: 80,
     });
     assert.equal(AUTONOMY_PROFILE_PRESETS.fleet.opusGateMode, 'semi');
-    assert.equal(migrated.schema, 2);
+    assert.equal(migrated.schema, 3);
+    assert.equal(migrated.schemaVersion, 3);
     assert.equal(migrated.autonomyProfile, 'fleet');
     assert.equal(migrated.opusGateMode, 'semi');
     assert.equal(resolveAutonomyProfileState(migrated).isCustom, false);
@@ -580,6 +581,8 @@ test('Fleet non-blocking migration, research-cluster opus-gate suppression & tai
       autoCompactTriggers: { longTimer: true, modelRequest: true, highWater: true },
       autoCompactHighWaterPct: 80,
     });
+    assert.equal(explicitAuto.schema, 3);
+    assert.equal(explicitAuto.schemaVersion, 3);
     assert.equal(explicitAuto.opusGateMode, 'auto');
     assert.equal(resolveAutonomyProfileState(explicitAuto).isCustom, true);
 
