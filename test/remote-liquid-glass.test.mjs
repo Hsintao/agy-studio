@@ -315,3 +315,53 @@ test('mobile project filter uses custom Liquid Glass picker sheet instead of nat
     globalThis.document = prevDoc;
   }
 });
+
+test('sidebar conversation dot shows animated running indicator, green unread dot, and gray read dot', () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="list" class="rc-scroll-list"></div></body></html>', {
+    url: 'http://localhost/',
+  });
+  const prevDoc = globalThis.document;
+  globalThis.document = dom.window.document;
+  try {
+    const listEl = dom.window.document.getElementById('list');
+    const state = {
+      mobileTab: 'chats',
+      filter: 'all',
+      searchQuery: '',
+      sidebarGroupBy: 'recent',
+      selectedProjectId: '',
+      conversations: [
+        { id: '11111111-1111-4111-8111-111111111111', title: 'Running Chat', status: 'RUNNING', lastModifiedTime: '2026-12-07T06:04:00Z', waitingSteps: [] },
+        { id: '22222222-2222-4222-8222-222222222222', title: 'Bg Task Chat', status: 'IDLE', backgroundRunning: true, lastModifiedTime: '2026-12-07T06:03:00Z', waitingSteps: [] },
+        { id: '33333333-3333-4333-8333-333333333333', title: 'Unread Idle Chat', status: 'IDLE', lastModifiedTime: '2026-12-07T06:02:00Z', waitingSteps: [] },
+        { id: '44444444-4444-4444-8444-444444444444', title: 'Read Idle Chat', status: 'IDLE', lastModifiedTime: '2026-12-07T06:01:00Z', waitingSteps: [] },
+      ],
+    };
+    renderSidebarListView({
+      state,
+      refs: { sidebarList: listEl },
+      resolvedLayoutMode: 'mobile',
+      unreadIds: new Set(['33333333-3333-4333-8333-333333333333']),
+      onSelectConversation: () => {},
+    });
+    const dots = Array.from(listEl.querySelectorAll('.rc-convo-dot'));
+    assert.equal(dots.length, 4);
+    // 1. Running -> animated info spinner
+    assert.equal(dots[0].getAttribute('data-tone'), 'info');
+    assert.equal(dots[0].getAttribute('data-running'), 'true');
+    // 2. Background task active -> animated info spinner
+    assert.equal(dots[1].getAttribute('data-tone'), 'info');
+    assert.equal(dots[1].getAttribute('data-running'), 'true');
+    // 3. Idle + unread -> green (ok)
+    assert.equal(dots[2].getAttribute('data-tone'), 'ok');
+    assert.equal(dots[2].getAttribute('data-running'), 'false');
+    assert.equal(dots[2].getAttribute('data-unread'), 'true');
+    // 4. Idle + read -> gray (neutral)
+    assert.equal(dots[3].getAttribute('data-tone'), 'neutral');
+    assert.equal(dots[3].getAttribute('data-running'), 'false');
+    assert.equal(dots[3].getAttribute('data-unread'), 'false');
+  } finally {
+    dom.window.close();
+    globalThis.document = prevDoc;
+  }
+});

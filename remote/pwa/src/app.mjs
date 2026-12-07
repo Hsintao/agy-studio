@@ -1312,6 +1312,7 @@ function renderSidebarList() {
     state,
     refs,
     resolvedLayoutMode: mode,
+    unreadIds: new Set(alertManager.getUnreadIds()),
     onSelectConversation: (cid, opts) => tapSession.selectConversation(cid, opts),
     onToggleCollapsePinned: () => {
       state.pinnedCollapsed = !state.pinnedCollapsed;
@@ -1428,7 +1429,10 @@ async function boot() {
     onNativeResume: () => {
       tapSession.getWsClient()?.handleNativeResume?.();
       if (state.selectedId && (getResolvedLayoutMode() === 'desktop' || state.mobileView === 'detail')) {
-        if (alertManager.markRead(state.selectedId) && state.identity) renderTopStatus();
+        if (alertManager.markRead(state.selectedId) && state.identity) {
+          renderTopStatus();
+          renderSidebarList();
+        }
       }
       if (state.selectedId && state.wsStatus === 'connected') tapSession.scheduleSelectedSnapshotRefresh();
     },

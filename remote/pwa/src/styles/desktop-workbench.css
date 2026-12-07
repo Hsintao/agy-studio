@@ -1306,14 +1306,6 @@
   flex-shrink: 0;
 }
 
-.rc-proj-run-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--rc-blue);
-  flex-shrink: 0;
-}
-
 .rc-proj-group-actions {
   display: inline-flex;
   align-items: center;
@@ -1415,11 +1407,6 @@
 
 .rc-app[data-layout-mode="desktop"] .rc-convo-dot {
   display: inline-block;
-}
-
-.rc-app[data-layout-mode="desktop"] .rc-convo-dot[data-tone="info"] {
-  box-shadow: 0 0 0 2px var(--rc-blue-soft);
-  animation: rcPulse 1.8s ease-in-out infinite;
 }
 
 .rc-app[data-layout-mode="desktop"] .rc-convo-title {

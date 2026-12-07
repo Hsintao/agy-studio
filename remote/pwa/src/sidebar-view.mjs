@@ -138,10 +138,13 @@ export function resolveConversationProjectInfo(state, c) {
   return { key: 'standalone', projectId: '', name: '独立会话', project: null };
 }
 
-function buildConversationRow(state, c, onSelectConversation, { showProjectSub = false, onOpenConvoActions = null } = {}) {
+function buildConversationRow(state, c, onSelectConversation, { showProjectSub = false, onOpenConvoActions = null, unreadSet = null } = {}) {
   const waitCount = getEffectiveWaitingCount(state, c);
   const statusInfo = normalizeRunStatus(c.status);
   const bgActive = !isRunningStatus(c.status) && hasBackgroundTasks(c);
+  const runningActive = isRunningStatus(c.status) || bgActive;
+  const isUnread = !runningActive && waitCount === 0 && Boolean(unreadSet?.has?.(c.id));
+  const dotTone = waitCount > 0 ? 'warn' : runningActive ? 'info' : isUnread ? 'ok' : statusInfo.tone === 'danger' ? 'danger' : 'neutral';
   const isSelected = state.selectedId === c.id;
   const wtMeta = state.studioOverview?.worktreeByCid?.[c.id] || null;
   const projInfo = showProjectSub ? resolveConversationProjectInfo(state, c) : null;
@@ -170,7 +173,12 @@ function buildConversationRow(state, c, onSelectConversation, { showProjectSub =
     el(
       'div',
       { className: 'rc-convo-top' },
-      el('span', { className: 'rc-convo-dot', 'data-tone': waitCount > 0 ? 'warn' : bgActive ? 'info' : statusInfo.tone }),
+      el('span', {
+        className: 'rc-convo-dot',
+        'data-tone': dotTone,
+        'data-running': runningActive && waitCount === 0 ? 'true' : 'false',
+        'data-unread': isUnread ? 'true' : 'false',
+      }),
       el('span', { className: 'rc-convo-title', text: c.title || c.summary || c.id.slice(0, 8) }),
       waitCount > 0
         ? el('span', { className: 'rc-pill rc-convo-status', 'data-tone': 'warn', text: `待审批 ${waitCount}` })
@@ -500,6 +508,7 @@ export function renderSidebarListView({
   state,
   refs,
   resolvedLayoutMode,
+  unreadIds = null,
   onSelectConversation,
   onToggleCollapseProject = null,
   onToggleCollapsePinned = null,
@@ -510,6 +519,8 @@ export function renderSidebarListView({
   onOpenNewProject = null,
   onOpenConvoActions = null,
 }) {
+  const unreadSrc = unreadIds ?? state.unreadIds;
+  const unreadSet = unreadSrc instanceof Set ? unreadSrc : new Set(Array.isArray(unreadSrc) ? unreadSrc : []);
   const listEl = refs.sidebarList;
   const prevTab = listEl.dataset?.sidebarTab || '';
   const curTab = resolvedLayoutMode === 'mobile' ? String(state.mobileTab || 'chats') : 'desktop';
@@ -593,7 +604,7 @@ export function renderSidebarListView({
       if (!isPinnedCollapsed) {
         const pinnedWrap = el('div', { className: 'rc-pinned-items' });
         for (const c of pinnedItems) {
-          pinnedWrap.appendChild(buildConversationRow(state, c, onSelectConversation, { showProjectSub: true, onOpenConvoActions }));
+          pinnedWrap.appendChild(buildConversationRow(state, c, onSelectConversation, { showProjectSub: true, onOpenConvoActions, unreadSet }));
         }
         pinnedSec.appendChild(pinnedWrap);
       }
@@ -630,7 +641,7 @@ export function renderSidebarListView({
         }
         const g = groups.get(info.key);
         g.items.push(c);
-        if (isRunningStatus(c.status)) g.hasRunning = true;
+        if (isRunningStatus(c.status) || hasBackgroundTasks(c)) g.hasRunning = true;
       }
 
       const rawVisibleGroups = Array.from(groups.values()).filter((g) => (hasFilter ? g.items.length > 0 : true));
@@ -749,7 +760,7 @@ export function renderSidebarListView({
         if (!isCollapsed && grp.items.length > 0) {
           const itemsWrap = el('div', { className: 'rc-proj-group-items' });
           for (const c of visibleItems) {
-            itemsWrap.appendChild(buildConversationRow(state, c, onSelectConversation, { showProjectSub: false, onOpenConvoActions }));
+            itemsWrap.appendChild(buildConversationRow(state, c, onSelectConversation, { showProjectSub: false, onOpenConvoActions, unreadSet }));
           }
           if (grp.items.length > visibleItems.length) {
             const restCount = grp.items.length - visibleItems.length;
@@ -773,7 +784,7 @@ export function renderSidebarListView({
       el('div', { className: 'rc-sec-label', text: `会话列表 (${regularItems.length})` })
     );
     for (const c of regularItems) {
-      frag.appendChild(buildConversationRow(state, c, onSelectConversation, { showProjectSub: true, onOpenConvoActions }));
+      frag.appendChild(buildConversationRow(state, c, onSelectConversation, { showProjectSub: true, onOpenConvoActions, unreadSet }));
     }
   } finally {
     if (listEl.dataset) listEl.dataset.sidebarTab = curTab;
