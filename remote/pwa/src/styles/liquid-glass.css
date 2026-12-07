@@ -49,7 +49,7 @@ html,body{max-width:100%;overflow-x:hidden}
   .rc-pinned-lead .rc-convo-dot{box-shadow:0 0 0 1.5px var(--g-lbd)}
   :is(.rc-ov-proj-item:not([data-selected="true"]),.rc-inbox-card-summary,.rc-usage-tabs){background:color-mix(in srgb,var(--rc-fg) 6%,transparent);border-color:var(--g-lbd)}
   .rc-usage-tab[aria-pressed="true"]{background:var(--g-bg)}
-  :is(.rc-inbox-card .rc-btn,.rc-inbox-inline .rc-inbox-head .rc-btn){background:var(--g-bg);border-color:var(--g-lbd)}
+  :is(.rc-inbox-card .rc-btn:not(.is-primary,.is-danger),.rc-inbox-head .rc-btn){background:var(--g-bg);border-color:var(--g-lbd)}
   .rc-convo-sheet-backdrop{background:#00000059}
   .rc-convo-sheet-list{border:1px solid var(--g-lbd);border-radius:16px;gap:0;overflow:hidden}
   .rc-convo-sheet-item{border-radius:0;padding:10px 14px;&+.rc-convo-sheet-item{border-top:1px solid var(--rc-border)}&:active:not(:disabled){background:var(--rc-hover)}}
