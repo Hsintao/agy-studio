@@ -14,6 +14,7 @@ import {
   isRunningStatus,
   normalizeRunStatus,
 } from './ui-helpers.mjs';
+import { computeRemoteInboxBadgeCount } from './inbox-view.mjs';
 
 export function getEffectiveSidebarProjects(state) {
   const tapList = Array.isArray(state?.tapProjects) ? state.tapProjects : [];
@@ -181,6 +182,9 @@ function buildConversationRow(state, c, onSelectConversation, { showProjectSub =
         'data-unread': isUnread ? 'true' : 'false',
       }),
       el('span', { className: 'rc-convo-title', text: c.title || c.summary || c.id.slice(0, 8) }),
+      c.pinned && isUnread && waitCount === 0 && !fgRunning
+        ? el('span', { className: 'rc-proj-unread-badge', text: '未读' })
+        : null,
       waitCount > 0
         ? el('span', { className: 'rc-pill rc-convo-status', 'data-tone': 'warn', text: `待审批 ${waitCount}` })
         : isRunningStatus(c.status) && subRunningCount > 0
@@ -382,11 +386,14 @@ export function renderFilterChipsView({
     (c) => (state.includeSubagents || !c.parentConversationId) && (isRunningStatus(c.status) || hasBackgroundTasks(c))
   ).length;
 
-  refs.navApprovalsBadge.textContent = String(pendingCount);
-  if (pendingCount > 0) {
-    refs.navApprovalsBadge.classList.remove('rc-hidden');
-  } else {
-    refs.navApprovalsBadge.classList.add('rc-hidden');
+  const inboxBadgeCount = computeRemoteInboxBadgeCount(state.inboxData, pendingCount);
+  if (refs.navApprovalsBadge) {
+    refs.navApprovalsBadge.textContent = String(inboxBadgeCount);
+    if (inboxBadgeCount > 0) {
+      refs.navApprovalsBadge.classList.remove('rc-hidden');
+    } else {
+      refs.navApprovalsBadge.classList.add('rc-hidden');
+    }
   }
 
   const filters = [
@@ -667,9 +674,10 @@ export function renderSidebarListView({
             onClick: () => onToggleCollapsePinned?.(),
           },
           el('span', { className: 'rc-pinned-head-label', text: '置顶对话' }),
-          buildRunningBadge(pinnedRunning),
-          pinnedUnread > 0 ? el('span', { className: 'rc-proj-unread-badge', text: `${pinnedUnread} 未读` }) : null,
-          el('span', { className: 'rc-proj-group-count', text: `${pinnedItems.length} 会话` }),
+          isPinnedCollapsed ? buildRunningBadge(pinnedRunning) : null,
+          isPinnedCollapsed && pinnedUnread > 0
+            ? el('span', { className: 'rc-proj-unread-badge', text: '未读' })
+            : null,
           el('span', { className: 'rc-proj-chevron', text: isPinnedCollapsed ? '▸' : '▾' })
         )
       );

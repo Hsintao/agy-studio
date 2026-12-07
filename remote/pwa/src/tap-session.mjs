@@ -44,6 +44,7 @@ export function createTapSessionController({
   let pendingForceOverview = false;
   let studioOverviewSeq = 0;
   let lastOverviewRefreshAt = 0;
+  let lastBgInboxRefreshAt = 0;
   let studioOverviewRetryTimer = null;
 
   function clearStudioOverviewRetry() {
@@ -371,7 +372,14 @@ export function createTapSessionController({
       renderFilterChips();
       renderSidebarProjectsBar();
       renderSidebarList();
-      if (state.inboxOpen || (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals')) {
+      const nowMs = Date.now();
+      if (
+        state.inboxOpen ||
+        (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals') ||
+        !state.inboxData ||
+        nowMs - lastBgInboxRefreshAt >= 15000
+      ) {
+        lastBgInboxRefreshAt = nowMs;
         refreshDecisionInbox({ force: false });
       } else {
         renderDecisionInbox();

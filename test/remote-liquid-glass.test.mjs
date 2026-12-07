@@ -432,10 +432,25 @@ test('project and pinned headers display running (N 进行), unread (N 未读), 
     });
 
     const pinnedHead = listEl.querySelector('.rc-pinned-head');
-    assert.equal(pinnedHead.querySelector('.rc-proj-running-badge')?.textContent, '1 进行');
-    assert.ok(pinnedHead.querySelector('.rc-proj-running-badge .rc-proj-run-dot'), 'running badge should include spinner dot');
-    assert.equal(pinnedHead.querySelector('.rc-proj-unread-badge')?.textContent, '1 未读');
-    assert.equal(pinnedHead.querySelector('.rc-proj-group-count')?.textContent, '2 会话');
+    assert.equal(pinnedHead.querySelector('.rc-proj-group-count'), null, 'pinned header should not show numeric session count');
+    assert.equal(pinnedHead.querySelector('.rc-proj-unread-badge'), null, 'expanded pinned header delegates unread badge to pinned row');
+    const pinnedRows = Array.from(listEl.querySelectorAll('.rc-pinned-items .rc-convo-item'));
+    assert.equal(pinnedRows[0]?.querySelector('.rc-proj-unread-badge')?.textContent, '未读');
+    assert.equal(pinnedRows[1]?.querySelector('.rc-proj-unread-badge'), null);
+
+    // Collapsed pinned header shows 未读 (without number) and running badge when collapsed
+    state.pinnedCollapsed = true;
+    renderSidebarListView({
+      state,
+      refs: { sidebarList: listEl },
+      resolvedLayoutMode: 'mobile',
+      unreadIds: unreadSet,
+      onSelectConversation: () => {},
+    });
+    assert.equal(listEl.querySelector('.rc-pinned-head .rc-proj-running-badge')?.textContent, '1 进行');
+    assert.equal(listEl.querySelector('.rc-pinned-head .rc-proj-unread-badge')?.textContent, '未读');
+    assert.equal(listEl.querySelector('.rc-pinned-head .rc-proj-group-count'), null);
+    state.pinnedCollapsed = false;
 
     const groups = Array.from(listEl.querySelectorAll('.rc-proj-group'));
     assert.equal(groups.length, 2);
@@ -594,5 +609,40 @@ test('adaptive wallpaper manager persists preferences, sanitizes custom data URL
     globalThis.document = prevDoc;
     globalThis.localStorage = prevLs;
     globalThis.CSS = prevCSS;
+  }
+});
+
+test('renderFilterChipsView preserves bottom-nav inbox badge from state.inboxData instead of clobbering it to 0', () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="f"></div><div id="g"></div><div id="p"></div><span id="b" class="rc-nav-badge rc-hidden">0</span></body></html>', {
+    url: 'http://localhost/',
+  });
+  const prevDoc = globalThis.document;
+  globalThis.document = dom.window.document;
+  try {
+    const badge = dom.window.document.getElementById('b');
+    renderFilterChipsView({
+      state: {
+        filter: 'all',
+        sidebarGroupBy: 'project',
+        includeSubagents: false,
+        selectedProjectId: '',
+        conversations: [
+          { id: '11111111-1111-4111-8111-111111111111', title: 'Chat', status: 'IDLE', waitingSteps: [] },
+        ],
+        inboxData: { ok: true, counts: { total: 1 } },
+      },
+      refs: {
+        filterRow: dom.window.document.getElementById('f'),
+        groupRow: dom.window.document.getElementById('g'),
+        projFilterRow: dom.window.document.getElementById('p'),
+        navApprovalsBadge: badge,
+      },
+      resolvedLayoutMode: 'mobile',
+    });
+    assert.equal(badge.textContent, '1');
+    assert.equal(badge.classList.contains('rc-hidden'), false);
+  } finally {
+    dom.window.close();
+    globalThis.document = prevDoc;
   }
 });
