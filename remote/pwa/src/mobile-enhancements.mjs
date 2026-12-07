@@ -1731,7 +1731,7 @@ export function createMoreMenuController({
       wallpaperOpacity: Number.isFinite(Number(state.wallpaperOpacity)) ? Number(state.wallpaperOpacity) : 82,
       wallpaperBlurPx: Number.isFinite(Number(state.wallpaperBlurPx)) ? Number(state.wallpaperBlurPx) : 0,
       cardRadiusPx: Number.isFinite(Number(state.cardRadiusPx)) ? Number(state.cardRadiusPx) : 18,
-      surfaceAlpha: Number.isFinite(Number(state.surfaceAlpha)) ? Number(state.surfaceAlpha) : 76,
+      surfaceAlpha: Number.isFinite(Number(state.surfaceAlpha)) ? Number(state.surfaceAlpha) : 64,
       wallpaperCustomUrl: state.wallpaperCustomUrl || '',
       projectGapPx: Number.isFinite(Number(state.projectGapPx)) ? Number(state.projectGapPx) : 6,
       appearanceRev,

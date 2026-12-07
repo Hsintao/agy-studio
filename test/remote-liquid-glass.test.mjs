@@ -872,29 +872,32 @@ test('visual theme packs, appearance tuning sliders (blur/radius/surfaceAlpha), 
       ''
     );
 
-    // 2. CSSOM variables & localStorage persistence for blur, card radius, and glass surface alpha
+    // 2. CSSOM variables & localStorage persistence for blur, card radius, and glass surface alpha (down to 12%)
     const defaults = readInitialAppearanceTuning();
-    assert.deepEqual(defaults, { projectGapPx: 6, wallpaperBlurPx: 0, cardRadiusPx: 18, surfaceAlpha: 76 });
+    assert.deepEqual(defaults, { projectGapPx: 6, wallpaperBlurPx: 0, cardRadiusPx: 18, surfaceAlpha: 64 });
 
-    const applied = applyAppearanceTuning({ wallpaperBlurPx: 6, cardRadiusPx: 22, surfaceAlpha: 68, projectGapPx: 10 });
-    assert.deepEqual(applied, { wallpaperBlurPx: 6, cardRadiusPx: 22, surfaceAlpha: 68, projectGapPx: 10 });
+    const applied = applyAppearanceTuning({ wallpaperBlurPx: 6, cardRadiusPx: 22, surfaceAlpha: 18, projectGapPx: 10 });
+    assert.deepEqual(applied, { wallpaperBlurPx: 6, cardRadiusPx: 22, surfaceAlpha: 18, projectGapPx: 10 });
     const rootStyle = dom.window.document.documentElement.style;
     assert.equal(rootStyle.getPropertyValue('--wp-blur'), '6px');
     assert.equal(rootStyle.getPropertyValue('--wp-scale'), '1.07');
     assert.equal(rootStyle.getPropertyValue('--rc-card-r'), '22px');
-    assert.equal(rootStyle.getPropertyValue('--rc-glass-a'), '0.68');
+    assert.equal(rootStyle.getPropertyValue('--rc-glass-a'), '0.18');
     assert.equal(rootStyle.getPropertyValue('--rc-proj-gap'), '10px');
+
+    assert.equal(applyAppearanceTuning({ surfaceAlpha: 5 }).surfaceAlpha, 12, 'surfaceAlpha clamps at 12% floor');
+    assert.equal(rootStyle.getPropertyValue('--rc-glass-a'), '0.12');
 
     applyAppearanceTuning({ wallpaperBlurPx: 0 });
     assert.equal(rootStyle.getPropertyValue('--wp-blur'), '0px');
     assert.equal(rootStyle.getPropertyValue('--wp-scale'), '1');
 
-    writeAppearanceTuning({ wallpaperBlurPx: 5, cardRadiusPx: 24, surfaceAlpha: 64, projectGapPx: 12 });
+    writeAppearanceTuning({ wallpaperBlurPx: 5, cardRadiusPx: 24, surfaceAlpha: 28, projectGapPx: 12 });
     assert.deepEqual(readInitialAppearanceTuning(), {
       projectGapPx: 12,
       wallpaperBlurPx: 5,
       cardRadiusPx: 24,
-      surfaceAlpha: 64,
+      surfaceAlpha: 28,
     });
 
     // 3. Settings UI renders Theme Pack strip, Radius/Alpha/Gap sliders, and Wallpaper Blur slider
@@ -992,17 +995,27 @@ test('visual theme packs, appearance tuning sliders (blur/radius/surfaceAlpha), 
     assert.equal(menuEl.querySelector('.rc-more-body')?.scrollTop, 140, 'theme pack click must preserve vertical scrollTop');
     assert.equal(menuEl.querySelector('.rc-tp-strip')?.scrollLeft, 220, 'theme pack click must preserve horizontal strip scrollLeft');
     assert.equal(menuEl.querySelector('.rc-tp-card[data-theme-pack="azure-breeze"]')?.getAttribute('aria-pressed'), 'true');
-    assert.equal(rootStyle.getPropertyValue('--wp-blur'), '3px');
+    assert.equal(rootStyle.getPropertyValue('--wp-blur'), '4px');
     assert.equal(rootStyle.getPropertyValue('--rc-card-r'), '20px');
-    assert.equal(rootStyle.getPropertyValue('--rc-glass-a'), '0.72');
+    assert.equal(rootStyle.getPropertyValue('--rc-glass-a'), '0.54');
 
-    // Verify 卡片圆角, 卡片通透度, 主页项目间距 sliders exist on 显示与界面 and DO NOT tear down DOM or close menu on drag/commit/WS ticks
+    // Live interactive preview box renders inside 显示与界面 with active wallpaper & 2 sample project cards
+    const pvBox = menuEl.querySelector('.rc-tune-pv');
+    assert.ok(pvBox, 'live preview box must render above tuning sliders');
+    assert.equal(pvBox.querySelectorAll('.rc-tune-pv-card').length, 2, 'live preview box shows 2 sample project cards');
+    assert.equal(pvBox.querySelector('.rc-wp-img')?.getAttribute('src'), '/wallpapers/wp-04.jpg');
+
+    // Verify 卡片圆角, 卡片通透度 (min 12%), 主页项目间距 sliders exist on 显示与界面 and DO NOT tear down DOM or close menu on drag/commit/WS ticks
     const radiusSlider = menuEl.querySelector('input[type="range"][aria-label="卡片圆角"]');
     const alphaSlider = menuEl.querySelector('input[type="range"][aria-label="卡片通透度"]');
     const gapSlider = menuEl.querySelector('input[type="range"][aria-label="项目卡片间距"]');
     assert.ok(radiusSlider, 'card radius slider must render');
     assert.ok(alphaSlider, 'card surface opacity slider must render');
+    assert.equal(alphaSlider.min, '12', 'card surface opacity slider allows ultra-clear 12% minimum');
     assert.ok(gapSlider, 'project gap slider must render');
+    alphaSlider.value = '16';
+    alphaSlider.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    assert.equal(rootStyle.getPropertyValue('--rc-glass-a'), '0.16');
 
     // Drag & commit radius slider + concurrent WS RTT render + follow-up click must keep exact DOM node & open state
     radiusSlider.dispatchEvent(new dom.window.Event('pointerdown', { bubbles: true }));
@@ -1048,7 +1061,8 @@ test('visual theme packs, appearance tuning sliders (blur/radius/surfaceAlpha), 
 
     const blurSlider = menuEl.querySelector('input[type="range"][aria-label="背景模糊度"]');
     assert.ok(blurSlider, 'wallpaper blur slider must render on wallpaper subpage');
-    assert.equal(blurSlider.value, '3');
+    assert.equal(blurSlider.value, '4');
+    assert.equal(menuEl.querySelector('.rc-tune-pv .rc-wp-img')?.getAttribute('src'), '/wallpapers/wp-07.jpg', 'wallpaper subpage also shows live preview synced to selected wallpaper');
     blurSlider.value = '8';
     blurSlider.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
     blurSlider.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
@@ -1065,7 +1079,8 @@ test('visual theme packs, appearance tuning sliders (blur/radius/surfaceAlpha), 
     const css = fs.readFileSync(path.join(process.cwd(), 'remote/pwa/src/styles/liquid-glass.css'), 'utf8');
     assert.match(css, /\.rc-wp-img\{filter:blur\(var\(--wp-blur,0px\)\);transform:scale\(var\(--wp-scale,1\)\)/);
     assert.match(css, /:root\[data-wallpaper=on\]\{[^}]*--rc-glass-a/);
-    assert.match(css, /\.rc-proj-group-head\{background:transparent\}/);
+    assert.match(css, /\.rc-proj-group-head\{background:transparent;-webkit-backdrop-filter:none;backdrop-filter:none\}/);
+    assert.match(css, /\.rc-tune-pv-card\{[^}]*--rc-card-r/);
     assert.match(css, /\.rc-chip\[aria-pressed=true\]\{background:linear-gradient\(/);
     assert.match(css, /:is\(\.rc-projects-sec-label>span,\.rc-pinned-head-label,\.rc-sec-action-btn\)/);
     assert.match(css, /\.rc-mobile-nav-btn\[aria-pressed=true\]/);

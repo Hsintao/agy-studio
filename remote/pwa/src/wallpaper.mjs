@@ -15,28 +15,44 @@ export const WALLPAPER_STORAGE_KEYS = Object.freeze({
   projectGap: 'ui.projectGap',
 });
 
-export const VISUAL_THEME_PACKS = Object.freeze([
-  { id: 'classic', name: '经典默认', desc: '原生液态玻璃', mode: 'auto', theme: 'auto', palette: 'default', wallpaper: 'none', opacity: 82, blur: 0, radius: 18, surfaceAlpha: 76 },
-  { id: 'azure-breeze', name: '澄澈海风', desc: '浅色 · 青蓝雾感', mode: 'light', theme: 'light', palette: 'slate-cobalt', wallpaper: 'wp-04', opacity: 56, blur: 3, radius: 20, surfaceAlpha: 72 },
-  { id: 'morning-moss', name: '晨光花房', desc: '浅色 · 松烟护眼', mode: 'light', theme: 'light', palette: 'moss-studio', wallpaper: 'wp-07', opacity: 60, blur: 4, radius: 20, surfaceAlpha: 74 },
-  { id: 'sakura-warm', name: '樱雨黄昏', desc: '浅色 · 暖陶柔焦', mode: 'light', theme: 'light', palette: 'claude-warm', wallpaper: 'wp-02', opacity: 62, blur: 4, radius: 20, surfaceAlpha: 74 },
-  { id: 'cozy-amber', name: '静谧书屋', desc: '深色 · 琥珀暖灯', mode: 'dark', theme: 'dark', palette: 'graphite-amber', wallpaper: 'wp-03', opacity: 76, blur: 0, radius: 18, surfaceAlpha: 74 },
-  { id: 'cyber-iris', name: '星夜霓虹', desc: '深色 · 星岚赛博', mode: 'dark', theme: 'dark', palette: 'nebula-iris', wallpaper: 'wp-01', opacity: 74, blur: 0, radius: 18, surfaceAlpha: 72 },
-  { id: 'starlight-mono', name: '银河列车', desc: '深色 · 极简深空', mode: 'dark', theme: 'dark', palette: 'monochrome', wallpaper: 'wp-09', opacity: 78, blur: 0, radius: 18, surfaceAlpha: 76 },
-]);
+export const VISUAL_THEME_PACKS = Object.freeze(
+  [
+    ['classic', '经典默认', '原生液态玻璃', 'auto', 'default', 'none', 82, 0, 18, 64],
+    ['azure-breeze', '澄澈海风', '浅色 · 青蓝雾感', 'light', 'slate-cobalt', 'wp-04', 48, 4, 20, 54],
+    ['morning-moss', '晨光花房', '浅色 · 松烟护眼', 'light', 'moss-studio', 'wp-07', 52, 4, 20, 56],
+    ['sakura-warm', '樱雨黄昏', '浅色 · 暖陶柔焦', 'light', 'claude-warm', 'wp-02', 52, 4, 20, 56],
+    ['cozy-amber', '静谧书屋', '深色 · 琥珀暖灯', 'dark', 'graphite-amber', 'wp-03', 68, 0, 18, 48],
+    ['cyber-iris', '星夜霓虹', '深色 · 星岚赛博', 'dark', 'nebula-iris', 'wp-01', 66, 0, 18, 46],
+    ['starlight-mono', '银河列车', '深色 · 极简深空', 'dark', 'monochrome', 'wp-09', 70, 0, 18, 50],
+  ].map(([id, name, desc, mode, palette, wallpaper, opacity, blur, radius, surfaceAlpha]) => ({
+    id,
+    name,
+    desc,
+    mode,
+    theme: mode,
+    palette,
+    wallpaper,
+    opacity,
+    blur,
+    radius,
+    surfaceAlpha,
+  }))
+);
 
-export const BUILTIN_WALLPAPERS = Object.freeze([
-  { id: 'wp-01', name: '星夜霓虹', src: '/wallpapers/wp-01.jpg', mode: 'dark' },
-  { id: 'wp-02', name: '樱雨黄昏', src: '/wallpapers/wp-02.jpg', mode: 'both' },
-  { id: 'wp-03', name: '静谧书屋', src: '/wallpapers/wp-03.jpg', mode: 'dark' },
-  { id: 'wp-04', name: '澄澈海风', src: '/wallpapers/wp-04.jpg', mode: 'light' },
-  { id: 'wp-05', name: '紫藤月影', src: '/wallpapers/wp-05.jpg', mode: 'dark' },
-  { id: 'wp-06', name: '极光雪境', src: '/wallpapers/wp-06.jpg', mode: 'dark' },
-  { id: 'wp-07', name: '晨光花房', src: '/wallpapers/wp-07.jpg', mode: 'light' },
-  { id: 'wp-08', name: '绯红竹林', src: '/wallpapers/wp-08.jpg', mode: 'dark' },
-  { id: 'wp-09', name: '银河列车', src: '/wallpapers/wp-09.jpg', mode: 'dark' },
-  { id: 'wp-10', name: '琥珀咖啡馆', src: '/wallpapers/wp-10.jpg', mode: 'both' },
-]);
+export const BUILTIN_WALLPAPERS = Object.freeze(
+  [
+    ['wp-01', '星夜霓虹', 'dark'],
+    ['wp-02', '樱雨黄昏', 'both'],
+    ['wp-03', '静谧书屋', 'dark'],
+    ['wp-04', '澄澈海风', 'light'],
+    ['wp-05', '紫藤月影', 'dark'],
+    ['wp-06', '极光雪境', 'dark'],
+    ['wp-07', '晨光花房', 'light'],
+    ['wp-08', '绯红竹林', 'dark'],
+    ['wp-09', '银河列车', 'dark'],
+    ['wp-10', '琥珀咖啡馆', 'both'],
+  ].map(([id, name, mode]) => ({ id, name, src: `/wallpapers/${id}.jpg`, mode }))
+);
 
 export const WALLPAPER_TONES = Object.freeze([
   { id: 'vivid', label: '清透', opacity: 56 },
@@ -51,8 +67,8 @@ export const MAX_WALLPAPER_BLUR_PX = 16;
 export const DEFAULT_CARD_RADIUS_PX = 18;
 export const MIN_CARD_RADIUS_PX = 10;
 export const MAX_CARD_RADIUS_PX = 26;
-export const DEFAULT_SURFACE_ALPHA = 76;
-export const MIN_SURFACE_ALPHA = 45;
+export const DEFAULT_SURFACE_ALPHA = 64;
+export const MIN_SURFACE_ALPHA = 12;
 export const MAX_SURFACE_ALPHA = 95;
 export const MIN_WALLPAPER_OPACITY = 20;
 export const MAX_WALLPAPER_OPACITY = 100;
@@ -195,22 +211,17 @@ export function applyAppearanceTuning({ wallpaperBlurPx, cardRadiusPx, surfaceAl
 }
 
 export function readInitialProjectGap() {
-  const raw = safeReadLs(WALLPAPER_STORAGE_KEYS.projectGap, '');
-  return normalizeProjectGapPx(raw === '' ? DEFAULT_PROJECT_GAP_PX : Number(raw));
+  return readInitialAppearanceTuning().projectGapPx;
 }
 
 export function writeProjectGap(gap) {
   const norm = normalizeProjectGapPx(gap);
-  safeWriteLs(WALLPAPER_STORAGE_KEYS.projectGap, String(norm));
+  writeAppearanceTuning({ projectGapPx: norm });
   return norm;
 }
 
 export function applyProjectGapPref(gap) {
-  const norm = normalizeProjectGapPx(gap);
-  if (typeof document !== 'undefined' && document.documentElement?.style) {
-    document.documentElement.style.setProperty('--rc-proj-gap', `${norm}px`);
-  }
-  return norm;
+  return applyAppearanceTuning({ projectGapPx: gap }).projectGapPx;
 }
 
 export function sanitizeCustomWallpaperUrl(url) {
@@ -396,7 +407,7 @@ export function buildWallpaperPickerGroups({
   const groups = [];
 
   if (onSelectTone || onSelectOpacity || onSelectBlur) {
-    const tuningItems = [];
+    const tuningItems = [buildAppearancePreviewBlock({ wallpaperId: normId, wallpaperCustomUrl: customSafe })];
     if (onSelectTone || onSelectOpacity) {
       const segBtns = WALLPAPER_TONES.map((t) =>
         el('button', {
@@ -566,53 +577,36 @@ export function buildWallpaperPickerGroups({
   return groups;
 }
 
-function buildRangeSliderBlock({
-  title,
-  ariaLabel,
-  min,
-  max,
-  value,
-  unit = '',
-  lowLabel = '',
-  highLabel = '',
-  normalize,
-  onSelect,
-}) {
-  if (!onSelect) return null;
-  const cur = normalize(value);
-  const valPill = el('span', { className: 'rc-range-val', text: `${cur}${unit}` });
-  const slider = el('input', {
+function buildRangeSliderBlock(o) {
+  if (!o.onSelect) return null;
+  const u = o.unit || '';
+  const cur = o.normalize(o.value);
+  const vp = el('span', { className: 'rc-range-val', text: `${cur}${u}` });
+  const sl = el('input', {
     type: 'range',
     className: 'rc-range',
-    min: String(min),
-    max: String(max),
+    min: String(o.min),
+    max: String(o.max),
     step: '1',
     value: String(cur),
-    'aria-label': ariaLabel || title,
+    'aria-label': o.ariaLabel || o.title,
     onClick: (ev) => ev?.stopPropagation?.(),
     onInput: (ev) => {
       ev?.stopPropagation?.();
-      const next = normalize(ev?.target?.value);
-      valPill.textContent = `${next}${unit}`;
-      onSelect(next, { commit: false });
+      const v = o.normalize(ev?.target?.value);
+      vp.textContent = `${v}${u}`;
+      o.onSelect(v, { commit: false });
     },
     onChange: (ev) => {
       ev?.stopPropagation?.();
-      const next = normalize(ev?.target?.value);
-      onSelect(next, { commit: true });
+      o.onSelect(o.normalize(ev?.target?.value), { commit: true });
     },
   });
   return el(
     'div',
     { className: 'rc-more-seg-block' },
-    el('div', { className: 'rc-range-head' }, el('span', { className: 'rc-more-row-title', text: title }), valPill),
-    el(
-      'div',
-      { className: 'rc-range-row' },
-      el('span', { className: 'rc-range-end', text: lowLabel }),
-      slider,
-      el('span', { className: 'rc-range-end', text: highLabel })
-    )
+    el('div', { className: 'rc-range-head' }, el('span', { className: 'rc-more-row-title', text: o.title }), vp),
+    el('div', { className: 'rc-range-row' }, el('span', { className: 'rc-range-end', text: o.lowLabel || '' }), sl, el('span', { className: 'rc-range-end', text: o.highLabel || '' }))
   );
 }
 
@@ -661,7 +655,32 @@ export function buildThemePackStrip({ activePackId = '', onApplyThemePack = null
   );
 }
 
+export function buildAppearancePreviewBlock({ wallpaperId = 'none', wallpaperCustomUrl = '' } = {}) {
+  const src = resolveWallpaperSrc(wallpaperId, wallpaperCustomUrl);
+  const d = (c, ...k) => el('div', { className: c }, ...k);
+  const s = (c, text) => el('span', text !== undefined ? { className: c, text } : { className: c, 'aria-hidden': 'true' });
+  const card = (n, bc, bt, sub) =>
+    d(
+      'rc-tune-pv-card',
+      d('rc-tune-pv-head', s('rc-tune-pv-ico'), s('rc-tune-pv-name', n), s(bc, bt)),
+      sub ? d('rc-tune-pv-row', s('rc-tune-pv-dot'), s('rc-tune-pv-sub', sub)) : null
+    );
+  return d(
+    'rc-more-seg-block',
+    d('rc-range-head', s('rc-more-row-title', '实时效果示例'), s('rc-range-end', '拖动滑块即时生效')),
+    el(
+      'div',
+      { className: `rc-tune-pv${src ? '' : ' is-orb'}`, 'aria-hidden': 'true' },
+      src ? el('img', { className: 'rc-wp-img', src, alt: '' }) : null,
+      src ? d('rc-wp-scrim') : null,
+      d('rc-tune-pv-stack', card('gemini-test', 'rc-proj-running-badge', '1 进行', 'app优化 · 刚刚'), card('agy-studio', 'rc-proj-unread-badge', '2 未读'))
+    )
+  );
+}
+
 export function buildAppearanceTuningBlocks({
+  wallpaperId = 'none',
+  wallpaperCustomUrl = '',
   cardRadiusPx = DEFAULT_CARD_RADIUS_PX,
   surfaceAlpha = DEFAULT_SURFACE_ALPHA,
   projectGapPx = DEFAULT_PROJECT_GAP_PX,
@@ -669,7 +688,7 @@ export function buildAppearanceTuningBlocks({
   onSelectSurfaceAlpha = null,
   onSelectProjectGap = null,
 } = {}) {
-  return [
+  const sliders = [
     buildRangeSliderBlock({
       title: '卡片圆角',
       ariaLabel: '卡片圆角',
@@ -689,7 +708,7 @@ export function buildAppearanceTuningBlocks({
       max: MAX_SURFACE_ALPHA,
       value: surfaceAlpha,
       unit: '%',
-      lowLabel: '通透',
+      lowLabel: '极透',
       highLabel: '磨砂',
       normalize: normalizeSurfaceAlpha,
       onSelect: onSelectSurfaceAlpha,
@@ -707,19 +726,6 @@ export function buildAppearanceTuningBlocks({
       onSelect: onSelectProjectGap,
     }),
   ].filter(Boolean);
-}
-
-export function buildProjectGapSliderBlock({ projectGapPx = DEFAULT_PROJECT_GAP_PX, onSelectProjectGap = null } = {}) {
-  return buildRangeSliderBlock({
-    title: '主页项目间距',
-    ariaLabel: '项目卡片间距',
-    min: 0,
-    max: 20,
-    value: projectGapPx,
-    unit: 'px',
-    lowLabel: '紧凑',
-    highLabel: '宽松',
-    normalize: normalizeProjectGapPx,
-    onSelect: onSelectProjectGap,
-  });
+  if (!sliders.length) return [];
+  return [buildAppearancePreviewBlock({ wallpaperId, wallpaperCustomUrl }), ...sliders];
 }
