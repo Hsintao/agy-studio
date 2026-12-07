@@ -16,4 +16,4 @@ onMounted(() => {
 
 # Page Moved
 
-This page moved to **[Worktrees, Project Governance, Locks & Cluster Mode](/projects/worktrees-and-governance)**.
+This page moved to **[Worktrees, Project Guardrails & Locks](/projects/worktrees-and-governance)**.

@@ -4,7 +4,7 @@ layout: home
 hero:
   name: AGY Studio
   text: 并行开 Agent 很容易，放心合入很难。
-  tagline: 给 Google Antigravity Desktop 补齐工作树隔离、真实退出码核验合入、带本地改动的多模型同题对比与手机远程审批。
+  tagline: 给 Google Antigravity Desktop 补齐工作树隔离、真实退出码核验合入、并行子代理与手机远程审批。
   image:
     src: /images/icons/hero-emblem.png
     alt: AGY Studio 徽标
@@ -24,13 +24,13 @@ features:
     details: 直接解析实跑退出码拆穿 || true 假绿灯，拦截删测或跳过断言，合入前扫描跨工作树冲突并一键导出 PR 摘要。
     link: /zh/workflows/verify-and-land
     linkText: 核验与合入
-  - title: 独立工作树与离线试跑护栏
-    details: 按对话隔离 Git Worktree，按项目类型切换护栏，收紧规则前先用本机历史日志离线回放并支持 10 份快照撤销。
+  - title: 独立工作树与项目护栏
+    details: 按对话隔离 Git Worktree，为每个仓库选择 Git 工作流护栏。
     link: /zh/projects/worktrees-and-governance
     linkText: 工作树与规则
-  - title: 带现场改动的多模型对比与子代理
-    details: 把本地未提交改动直接分叉给 2–3 个模型跑交叉测试，或并行分派只读调研、不相交文件修改与独立复核子代理。
-    link: /zh/workflows/fleet-and-race
+  - title: 并行子代理
+    details: 分派只读调研、互不重叠的文件修改、反复运行修复与独立复核。
+    link: /zh/workflows/parallel-subagents
     linkText: 并行协同
   - title: 长会话接力与手机远程审批
     details: 断线无痕续跑、趁缓存仍热压缩、多轮压缩后钉住目标与锁边界，并在手机 PWA 或原生 Android 上一键审批。
@@ -85,7 +85,7 @@ import { withBase } from 'vitepress';
 
 <div class="agy-home-band">
 <div class="agy-tour-header">
-<h2>Fork → Race → Verify → Land</h2>
+<h2>工作树 → 核验 → 合入</h2>
 <p>按工作流场景进入对应的操作说明与边界参考。</p>
 </div>
 <div class="agy-tour-grid">
@@ -95,18 +95,18 @@ import { withBase } from 'vitepress';
 </div>
 <div class="agy-tour-body">
 <span class="agy-tour-tag is-rose">工作树与总览</span>
-<h3 class="agy-tour-title">多仓库工作树隔离与离线试跑护栏</h3>
-<p class="agy-tour-desc">按对话隔离 Git Worktree、收紧规则前先跑本机历史会话回放，并在多仓库中心一眼总览全部进度。</p>
+<h3 class="agy-tour-title">多仓库工作树隔离与项目护栏</h3>
+<p class="agy-tour-desc">按对话隔离 Git Worktree，为仓库设置护栏，并在项目中心查看进度。</p>
 </div>
 </a>
-<a class="agy-tour-card" :href="withBase('/zh/workflows/fleet-and-race')">
+<a class="agy-tour-card" :href="withBase('/zh/workflows/parallel-subagents')">
 <div class="agy-tour-media">
-<img :src="withBase('/images/zh/demo-fork-race-v2.webp')" alt="Worktree Fork &amp; Race 多模型隔离对比" />
+<img :src="withBase('/images/zh/demo-autonomy-capsule-v2.webp')" alt="会话底部的 AGY Studio 自治胶囊" />
 </div>
 <div class="agy-tour-body">
 <span class="agy-tour-tag is-terra">并行协同</span>
-<h3 class="agy-tour-title">带现场改动分叉 2–3 模型打擂</h3>
-<p class="agy-tour-desc">在独立工作树中跑多模型交叉测试择优合入，或并行分派只读调研与不相交文件修改子代理。</p>
+<h3 class="agy-tour-title">分派并行子代理</h3>
+<p class="agy-tour-desc">让调研与实现在各自的上下文中推进，再交由独立子代理核验。</p>
 </div>
 </a>
 <a class="agy-tour-card" :href="withBase('/zh/remote/remote-control')">

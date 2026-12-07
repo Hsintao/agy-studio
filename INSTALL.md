@@ -56,7 +56,7 @@ if (Test-Path (Join-Path $dest '.git')) {
 
 ## Method 2 — Prebuilt Release Archive (No `git` or `npm install` Required)
 
-Downloads the official prebuilt Release archive (`user/custom.js` and `studio/prebuilt/studio-entry.js` are already bundled, so `install.sh` / `install.ps1` skip `npm` automatically).
+The prebuilt release includes the desktop runtime, Remote PWA, and self-contained managed plugins. Both installers skip `npm` when they detect the prebuilt archive.
 
 ### macOS
 

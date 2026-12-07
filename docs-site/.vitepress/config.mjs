@@ -32,7 +32,7 @@ export default defineConfig({
             activeMatch: '/workflows/',
             items: [
               { text: 'Verify & Land', link: '/workflows/verify-and-land' },
-              { text: 'Fleet & Fork/Race', link: '/workflows/fleet-and-race' },
+              { text: 'Parallel Subagents', link: '/workflows/parallel-subagents' },
               { text: 'Autonomy & Review Gates', link: '/workflows/autonomy-and-gates' },
               { text: 'Lineage Charter & Learn', link: '/workflows/lineage-and-learn' },
             ],
@@ -67,7 +67,7 @@ export default defineConfig({
             text: 'Multi-Repo & Long Sessions',
             items: [
               { text: 'Topbar Verify & Land + Receipts', link: '/workflows/verify-and-land' },
-              { text: 'maga-fleet Subagents & Fork/Race', link: '/workflows/fleet-and-race' },
+              { text: 'maga-fleet Subagents', link: '/workflows/parallel-subagents' },
               { text: 'Autonomy, Auto-Compact & Review Gates', link: '/workflows/autonomy-and-gates' },
               { text: 'Lineage Charter v2 & Rule Distillation', link: '/workflows/lineage-and-learn' },
             ],
@@ -75,7 +75,7 @@ export default defineConfig({
           {
             text: 'Projects & Remote',
             items: [
-              { text: 'Worktrees, Governance & Cluster Mode', link: '/projects/worktrees-and-governance' },
+              { text: 'Worktrees, Guardrails & Locks', link: '/projects/worktrees-and-governance' },
               { text: 'PWA, Android & Reverse Proxy', link: '/remote/remote-control' },
             ],
           },
@@ -115,7 +115,7 @@ export default defineConfig({
             activeMatch: '/zh/workflows/',
             items: [
               { text: '顶栏核验与合入', link: '/zh/workflows/verify-and-land' },
-              { text: 'maga-fleet 与并行对比', link: '/zh/workflows/fleet-and-race' },
+              { text: '并行子代理', link: '/zh/workflows/parallel-subagents' },
               { text: '自治、压缩与审查门禁', link: '/zh/workflows/autonomy-and-gates' },
               { text: '长会话接力与经验提炼', link: '/zh/workflows/lineage-and-learn' },
             ],
@@ -150,7 +150,7 @@ export default defineConfig({
             text: '多仓协作与长任务',
             items: [
               { text: '顶栏核验合入与碰撞雷达', link: '/zh/workflows/verify-and-land' },
-              { text: '无感并行子代理与模型对比', link: '/zh/workflows/fleet-and-race' },
+              { text: '并行子代理与升级', link: '/zh/workflows/parallel-subagents' },
               { text: '自治档位、趁热压缩与审查门禁', link: '/zh/workflows/autonomy-and-gates' },
               { text: '长会话接力与经验提炼', link: '/zh/workflows/lineage-and-learn' },
             ],
@@ -158,7 +158,7 @@ export default defineConfig({
           {
             text: '项目隔离与远程',
             items: [
-              { text: 'Worktree、规则与专机集群模式', link: '/zh/projects/worktrees-and-governance' },
+              { text: 'Worktree、项目护栏与文件锁', link: '/zh/projects/worktrees-and-governance' },
               { text: 'PWA、原生 Android 与反代接入', link: '/zh/remote/remote-control' },
             ],
           },

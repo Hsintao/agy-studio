@@ -11,10 +11,12 @@ export const MANAGED_PLUGINS_DEFAULT = Object.freeze([
   'maga-fleet',
 ]);
 
-export const MANAGED_PLUGINS_OPTIONAL = Object.freeze([
-  'maga-fast-io',
-  'maga-codex',
-]);
+export const MANAGED_PLUGIN_OPT_INS = Object.freeze({
+  'maga-fast-io': '--with-rules / -WithRules',
+  'maga-codex': 'codexPluginEnabled',
+});
+
+export const MANAGED_PLUGINS_OPTIONAL = Object.freeze(Object.keys(MANAGED_PLUGIN_OPT_INS));
 
 export const INSTALL_MANIFEST = Object.freeze({
   schema: 1,

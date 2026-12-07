@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
 import test from 'node:test';
 import esbuild from 'esbuild';
 import { REPO, gitLsFiles, readSrc } from './helpers/repo.mjs';
@@ -176,31 +177,31 @@ test('L0 Static: user bundle stays untracked, all user/src modules are reachable
 });
 
 test('L0 Static: bundle-size budget ratchet prevents silent desktop/PWA bloat', async () => {
+  // Compare fresh outputs with rounded caps close to the measured v3 sizes.
+  // user/custom.js ships in readable form, so its cap uses the unminified build.
   const studioStylesBytes = gitLsFiles(['studio/styles/*.css']).reduce(
     (sum, rel) => sum + fs.statSync(path.join(REPO, rel)).size,
     0
   );
-  assert.ok(studioStylesBytes <= 590_000, `studio/styles/*.css total exceeded 590KB budget: ${studioStylesBytes}`);
-
-  const { compileStudioCoreIife } = await import(new URL('../studio/build.mjs', import.meta.url).href);
-  const studioCoreIife = await compileStudioCoreIife();
-  const studioCoreBytes = Buffer.byteLength(studioCoreIife, 'utf8');
-  assert.ok(studioCoreBytes <= 1_230_000, `Compiled studio-entry IIFE (${studioCoreBytes} B) exceeds budget (1230000 B)`);
-
-  const builtCaps = [
-    { rel: 'user/custom.js', maxBytes: 1_160_000 },
-    { rel: 'remote/pwa/dist/app.js', maxBytes: 465_000 },
-    { rel: 'remote/pwa/dist/styles.css', maxBytes: 132_000 },
-  ];
-  const enforceBuiltPresence = process.env.CI === 'true' && fs.existsSync(path.join(REPO, 'user', 'custom.js'));
-  for (const { rel, maxBytes } of builtCaps) {
-    const abs = path.join(REPO, rel);
-    if (enforceBuiltPresence) {
-      assert.equal(fs.existsSync(abs), true, `Expected built bundle ${rel} to exist`);
+  const { buildRemotePwa, buildUserCustomJs, compileStudioCoreIife } = await import('../studio/build.mjs');
+  const remoteDist = fs.mkdtempSync(path.join(tmpdir(), 'agy-bundle-budget-'));
+  try {
+    const [studioIife, user, remote] = await Promise.all([
+      compileStudioCoreIife(),
+      buildUserCustomJs({ writeToRepo: false }),
+      buildRemotePwa({ outDir: remoteDist }),
+    ]);
+    const budgets = [
+      ['studio-entry IIFE', Buffer.byteLength(studioIife), 940_000], // 850,318 B
+      ['studio/styles/*.css', studioStylesBytes, 560_000], // 512,632 B
+      ['user/custom.js', user.bytes, 1_195_000], // 1,103,643 B
+      ['remote/pwa/dist/app.js', remote.files['app.js'], 415_000], // 370,780 B
+      ['remote/pwa/dist/styles.css', remote.files['styles.css'], 132_000], // 121,790 B
+    ];
+    for (const [name, bytes, cap] of budgets) {
+      assert.ok(Number.isInteger(bytes) && bytes > 0 && bytes <= cap, `${name} (${bytes} B) exceeds the ${cap} B budget or is empty`);
     }
-    if (fs.existsSync(abs)) {
-      const sz = fs.statSync(abs).size;
-      assert.ok(sz <= maxBytes, `Built bundle ${rel} (${sz} B) exceeds budget (${maxBytes} B)`);
-    }
+  } finally {
+    fs.rmSync(remoteDist, { recursive: true, force: true });
   }
 });

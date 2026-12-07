@@ -5,7 +5,7 @@
 # AGY Studio
 
 **并行开 Agent 很容易，放心合入很难。**  
-给 **Google Antigravity Desktop** 补齐工作树隔离、真实退出码核验合入、多模型同题对比与手机远程审批 —— 支持 macOS 与 Windows，零改动官方安装包。
+给 **Google Antigravity Desktop** 补齐工作树隔离、真实退出码核验合入、并行子代理与手机远程审批 —— 支持 macOS 与 Windows，零改动官方安装包。
 
 [![Latest Release](https://img.shields.io/github/v/release/LiWithDream/agy-studio?style=flat-square&color=4285F4)](https://github.com/LiWithDream/agy-studio/releases)
 [![Platform](https://img.shields.io/badge/macOS%20%7C%20Windows-10%2F11-1f2328?style=flat-square)](#安全边界)
@@ -29,7 +29,7 @@
 
 Antigravity 写代码本身已经很快了，但真正在多仓库并发推进长任务时，翻车往往出在合入之前：共用目录彼此覆盖、`npm test || true` 被当成测试通过、长对话压缩两次后忘记原始约束、一离开工位就被命令审批卡死。
 
-> **`Fork`** 隔离分支 → **`Race`** 同题多模型对比 → **`Verify`** 真实退出码与冲突核验 → **`Land`** 原子合入 `main`
+> **`Fork`** 隔离分支 → **`Verify`** 真实退出码与冲突核验 → **`Land`** 原子合入 `main`
 
 ### Agent 说测试全绿了？我们直接核对真实退出码。
 
@@ -45,7 +45,7 @@ Antigravity 写代码本身已经很快了，但真正在多仓库并发推进�
 
 ### 1. 一个仓库并行跑多个 Agent，互不覆盖、也不碰坏 `main`
 
-每场对话自动绑定独立 Git Worktree，主干 `main` 始终保持干净。护栏按仓库形态自适应切换（观察 / 保护主干 / 强制工作树），收紧规则前可先用本机历史会话离线试跑验证，并保留 10 份策略快照随时一键撤回。
+每场对话自动绑定独立 Git Worktree，主干 `main` 始终保持干净。在 Git 工作流设置中为每个仓库选择观察、保护主干或强制工作树。
 
 <img src="./docs/images/zh/demo-git-worktree-v2.webp" alt="按对话隔离 Git Worktree、查看工作区改动与项目级护栏切换" width="100%" />
 
@@ -53,15 +53,11 @@ Antigravity 写代码本身已经很快了，但真正在多仓库并发推进�
 
 ---
 
-### 2. 遇到硬骨头？把现场未提交改动直接分叉给 2–3 个模型打擂。
+### 2. 将调研、实现和核验分派给独立子代理
 
-不用手动建临时分支、也不用重新复制上下文。直接把当前未提交的本地改动分叉到独立工作树，让 2–3 个模型在完全相同的现场并行解题，并**用彼此生成的测试集互相交叉检验**，最后只把跑赢的方案合入主干。
+默认插件 `maga-fleet` 提供只读调研、分工明确的实现、反复运行修复与独立复核。遇到重复失败时，Studio 可提示分派排查，并在原生 `/boost` 可用时准备一份可编辑的交接说明。
 
-日常多文件任务同样支持只读调研子代理、互不冲突文件并行修改与独立差异复核；单路连续卡在同一报错时自动引导升级排查。
-
-<img src="./docs/images/zh/demo-fork-race-v2.webp" alt="多模型工作树并行对比竞技场：并排展示改动、真实测试回执与审查状态" width="100%" />
-
-[查看并行子代理与模型对比 →](https://liwithdream.github.io/agy-studio/zh/workflows/fleet-and-race)
+[查看并行子代理与升级流程 →](https://liwithdream.github.io/agy-studio/zh/workflows/parallel-subagents)
 
 ---
 
@@ -85,7 +81,6 @@ Antigravity 写代码本身已经很快了，但真正在多仓库并发推进�
 | 解析真实退出码（识破 `\|\| true` 掩码） | — | — | ✓ |
 | 测试防作弊检查（拦截删测 / 新增 skip） | — | — | ✓ |
 | 合入前跨 Worktree 合并冲突雷达 | — | — | ✓ |
-| 带现场未提交改动分叉 2–3 模型交叉对比 | — | — | ✓ |
 
 <sub>¹ 基于 Google Antigravity Desktop 2.38.0。</sub>
 
@@ -149,7 +144,7 @@ irm https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.ps1 | 
 | **不改官方程序与个人配置** | 运行时通过本机 CDP 挂载，不改动 `Antigravity.app`、`Antigravity.exe`、`app.asar`、`~/.gemini/AGENTS.md`、`config.json` 或 `antigravity_state.pbtxt`。 |
 | **本地计算与思考链脱敏** | 测试核验、冲突扫描与经验提炼全部在本地完成，无遥测上报，也绝不向移动端传输原始思考链。*（仅可选的冷启动对话建议会使用你自己的 Gemini API Key。）* |
 | **宿主升级自动安全降级** | 若官方大版本改动关键 DOM、React Fiber 或 SQLite 结构，连续两次探测失败即切入只读安全模式，不影响原生客户端继续使用。 |
-| **显式写入与远程隔离** | 分支合入与多模型对比仅限桌面端执行（默认不自动 `git push`）。远程网关默认关闭且仅监听 `127.0.0.1:18791`；若经自有公网反代访问，请在入口配置 Cloudflare Access、Tailscale 或登录鉴权。仅支持 macOS 与 Windows 10/11（不支持 Linux）。 |
+| **显式写入与远程隔离** | 分支合入仅限桌面端执行（默认不自动 `git push`）。远程网关默认关闭且仅监听 `127.0.0.1:18791`；若经自有公网反代访问，请在入口配置 Cloudflare Access、Tailscale 或登录鉴权。仅支持 macOS 与 Windows 10/11（不支持 Linux）。 |
 
 ---
 
@@ -160,13 +155,13 @@ irm https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.ps1 | 
 - **手机上会误点把未测代码合进 `main` 吗？**  
   不会。手机端仅支持查看 Diff、核验回执以及审批/拒绝阻塞步骤，合并分支与 `git push` 严格锁定在桌面端手动确认执行。
 - **临时写个小脚本也要被迫建 Worktree 吗？**  
-  不需要。规则按项目独立配置（观察 / 保护主干 / 工作树），收紧前可先跑本机历史会话回放，不合适随时一键回滚。
+  可以在 **设置 → Git 工作流** 中为该项目选择观察模式。
 
 ---
 
 ## 文档与致谢
 
-- 12 页完整手册（6 个受管插件、集群专机策略、CLI 与配置项对照表、排障指南）：**[官方文档站](https://liwithdream.github.io/agy-studio/zh/)**
+- 完整手册（7 个受管插件、工作树护栏、CLI 与配置项对照表、排障指南）：**[官方文档站](https://liwithdream.github.io/agy-studio/zh/)**
 - 参与贡献与本地测试：[CONTRIBUTING.md](./CONTRIBUTING.md)
 
 致谢：本项目在早期设计与部分内置模块上受益于 [hongqi7/Anti-Claude](https://github.com/hongqi7/Anti-Claude)、[Lumidarin/agy-capsule](https://github.com/Lumidarin/agy-capsule)（MIT）、[antigravity-Codex-Claude-effort-slider](https://github.com/LLYSH-HANNARI/antigravity-Codex-Claude-effort-slider)（MIT）与 [oil-oil/agy-fast-io](https://github.com/oil-oil/agy-fast-io)。  

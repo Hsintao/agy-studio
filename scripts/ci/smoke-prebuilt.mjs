@@ -5,12 +5,13 @@
  * and exercises installer dry-run/plan, CLI install, doctor JSON, rollback & uninstall.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDirectEntryExecution } from '../../core/daemon/env.mjs';
 import { MANAGED_PLUGINS_DEFAULT, MANAGED_PLUGINS_OPTIONAL } from '../../studio/install-manifest.mjs';
+import { HOOK_CORE_MANIFEST } from '../../studio/hook-core/manifest.mjs';
 import { packRelease } from '../../studio/pack-release.mjs';
 import { extractTarGzArchive } from '../../studio/tar-gz.mjs';
 
@@ -26,6 +27,24 @@ const PLUGIN_DOCTOR_KEY = Object.freeze({
   'maga-fast-io': 'fastIoPluginInstalled',
   'maga-codex': 'codexPluginInstalled',
 });
+
+const GATE_ROLES = [
+  'escalation', 'fleet-nudges', 'plan-license', 'review-gate', 'subagent-wait', 'swarm-model-guard',
+];
+
+export function assertPrebuiltPluginAssets(prebuiltRoot, sourceRoot = REPO_ROOT) {
+  const bundles = Object.entries(HOOK_CORE_MANIFEST).flatMap(([plugin, specs]) =>
+    specs.map(({ output }) => `studio/plugin/${plugin}/${output}`));
+  if (bundles.length !== 6) throw new Error(`Expected six generated plugin bundles, found ${bundles.length}`);
+  const roles = GATE_ROLES.map((role) => `studio/plugin/maga-opus-gate/hooks/roles/${role}.mjs`);
+  for (const rel of [...bundles, ...roles]) {
+    const installed = path.join(prebuiltRoot, rel);
+    if (!existsSync(installed)) throw new Error(`Prebuilt archive is missing ${rel}`);
+    if (!readFileSync(installed).equals(readFileSync(path.join(sourceRoot, rel)))) {
+      throw new Error(`Prebuilt archive contents differ from source for ${rel}`);
+    }
+  }
+}
 
 function resolvePwshBin() {
   const probe = spawnSync('pwsh', ['-NoProfile', '-Command', '$PSVersionTable.PSVersion.Major'], {
@@ -131,6 +150,7 @@ export async function runPrebuiltSmoke({ platform = process.platform, repoRoot =
     }
 
     const prebuiltRoot = path.join(unpackRoot, `agy-studio-v${packed.version}-${targetPlatform}`);
+    assertPrebuiltPluginAssets(prebuiltRoot, repoRoot);
     const cliPath = path.join(prebuiltRoot, 'studio', 'cli.mjs');
     if (!existsSync(cliPath)) {
       throw new Error(`Extracted prebuilt root missing studio/cli.mjs at ${cliPath}`);
@@ -138,6 +158,8 @@ export async function runPrebuiltSmoke({ platform = process.platform, repoRoot =
 
     const sandboxEnv = {
       ...process.env,
+      // An extracted release has no Git checkout, even when TMPDIR is inside a worktree.
+      GIT_CEILING_DIRECTORIES: unpackRoot,
       HOME: unpackHome,
       USERPROFILE: unpackHome,
       LOCALAPPDATA: path.join(unpackHome, 'AppData', 'Local'),
