@@ -42,6 +42,7 @@ const {
   SESSION_ID_RE,
   DEFAULT_EXEC_SCHEMA_PATH,
   ACTIVE_EXEC_CWDS,
+  ACTIVE_EXEC_SESSIONS,
   validateExecPayload,
   parsePorcelainZ,
   snapshotWorktreeState,
@@ -50,6 +51,14 @@ const {
   runCodexExec,
   runCodexResume,
 } = await import('../studio/plugin/maga-codex/mcp/lib/codex-exec.mjs');
+
+const {
+  MAX_SESSION_BINDINGS,
+  resolveSessionBindingsPath,
+  recordCodexSessionBinding,
+  getCodexSessionBinding,
+  verifyCodexSessionBinding,
+} = await import('../studio/plugin/maga-codex/mcp/lib/codex-sessions.mjs');
 
 const {
   probeOfficialCodexQuota,
@@ -141,6 +150,7 @@ test('Phase 2 static invariants: exec-schema, mcp_config, SKILL.md, AGENTS.md < 
     'mcp/codex-mcp-server.mjs',
     'mcp/lib/codex-policy.mjs',
     'mcp/lib/codex-runner.mjs',
+    'mcp/lib/codex-sessions.mjs',
     'mcp/lib/codex-exec.mjs',
     'mcp/lib/codex-quota.mjs',
     'mcp/lib/core.gen.mjs',
@@ -471,6 +481,7 @@ test('codex-exec: delta snapshot, porcelain -z renames, scope audit, 5 gates, mu
     // Happy path `runCodexExec`: real file edits + out-of-scope & protected-path violation detection + zero CoT
     let execArgs = null;
     let execStdin = '';
+    const execStartMs = 1_790_000_000_000;
     const execRes = await runCodexExec({
       cwd: wtDir,
       prompt: 'Update app.mjs cleanly',
@@ -478,6 +489,7 @@ test('codex-exec: delta snapshot, porcelain -z renames, scope audit, 5 gates, mu
       ephemeral: false,
       reasoning_effort: 'high',
       homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, env: {},
+      now: () => execStartMs,
       execFileSyncFn: (cmd, args) => cmd === 'codex' ? 'codex-cli 0.174.0\n' : execFileSync(cmd, args, { encoding: 'utf8' }),
       spawnFn: (_bin, args) => {
         execArgs = args;
@@ -521,21 +533,30 @@ test('codex-exec: delta snapshot, porcelain -z renames, scope audit, 5 gates, mu
     assert.deepEqual(execRes.commands_run, ['node --test', 'node --check src/app.mjs']);
     assert.equal(JSON.stringify(execRes).includes('RAW_EXEC_COT_SECRET'), false);
 
+    const boundAfterExec = getCodexSessionBinding('0194f1a2-3b4c-7d8e-9f01-23456789abcd', { stateDir: sb.stateDir });
+    assert.ok(boundAfterExec);
+    assert.equal(boundAfterExec.mode, 'exec');
+    assert.equal(boundAfterExec.provider_id, 'sui');
+    assert.equal(boundAfterExec.base_url, 'https://www.sui-xiang.net/v1');
+    assert.equal(boundAfterExec.created_at, new Date(execStartMs).toISOString());
+
     // Revert tampered files before resume test
     gitIn(wtDir, ['checkout', '--', '.']);
 
-    // `runCodexResume` flag safety + no `-s` or `-C` CLI flags + `cwd` in spawnOpts
+    // `runCodexResume` flag safety + `-C <worktreeRoot>` strictly BEFORE `'resume'` + `cwd` in spawnOpts
     const badSid = await runCodexResume({ cwd: wtDir, session_id: '--dangerously-bypass-approvals-and-sandbox', prompt: 'Next', homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, env: {} });
     assert.equal(badSid.code, 'invalid_session_id');
 
     let resumeArgs = null;
     let resumeSpawnOpts = null;
+    const resumeStartMs = execStartMs + 5000;
     const resumeRes = await runCodexResume({
       cwd: wtDir,
       session_id: '0194f1a2-3b4c-7d8e-9f01-23456789abcd',
       prompt: 'Polish app.mjs',
       owned_files: ['src/app.mjs'],
       homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, env: {},
+      now: () => resumeStartMs,
       execFileSyncFn: (cmd, args) => cmd === 'codex' ? 'codex-cli 0.174.0\n' : execFileSync(cmd, args, { encoding: 'utf8' }),
       spawnFn: (_bin, args, spawnOpts) => {
         resumeArgs = args;
@@ -559,17 +580,21 @@ test('codex-exec: delta snapshot, porcelain -z renames, scope audit, 5 gates, mu
     assert.equal(resumeRes.scope_clean, true);
     assert.equal(resumeRes.needs_audit, false);
     assert.equal(resumeSpawnOpts.cwd, wtDir);
-    assert.deepEqual(resumeArgs.slice(0, 4), ['exec', 'resume', '-c', 'sandbox_mode="workspace-write"']);
+    assert.deepEqual(resumeArgs.slice(0, 6), ['exec', '-C', wtDir, 'resume', '-c', 'sandbox_mode="workspace-write"']);
+    assert.ok(resumeArgs.indexOf('-C') >= 0 && resumeArgs.indexOf('-C') < resumeArgs.indexOf('resume'));
     assert.equal(resumeArgs.includes('-s'), false);
     assert.equal(resumeArgs.includes('--sandbox'), false);
-    assert.equal(resumeArgs.includes('-C'), false);
     assert.deepEqual(resumeArgs.slice(-2), ['0194f1a2-3b4c-7d8e-9f01-23456789abcd', '-']);
+
+    const boundAfterResume = getCodexSessionBinding('0194f1a2-3b4c-7d8e-9f01-23456789abcd', { stateDir: sb.stateDir });
+    assert.equal(boundAfterResume.created_at, boundAfterExec.created_at);
+    assert.equal(boundAfterResume.last_used_at, new Date(resumeStartMs).toISOString());
 
     const telLines = fs.readFileSync(path.join(sb.stateDir, 'codex-telemetry.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.deepEqual(telLines.map((t) => [t.kind, t.ok]), [['exec', false], ['exec', true], ['resume', true]]);
     assert.equal(JSON.stringify(telLines).includes('RAW_EXEC_COT_SECRET'), false);
 
-    // Ephemeral flag + timeout cleanup of ACTIVE_EXEC_CWDS & PID ledger
+    // Ephemeral flag must NOT record a session binding, plus timeout cleanup of ACTIVE_EXEC_CWDS & PID ledger
     let ephArgs = null;
     const ephRes = await runCodexExec({
       cwd: wtDir, prompt: 'Eph check', owned_files: ['src/app.mjs'], ephemeral: true,
@@ -579,6 +604,7 @@ test('codex-exec: delta snapshot, porcelain -z renames, scope audit, 5 gates, mu
         ephArgs = args;
         const c = makeFakeChild(73003);
         setImmediate(() => {
+          c.stdout.write(`${JSON.stringify({ type: 'thread.started', thread_id: 'thr_ephemeral_no_bind' })}\n`);
           fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify({
             status: 'PARTIAL', summary: 'Partial', files_modified: [], commands_run: [], verification: 'none', risks_or_notes: ['note'],
           }), 'utf8');
@@ -589,6 +615,7 @@ test('codex-exec: delta snapshot, porcelain -z renames, scope audit, 5 gates, mu
     });
     assert.equal(ephRes.ok, true);
     assert.equal(ephArgs.includes('--ephemeral'), true);
+    assert.equal(getCodexSessionBinding('thr_ephemeral_no_bind', { stateDir: sb.stateDir }), null);
 
     const toutChild = makeFakeChild(73004);
     const toutRes = await runCodexExec({
@@ -929,6 +956,305 @@ test('codex-mcp-server: 6 MCP tools dispatch, status/quota extensions, arg-sanit
     await new Promise((r) => setTimeout(r, 20));
     await qServer.shutdown('test_shutdown');
     assert.ok(qKills.some(([p]) => p === -89555), 'shutdown() must abort and kill in-flight codex_quota child');
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('codex-sessions: atomic binding store, 0o600 perms, stale lock recovery, 256-cap & normalization', () => {
+  const sb = makeTempEnv('maga-cdx-sess-');
+  try {
+    assert.equal(resolveSessionBindingsPath({ stateDir: sb.stateDir }), path.join(sb.stateDir, 'codex-session-bindings.json'));
+    const customPath = path.join(sb.root, 'custom', 'bindings.json');
+    assert.equal(resolveSessionBindingsPath({ stateDir: sb.stateDir, sessionBindingsPath: customPath }), customPath);
+    assert.equal(resolveSessionBindingsPath({ platform: 'win32', stateDir: 'C:\\state' }), 'C:\\state\\codex-session-bindings.json');
+
+    // Stale wx lockfile recovery + 0o600 mode on POSIX
+    const defaultPath = resolveSessionBindingsPath({ stateDir: sb.stateDir });
+    const lockPath = `${defaultPath}.lock`;
+    fs.writeFileSync(lockPath, `${process.pid}:1\n`, 'utf8');
+    const pastSec = (Date.now() - 20_000) / 1000;
+    fs.utimesSync(lockPath, pastSec, pastSec);
+
+    const rec = recordCodexSessionBinding({
+      session_id: 'sess_alpha_001',
+      canonical_cwd: sb.outsideDir,
+      mode: 'EXEC',
+      provider_id: '  OpenAI ',
+      base_url: null,
+    }, { stateDir: sb.stateDir, lockStaleMs: 500, now: () => 1_790_000_000_000 });
+    assert.equal(rec.ok, true);
+    assert.equal(fs.existsSync(lockPath), false);
+    assert.equal(rec.binding.provider_id, 'openai');
+    assert.equal(rec.binding.base_url, '');
+    assert.equal(rec.binding.mode, 'exec');
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(defaultPath).mode & 0o777, 0o600);
+    }
+
+    // Win32 / Darwin case-fold verification (hermetic in-memory win32 fs + POSIX darwin real fs)
+    const winMem = new Map();
+    const winFs = {
+      existsSync: (p) => winMem.has(p),
+      readFileSync: (p) => { if (!winMem.has(p)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); return winMem.get(p); },
+      writeFileSync: (p, d) => winMem.set(p, String(d)),
+      renameSync: (a, b) => { winMem.set(b, winMem.get(a)); winMem.delete(a); },
+      mkdirSync: () => {},
+      rmSync: (p) => winMem.delete(p),
+      realpathSync: { native: (p) => p },
+    };
+    const winOpts = { platform: 'win32', stateDir: 'C:\\state', fsImpl: winFs };
+    assert.equal(recordCodexSessionBinding({
+      session_id: 'sess_win_001',
+      canonical_cwd: 'C:\\Repos\\WorkTree-A',
+      mode: 'exec',
+      provider_id: 'SUI',
+      base_url: ' HTTPS://Relay.Example.Test/v1 ',
+    }, winOpts).ok, true);
+    const winOk = verifyCodexSessionBinding({
+      session_id: 'sess_win_001',
+      cwd: 'c:\\repos\\worktree-a\\',
+      mode: 'exec',
+      provider_id: 'sui',
+      base_url: 'https://relay.example.test/v1',
+    }, winOpts);
+    assert.equal(winOk.ok, true);
+
+    const darwinDir = path.join(sb.root, 'CaseMixDir');
+    fs.mkdirSync(darwinDir, { recursive: true });
+    assert.equal(recordCodexSessionBinding({
+      session_id: 'sess_mac_001',
+      canonical_cwd: darwinDir,
+      mode: 'exec',
+      provider_id: 'openai',
+      base_url: '',
+    }, { platform: 'darwin', sessionBindingsPath: customPath }).ok, true);
+    assert.equal(verifyCodexSessionBinding({
+      session_id: 'sess_mac_001',
+      cwd: darwinDir.toLowerCase(),
+      mode: 'exec',
+      provider_id: 'openai',
+      base_url: '',
+    }, { platform: 'darwin', sessionBindingsPath: customPath }).ok, true);
+
+    // Bound map capped at MAX_SESSION_BINDINGS (256) evicting oldest
+    let tNow = 1_790_000_100_000;
+    for (let i = 0; i < MAX_SESSION_BINDINGS + 5; i += 1) {
+      tNow += 1000;
+      const r = recordCodexSessionBinding({
+        session_id: `sess_cap_${String(i).padStart(3, '0')}`,
+        canonical_cwd: sb.outsideDir,
+        mode: 'exec',
+        provider_id: 'openai',
+        base_url: '',
+      }, { stateDir: sb.stateDir, now: () => tNow });
+      assert.equal(r.ok, true);
+    }
+    const stored = JSON.parse(fs.readFileSync(defaultPath, 'utf8'));
+    assert.equal(Object.keys(stored.sessions).length, MAX_SESSION_BINDINGS);
+    assert.equal(getCodexSessionBinding('sess_alpha_001', { stateDir: sb.stateDir }), null);
+    assert.equal(getCodexSessionBinding('sess_cap_004', { stateDir: sb.stateDir }), null);
+    assert.ok(getCodexSessionBinding('sess_cap_005', { stateDir: sb.stateDir }));
+    assert.ok(getCodexSessionBinding(`sess_cap_${MAX_SESSION_BINDINGS + 4}`, { stateDir: sb.stateDir }));
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('codex_resume session binding security: argv order, fail-closed rejections & same-session serialization', async () => {
+  const sb = makeTempEnv('maga-cdx-res-sec-');
+  try {
+    const { mainRepo, wtDir: wt1 } = initGitRepoWithWorktree(sb.root, 'feat/res-wt1');
+    const wt2Raw = path.join(sb.root, 'wt-feature-2');
+    gitIn(mainRepo, ['worktree', 'add', '-b', 'feat/res-wt2', wt2Raw]);
+    const wt2 = realNative(wt2Raw);
+
+    fs.writeFileSync(path.join(sb.codexHome, 'config.toml'), 'model_provider = "sui"\n[model_providers.sui]\nbase_url = "https://www.sui-xiang.net/v1"\n', 'utf8');
+    fs.writeFileSync(path.join(sb.stateDir, 'studio-prefs.json'), JSON.stringify({
+      codexPluginEnabled: true,
+      codexExecEnabled: true,
+      codexRelayAllowedRepos: [mainRepo],
+    }), 'utf8');
+
+    let spawnCalls = 0;
+    const baseOpts = {
+      homeDir: sb.homeDir,
+      codexHome: sb.codexHome,
+      stateDir: sb.stateDir,
+      env: {},
+      execFileSyncFn: (cmd, args) => (cmd === 'codex' ? 'codex-cli 0.174.0\n' : execFileSync(cmd, args, { encoding: 'utf8' })),
+      spawnFn: () => {
+        spawnCalls += 1;
+        return makeFakeChild(75000);
+      },
+    };
+
+    // 1. Bind a valid exec session in wt1 via runCodexExec and snapshot argv order on resume
+    const boundSid = '0194f1a2-1111-7d8e-9f01-000000000001';
+    const execInit = await runCodexExec({
+      cwd: wt1, prompt: 'Init wt1', owned_files: ['src/app.mjs'],
+    }, {
+      ...baseOpts,
+      spawnFn: (_bin, args) => {
+        const c = makeFakeChild(75001);
+        setImmediate(() => {
+          c.stdout.write(`${JSON.stringify({ type: 'thread.started', thread_id: boundSid })}\n`);
+          fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify({
+            status: 'DONE', summary: 'Init', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [],
+          }), 'utf8');
+          c.stdout.end();
+          c.emit('close', 0, null);
+        });
+        return c;
+      },
+    });
+    assert.equal(execInit.ok, true);
+
+    let resumeArgv = null;
+    const okResume = await runCodexResume({
+      cwd: wt1, session_id: boundSid, prompt: 'Continue wt1', owned_files: ['src/app.mjs'],
+    }, {
+      ...baseOpts,
+      spawnFn: (_bin, args) => {
+        resumeArgv = args;
+        const c = makeFakeChild(75002);
+        setImmediate(() => {
+          fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify({
+            status: 'DONE', summary: 'Resumed', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [],
+          }), 'utf8');
+          c.emit('close', 0, null);
+        });
+        return c;
+      },
+    });
+    assert.equal(okResume.ok, true);
+    assert.deepEqual(resumeArgv.slice(0, 6), ['exec', '-C', wt1, 'resume', '-c', 'sandbox_mode="workspace-write"']);
+    assert.ok(resumeArgv.indexOf('-C') >= 0 && resumeArgv.indexOf('-C') < resumeArgv.indexOf('resume'));
+
+    // 2. Unknown / unbound session_id rejected without spawning
+    const unboundRes = await runCodexResume({ cwd: wt1, session_id: 'thr_unknown_999999', prompt: 'Nope' }, baseOpts);
+    assert.equal(unboundRes.ok, false);
+    assert.equal(unboundRes.code, 'session_not_bound');
+    assert.equal(spawnCalls, 0);
+
+    // 3. Cross-worktree resume rejected without spawning
+    const crossWtRes = await runCodexResume({ cwd: wt2, session_id: boundSid, prompt: 'Cross wt' }, baseOpts);
+    assert.equal(crossWtRes.ok, false);
+    assert.equal(crossWtRes.code, 'session_cwd_mismatch');
+    assert.equal(spawnCalls, 0);
+
+    // 4. Cross-mode resume (bound as 'analysis' or 'review') rejected without spawning
+    recordCodexSessionBinding({
+      session_id: 'thr_analysis_001', canonical_cwd: wt1, mode: 'analysis',
+      provider_id: 'sui', base_url: 'https://www.sui-xiang.net/v1',
+    }, { stateDir: sb.stateDir });
+    const crossModeRes = await runCodexResume({ cwd: wt1, session_id: 'thr_analysis_001', prompt: 'Escalate' }, baseOpts);
+    assert.equal(crossModeRes.ok, false);
+    assert.equal(crossModeRes.code, 'session_mode_mismatch');
+    assert.equal(spawnCalls, 0);
+
+    // 5. Cross-provider & cross-base_url resume rejected without spawning
+    fs.writeFileSync(path.join(sb.codexHome, 'config.toml'), 'model_provider = "sui"\n[model_providers.sui]\nbase_url = "https://other-relay.example/v1"\n', 'utf8');
+    const crossBaseRes = await runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'Wrong base' }, baseOpts);
+    assert.equal(crossBaseRes.ok, false);
+    assert.equal(crossBaseRes.code, 'session_provider_mismatch');
+    assert.equal(spawnCalls, 0);
+
+    fs.writeFileSync(path.join(sb.codexHome, 'config.toml'), 'model_provider = "openai"\n', 'utf8');
+    const crossProvRes = await runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'Wrong provider' }, baseOpts);
+    assert.equal(crossProvRes.ok, false);
+    assert.equal(crossProvRes.code, 'session_provider_mismatch');
+    assert.equal(spawnCalls, 0);
+
+    // Restore matching config for concurrency test
+    fs.writeFileSync(path.join(sb.codexHome, 'config.toml'), 'model_provider = "sui"\n[model_providers.sui]\nbase_url = "https://www.sui-xiang.net/v1"\n', 'utf8');
+
+    // 6. Concurrent resume on same session_id rejected (`session_busy` even when sharing activeExecCwds), then released cleanly
+    const activeSessions = new Set();
+    const sharedCwds = new Set();
+    const sharedJobs = new Map();
+    const holdChild = makeFakeChild(75010);
+    const pFirst = runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'Hold 1' }, {
+      ...baseOpts,
+      activeSessions,
+      jobRegistry: sharedJobs,
+      activeExecCwds: sharedCwds,
+      spawnFn: (_bin, args) => {
+        holdChild.outFile = args[args.indexOf('-o') + 1];
+        return holdChild;
+      },
+    });
+    assert.equal(activeSessions.has(boundSid), true);
+    const pSecond = await runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'Concurrent' }, {
+      ...baseOpts,
+      activeSessions,
+      jobRegistry: sharedJobs,
+      activeExecCwds: sharedCwds,
+    });
+    assert.equal(pSecond.ok, false);
+    assert.equal(pSecond.code, 'session_busy');
+    assert.equal(spawnCalls, 0);
+
+    fs.writeFileSync(holdChild.outFile, JSON.stringify({
+      status: 'DONE', summary: 'Released', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [],
+    }), 'utf8');
+    holdChild.emit('close', 0, null);
+    const firstDone = await pFirst;
+    assert.equal(firstDone.ok, true);
+    assert.equal(activeSessions.has(boundSid), false);
+
+    // Unresolved kill holds activeSessions until zombie child emits close
+    const zombieResumeChild = makeFakeChild(75011);
+    const unresRes = await runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'Zombie resume' }, {
+      ...baseOpts,
+      activeSessions,
+      jobRegistry: sharedJobs,
+      activeExecCwds: sharedCwds,
+      timeoutMs: 25,
+      killGraceMs: 15,
+      killFn: () => { const e = new Error('EPERM'); e.code = 'EPERM'; throw e; },
+      spawnFn: () => zombieResumeChild,
+    });
+    assert.equal(unresRes.code, 'codex_timeout');
+    assert.equal(unresRes.cleanup_unresolved, true);
+    assert.equal(activeSessions.has(boundSid), true);
+    const duringZombie = await runCodexResume({ cwd: wt1, session_id: boundSid, prompt: 'While zombie' }, {
+      ...baseOpts,
+      activeSessions,
+      jobRegistry: sharedJobs,
+      activeExecCwds: sharedCwds,
+    });
+    assert.equal(duringZombie.code, 'session_busy');
+    zombieResumeChild.emit('close', 1, null);
+    assert.equal(activeSessions.has(boundSid), false);
+    assert.equal(ACTIVE_EXEC_SESSIONS.size, 0);
+
+    // 7. Binding persistence failure surfaces session_resumable: false + warning instead of silent swallow
+    const unwritableBindingDir = path.join(sb.root, 'binding-as-dir');
+    fs.mkdirSync(unwritableBindingDir, { recursive: true });
+    const warnRes = await runCodexExec(
+      { cwd: wt1, prompt: 'Unwritable binding path', owned_files: ['src/app.mjs'] },
+      {
+        ...baseOpts,
+        sessionBindingsPath: unwritableBindingDir,
+        spawnFn: (_bin, args) => {
+          const outFile = args[args.indexOf('-o') + 1];
+          const child = makeFakeChild(75012);
+          queueMicrotask(() => {
+            child.stdout.emit('data', `${JSON.stringify({ type: 'thread.started', thread_id: 'sess-unwritable-12345' })}\n`);
+            fs.writeFileSync(outFile, JSON.stringify({
+              status: 'DONE', summary: 'Edited', files_modified: [], commands_run: [], verification: 'ok', risks_or_notes: [],
+            }), 'utf8');
+            child.emit('close', 0, null);
+          });
+          return child;
+        },
+      }
+    );
+    assert.equal(warnRes.ok, true);
+    assert.equal(warnRes.session_resumable, false);
+    assert.match(String(warnRes.session_binding_warning || ''), /Session binding could not be persisted/);
+    assert.equal(warnRes.risks_or_notes.some((r) => /Session binding could not be persisted/.test(r)), true);
   } finally {
     sb.cleanup();
   }

@@ -42,12 +42,20 @@ import {
   validateModelId,
 } from './codex-runner.mjs';
 
-export const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/;
+import {
+  SESSION_ID_RE,
+  recordCodexSessionBinding,
+  touchCodexSessionBinding,
+  verifyCodexSessionBinding,
+} from './codex-sessions.mjs';
+
+export { SESSION_ID_RE };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 export const DEFAULT_EXEC_SCHEMA_PATH = path.join(__dirname, 'exec-schema.json');
 export const ACTIVE_EXEC_CWDS = new Set();
+export const ACTIVE_EXEC_SESSIONS = new Set();
 
 const EXEC_STATUSES = new Set(['DONE', 'PARTIAL', 'BLOCKED']);
 const EXEC_ROOT_KEYS = new Set(['status', 'summary', 'files_modified', 'commands_run', 'verification', 'risks_or_notes']);
@@ -386,6 +394,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
   const platform = merged.platform || process.platform;
   const registry = merged.jobRegistry || ACTIVE_JOBS;
   const execCwds = merged.activeExecCwds || ACTIVE_EXEC_CWDS;
+  const activeSessions = merged.activeSessions || ACTIVE_EXEC_SESSIONS;
   const codexBin = merged.codexBin || 'codex';
   const maxConcurrent = Number.isFinite(merged.maxConcurrentJobs) && merged.maxConcurrentJobs >= 1 ? Math.floor(merged.maxConcurrentJobs) : MAX_CONCURRENT_JOBS;
 
@@ -438,6 +447,23 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
     return failGate('file_outside_cwd', `Owned file(s) invalid or outside worktree: ${ownedCheck.rejected.map((r) => r.path).join(', ')}`, { rejected: ownedCheck.rejected });
   }
 
+  // Gate 4.5: Fail-closed server-owned session binding check + same-session serialization
+  if (isResume) {
+    const bindingCheck = verifyCodexSessionBinding({
+      session_id: sessionId,
+      canonical_cwd: wt.worktreeRoot,
+      mode: 'exec',
+      provider_id: accessRoot.transport?.providerId || '',
+      base_url: accessRoot.transport?.baseUrl || '',
+    }, { ...merged, fsMod });
+    if (!bindingCheck.ok) {
+      return failGate(bindingCheck.code, bindingCheck.message, { session_id: sessionId });
+    }
+    if (activeSessions.has(sessionId)) {
+      return failGate('session_busy', `Codex session '${sessionId}' is already active.`, { session_id: sessionId });
+    }
+  }
+
   // Gate 5: Global concurrency cap + per-worktree mutex (atomic sync check+add before any await)
   if (registry.size >= maxConcurrent) {
     return failGate('too_many_concurrent_jobs', `Maximum concurrent Codex jobs reached (${registry.size}/${maxConcurrent}).`, { active_jobs: registry.size, max_concurrent_jobs: maxConcurrent });
@@ -460,7 +486,9 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
   const schemaPath = merged.schemaPath || DEFAULT_EXEC_SCHEMA_PATH;
   const fullPrompt = buildCodexExecPrompt(params.prompt, ownedCheck.normalized, { isResume, sessionId });
 
-  const rawArgs = isResume ? ['exec', 'resume', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"'] : ['exec', '--sandbox', 'workspace-write', '-c', 'approval_policy="never"'];
+  const rawArgs = isResume
+    ? ['exec', '-C', wt.worktreeRoot, 'resume', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"']
+    : ['exec', '--sandbox', 'workspace-write', '-c', 'approval_policy="never"'];
   if (providerId) rawArgs.push('-c', `model_provider="${providerId}"`);
   if (isResume) {
     rawArgs.push('-m', model, '-c', `model_reasoning_effort="${effort}"`, '--json', '--output-schema', schemaPath, '-o', outPath, sessionId, '-');
@@ -473,6 +501,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
   const spawnSpec = !merged.spawnFn || merged.resolveSpawnSpec ? resolveCodexSpawnSpec(codexBin, rawArgs, { ...merged, fsMod }) : { command: codexBin, args: rawArgs, spawnOptsPatch: {} };
   const childEnv = merged.codexHome ? { ...env, CODEX_HOME: merged.codexHome } : { ...env };
 
+  if (isResume) activeSessions.add(sessionId);
   execCwds.add(cwdKey);
   const job = { jobId, pid: null, cwd: wt.worktreeRoot, model, startedAt, status: 'running', cancelReason: null, killPromise: null, child: null, platform, killFn, spawnFn, killGraceMs: merged.killGraceMs, onAfterKill: null };
   registry.set(jobId, job);
@@ -528,6 +557,27 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
     const audit = auditChangedFiles(delta.changedFiles, ownedCheck.normalized, { platform });
     const parsedEvents = finalizeJsonlAccumulator(jsonlAcc);
     const resolvedSessionId = parsedEvents.thread_id || sessionId || null;
+    let sessionBindingWarning = null;
+    if (!isResume && params.ephemeral !== true && parsedEvents.thread_id && SESSION_ID_RE.test(parsedEvents.thread_id)) {
+      try {
+        const bindRes = recordCodexSessionBinding({
+          session_id: parsedEvents.thread_id,
+          canonical_cwd: wt.worktreeRoot,
+          mode: 'exec',
+          provider_id: accessRoot.transport.providerId || '',
+          base_url: accessRoot.transport.baseUrl || '',
+        }, { ...merged, fsMod, now: nowFn });
+        if (bindRes && bindRes.ok === false) {
+          sessionBindingWarning = `Session binding could not be persisted (${bindRes.error || 'write_failed'}); codex_resume will fail closed for this session_id.`;
+        }
+      } catch (err) {
+        sessionBindingWarning = `Session binding could not be persisted (${err?.code || err?.message || 'write_failed'}); codex_resume will fail closed for this session_id.`;
+      }
+    } else if (isResume && !spawnError) {
+      try {
+        touchCodexSessionBinding(sessionId, { ...merged, fsMod, now: nowFn });
+      } catch {}
+    }
     const wallMs = Math.max(0, nowFn() - startedAt);
     const estimatedCostUsd = estimateCodexCostUsd(model, parsedEvents.usage);
     const needsAudit = audit.protectedPathViolations.length > 0 || audit.outOfScopeFiles.length > 0;
@@ -537,6 +587,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       kind: isResume ? 'resume' : 'exec',
       job_id: jobId,
       session_id: resolvedSessionId,
+      ...(sessionBindingWarning ? { session_resumable: false, session_binding_warning: sessionBindingWarning } : {}),
       worktree_root: wt.worktreeRoot,
       branch: wt.branch,
       isolation_mode: wt.mode,
@@ -584,7 +635,9 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
           files_modified: checked.value.files_modified,
           commands_run: mergedCmds,
           verification: checked.value.verification,
-          risks_or_notes: checked.value.risks_or_notes,
+          risks_or_notes: sessionBindingWarning
+            ? [...checked.value.risks_or_notes, sessionBindingWarning]
+            : checked.value.risks_or_notes,
           transport: accessRoot.transport,
         };
       }
@@ -621,6 +674,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       const lateClean = () => {
         if (lateCleaned) return;
         lateCleaned = true;
+        if (isResume) activeSessions.delete(sessionId);
         execCwds.delete(cwdKey);
         registry.delete(jobId);
         removeActivePid(jobId, { ...merged, fsMod });
@@ -629,6 +683,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       activeChild.once?.('close', lateClean);
       if (childExited) lateClean();
     } else {
+      if (isResume) activeSessions.delete(sessionId);
       execCwds.delete(cwdKey);
       registry.delete(jobId);
       removeActivePid(jobId, { ...merged, fsMod });
