@@ -46,6 +46,70 @@ export function loadGitWorkflowStatusIfNeeded(state, viewName, onLoaded) {
     });
 }
 
+function buildCodexFormDraft(ch) {
+  if (!ch || typeof ch !== 'object') return null;
+  const pid = ch.providerId && ch.providerId !== 'openai' ? ch.providerId : ch.savedRelayProviderId || 'custom_relay';
+  return {
+    authMode: ch.authMode === 'api_key' ? 'api_key' : 'oauth',
+    model: ch.model || 'gpt-6.2-sol',
+    reasoningEffort: ch.reasoningEffort || 'high',
+    providerId: pid,
+    baseUrl: ch.baseUrl || ch.savedRelayBaseUrl || '',
+    apiKey: '',
+  };
+}
+
+function ensureCodexForm(state) {
+  if (!state.codexForm) {
+    const ch = state.codexStatus?.channel;
+    state.codexForm = buildCodexFormDraft(ch) || {
+      authMode: state.codexStatus?.isThirdPartyRelay ? 'api_key' : 'oauth',
+      model: 'gpt-6.2-sol',
+      reasoningEffort: 'high',
+      providerId: 'custom_relay',
+      baseUrl: state.codexStatus?.transport?.baseUrl || '',
+      apiKey: '',
+    };
+  }
+  return state.codexForm;
+}
+
+function captureCodexFormInputs(root, state) {
+  const form = ensureCodexForm(state);
+  const baseInput = root.querySelector('[data-ms-codex-input="baseUrl"]');
+  const keyInput = root.querySelector('[data-ms-codex-input="apiKey"]');
+  if (baseInput) {
+    form.baseUrl = baseInput.value.trim();
+    form.baseUrlCleared = !form.baseUrl;
+  }
+  if (keyInput) {
+    form.apiKey = keyInput.value;
+  }
+  return form;
+}
+
+function emitWindowEvent(name) {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+  const Ctor = typeof window.CustomEvent === 'function' ? window.CustomEvent : typeof CustomEvent === 'function' ? CustomEvent : null;
+  if (Ctor) window.dispatchEvent(new Ctor(name));
+}
+
+function isZhLangDoc() {
+  return /^zh/i.test(String(document.documentElement?.getAttribute?.('data-ag-ux-lang') || ''));
+}
+
+function formatCodexSaveError(errCode, isZh) {
+  const table = {
+    api_key_required: ['请先输入 API Key（尚无已保存的 Key 槽位）', 'Enter an API Key first (no saved key slot found)'],
+    invalid_base_url: ['Base URL 无效（仅支持 https:// 或本机 http://localhost）', 'Invalid Base URL (requires https:// or local http://localhost)'],
+    invalid_api_key: ['API Key 格式无效（不可包含换行或空格）', 'Invalid API Key format (no whitespace or control chars)'],
+    invalid_model: ['模型名称格式无效', 'Invalid model name'],
+    invalid_provider_id: ['Provider ID 格式无效', 'Invalid provider ID'],
+  };
+  const hit = table[errCode];
+  return hit ? (isZh ? hit[0] : hit[1]) : (isZh ? `保存失败：${errCode || 'save_failed'}` : `Save failed: ${errCode || 'save_failed'}`);
+}
+
 export function loadCodexStatusIfNeeded(state, viewName, onLoaded, { force = false } = {}) {
   if (!state || viewName !== 'models-opus-gate') return;
   if (!force && (state.codexStatus || state.codexLoading)) return;
@@ -53,12 +117,15 @@ export function loadCodexStatusIfNeeded(state, viewName, onLoaded, { force = fal
   state.codexLoading = true;
   const seq = (state._codexSeq = (state._codexSeq || 0) + 1);
   desktopRpc.codex
-    .status({ includeQuota: true, forceRefresh: force })
+    .status({ includeQuota: true, forceRefresh: force }, { timeoutMs: 15000 })
     .then((res) => {
       if (seq !== state._codexSeq) return;
       state.codexLoading = false;
       if (res && res.ok) {
         state.codexStatus = res;
+        if (!state.codexFormDirty && res.channel) {
+          state.codexForm = buildCodexFormDraft(res.channel);
+        }
         onLoaded?.();
       }
     });
@@ -159,6 +226,46 @@ export function bindSettingsRootEvents(root, {
     const codexRefreshBtn = target.closest('[data-ms-codex-refresh]');
     if (codexRefreshBtn) {
       loadCodexStatusIfNeeded(state, 'models-opus-gate', () => renderActiveHost(true), { force: true });
+      return;
+    }
+
+    const codexModeBtn = target.closest('[data-ms-codex-mode]');
+    if (codexModeBtn) {
+      const nextMode = codexModeBtn.getAttribute('data-ms-codex-mode') === 'api_key' ? 'api_key' : 'oauth';
+      const form = captureCodexFormInputs(root, state);
+      form.authMode = nextMode;
+      if (nextMode === 'api_key' && !form.baseUrl && !form.baseUrlCleared && state.codexStatus?.channel?.savedRelayBaseUrl) {
+        form.baseUrl = state.codexStatus.channel.savedRelayBaseUrl;
+      }
+      state.codexFormDirty = true;
+      state.codexConfigMsg = null;
+      renderActiveHost(true);
+      return;
+    }
+
+    const codexModelBtn = target.closest('[data-ms-codex-model]');
+    if (codexModelBtn) {
+      const nextModel = codexModelBtn.getAttribute('data-ms-codex-model') || '';
+      if (nextModel) {
+        const form = captureCodexFormInputs(root, state);
+        form.model = nextModel;
+        state.codexFormDirty = true;
+        state.codexConfigMsg = null;
+        renderActiveHost(true);
+      }
+      return;
+    }
+
+    const codexEffortBtn = target.closest('[data-ms-codex-effort]');
+    if (codexEffortBtn) {
+      const nextEffort = codexEffortBtn.getAttribute('data-ms-codex-effort') || '';
+      if (nextEffort) {
+        const form = captureCodexFormInputs(root, state);
+        form.reasoningEffort = nextEffort;
+        state.codexFormDirty = true;
+        state.codexConfigMsg = null;
+        renderActiveHost(true);
+      }
       return;
     }
 
@@ -300,6 +407,85 @@ export function bindSettingsRootEvents(root, {
         }
         if (input) input.value = '';
         flashToast('✓ 已添加到白名单', '✓ Added to allowlist');
+      } else if (act === 'codex-save-config' && desktopRpc.isAvailable()) {
+        const isZh = isZhLangDoc();
+        const form = captureCodexFormInputs(root, state);
+        const payload = {
+          authMode: form.authMode,
+          model: form.model,
+          reasoningEffort: form.reasoningEffort,
+          ...(form.authMode === 'api_key'
+            ? {
+                ...(form.providerId ? { providerId: form.providerId } : {}),
+                baseUrl: form.baseUrl,
+                ...(form.apiKey ? { apiKey: form.apiKey } : {}),
+              }
+            : {}),
+        };
+        state.codexConfigSaving = true;
+        renderActiveHost(true);
+        const res = await desktopRpc.codex.config.save(payload, { timeoutMs: 10000 });
+        state.codexConfigSaving = false;
+        const keyInput = root.querySelector('[data-ms-codex-input="apiKey"]');
+        if (keyInput) keyInput.value = '';
+        form.apiKey = '';
+        if (res?.ok) {
+          state.codexFormDirty = false;
+          if (res.status) {
+            state.codexStatus = res.status;
+            if (res.status.channel) state.codexForm = buildCodexFormDraft(res.status.channel);
+          }
+          state.codexConfigMsg = {
+            tone: 'ok',
+            text: res.needsOauthLogin
+              ? (isZh ? '已切换官方 OAuth 模式，请点击「官方 OAuth 登录」完成授权' : 'Switched to Official OAuth; click Official OAuth Login to authorize')
+              : (isZh ? '✓ 渠道配置已保存' : '✓ Channel config saved'),
+          };
+          renderActiveHost(true);
+          flashToast('✓ 渠道配置已保存', '✓ Channel config saved');
+          loadCodexStatusIfNeeded(state, 'models-opus-gate', () => renderActiveHost(true), { force: true });
+          emitWindowEvent('agy:codex-status-updated');
+        } else {
+          state.codexConfigMsg = { tone: 'err', text: formatCodexSaveError(res?.error, isZh) };
+          renderActiveHost(true);
+          flashToast('保存渠道配置失败', 'Failed to save channel config', 'error');
+        }
+      } else if (act === 'codex-oauth-login' && desktopRpc.isAvailable()) {
+        const isZh = isZhLangDoc();
+        state.codexLoginBusy = true;
+        state.codexConfigMsg = { tone: 'muted', text: isZh ? '正在启动官方 OAuth 登录…' : 'Starting Official OAuth login…' };
+        renderActiveHost(true);
+        const res = await desktopRpc.codex.login.start({}, { timeoutMs: 10000 });
+        state.codexLoginBusy = false;
+        if (res?.ok) {
+          if (res.authUrl) state.codexLoginUrl = res.authUrl;
+          state.codexConfigMsg = {
+            tone: 'ok',
+            text: res.alreadyRunning
+              ? (isZh ? 'OAuth 登录正在进行，请在浏览器完成授权后点击刷新' : 'OAuth login already running; finish in browser then click Refresh')
+              : (isZh ? '已启动官方 OAuth 登录，请在浏览器完成授权后点击上方「刷新」' : 'Official OAuth login started; complete sign-in in browser then click Refresh'),
+          };
+          renderActiveHost(true);
+          flashToast('✓ 已启动官方 OAuth 登录', '✓ Official OAuth login started');
+          if (res.completed) {
+            loadCodexStatusIfNeeded(state, 'models-opus-gate', () => renderActiveHost(true), { force: true });
+            emitWindowEvent('agy:codex-status-updated');
+          }
+        } else {
+          state.codexConfigMsg = {
+            tone: 'err',
+            text:
+              res?.error === 'binary_missing'
+                ? (isZh ? '未检测到 codex CLI，请先安装后再登录' : 'codex CLI not found; install it before signing in')
+                : (isZh ? `启动登录失败：${res?.error || 'login_failed'}` : `Login failed: ${res?.error || 'login_failed'}`),
+          };
+          renderActiveHost(true);
+          flashToast('启动 OAuth 登录失败', 'OAuth login failed', 'error');
+        }
+      } else if (act === 'codex-open-login-url' && desktopRpc.isAvailable()) {
+        if (state.codexLoginUrl && /^https:\/\//i.test(state.codexLoginUrl)) {
+          await desktopRpc.host.url.open({ url: state.codexLoginUrl });
+        }
       } else if (act === 'ai-sugg-save' && desktopRpc.isAvailable()) {
         const { apiKey, model, baseUrl } = readAiSuggestionsInputs(root);
         const res = await desktopRpc.project.suggestionsConfig.save({ apiKey, model, baseUrl });
@@ -526,6 +712,20 @@ export function bindSettingsRootEvents(root, {
       });
       flashToast('✓ 已保存', '✓ Saved');
     }
+  });
+
+  root.addEventListener('input', (e) => {
+    const target = e.target;
+    if (!target?.matches?.('[data-ms-codex-input]')) return;
+    const key = target.getAttribute('data-ms-codex-input');
+    const form = ensureCodexForm(state);
+    if (key === 'baseUrl') {
+      form.baseUrl = target.value.trim();
+      form.baseUrlCleared = !form.baseUrl;
+    } else if (key === 'apiKey') {
+      form.apiKey = target.value;
+    }
+    state.codexFormDirty = true;
   });
 
   root.addEventListener('keydown', (e) => {

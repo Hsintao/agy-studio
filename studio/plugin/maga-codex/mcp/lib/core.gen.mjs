@@ -1,4 +1,4 @@
-// @generated from core/shared@822890655e88019951b5cb4b3d2eb7e93a2619de DO NOT EDIT
+// @generated from core/shared@fc3a883adb2cdcc20ae3bd107d47d9e0d0214cea DO NOT EDIT
 // core/shared/codex-core.mjs
 import { execFileSync, spawn as spawn2, spawnSync } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
@@ -977,7 +977,7 @@ function emptyQuotaResult(reason, extra = {}) {
   };
 }
 async function probeOfficialCodexQuota({
-  timeoutMs = 4e3,
+  timeoutMs = 1e4,
   transport = null,
   spawnFn = spawn2,
   env = process.env,
@@ -1126,7 +1126,7 @@ async function probeOfficialCodexQuota({
       tryFinalize(true);
     });
     if (signal?.aborted) return onAbort();
-    timer = setTimeout(() => settle(emptyQuotaResult("timeout")), Math.max(25, Number(timeoutMs) || 4e3));
+    timer = setTimeout(() => settle(emptyQuotaResult("timeout")), Math.max(25, Number(timeoutMs) || 1e4));
     writeMsg({ jsonrpc: "2.0", id: 1, method: "initialize", params: { clientInfo: { name: "maga-codex", version: "1.0.0" } } });
   });
   try {

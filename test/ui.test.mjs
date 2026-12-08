@@ -946,7 +946,7 @@ test('quota popover: refreshes userTier after account switch and preserves speci
   assert.match(pop.querySelector('.ag-qp-tier').textContent, /Ultra/, 'shows initial Ultra tier');
   assert.deepEqual(
     [...pop.querySelectorAll('.ag-qp-tab')].map((b) => b.textContent.trim()),
-    ['Gemini', 'Claude / GPT']
+    ['Gemini', 'Claude']
   );
 
   /* Switch account in-place from Ultra to Pro with a dedicated Gemini 4 Argon quota group */
@@ -970,7 +970,7 @@ test('quota popover: refreshes userTier after account switch and preserves speci
   assert.equal(fetchArgs[fetchArgs.length - 1]?.forceRefresh, true, 'passes protobuf { forceRefresh: true } to raw RPC client');
   assert.deepEqual(
     [...pop.querySelectorAll('.ag-qp-tab')].map((b) => b.textContent.trim()),
-    ['Gemini', 'Claude / GPT', 'Gemini 4 Argon'],
+    ['Gemini', 'Claude', 'Gemini 4 Argon'],
     'specific Gemini model group keeps its distinct name instead of duplicating Gemini'
   );
   const activeTab = pop.querySelector('.ag-qp-tab[data-active="true"]');
@@ -980,18 +980,18 @@ test('quota popover: refreshes userTier after account switch and preserves speci
   /* Segmented tabs switch pool directly; redundant review button and companion pools summary are omitted */
   assert.equal(pop.querySelector('.ag-qp-other-pools'), null, 'omits redundant companion pools block below segmented tabs');
   assert.equal(pop.querySelector('[data-ag-qp-opus]'), null, 'omits redundant review button in quota popover header');
-  const claudeTab = [...pop.querySelectorAll('.ag-qp-tab')].find((el) => /Claude \/ GPT/i.test(el.textContent || ''));
-  assert.ok(claudeTab, 'segmented tab includes Claude / GPT');
+  const claudeTab = [...pop.querySelectorAll('.ag-qp-tab')].find((el) => /^Claude$/i.test(el.textContent || ''));
+  assert.ok(claudeTab, 'segmented tab includes Claude');
   claudeTab.click();
   assert.equal(
     pop.querySelector('.ag-qp-tab[data-active="true"]')?.textContent.trim(),
-    'Claude / GPT',
+    'Claude',
     'clicking segmented tab focuses its pool'
   );
   assert.match(
     ring.title,
-    /Gemini.*Claude \/ GPT/,
-    'context ring hover title summarizes both Gemini and Claude / GPT quota pools'
+    /Gemini.*Claude/,
+    'context ring hover title summarizes both Gemini and Claude quota pools'
   );
   assert.doesNotMatch(
     ring.title.split('Click for plan usage')[1] || '',

@@ -695,6 +695,11 @@ function renderContextPopoverPanel(
 
   const gPool = formatQuotaShort(quota?.gemini);
   const cPool = formatQuotaShort(quota?.claude);
+  const xPool = formatQuotaShort(quota?.codex);
+  const rawCodexPlan = typeof quota?.codexPlanType === 'string' ? quota.codexPlanType.trim() : '';
+  const codexLabel = rawCodexPlan
+    ? `GPT (${rawCodexPlan.charAt(0).toUpperCase()}${rawCodexPlan.slice(1).toLowerCase()})`
+    : 'GPT (Codex)';
   if (gPool) {
     const gParts = [];
     if (gPool.h5Pct !== null) gParts.push(`5h ${gPool.h5Pct}%`);
@@ -718,6 +723,19 @@ function renderContextPopoverPanel(
         { className: 'rc-ctx-pop-kv' },
         el('span', { className: 'rc-ctx-pop-k', text: 'Claude 剩余限额' }),
         el('span', { className: 'rc-ctx-pop-v', text: cParts.join(' · ') })
+      )
+    );
+  }
+  if (xPool) {
+    const xParts = [];
+    if (xPool.h5Pct !== null) xParts.push(`5h ${xPool.h5Pct}%`);
+    if (xPool.wkPct !== null) xParts.push(`周 ${xPool.wkPct}%`);
+    kvRows.push(
+      el(
+        'div',
+        { className: 'rc-ctx-pop-kv' },
+        el('span', { className: 'rc-ctx-pop-k', text: `${codexLabel} 剩余限额` }),
+        el('span', { className: 'rc-ctx-pop-v', text: xParts.join(' · ') })
       )
     );
   }
@@ -1057,15 +1075,33 @@ export function renderComposerFooterBar(
   }
 
   // 5. Quota micro-pill
-  const preferClaude = /claude|opus|sonnet|haiku/i.test(accentSource);
+  const preferCodex = /\bgpt\b|\bcodex\b|\bo[134]\b/i.test(accentSource);
+  const preferClaude = !preferCodex && /claude|opus|sonnet|haiku/i.test(accentSource);
   const claudeQuota = formatQuotaShort(quota?.claude);
   const geminiQuota = formatQuotaShort(quota?.gemini);
-  const activeQuota = preferClaude ? claudeQuota || geminiQuota : geminiQuota || claudeQuota;
+  const codexQuota = formatQuotaShort(quota?.codex);
+  const activeQuota = preferCodex
+    ? codexQuota || geminiQuota || claudeQuota
+    : preferClaude
+      ? claudeQuota || geminiQuota || codexQuota
+      : geminiQuota || claudeQuota || codexQuota;
+  const rawCodexPlan = typeof quota?.codexPlanType === 'string' ? quota.codexPlanType.trim() : '';
+  const codexName = rawCodexPlan
+    ? `GPT (${rawCodexPlan.charAt(0).toUpperCase()}${rawCodexPlan.slice(1).toLowerCase()})`
+    : 'GPT (Codex)';
   const activePoolTag = activeQuota
-    ? (activeQuota === claudeQuota ? 'C' : 'G')
+    ? activeQuota === codexQuota
+      ? 'GPT'
+      : activeQuota === claudeQuota
+        ? 'C'
+        : 'G'
     : '';
   const activePoolName = activeQuota
-    ? (activeQuota === claudeQuota ? 'Claude' : 'Gemini')
+    ? activeQuota === codexQuota
+      ? codexName
+      : activeQuota === claudeQuota
+        ? 'Claude'
+        : 'Gemini'
     : '';
 
   if (showQuotaPill && activeQuota) {

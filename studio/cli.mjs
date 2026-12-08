@@ -283,7 +283,7 @@ export async function runDoctor() {
       codexStatus = await probeLocalCodexStatus({
         studioPrefs,
         includeQuota: true,
-        timeoutMs: codexStatus.isThirdPartyRelay ? 500 : 2500,
+        timeoutMs: codexStatus.isThirdPartyRelay ? 500 : 10000,
       });
     } catch {}
   }

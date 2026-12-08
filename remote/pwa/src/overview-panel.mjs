@@ -14,13 +14,15 @@ import {
   normalizeWsStatus,
 } from './ui-helpers.mjs';
 
-function buildMeterRow(label, pct, { resetSec = null, tone = 'blue' } = {}) {
+function buildMeterRow(label, pct, { resetSec = null, tone = 'blue', fillColor = '' } = {}) {
   const validPct = pct !== null && pct !== undefined && Number.isFinite(Number(pct));
   const clamped = validPct ? Math.max(0, Math.min(100, Math.round(Number(pct)))) : 0;
   const resetText = formatResetCountdown(resetSec);
   const metaText = validPct
     ? `${clamped}%${resetText ? ` · ${resetText}` : ''}`
     : '--';
+  const isLow = validPct && clamped <= 15;
+  const fillStyle = !isLow && fillColor ? { width: `${clamped}%`, backgroundColor: fillColor } : { width: `${clamped}%` };
 
   return el(
     'div',
@@ -36,11 +38,29 @@ function buildMeterRow(label, pct, { resetSec = null, tone = 'blue' } = {}) {
       { className: 'rc-meter-track' },
       el('div', {
         className: 'rc-meter-fill',
-        'data-tone': validPct && clamped <= 15 ? 'warn' : tone,
-        style: { width: `${clamped}%` },
+        'data-tone': isLow ? 'warn' : tone,
+        style: fillStyle,
       })
     )
   );
+}
+
+function hasFiniteQuotaPool(pool) {
+  return Boolean(
+    pool &&
+      typeof pool === 'object' &&
+      ((pool.fiveHourRemainingPct !== null &&
+        pool.fiveHourRemainingPct !== undefined &&
+        Number.isFinite(Number(pool.fiveHourRemainingPct))) ||
+        (pool.weeklyRemainingPct !== null &&
+          pool.weeklyRemainingPct !== undefined &&
+          Number.isFinite(Number(pool.weeklyRemainingPct))))
+  );
+}
+
+function formatCodexPoolLabel(codexPlanType) {
+  const raw = typeof codexPlanType === 'string' ? codexPlanType.trim() : '';
+  return raw ? `GPT (${raw.charAt(0).toUpperCase()}${raw.slice(1).toLowerCase()})` : 'GPT (Codex)';
 }
 
 function renderQuotaCard(quota) {
@@ -50,12 +70,9 @@ function renderQuotaCard(quota) {
   }
 
   const body = el('div', { className: 'rc-ov-card-stack' });
-  const hasClaude =
-    quota?.claude &&
-    (quota.claude.fiveHourRemainingPct !== null || quota.claude.weeklyRemainingPct !== null);
-  const hasGemini =
-    quota?.gemini &&
-    (quota.gemini.fiveHourRemainingPct !== null || quota.gemini.weeklyRemainingPct !== null);
+  const hasClaude = hasFiniteQuotaPool(quota?.claude);
+  const hasGemini = hasFiniteQuotaPool(quota?.gemini);
+  const hasCodex = hasFiniteQuotaPool(quota?.codex);
 
   if (hasClaude) {
     body.appendChild(
@@ -93,7 +110,27 @@ function renderQuotaCard(quota) {
     );
   }
 
-  if (!hasClaude && !hasGemini) {
+  if (hasCodex) {
+    body.appendChild(
+      el(
+        'div',
+        { className: 'rc-ov-pool' },
+        el('div', { className: 'rc-ov-pool-name', text: formatCodexPoolLabel(quota?.codexPlanType) }),
+        buildMeterRow('5 小时剩余', quota.codex.fiveHourRemainingPct, {
+          resetSec: quota.codex.fiveHourResetSec,
+          tone: 'ok',
+          fillColor: '#10A37F',
+        }),
+        buildMeterRow('周配额剩余', quota.codex.weeklyRemainingPct, {
+          resetSec: quota.codex.weeklyResetSec,
+          tone: 'ok',
+          fillColor: '#10A37F',
+        })
+      )
+    );
+  }
+
+  if (!hasClaude && !hasGemini && !hasCodex) {
     body.appendChild(el('div', { className: 'rc-convo-meta', text: '等待宿主同步模型配额…' }));
   }
 

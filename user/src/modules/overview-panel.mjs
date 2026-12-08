@@ -98,18 +98,29 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     return String(Math.round(v));
   }
 
-  function ovQuotaUsedColor(usedPct, groupDisplayName = '') {
+  function ovQuotaUsedColor(usedPct, groupOrName = '') {
     if (usedPct >= 90) return '#DC2626';
     if (usedPct >= 75) return '#D97706';
-    if (/claude|opus|sonnet/i.test(String(groupDisplayName || ''))) {
+    const g = groupOrName && typeof groupOrName === 'object' ? groupOrName : null;
+    const dn = String(g ? g.displayName : groupOrName || '').trim();
+    if (g?.source === 'codex' || /^gpt\b|\bcodex\b/i.test(dn)) {
+      return '#10A37F';
+    }
+    if (/claude|opus|sonnet/i.test(dn)) {
       return 'var(--ag-ov-claude, #D97757)';
     }
     return 'var(--ag-ov-blue, #2F75C3)';
   }
 
-  function isCoreQuotaPool(displayName) {
-    const dn = String(displayName || '').trim();
-    return /^gemini(?:\s+models?)?$/i.test(dn) || /claude|opus|sonnet/i.test(dn);
+  function isCoreQuotaPool(groupOrName) {
+    const g = groupOrName && typeof groupOrName === 'object' ? groupOrName : null;
+    if (g?.source === 'codex') return true;
+    const dn = String(g ? g.displayName : groupOrName || '').trim();
+    return (
+      /^gemini(?:\s+models?)?$/i.test(dn) ||
+      /claude|opus|sonnet/i.test(dn) ||
+      /^gpt(?:\s*\(|$)|\bcodex\b/i.test(dn)
+    );
   }
 
   function localizeQuotaWindowTag(rawWin, fallbackName = '') {
@@ -373,7 +384,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     const quotaDisplayMode = typeof getQuotaDisplayMode === 'function' ? getQuotaDisplayMode() : 'used';
     const isRemainingMode = quotaDisplayMode === 'remaining';
     const quotaSig = `${quotaDisplayMode}|${rtState.cachedUserTierName}|${ovPrimaryIdx}|${curModelLabel}|m${minuteBucket}|${groups
-      .map((g) => `${g.displayName}:${(g.buckets || []).map((b) => `${b.window}=${b.remaining?.value ?? b.remainingFraction}:${b.resetTime?.seconds ?? ''}`).join(',')}`)
+      .map((g) => `${g.source || ''}:${g.displayName}:${(g.buckets || []).map((b) => `${b.window}=${b.remaining?.value ?? b.remainingFraction}:${b.resetTime?.seconds ?? ''}`).join(',')}`)
       .join(';')}`;
     const colSig = Object.keys(OV_DEFAULT_OPEN)
       .map((k) => (ovCollapseState[k] ? '1' : '0'))
@@ -584,7 +595,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
       const pIdx = ovPrimaryIdx >= 0 && ovPrimaryIdx < groups.length ? ovPrimaryIdx : 0;
       const featuredIndices = [pIdx];
       groups.forEach((g, idx) => {
-        if (idx !== pIdx && isCoreQuotaPool(g?.displayName)) {
+        if (idx !== pIdx && isCoreQuotaPool(g)) {
           featuredIndices.push(idx);
         }
       });
@@ -613,7 +624,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
             const remPctStr = fmtOvQuotaPct(remRaw);
             const barRaw = isRemainingMode ? remRaw : usedRaw;
             const winTag = localizeQuotaWindowTag(b.window, b.displayName || '');
-            const col = ovQuotaUsedColor(usedRaw, grp.displayName);
+            const col = ovQuotaUsedColor(usedRaw, grp);
             const litCount = barRaw <= 0 ? 0 : Math.min(20, Math.max(1, Math.round(barRaw / 5)));
             const segsHtml = Array.from({ length: 20 }, (_, i) =>
               `<span class="ag-ov-seg" style="background:${i < litCount ? col : 'var(--ag-ov-track)'}"></span>`
@@ -671,7 +682,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
           const barRaw = isRemainingMode ? remRaw : usedRaw;
           const displayPctStr = isRemainingMode ? remPctStr : usedPctStr;
           const winTag = localizeQuotaWindowTag(b.window, b.displayName || '');
-          const col = ovQuotaUsedColor(usedRaw, g.displayName);
+          const col = ovQuotaUsedColor(usedRaw, g);
           const resetTxt = formatResetLabel(b, usedRaw);
           const rowTipBase = isRemainingMode
             ? L(`可用 ${remPctStr}% · 已用 ${usedPctStr}%`, `${remPctStr}% left · ${usedPctStr}% used`)

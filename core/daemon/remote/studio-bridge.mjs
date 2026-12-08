@@ -158,11 +158,15 @@ function sanitizeQuotaSnapshot(raw) {
         : {}),
     };
   };
+  const codex = pickPool(raw.codex, true);
+  const hasCodex = codex.fiveHourRemainingPct !== null || codex.weeklyRemainingPct !== null;
+  const codexPlanType = typeof raw.codexPlanType === 'string' ? raw.codexPlanType.trim().slice(0, 32) : '';
   return {
     tierName: typeof raw.tierName === 'string' ? raw.tierName.slice(0, 64) : '',
     updatedAt: Number(raw.updatedAt || 0),
     claude: pickPool(raw.claude, true),
     gemini: pickPool(raw.gemini, true),
+    ...(hasCodex ? { codex, codexPlanType } : {}),
   };
 }
 

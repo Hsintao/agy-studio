@@ -65,6 +65,8 @@ const LEGACY_ACTIONS = {
   syncFleetPlugin: 'fleet.plugin.sync',
   syncCodexPlugin: 'codex.plugin.sync',
   getCodexStatus: 'codex.status',
+  saveCodexConfig: 'codex.config.save',
+  startCodexOAuthLogin: 'codex.login.start',
   getAutoCompactStatus: 'compact.status.get',
   claimAutoCompactRequest: 'compact.request.claim',
   commitAutoCompactRequest: 'compact.request.commit',
