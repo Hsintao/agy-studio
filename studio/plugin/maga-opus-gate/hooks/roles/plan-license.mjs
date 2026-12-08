@@ -62,7 +62,7 @@ export function evaluate(event, ctx) {
     }
   } catch {}
 
-  const quotaPolicy = evaluateQuotaPolicy(prefs, quota, { currentModelName: payload.modelName });
+  const quotaPolicy = evaluateQuotaPolicy(prefs, quota);
   if (prefs.opusGateMode === 'auto' && quotaPolicy.healthy && conv.autoCalls < prefs.opusGateMaxAutoPerSession) {
     conv.autoCalls += 1;
     conv.exitPlanCalls += 1;
@@ -72,15 +72,14 @@ export function evaluate(event, ctx) {
     conv.blockingPlanHash = planHash;
     removeProposalFile(proposalsDir, cid);
     persistConvState(convFile, conv, touchLogFile, pluginDataDir);
-    const fallbackNote = quotaPolicy.fallbackFrom ? ' [Quota Fallback: Opus -> Carbon High]' : '';
     const dispatchInstr =
       quotaPolicy.reviewerModel === 'codex'
-        ? `Invoke the read-only \`codex_review\` MCP tool from \`maga-codex\` (do NOT call \`swarm\`) to review this plan before implementing; if \`codex_review\` errors (missing binary, relay allowlist block, timeout, or invalid schema), treat the gate as failed and fall back to Carbon/Opus rather than approving.`
+        ? `Invoke the read-only \`codex_review\` MCP tool from \`maga-codex\` (do NOT call \`swarm\`) to review this plan before implementing; if \`codex_review\` errors (missing binary, relay allowlist block, timeout, or invalid schema), treat the gate as NOT passed (fail-closed — never silently approve; rerun or invoke \`review-opus\` manually).`
         : `Load the \`opus-gate\` skill and invoke \`swarm\` with one read-only ${quotaPolicy.label} worker \`${quotaPolicy.workerName}\` (\`model: "${quotaPolicy.recommendedModelId}"\`) to review this plan before implementing. Omit fork.`;
     return {
       decision: 'deny',
       reason:
-        `[MAGA Review Gate · plan] Complex plan detected before execution.${fallbackNote}` +
+        `[MAGA Review Gate · plan] Complex plan detected before execution.` +
         (planFilePath ? ` Plan saved to: ${sanitizePathDisplay(planFilePath)}.` : '') +
         ` ${dispatchInstr}` +
         ` After applying review feedback (or to proceed without review), re-call \`exit_plan_mode\` — it will be allowed through.`,

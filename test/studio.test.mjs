@@ -1454,18 +1454,14 @@ test('sanitizeStudioPrefs, loadStudioPrefs & saveStudioPrefs validate enums, def
 
 test('buildStudioBundle includes unified MAGA settings runtime & non-nested CSS', async () => {
   const { jsBlock, cssBlock } = await buildStudioBundle();
-  assert.ok(jsBlock.includes('createStudioPrefsRuntime'));
-  assert.ok(jsBlock.includes('createStudioSettingsRuntime'));
+  assert.ok(jsBlock.includes('createStudioPrefsRuntime') && jsBlock.includes('createStudioSettingsRuntime'));
+  assert.ok(jsBlock.includes('models-codex') && jsBlock.includes('models-theme') && jsBlock.includes('stream-auto-compact') && jsBlock.includes('Models & Agents'));
   assert.ok(cssBlock.includes('/* --- studio/styles/studio-settings.css --- */'));
 });
 
 test('studio-settings drawer clears Windows topbar using --agy-drawer-top without affecting macOS 48px', async () => {
   const settingsCss = readFileSync(path.join(REPO, 'studio', 'styles', 'studio-settings.css'), 'utf8');
-  assert.match(
-    settingsCss,
-    /#agy-maga-settings-drawer\s*\{[\s\S]*?top:\s*var\(--agy-drawer-top,\s*calc\(var\(--ag-win-top-bar,\s*0px\)\s*\+\s*48px\)\);/,
-    'drawer top must defer to dynamic --agy-drawer-top / --ag-win-top-bar'
-  );
+  assert.match(settingsCss, /#agy-maga-settings-drawer\s*\{[\s\S]*?top:\s*var\(--agy-drawer-top,\s*calc\(var\(--ag-win-top-bar,\s*0px\)\s*\+\s*48px\)\);/);
   const { createStudioSettingsRuntime } = await import(
     pathToFileURL(path.join(REPO, 'studio', 'modules', 'studio-settings.mjs')).href
   );

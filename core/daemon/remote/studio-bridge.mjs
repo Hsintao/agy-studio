@@ -192,7 +192,7 @@ export function readRemoteStudioPrefs(opts = {}) {
     collapseToolDetails: p.collapseToolDetails !== false,
     stepPlanDockEnabled: p.stepPlanDockEnabled !== false,
     opusGateMode: p.opusGateMode || 'semi',
-    opusGateModel: ['carbon', 'opus', 'codex'].includes(p.opusGateModel) ? p.opusGateModel : 'opus',
+    opusGateModel: p.opusGateModel === 'codex' ? 'codex' : 'opus',
     codexPluginEnabled: Boolean(p.codexPluginEnabled),
     codexExecEnabled: Boolean(p.codexExecEnabled),
     opusGateMinQuota5hPct: Number(p.opusGateMinQuota5hPct ?? 20),
@@ -370,9 +370,6 @@ export async function collectStudioOverview(params = {}, opts = {}) {
             poolWeeklyPct: rawProp.poolWeeklyPct ?? null,
             claude5hPct: rawProp.claude5hPct ?? null,
             claudeWeeklyPct: rawProp.claudeWeeklyPct ?? null,
-            gemini5hPct: rawProp.gemini5hPct ?? null,
-            geminiWeeklyPct: rawProp.geminiWeeklyPct ?? null,
-            carbonSelfBlocked: Boolean(rawProp.carbonSelfBlocked),
             createdAt: Number(rawProp.createdAt || rawProp.ts || 0),
           }
         : null,

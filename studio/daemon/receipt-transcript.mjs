@@ -553,11 +553,13 @@ export function parseTranscriptEvidence(
         const action = String(tc.args?.action || '').trim().toLowerCase();
         const workerName = String(tc.args?.name || '').trim().toLowerCase();
         const model = String(tc.args?.model || '').trim();
+        // Recognize active Opus review workers while keeping historical Carbon transcript parsing safe.
         if (action === 'add' && (workerName === 'review-opus' || workerName === 'review-carbon' || /opus|carbon/i.test(model))) {
+          const isHistoricalCarbon = workerName === 'review-carbon' || /carbon/i.test(model);
           swarmReviews.push({
             stepIndex: step.stepIndex,
-            workerName: workerName || (/carbon/i.test(model) ? 'review-carbon' : 'review-opus'),
-            model: model || (workerName === 'review-carbon' ? 'gemini-4-carbon-high' : 'claude-opus-5-5-high'),
+            workerName: workerName || (isHistoricalCarbon ? 'review-carbon' : 'review-opus'),
+            model: model || (isHistoricalCarbon ? 'gemini-4-carbon-high' : 'claude-opus-5-5-high'),
             ts: matched?.completedAtMs || step.createdAtMs,
           });
         }

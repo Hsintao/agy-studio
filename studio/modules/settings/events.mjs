@@ -113,7 +113,7 @@ function formatCodexSaveError(errCode, isZh) {
 }
 
 export function loadCodexStatusIfNeeded(state, viewName, onLoaded, { force = false } = {}) {
-  if (!state || viewName !== 'models-opus-gate') return;
+  if (!state || (viewName !== 'models' && viewName !== 'models-codex')) return;
   if (!force && (state.codexStatus || state.codexLoading)) return;
   if (!desktopRpc.isAvailable()) return;
   state.codexLoading = true;
@@ -227,7 +227,7 @@ export function bindSettingsRootEvents(root, {
 
     const codexRefreshBtn = target.closest('[data-ms-codex-refresh]');
     if (codexRefreshBtn) {
-      loadCodexStatusIfNeeded(state, 'models-opus-gate', () => renderActiveHost(true), { force: true });
+      loadCodexStatusIfNeeded(state, 'models-codex', () => renderActiveHost(true), { force: true });
       return;
     }
 
@@ -455,7 +455,7 @@ export function bindSettingsRootEvents(root, {
           };
           renderActiveHost(true);
           flashToast('✓ 渠道配置已保存', '✓ Channel config saved');
-          loadCodexStatusIfNeeded(state, 'models-opus-gate', () => renderActiveHost(true), { force: true });
+          loadCodexStatusIfNeeded(state, 'models-codex', () => renderActiveHost(true), { force: true });
           emitWindowEvent('agy:codex-status-updated');
         } else {
           state.codexConfigMsg = { tone: 'err', text: formatCodexSaveError(res?.error, isZh) };
@@ -480,7 +480,7 @@ export function bindSettingsRootEvents(root, {
           renderActiveHost(true);
           flashToast('✓ 已启动官方 OAuth 登录', '✓ Official OAuth login started');
           if (res.completed) {
-            loadCodexStatusIfNeeded(state, 'models-opus-gate', () => renderActiveHost(true), { force: true });
+            loadCodexStatusIfNeeded(state, 'models-codex', () => renderActiveHost(true), { force: true });
             emitWindowEvent('agy:codex-status-updated');
           }
         } else {

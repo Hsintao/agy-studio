@@ -2354,20 +2354,22 @@ test('Remote Mobile Polish V2: stale worktree branch cleanup, Markdown tables, a
     let dismissTriggered = null;
     studioPanelMod2.renderOpusGateBanner(opusHost, {
       opusGate: { proposal: { id: 'p-risk-1', kind: 'risk', recommendedTier: 'high', summary: 'Pre-merge high-risk changes' } },
-      canWrite: true,
-      online: true,
-      reviewerModel: 'carbon',
-      onReview: (p, m) => { reviewTriggered = { id: p.id, model: m }; },
-      onDismiss: (p) => { dismissTriggered = p.id; },
+      canWrite: true, online: true, reviewerModel: 'carbon',
+      onReview: (p, m) => { reviewTriggered = { id: p.id, model: m }; }, onDismiss: (p) => { dismissTriggered = p.id; },
     });
-    const revBtn = opusHost.querySelector('.rc-opus-review-btn');
-    const disBtn = opusHost.querySelector('.rc-opus-dismiss-btn');
+    const revBtn = opusHost.querySelector('.rc-opus-review-btn'), disBtn = opusHost.querySelector('.rc-opus-dismiss-btn');
     assert.ok(revBtn && disBtn, 'Opus Gate banner must expose both Review and Dismiss buttons');
-    assert.match(revBtn.textContent, /发起 Carbon High 审查/);
-    revBtn.click();
-    disBtn.click();
-    assert.deepEqual(reviewTriggered, { id: 'p-risk-1', model: 'carbon' });
+    assert.match(revBtn.textContent, /发起 Opus High 审查/);
+    revBtn.click(); disBtn.click();
+    assert.deepEqual(reviewTriggered, { id: 'p-risk-1', model: 'opus' });
     assert.equal(dismissTriggered, 'p-risk-1');
+    studioPanelMod2.renderOpusGateBanner(opusHost, {
+      opusGate: { proposal: { id: 'p-risk-2', kind: 'risk', recommendedTier: 'high', summary: 'Codex check' } },
+      canWrite: true, online: true, reviewerModel: 'codex', onReview: (p, m) => { reviewTriggered = { id: p.id, model: m }; }, onDismiss: () => {},
+    });
+    assert.match(opusHost.querySelector('.rc-opus-review-btn').textContent, /发起 Codex 审查/);
+    opusHost.querySelector('.rc-opus-review-btn').click();
+    assert.deepEqual(reviewTriggered, { id: 'p-risk-2', model: 'codex' });
 
     // 10. Interactive askQuestion waiting card: renders single/multi options, recommended badge, write-in & submits structured answers
     const diskFallbackMod = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'remote', 'disk-fallback.mjs')).href);
@@ -2604,26 +2606,19 @@ test('Remote Mobile Polish V2: stale worktree branch cleanup, Markdown tables, a
     };
     const opusActions = mobileEnhMod.createOpusGateActions({
       state: opusState,
-      getWsClient: () => ({
-        sendMessage: async (cid, text, opts) => opusSendCalls.push({ cid, text, opts }),
-        dismissOpusProposal: async (cid, id, opts) => opusDismissCalls.push({ cid, id, opts }),
-      }),
-      canSteer: () => true,
-      requiresTurboAck: () => false,
-      createIdempotencyKey: () => 'opus-rev-key-1',
-      buildPrompt: studioPanelMod.buildOpusReviewPrompt,
-      setActionNotice: (msg) => { opusState.actionNotice = msg; },
-      syncComposerControls: () => {},
-      refreshStudioOverview: () => {},
-      refreshAllData: () => {},
+      getWsClient: () => ({ sendMessage: async (cid, text, opts) => opusSendCalls.push({ cid, text, opts }), dismissOpusProposal: async (cid, id, opts) => opusDismissCalls.push({ cid, id, opts }) }),
+      canSteer: () => true, requiresTurboAck: () => false, createIdempotencyKey: () => 'opus-rev-key-1',
+      buildPrompt: studioPanelMod.buildOpusReviewPrompt, setActionNotice: (msg) => { opusState.actionNotice = msg; },
+      syncComposerControls: () => {}, refreshStudioOverview: () => {}, refreshAllData: () => {},
     });
-    await opusActions.triggerReview({ id: 'prop-merge-1', kind: 'stop', reason: 'Pre-merge review', ts: 12345 }, 'carbon');
+    await opusActions.triggerReview({ id: 'prop-merge-1', kind: 'stop', reason: 'Pre-merge review', ts: 12345 }, 'codex');
     assert.equal(opusSendCalls.length, 1);
     assert.equal(opusSendCalls[0].cid, liveCid);
-    assert.equal(typeof opusSendCalls[0].text, 'string');
-    assert.match(opusSendCalls[0].text, /gemini-4-carbon-high/);
+    assert.match(opusSendCalls[0].text, /codex_review/);
+    await opusActions.triggerReview({ id: 'prop-merge-2', kind: 'stop', reason: 'Legacy check', ts: 12346 }, 'carbon');
+    assert.match(opusSendCalls[1].text, /claude-opus-5-5-high/);
     assert.equal(opusSendCalls[0].opts.idempotencyKey, 'opus-rev-key-1');
-    assert.equal(opusDismissCalls.length, 1);
+    assert.equal(opusDismissCalls.length, 2);
   } finally {
     dom.window.close();
     if (prevDoc) Object.defineProperty(globalThis, 'document', prevDoc);

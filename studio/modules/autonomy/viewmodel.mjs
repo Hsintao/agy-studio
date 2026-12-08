@@ -79,12 +79,13 @@ export function resolveAutonomyPillViewModel(input = {}) {
     (compactAvail ? 1 : 0) +
     (handoffRec ? 1 : 0);
 
+  const defaultReviewerModel = normalizeReviewerModel(input.review?.defaultModel, 'opus');
   const profileLbl = getProfileDisplayLabel(profile, isZh);
   const customSuffix = isCustom ? (isZh ? ' · 自定义覆盖' : ' · Custom overrides') : '';
 
   if (activeReview) {
     const revModel = normalizeReviewerModel(activeReview.model, 'opus');
-    const short = revModel === 'carbon' ? 'Carbon' : revModel === 'codex' ? 'Codex' : 'Opus';
+    const short = revModel === 'codex' ? 'Codex' : 'Opus';
     const label = tr(`${short} 审查中`, `${short} Reviewing`);
     return {
       cid,
@@ -126,7 +127,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
       dismissTarget: 'resume',
       dismissPayload: input.resume?.lastIdx ?? null,
       reviewing: false,
-      reviewerModel: input.review?.defaultModel || 'opus',
+      reviewerModel: defaultReviewerModel,
       quotaBlocked: false,
       linkedOpen: false,
       readyActionCount,
@@ -135,7 +136,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
 
   if (reviewProp) {
     const extra = Math.max(0, readyActionCount - 1);
-    const revModel = normalizeReviewerModel(reviewProp.model || input.review?.defaultModel, 'opus');
+    const revModel = normalizeReviewerModel(reviewProp.model || defaultReviewerModel, 'opus');
     if (reviewProp.recommendBoost && input.review?.boostAvailable) {
       return {
         cid,
@@ -202,7 +203,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
       dismissTarget: 'verify_land',
       dismissPayload: verifyLandSig,
       reviewing: false,
-      reviewerModel: input.review?.defaultModel || 'opus',
+      reviewerModel: defaultReviewerModel,
       quotaBlocked: false,
       linkedOpen: false,
       readyActionCount,
@@ -228,7 +229,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
       dismissTarget: 'compact',
       dismissPayload: input.compact?.request || null,
       reviewing: false,
-      reviewerModel: input.review?.defaultModel || 'opus',
+      reviewerModel: defaultReviewerModel,
       quotaBlocked: false,
       linkedOpen: false,
       readyActionCount,
@@ -254,7 +255,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
       canDismiss: false,
       dismissTarget: '',
       reviewing: false,
-      reviewerModel: input.review?.defaultModel || 'opus',
+      reviewerModel: defaultReviewerModel,
       quotaBlocked: false,
       linkedOpen: false,
       readyActionCount,
@@ -281,7 +282,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
       canDismiss: false,
       dismissTarget: '',
       reviewing: false,
-      reviewerModel: input.review?.defaultModel || 'opus',
+      reviewerModel: defaultReviewerModel,
       quotaBlocked: false,
       linkedOpen: false,
       readyActionCount,
@@ -304,7 +305,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
     canDismiss: false,
     dismissTarget: '',
     reviewing: false,
-    reviewerModel: input.review?.defaultModel || 'opus',
+    reviewerModel: defaultReviewerModel,
     quotaBlocked: false,
     linkedOpen: false,
     readyActionCount: 0,

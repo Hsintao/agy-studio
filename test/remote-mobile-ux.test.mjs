@@ -476,61 +476,55 @@ test('Stop button timing: background-only tasks do not mark foreground turn acti
   );
 });
 
-test('Review Gate banner matches Desktop title, Chinese reason, model options & quota fallback', async () => {
+test('Review Gate banner matches Desktop title, Chinese reason, 2-way Opus/Codex options & zero Opus substitution', async () => {
   const dom = new JSDOM('<!doctype html><html><body><div id="opus" class="rc-hidden"></div></body></html>', {
     url: 'https://remote.example.test/',
   });
-  const prevWin = globalThis.window;
-  const prevDoc = globalThis.document;
+  const [prevWin, prevDoc] = [globalThis.window, globalThis.document];
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
   try {
     const sp = await import('../remote/pwa/src/studio-panel.mjs');
     const host = dom.window.document.getElementById('opus');
     const picked = [];
-    const prop = {
-      id: 'prop-1',
-      kind: 'risk',
-      reason: 'Substantial workspace diff (5 files, 200 lines)',
+    const prop = { id: 'prop-1', kind: 'risk', reason: 'Substantial workspace diff (5 files, 200 lines)' };
+    const run = (model, claude5h, kind = 'risk') => {
+      picked.length = 0;
+      sp.renderOpusGateBanner(host, {
+        opusGate: { enabled: true, proposal: { ...prop, kind } },
+        canWrite: true, online: true,
+        studioPrefs: { opusGateMode: 'semi', opusGateModel: model, opusGateMinQuota5hPct: 20, opusGateMinQuotaWeeklyPct: 15 },
+        quota: { claude: { fiveHourRemainingPct: claude5h, weeklyRemainingPct: 50 } },
+        onReview: (_p, m) => picked.push(m), onDismiss: () => {},
+      });
     };
 
-    // 1. Default Opus High with Carbon High alternate
-    sp.renderOpusGateBanner(host, {
-      opusGate: { enabled: true, proposal: prop },
-      canWrite: true,
-      online: true,
-      studioPrefs: { opusGateMode: 'semi', opusGateModel: 'opus', opusGateMinQuota5hPct: 20, opusGateMinQuotaWeeklyPct: 15 },
-      quota: { claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 70 }, gemini: { fiveHourRemainingPct: 90, weeklyRemainingPct: 90 } },
-      onReview: (_p, m) => picked.push(m),
-      onDismiss: () => {},
-    });
+    run('opus', 80, 'risk'); // 1. Default Opus High with Codex alternate
     assert.equal(host.classList.contains('rc-hidden'), false);
     assert.match(host.textContent, /✦ 高风险变更/);
     assert.match(host.textContent, /工作区较大改动 · 5 个文件，约 200 行/);
     assert.match(host.querySelector('.rc-opus-review-btn').textContent, /发起 Opus High 审查/);
-    assert.match(host.querySelector('.rc-opus-alt-btn').textContent, /改用 Carbon High/);
-    host.querySelector('.rc-opus-review-btn').click();
-    host.querySelector('.rc-opus-alt-btn').click();
-    assert.deepEqual(picked, ['opus', 'carbon']);
+    assert.match(host.querySelector('.rc-opus-alt-btn').textContent, /改用 Codex/);
+    host.querySelector('.rc-opus-review-btn').click(); host.querySelector('.rc-opus-alt-btn').click();
+    assert.deepEqual(picked, ['opus', 'codex']);
 
-    // 2. Low Claude quota triggers Carbon fallback banner matching Desktop
-    picked.length = 0;
-    sp.renderOpusGateBanner(host, {
-      opusGate: { enabled: true, proposal: { ...prop, kind: 'stop' } },
-      canWrite: true,
-      online: true,
-      studioPrefs: { opusGateMode: 'semi', opusGateModel: 'opus', opusGateMinQuota5hPct: 20, opusGateMinQuotaWeeklyPct: 15 },
-      quota: { claude: { fiveHourRemainingPct: 10, weeklyRemainingPct: 50 }, gemini: { fiveHourRemainingPct: 90, weeklyRemainingPct: 90 } },
-      onReview: (_p, m) => picked.push(m),
-      onDismiss: () => {},
-    });
+    run('opus', 10, 'stop'); // 2. Low Claude quota shows breaker warning WITHOUT auto-substitution
     assert.match(host.textContent, /✦ 收尾终审/);
-    assert.match(host.textContent, /Claude 配额低于熔断水位；建议改用 Gemini 4 Carbon/);
-    assert.match(host.querySelector('.rc-opus-review-btn').textContent, /改用 Carbon High 审查/);
-    assert.match(host.querySelector('.rc-opus-alt-btn').textContent, /仍用 Opus/);
-    host.querySelector('.rc-opus-review-btn').click();
-    host.querySelector('.rc-opus-alt-btn').click();
-    assert.deepEqual(picked, ['carbon', 'opus']);
+    assert.match(host.textContent, /Claude 配额低于熔断水位，已暂停自动拉起（仍可手动发起）/);
+    assert.equal(host.querySelector('.rc-pill')?.getAttribute('data-tone'), 'danger');
+    assert.match(host.querySelector('.rc-opus-review-btn').textContent, /发起 Opus High 审查/);
+    assert.match(host.querySelector('.rc-opus-alt-btn').textContent, /改用 Codex/);
+    host.querySelector('.rc-opus-review-btn').click(); host.querySelector('.rc-opus-alt-btn').click();
+    assert.deepEqual(picked, ['opus', 'codex']);
+
+    run('codex', 5, 'risk'); // 3. Codex primary bypasses Claude floor; legacy 'carbon' maps to 'opus'
+    assert.equal(host.querySelector('.rc-pill')?.getAttribute('data-tone'), 'info');
+    assert.match(host.querySelector('.rc-opus-review-btn').textContent, /发起 Codex 审查/);
+    assert.match(host.querySelector('.rc-opus-alt-btn').textContent, /改用 Opus High/);
+    host.querySelector('.rc-opus-review-btn').click(); host.querySelector('.rc-opus-alt-btn').click();
+    assert.deepEqual(picked, ['codex', 'opus']);
+    run('carbon', 80, 'risk');
+    assert.match(host.querySelector('.rc-opus-review-btn').textContent, /发起 Opus High 审查/);
   } finally {
     globalThis.window = prevWin;
     globalThis.document = prevDoc;

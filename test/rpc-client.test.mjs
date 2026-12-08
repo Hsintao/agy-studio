@@ -13,7 +13,7 @@ import {
   resolveRpcAction,
 } from '../studio/shared/rpc-client.mjs';
 import { createStudioPrefsRuntime } from '../studio/modules/studio-prefs.mjs';
-import { renderL2Models } from '../studio/modules/settings/views.mjs';
+import { renderL2Models, renderL3ModelsTheme } from '../studio/modules/settings/views.mjs';
 import { createCustomRuntime, RUNTIME_HOOK_KEYS } from '../user/src/core/runtime-ctx.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -217,25 +217,33 @@ test('Prefs v3 UI alignment: visible modelEffortPicker toggle, 3-style orchestra
       });
 
       try {
-        // 1. renderL2Models exposes modelEffortPicker toggle on capsule tab and only 3 styles on orch tab
+        // 1. renderL2Models exposes models-theme drill button; renderL3ModelsTheme exposes modelEffortPicker on capsule tab and 3 styles on orch tab
         const host = doc.createElement('div');
         const L = (_zh, en) => en;
         host.appendChild(
           renderL2Models(
             { ...studioPrefs.get(), modelEffortPicker: true },
             { families: [], executors: [] },
-            { studioPrefs, state: { fxStudioTab: 'capsule' }, L, renderCapsulePreview: () => null, doc }
+            { studioPrefs, state: {}, L, doc }
+          )
+        );
+        const themeDrill = host.querySelector('[data-ms-nav="models-theme"]');
+        assert.ok(themeDrill, 'renderL2Models must expose models-theme drill button');
+
+        host.replaceChildren(
+          renderL3ModelsTheme(
+            { ...studioPrefs.get(), modelEffortPicker: true },
+            { state: { fxStudioTab: 'capsule' }, L, renderCapsulePreview: () => null, doc }
           )
         );
         const pickerToggle = host.querySelector('[data-ms-kind="studio"][data-ms-key="modelEffortPicker"]');
-        assert.ok(pickerToggle, 'modelEffortPicker toggle must be visible in L2 Models Capsule tab');
+        assert.ok(pickerToggle, 'modelEffortPicker toggle must be visible in L3 Models Theme Capsule tab');
         assert.equal(pickerToggle.getAttribute('aria-checked'), 'true');
 
         host.replaceChildren(
-          renderL2Models(
+          renderL3ModelsTheme(
             { ...studioPrefs.get(), orchestratorMode: 'custom3d', orchestrator3dStyle: 'nebula' },
-            { families: [], executors: [] },
-            { studioPrefs, state: { fxStudioTab: 'orch' }, L, renderCapsulePreview: () => null, doc }
+            { state: { fxStudioTab: 'orch' }, L, renderCapsulePreview: () => null, doc }
           )
         );
         const styleBtns = Array.from(host.querySelectorAll('[data-ms-seg-key="orchestrator3dStyle"]'));

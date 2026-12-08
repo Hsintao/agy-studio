@@ -17,6 +17,38 @@ const FILE_EDIT_TOOLS = new Set([
   'multi_replace_file_content',
 ]);
 
+function didCodexReviewFail(payload) {
+  if (payload?.error) return true;
+  if (payload?.isError === true) return true;
+  const tr = payload?.toolResult;
+  if (tr && typeof tr === 'object') {
+    if (tr.isError === true || tr.ok === false) return true;
+    if (typeof tr.error === 'string' && tr.error.trim()) return true;
+  }
+  const candidates = [tr?.output, payload?.output, tr?.content?.[0]?.text];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    if (typeof raw === 'object') {
+      if (raw.ok === false || raw.isError === true || (typeof raw.error === 'string' && raw.error.trim())) {
+        return true;
+      }
+      continue;
+    }
+    if (typeof raw === 'string') {
+      const s = raw.trim();
+      if (s.startsWith('{') && s.endsWith('}')) {
+        try {
+          const obj = JSON.parse(s);
+          if (obj && (obj.ok === false || obj.isError === true || (typeof obj.error === 'string' && obj.error.trim()))) {
+            return true;
+          }
+        } catch {}
+      }
+    }
+  }
+  return false;
+}
+
 export function evaluate(event, ctx) {
   const { payload, toolName, args, opts, opusReviewEnabled, prefs, conv, hadLog, convFile, touchLogFile, pluginDataDir, proposalsDir, stateDir, cid, quota, now } = ctx;
   if (event === 'PreToolUse') {
@@ -135,7 +167,7 @@ export function evaluate(event, ctx) {
         return null;
       }
       const name = String(args.name || '').trim();
-      const isReviewName = /(?:^|[-_])(?:opus|carbon|review)(?:[-_]|$)/i.test(name);
+      const isReviewName = /(?:^|[-_])(?:opus|review)(?:[-_]|$)/i.test(name);
       const isReviewAdd = action === 'add' && isReviewName;
       const isReviewKill =
         action === 'kill' && ((Boolean(conv.activeReviewWorker) && conv.activeReviewWorker === name) || isReviewName);
@@ -165,7 +197,7 @@ export function evaluate(event, ctx) {
     const mcpArgs = payload.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
     const mcpName = toolName === 'call_mcp_tool' ? String(mcpArgs.ToolName || mcpArgs.tool_name || mcpArgs.name || '').trim() : toolName;
     if (mcpName === 'codex_review' || mcpName.endsWith('_codex_review')) {
-      if (!payload.error && opusReviewEnabled) {
+      if (!didCodexReviewFail(payload) && opusReviewEnabled) {
         conv.activeReviewWorker = '';
         const effectiveGitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
         const git = opts.gitSummary || (effectiveGitRoot ? inspectGitSummary(effectiveGitRoot, { includeBranchDiff: true }) : null);
@@ -362,19 +394,16 @@ export function evaluate(event, ctx) {
       const planNote = kind === 'plan' && planDisplayList.length ? ` Plan artifacts: ${planDisplayList.join(', ')}.` : '';
       const riskNote =
         kind !== 'plan' && attr.highRiskRel.length ? ` High-risk files: ${attr.highRiskRel.slice(0, 5).join(', ')}.` : '';
-      const fallbackNote = quotaPolicy.fallbackFrom
-        ? ' [Quota Fallback: Opus -> Carbon High]'
-        : '';
       const forkNote =
         kind === 'debug' ? ' You may use fork: "coordinator" if warm error context is needed.' : ' Omit fork to keep context compact.';
       const dispatchText =
         quotaPolicy.reviewerModel === 'codex'
-          ? `Invoke the read-only \`codex_review\` MCP tool from \`maga-codex\` (not \`swarm\`) and report Verdict (APPROVE/REVISE/HOLD) and P0/P1/P2 findings.`
+          ? `Invoke the read-only \`codex_review\` MCP tool from \`maga-codex\` (not \`swarm\`) and report Verdict (APPROVE/REVISE/HOLD) and P0/P1/P2 findings; if \`codex_review\` fails (missing binary, relay allowlist block, timeout, or schema error), treat the gate as NOT passed (fail-closed — never silently approve; rerun or invoke \`review-opus\` manually).`
           : `Load the \`opus-gate\` skill and invoke \`swarm\` with one read-only ${quotaPolicy.label} worker \`${quotaPolicy.workerName}\` (\`model: "${quotaPolicy.recommendedModelId}"\`).${forkNote} ` +
             `Instruct it to post \`@coordinator [done]\` with Verdict (APPROVE/REVISE/HOLD) and P0/P1/P2 findings.`;
       return {
         decision: 'continue',
-        reason: `[MAGA Review Gate · ${kind}] ${safeReason}.${fallbackNote}${wtNote}${planNote}${riskNote} ${dispatchText}`,
+        reason: `[MAGA Review Gate · ${kind}] ${safeReason}.${wtNote}${planNote}${riskNote} ${dispatchText}`,
       };
     }
 

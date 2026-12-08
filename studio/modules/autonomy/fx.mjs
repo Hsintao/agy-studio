@@ -90,11 +90,9 @@ export function createAutonomyFxController({ studioPrefs, motionThemes, isDispos
     if (typeof ctx.setTransform === 'function') ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     const prefs = studioPrefs?.get?.() || {};
-    const pal = model === 'carbon' ? mt.GEMINI_PALETTES?.carbon : mt.CLAUDE_PALETTES?.opus;
+    const pal = mt.CLAUDE_PALETTES?.opus;
     const isLight = isLightTheme();
-    if (model === 'carbon' && typeof mt.paintGeminiSlider === 'function') {
-      mt.paintGeminiSlider(ctx, pal, prefs.geminiTheme || 'physical', w, h, fxFlow, fxClock, 0.78, { isLight });
-    } else if (model === 'codex' && typeof mt.paintCodexSlider === 'function') {
+    if (model === 'codex' && typeof mt.paintCodexSlider === 'function') {
       mt.paintCodexSlider(ctx, w, h, fxFlow, fxClock, 0.78);
     } else if (typeof mt.paintClaudeSlider === 'function') {
       mt.paintClaudeSlider(ctx, pal, prefs.claudeTheme || 'matrix', w, h, fxFlow, fxClock, 0.76, { isLight });

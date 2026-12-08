@@ -298,34 +298,23 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
   const claudeBudget = checkOpusBudget(quotaState, {
     minWeeklyFloorPct: prefs?.opusGateMinQuotaWeeklyPct ?? 15,
   });
-  const carbonLive = evaluateLivePoolQuota(prefs, quotaState, 'carbon');
+  const primaryLive = evaluateLivePoolQuota(prefs, quotaState, prefs?.opusGateModel);
   let proposal = rawProp;
   if (rawProp) {
-    const primaryLive = evaluateLivePoolQuota(prefs, quotaState, prefs?.opusGateModel);
     const isCodex = primaryLive.reviewerModel === 'codex';
-    const carbonSelfBlocked = isCodex
-      ? false
-      : Boolean(rawProp.carbonSelfBlocked) || isCarbonOrOpusSession(payload?.modelName || payload?.currentModel);
-    const useFallback =
-      !isCodex &&
-      !carbonSelfBlocked &&
-      Boolean(prefs?.opusGateCarbonFallback) &&
-      primaryLive.reviewerModel === 'opus' &&
-      primaryLive.quotaBlocked &&
-      !carbonLive.quotaBlocked;
-    const live = useFallback ? carbonLive : primaryLive;
+    const live = primaryLive;
     const hasLivePool = !isCodex && (live.fiveHourPct !== null || live.weeklyPct !== null);
     const pool5hPct = isCodex
       ? null
       : live.fiveHourPct ??
         (rawProp.quotaPool === live.quotaPool ? rawProp.pool5hPct : null) ??
-        (live.quotaPool === 'gemini' ? rawProp.gemini5hPct : rawProp.claude5hPct) ??
+        rawProp.claude5hPct ??
         null;
     const poolWeeklyPct = isCodex
       ? null
       : live.weeklyPct ??
         (rawProp.quotaPool === live.quotaPool ? rawProp.poolWeeklyPct : null) ??
-        (live.quotaPool === 'gemini' ? rawProp.geminiWeeklyPct : rawProp.claudeWeeklyPct) ??
+        rawProp.claudeWeeklyPct ??
         null;
     const quotaBlocked = isCodex
       ? false
@@ -334,8 +323,6 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
         : rawProp.quotaPool === live.quotaPool
           ? Boolean(rawProp.quotaBlocked)
           : false;
-    const fallbackAvailable =
-      !carbonSelfBlocked && live.reviewerModel === 'opus' && quotaBlocked && !carbonLive.quotaBlocked;
     proposal = {
       ...rawProp,
       escalationRung: Number(rawProp.escalationRung || 0),
@@ -343,6 +330,7 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
       errorSig: rawProp.errorSig || rawProp.lastErrorSig || '',
       errorSigCount: Number(rawProp.errorSigCount || rawProp.consecutiveErrors || 0),
       reviewerModel: live.reviewerModel,
+      effectiveModel: live.reviewerModel,
       recommendedModelId: live.recommendedModelId,
       recommendedTier: 'high',
       workerName: live.workerName,
@@ -354,12 +342,13 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
       gemini5hPct: quotaState?.gemini?.fiveHourRemainingPct ?? rawProp.gemini5hPct ?? null,
       geminiWeeklyPct: quotaState?.gemini?.weeklyRemainingPct ?? rawProp.geminiWeeklyPct ?? null,
       quotaBlocked,
-      carbonSelfBlocked,
-      fallbackAvailable: fallbackAvailable || useFallback,
-      fallbackModel: fallbackAvailable || useFallback ? 'carbon' : '',
-      fallbackModelId: fallbackAvailable || useFallback ? carbonLive.recommendedModelId : '',
-      fallbackWorkerName: fallbackAvailable || useFallback ? carbonLive.workerName : '',
-      fallbackFrom: useFallback ? 'opus' : rawProp.fallbackFrom || '',
+      carbonSelfBlocked: false,
+      useFallback: false,
+      fallbackAvailable: false,
+      fallbackModel: null,
+      fallbackModelId: '',
+      fallbackWorkerName: '',
+      fallbackFrom: '',
     };
   }
   return {
@@ -369,8 +358,12 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
     quotaState,
     budgetAdvice: {
       claudeBudget,
-      carbonAvailable: !carbonLive.quotaBlocked,
-      recommendedModelId: !claudeBudget.allowed && !carbonLive.quotaBlocked ? 'gemini-4-carbon-high' : claudeBudget.recommendedModel,
+      carbonAvailable: false,
+      useFallback: false,
+      fallbackModel: null,
+      effectiveModel: primaryLive.reviewerModel,
+      quotaBlocked: primaryLive.reviewerModel === 'opus' ? primaryLive.quotaBlocked : false,
+      recommendedModelId: primaryLive.recommendedModelId,
     },
     proposal,
   };
@@ -445,15 +438,6 @@ const REVIEWER_MODELS = Object.freeze({
     pool: 'claude',
     poolLabel: 'Claude',
   }),
-  carbon: Object.freeze({
-    key: 'carbon',
-    modelId: 'gemini-4-carbon-high',
-    workerName: 'review-carbon',
-    label: 'Gemini 4 Carbon (High)',
-    shortLabel: 'Carbon High',
-    pool: 'gemini',
-    poolLabel: 'Gemini',
-  }),
   codex: Object.freeze({
     key: 'codex',
     modelId: 'codex-cli',
@@ -467,18 +451,13 @@ const REVIEWER_MODELS = Object.freeze({
 
 export function normalizeReviewerModel(raw, fallback = 'opus') {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  if (s === 'carbon') return 'carbon';
   if (s === 'codex') return 'codex';
-  if (s === 'opus') return 'opus';
-  return fallback === 'carbon' ? 'carbon' : fallback === 'codex' ? 'codex' : 'opus';
+  if (s === 'opus' || s === 'carbon') return 'opus';
+  return fallback === 'codex' ? 'codex' : 'opus';
 }
 
 export function resolveReviewerSpec(rawModel) {
   return REVIEWER_MODELS[normalizeReviewerModel(rawModel, 'opus')];
-}
-
-function isCarbonOrOpusSession(modelName) {
-  return /carbon|opus/i.test(String(modelName || '').trim());
 }
 
 function evaluateLivePoolQuota(prefs, quotaState, reviewerKey) {
@@ -542,29 +521,12 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
 
   const kind = rawKind || prop?.kind || 'review';
   const defaultModel = normalizeReviewerModel(prefs?.opusGateModel, 'opus');
-  const rawOverride = typeof payload?.model === 'string' ? payload.model.trim().toLowerCase() : '';
-  const hasExplicitOverride = rawOverride === 'carbon' || rawOverride === 'opus' || rawOverride === 'codex';
   const claudeBudget = checkOpusBudget(quotaState, {
     minWeeklyFloorPct: prefs?.opusGateMinQuotaWeeklyPct ?? 15,
   });
-  const liveOpus = evaluateLivePoolQuota(prefs, quotaState, 'opus');
-  const liveCarbon = evaluateLivePoolQuota(prefs, quotaState, 'carbon');
-  let selectedModel = normalizeReviewerModel(payload?.model, defaultModel);
-  let fallbackFrom = '';
-  const carbonSelfBlocked =
-    Boolean(prop?.carbonSelfBlocked) || isCarbonOrOpusSession(payload?.modelName || payload?.currentModel);
-  if (
-    !hasExplicitOverride &&
-    !carbonSelfBlocked &&
-    selectedModel === 'opus' &&
-    Boolean(prefs?.opusGateCarbonFallback) &&
-    (liveOpus.quotaBlocked || !claudeBudget.allowed) &&
-    !liveCarbon.quotaBlocked
-  ) {
-    selectedModel = 'carbon';
-    fallbackFrom = 'opus';
-  }
+  const selectedModel = normalizeReviewerModel(payload?.model, defaultModel);
   const spec = resolveReviewerSpec(selectedModel);
+  const liveSelected = evaluateLivePoolQuota(prefs, quotaState, selectedModel);
   const recommendedTier = 'high';
   const recommendedModelId = spec.modelId;
 
@@ -658,7 +620,7 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   const scopeLines = [];
   if (absDir) scopeLines.push(`- Active Worktree: \`${sanitizePathSafe(absDir)}\``);
   scopeLines.push(
-    `- Gate Kind: \`${sanitizeInlineText(kind, 32)}\` (target model: \`${spec.modelId}\`${fallbackFrom ? `, fallback from \`${fallbackFrom}\`` : ''})`
+    `- Gate Kind: \`${sanitizeInlineText(kind, 32)}\` (target model: \`${spec.modelId}\`)`
   );
   if (prop?.reason) scopeLines.push(`- Trigger Reason: ${sanitizeInlineText(prop.reason, 220)}`);
   if (safeHighRisk.length > 0) {
@@ -714,11 +676,15 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
     ok: true,
     kind,
     reviewerModel: spec.key,
+    effectiveModel: spec.key,
     workerName: spec.workerName,
     quotaPool: spec.pool,
     recommendedTier,
     recommendedModelId,
-    fallbackFrom,
+    quotaBlocked: liveSelected.quotaBlocked,
+    useFallback: false,
+    fallbackModel: null,
+    fallbackFrom: '',
     antiCheat: { available: Boolean(antiCheatDiff), ...antiCheat },
     budgetDecision: claudeBudget,
     quotaState,

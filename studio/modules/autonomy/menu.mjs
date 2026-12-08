@@ -199,10 +199,10 @@ export function createAutonomyMenuController({
     const quotaChipEl = makeEl('span', 'agy-am-quota', '');
     quotaChipEl.hidden = true;
     revHdr.append(revLblEl, quotaChipEl);
-    const revGrid = makeEl('div', 'agy-am-seg is-3');
+    const revGrid = makeEl('div', 'agy-am-seg is-2');
     revGrid.setAttribute('role', 'group');
     const modelBtns = {};
-    for (const key of ['carbon', 'opus', 'codex']) {
+    for (const key of ['opus', 'codex']) {
       const btn = makeEl('button', 'agy-am-seg-btn', REVIEWER_META[key].shortLabel);
       btn.type = 'button';
       btn.setAttribute('data-agy-auto-model', key);
@@ -224,16 +224,6 @@ export function createAutonomyMenuController({
     const manualRevLblEl = makeEl('span', 'agy-am-foot-lbl', '');
     manualRevBtn.append(manualRevIcoEl, manualRevLblEl);
 
-    const manualCarbonRevBtn = makeEl('button', 'agy-am-foot-btn');
-    manualCarbonRevBtn.type = 'button';
-    manualCarbonRevBtn.setAttribute('data-agy-auto-action', 'manual-review-carbon');
-    manualCarbonRevBtn.hidden = true;
-    const manualCarbonRevIcoEl = makeEl('span', 'agy-am-foot-ico');
-    manualCarbonRevIcoEl.setAttribute('aria-hidden', 'true');
-    renderAutonomyIconInto(manualCarbonRevIcoEl, 'review', { size: 11.5, className: 'agy-am-foot-svg' });
-    const manualCarbonRevLblEl = makeEl('span', 'agy-am-foot-lbl', '');
-    manualCarbonRevBtn.append(manualCarbonRevIcoEl, manualCarbonRevLblEl);
-
     const manualAcBtn = makeEl('button', 'agy-am-foot-btn');
     manualAcBtn.type = 'button';
     manualAcBtn.setAttribute('data-agy-auto-action', 'manual-compact');
@@ -247,7 +237,7 @@ export function createAutonomyMenuController({
     const settingsBtn = makeEl('button', 'agy-am-foot-btn is-muted', '');
     settingsBtn.type = 'button';
     settingsBtn.setAttribute('data-agy-auto-action', 'open-settings');
-    footRow.append(manualRevBtn, manualCarbonRevBtn, manualAcBtn, settingsBtn);
+    footRow.append(manualRevBtn, manualAcBtn, settingsBtn);
 
     menuEl.append(hdr, actionsWrap, profSection, revSection, footRow);
 
@@ -299,8 +289,6 @@ export function createAutonomyMenuController({
       modelBtns,
       manualRevBtn,
       manualRevLblEl,
-      manualCarbonRevBtn,
-      manualCarbonRevLblEl,
       manualAcBtn,
       manualAcLblEl,
       settingsBtn,
@@ -333,7 +321,6 @@ export function createAutonomyMenuController({
       isHandoffBusyFlag ? '1' : '0',
       selectedModel,
       livePool?.quotaBlocked ? '1' : '0',
-      review?.computePoolState?.('carbon')?.quotaBlocked ? '1' : '0',
       livePool?.spec?.shortLabel || '',
       ar ? `ar:${ar.id || ''}:${ar.model || ''}:${ar.tip || ''}` : '',
       !isBusy && resume?.available ? `res:${resume.lastIdx ?? ''}:${resume.reasonText || ''}` : '',
@@ -417,11 +404,6 @@ export function createAutonomyMenuController({
           },
         });
       } else {
-        const carbonPool =
-          selectedModel === 'opus' && livePool.quotaBlocked && !prop.carbonSelfBlocked
-            ? review.computePoolState?.('carbon') || null
-            : null;
-        const offerCarbonFallback = Boolean(carbonPool && !carbonPool.quotaBlocked);
         const card = makeEl('div', `agy-am-card is-review${livePool.quotaBlocked ? ' is-danger' : ''}`);
         const cardHdr = makeEl('div', 'agy-am-card-hdr');
         cardHdr.append(
@@ -434,47 +416,25 @@ export function createAutonomyMenuController({
             makeEl(
               'div',
               'agy-am-warn-note',
-              offerCarbonFallback
-                ? tr(
-                    `${livePool.spec.poolLabel} 配额低于熔断水位；建议改用 Gemini 4 Carbon (High) 审查（0 Claude 消耗）`,
-                    `${livePool.spec.poolLabel} quota below floor; recommend Gemini 4 Carbon (High) fallback (0 Claude cost)`
-                  )
-                : tr(
-                    `${livePool.spec.poolLabel} 配额低于熔断水位，已暂停自动拉起（仍可手动发起）`,
-                    `${livePool.spec.poolLabel} quota below breaker floor; manual confirmation required`
-                  )
+              tr(
+                `${livePool.spec.poolLabel} 配额低于熔断水位，已暂停自动拉起（仍可手动发起）`,
+                `${livePool.spec.poolLabel} quota below breaker floor; manual confirmation required`
+              )
             )
           );
         }
         const row = makeEl('div', 'agy-am-btn-row');
-        if (offerCarbonFallback) {
-          const goCarbonBtn = makeEl(
-            'button',
-            'agy-am-btn is-primary',
-            tr('改用 Carbon High 审查', 'Review with Carbon High')
-          );
-          goCarbonBtn.type = 'button';
-          goCarbonBtn.setAttribute('data-agy-auto-action', 'review-carbon');
-          const goOpusBtn = makeEl('button', 'agy-am-btn is-ghost', tr('仍用 Opus', 'Use Opus'));
-          goOpusBtn.type = 'button';
-          goOpusBtn.setAttribute('data-agy-auto-action', 'review');
-          const disBtn = makeEl('button', 'agy-am-btn is-ghost', tr('忽略', 'Dismiss'));
-          disBtn.type = 'button';
-          disBtn.setAttribute('data-agy-auto-action', 'dismiss-review');
-          row.append(goCarbonBtn, goOpusBtn, disBtn);
-        } else {
-          const goBtn = makeEl(
-            'button',
-            'agy-am-btn is-primary',
-            tr(`发起 ${livePool.spec.shortLabel} 审查`, `Review with ${livePool.spec.shortLabel}`)
-          );
-          goBtn.type = 'button';
-          goBtn.setAttribute('data-agy-auto-action', 'review');
-          const disBtn = makeEl('button', 'agy-am-btn is-ghost', tr('忽略', 'Dismiss'));
-          disBtn.type = 'button';
-          disBtn.setAttribute('data-agy-auto-action', 'dismiss-review');
-          row.append(goBtn, disBtn);
-        }
+        const goBtn = makeEl(
+          'button',
+          'agy-am-btn is-primary',
+          tr(`发起 ${livePool.spec.shortLabel} 审查`, `Review with ${livePool.spec.shortLabel}`)
+        );
+        goBtn.type = 'button';
+        goBtn.setAttribute('data-agy-auto-action', 'review');
+        const disBtn = makeEl('button', 'agy-am-btn is-ghost', tr('忽略', 'Dismiss'));
+        disBtn.type = 'button';
+        disBtn.setAttribute('data-agy-auto-action', 'dismiss-review');
+        row.append(goBtn, disBtn);
         card.appendChild(row);
         frag.appendChild(card);
       }
@@ -688,7 +648,7 @@ export function createAutonomyMenuController({
       setLeafText(parts.quotaChipEl, '');
     }
     setAttr(parts.revGrid, 'aria-label', tr('审查模型', 'Review Model'));
-    for (const key of ['carbon', 'opus', 'codex']) {
+    for (const key of ['opus', 'codex']) {
       const btn = parts.modelBtns[key];
       const active = selectedModel === key;
       btn.classList.toggle('is-active', active);
@@ -697,18 +657,9 @@ export function createAutonomyMenuController({
 
     // 5. Quick Actions Footer
     const showManualRev = Boolean(cid && !review?.activeReview && (!review?.proposal || busyNow));
-    const carbonFootPool =
-      selectedModel === 'opus' && livePool.quotaBlocked ? review?.computePoolState?.('carbon') || null : null;
-    const showManualCarbon = Boolean(showManualRev && carbonFootPool && !carbonFootPool.quotaBlocked);
     parts.manualRevBtn.hidden = !showManualRev;
     parts.manualRevBtn.disabled = Boolean(busyNow);
-    setLeafText(
-      parts.manualRevLblEl,
-      showManualCarbon ? tr('Opus 审查', 'Opus Review') : tr('手动审查', 'Review')
-    );
-    parts.manualCarbonRevBtn.hidden = !showManualCarbon;
-    parts.manualCarbonRevBtn.disabled = Boolean(busyNow);
-    setLeafText(parts.manualCarbonRevLblEl, tr('Carbon 审查', 'Carbon Review'));
+    setLeafText(parts.manualRevLblEl, tr('手动审查', 'Review'));
 
     const showManualAc = Boolean(cid && (!compact?.available || busyNow));
     parts.manualAcBtn.hidden = !showManualAc;

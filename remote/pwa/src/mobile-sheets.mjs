@@ -505,7 +505,7 @@ export function createOpusGateActions({
     }
   }
 
-  async function triggerReview(prop, reviewerModel = 'carbon') {
+  async function triggerReview(prop, reviewerModel = 'opus') {
     const wsClient = getWsClient();
     if (!wsClient || !state.selectedId || !canSteer() || state.opusDismissBusy || !prop?.id) return;
     const targetCid = state.selectedId;
@@ -522,14 +522,15 @@ export function createOpusGateActions({
     state.actionNotice = '';
     syncComposerControls();
     try {
-      const prompt = buildPrompt(prop, reviewerModel);
+      const targetModel = String(reviewerModel || '').trim().toLowerCase() === 'codex' ? 'codex' : 'opus';
+      const prompt = buildPrompt(prop, targetModel);
       await wsClient.sendMessage(targetCid, prompt, {
         turboWriteConfirmed: confirmed,
         idempotencyKey: createIdempotencyKey(),
       });
       await wsClient.dismissOpusProposal(targetCid, prop.id, { ts: prop.ts }).catch(() => {});
       if (state.selectedId === targetCid) {
-        setActionNotice(reviewerModel === 'opus' ? '已发起 Opus High 审查' : '已发起 Carbon High 审查');
+        setActionNotice(targetModel === 'codex' ? '已发起 Codex 审查' : '已发起 Opus High 审查');
       }
       refreshAllData();
     } catch (err) {

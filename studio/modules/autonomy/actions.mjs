@@ -96,7 +96,7 @@ export function createAutonomyActions({
     }
 
     const modelKey = btn.getAttribute('data-agy-auto-model');
-    if (modelKey === 'carbon' || modelKey === 'opus' || modelKey === 'codex') {
+    if (modelKey === 'opus' || modelKey === 'codex') {
       studioPrefs?.patch?.({ opusGateModel: modelKey });
       renderMenuContents({ force: true });
       return;
@@ -125,12 +125,6 @@ export function createAutonomyActions({
         closeMenu();
         void Promise.resolve(reviewController?.runReview?.(review?.proposal?.kind || 'review', selectedModel)).then((ok) => {
           if (ok === false) notifyFailure(tr('发起审查失败，请确认当前对话空闲且 Daemon 在线', 'Failed to start review'));
-        });
-        return;
-      case 'review-carbon':
-        closeMenu();
-        void Promise.resolve(reviewController?.runReview?.(review?.proposal?.kind || 'review', 'carbon')).then((ok) => {
-          if (ok === false) notifyFailure(tr('发起 Carbon 审查失败，请确认当前对话空闲且 Daemon 在线', 'Failed to start Carbon review'));
         });
         return;
       case 'dismiss-review':
@@ -231,12 +225,6 @@ export function createAutonomyActions({
         closeMenu();
         void Promise.resolve(reviewController?.runReview?.('manual', selectedModel)).then((ok) => {
           if (ok === false) notifyFailure(tr('发起手动审查失败，请确认当前对话空闲且 Daemon 在线', 'Failed to start review'));
-        });
-        return;
-      case 'manual-review-carbon':
-        closeMenu();
-        void Promise.resolve(reviewController?.runReview?.('manual', 'carbon')).then((ok) => {
-          if (ok === false) notifyFailure(tr('发起 Carbon 手动审查失败，请确认当前对话空闲且 Daemon 在线', 'Failed to start Carbon review'));
         });
         return;
       case 'manual-compact':

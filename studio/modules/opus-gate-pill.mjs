@@ -3,7 +3,7 @@
  * - Single-observer MagaKernel citizen (zero standalone MutationObserver, zero standalone Row-1 pill).
  * - Polls daemon `getOpusGateStatus` on route/turn-settle transitions to supply active review status,
  *   pending checkpoint proposals, and live per-pool quota state to `#agy-autonomy-pill`.
- * - Supports Carbon High (`gemini-4-carbon-high`) & Opus High (`claude-opus-5-5-high`) with
+ * - Supports Opus High (`claude-opus-5-5-high`) & Codex CLI (`codex-cli`) with
  *   on-demand invocation via `window.__agyOpusGateTrigger` delegating to the unified autonomy menu.
  * - Intentionally retained under this filename/kernel ID as a headless state controller;
  *   legacy Row-1 pill DOM cleanup is owned centrally by `cleanupLegacyRow1Pills` in `autonomy-pill.mjs`.
@@ -20,13 +20,6 @@ export const REVIEWER_META = Object.freeze({
     pool: 'claude',
     poolLabel: 'Claude',
   }),
-  carbon: Object.freeze({
-    key: 'carbon',
-    modelId: 'gemini-4-carbon-high',
-    shortLabel: 'Carbon High',
-    pool: 'gemini',
-    poolLabel: 'Gemini',
-  }),
   codex: Object.freeze({
     key: 'codex',
     modelId: 'codex-cli',
@@ -38,10 +31,9 @@ export const REVIEWER_META = Object.freeze({
 
 export function normalizeReviewerModel(raw, fallback = 'opus') {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  if (s === 'carbon') return 'carbon';
   if (s === 'codex') return 'codex';
-  if (s === 'opus') return 'opus';
-  return fallback === 'carbon' ? 'carbon' : fallback === 'codex' ? 'codex' : 'opus';
+  if (s === 'opus' || s === 'carbon') return 'opus';
+  return fallback === 'codex' ? 'codex' : 'opus';
 }
 
 export function createOpusGatePillRuntime({
@@ -108,7 +100,7 @@ export function createOpusGatePillRuntime({
     const arSig = ar ? `${ar.id}|${ar.model}|${ar.calls}|${ar.outTok}|${ar.linkedOpen ? 1 : 0}` : '';
     const propSig = prop ? `${prop.key}|${prop.kind}|${prop.recommendBoost ? 1 : 0}|${prop.quotaBlocked ? 1 : 0}|${prop.quotaText}|${prop.model}` : '';
     const qSig = qs
-      ? `${qs.claude?.fiveHourRemainingPct ?? ''}/${qs.claude?.weeklyRemainingPct ?? ''}|${qs.gemini?.fiveHourRemainingPct ?? ''}/${qs.gemini?.weeklyRemainingPct ?? ''}`
+      ? `${qs.claude?.fiveHourRemainingPct ?? ''}/${qs.claude?.weeklyRemainingPct ?? ''}`
       : '';
     return `${sig.enabled ? 1 : 0}|${sig.mode}|${sig.cid}|${sig.defaultModel}|${sig.boostAvailable ? 1 : 0}|${arSig}|${propSig}|${qSig}|${isZhUi() ? 'zh' : 'en'}`;
   }
@@ -282,16 +274,15 @@ export function createOpusGatePillRuntime({
       const ch = raw[i];
       if (!ch || !ch.id || ch.running !== true || ch.killed) continue;
       const rawName = String(ch.agentName || ch.role || ch.title || '').trim();
-      if (!/(?:^|[\s@_-])(?:opus|carbon|codex|review)(?:[\s_-]|$)/i.test(rawName)) continue;
+      if (!/(?:^|[\s@_-])(?:opus|codex|review)(?:[\s_-]|$)/i.test(rawName)) continue;
       const hint = `${rawName} ${ch.modelName || ''} ${ch.model || ''}`;
       let model = getDefaultReviewerModel();
-      if (/carbon|gemini/i.test(hint)) model = 'carbon';
-      else if (/codex/i.test(hint)) model = 'codex';
+      if (/codex/i.test(hint)) model = 'codex';
       else if (/opus|claude/i.test(hint)) model = 'opus';
       const calls = Number(ch.calls || 0);
       const outTok = Number(ch.outTok || 0);
       const linkedOpen = Boolean(typeof isSubagentOpen === 'function' && isSubagentOpen(ch.id));
-      const tipParts = [rawName || (model === 'carbon' ? 'review-carbon' : model === 'codex' ? 'codex_review' : 'review-opus')];
+      const tipParts = [rawName || (model === 'codex' ? 'codex_review' : 'review-opus')];
       if (calls > 0) tipParts.push(L(`${calls} 次调用`, `${calls} calls`));
       if (outTok > 0) {
         const tokText = fmtCompactTok(outTok);
@@ -371,13 +362,9 @@ export function createOpusGatePillRuntime({
     const live5h = livePool?.fiveHourRemainingPct ?? null;
     const liveWeekly = livePool?.weeklyRemainingPct ?? null;
     const fallback5h =
-      spec.pool === 'gemini'
-        ? (prop?.quotaPool === 'gemini' ? prop?.pool5hPct : null) ?? prop?.gemini5hPct ?? null
-        : (prop?.quotaPool === 'claude' || !prop?.quotaPool ? prop?.pool5hPct : null) ?? prop?.claude5hPct ?? null;
+      (prop?.quotaPool === 'claude' || !prop?.quotaPool ? prop?.pool5hPct : null) ?? prop?.claude5hPct ?? null;
     const fallbackWeekly =
-      spec.pool === 'gemini'
-        ? (prop?.quotaPool === 'gemini' ? prop?.poolWeeklyPct : null) ?? prop?.geminiWeeklyPct ?? null
-        : (prop?.quotaPool === 'claude' || !prop?.quotaPool ? prop?.poolWeeklyPct : null) ?? prop?.claudeWeeklyPct ?? null;
+      (prop?.quotaPool === 'claude' || !prop?.quotaPool ? prop?.poolWeeklyPct : null) ?? prop?.claudeWeeklyPct ?? null;
     const hasLivePool = live5h !== null || liveWeekly !== null;
     const fiveHourPct = live5h ?? fallback5h;
     const weeklyPct = liveWeekly ?? fallbackWeekly;
@@ -696,7 +683,7 @@ export function createOpusGatePillRuntime({
         clearTimeout(settleTimer);
         settleTimer = 0;
       }
-      // Fetch status even when mode is 'off' or on Home '/' so live dual-pool quota stays warm
+      // Fetch status even when mode is 'off' or on Home '/' so live quota stays warm
       if (cid && !busy) fetchStatus(cid, { force: true });
       else if (!lastQuotaState) fetchStatus('', { force: false });
     } else if (prevBusy === true && !busy && cid) {

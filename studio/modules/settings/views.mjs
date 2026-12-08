@@ -12,6 +12,8 @@ import {
 } from './constants.mjs';
 import { getRemoteL1Summary, renderL2Remote } from './remote-view.mjs';
 import {
+  OPT_SEMI_AUTO,
+  REVIEW_MODELS,
   SHARED_3D_TAIL,
   mapLocalizedOptions,
   percentOptions,
@@ -30,15 +32,23 @@ import {
   renderTools,
 } from './ui-primitives.mjs';
 import { renderUpdateCard } from './update-view.mjs';
-import { renderAutonomyProfileSection, renderL3AutoCompact, renderL3OpusGate } from './views-autonomy.mjs';
+import {
+  renderAutonomyProfileSection,
+  renderCodexStatusRow,
+  renderL3AutoCompact,
+  renderL3Codex,
+  renderL3OpusGate,
+} from './views-autonomy.mjs';
 import { renderL2Workspace, renderL3AiSuggestions, renderL3GitWorkflow } from './views-workspace.mjs';
 
 export {
   renderAutonomyProfileSection,
+  renderCodexStatusRow,
   renderDrillRow,
   renderL2Workspace,
   renderL3AiSuggestions,
   renderL3AutoCompact,
+  renderL3Codex,
   renderL3GitWorkflow,
   renderL3OpusGate,
   renderOptGroup,
@@ -47,19 +57,20 @@ export {
 };
 
 const PARENT_AGY = ['AGY Studio 设置', 'AGY Studio'];
-const PARENT_MODELS = ['模型与思考', 'Models'];
-const PARENT_AUTONOMY = ['自治档位', 'Autonomy'];
+const PARENT_MODELS = ['模型与协同', 'Models & Agents'];
+const PARENT_STREAM = ['对话与过程流', 'Conversation & Stream'];
 const PARENT_WORKSPACE = ['工作区与面板', 'Workspace & Panels'];
 
 const VIEW_META = {
   l1: ['AGY Studio 设置', 'AGY Studio Settings'],
-  models: ['模型与思考', 'Models & Thinking', ...PARENT_AGY],
+  models: ['模型与协同', 'Models & Agents', ...PARENT_AGY],
+  'models-opus-gate': ['审查节点与配额熔断', 'Review Checkpoints & Floors', ...PARENT_MODELS],
+  'models-codex': ['GPT / Codex 渠道与凭据', 'GPT / Codex Channel & Auth', ...PARENT_MODELS],
   'models-tiers': ['按家族默认思考档位', 'Default Tier by Family', ...PARENT_MODELS],
   'models-hidden': ['隐藏不常用模型', 'Hidden Models', ...PARENT_MODELS],
-  'models-opus-gate': ['审查关卡', 'Review Gate', ...PARENT_AUTONOMY],
-  'models-theme': ['Effort Bar 与主题皮肤', 'Effort Bar & Themes', ...PARENT_MODELS],
+  'models-theme': ['胶囊与思考条样式', 'Capsule & Effort Bar UI', ...PARENT_MODELS],
   stream: ['对话与过程流', 'Conversation & Stream', ...PARENT_AGY],
-  'stream-auto-compact': ['智能压缩上下文', 'Auto-Compact', ...PARENT_AUTONOMY],
+  'stream-auto-compact': ['智能压缩上下文', 'Auto-Compact', ...PARENT_STREAM],
   workspace: ['工作区与面板', 'Workspace & Panels', ...PARENT_AGY],
   'workspace-ai-suggestions': ['AI 对话建议', 'AI Chat Suggestions', ...PARENT_WORKSPACE],
   'workspace-git-workflow': ['Git 并行工作流', 'Git Workflow', ...PARENT_WORKSPACE],
@@ -82,8 +93,7 @@ export function getViewMeta(view, L) {
 
 export function renderL1(p, base, catalog, { studioPrefs, state, L, doc }) {
   const execVal = studioPrefs.getHostPref('orchestratorExecutorModel');
-  const hiddenCount = p.customizeModelList ? p.hiddenModels.length : 0;
-  const modelsSummary = `${getHostExecutorSummary(catalog, execVal, L)}${hiddenCount > 0 ? ` · ${L(`隐藏 ${hiddenCount}`, `${hiddenCount} hidden`)}` : ''}`;
+  const modelsSummary = `${p.opusGateModel === 'codex' ? 'Codex' : 'Opus'} · ${getHostExecutorSummary(catalog, execVal, L)}`;
   const stepMode = studioPrefs.getStepStreamMode();
   const stepLabels = {
     inline: L('保留简报', 'Inline Briefs'),
@@ -102,7 +112,7 @@ export function renderL1(p, base, catalog, { studioPrefs, state, L, doc }) {
   const motionLabels = { full: L('完整', 'Full'), reduced: L('精简', 'Reduced'), off: L('关闭', 'Off') };
   const appSummary = `${base.modules?.i18n ? '中文' : 'EN'} · ${base.cjkFontScale || '95'}% · ${motionLabels[p.motionLevel] || 'Full'}`;
   const cats = [
-    ['models', L('模型与思考', 'Models & Thinking'), L('胶囊显示、家族档位、隐藏模型、主题与执行器', 'Capsule UI, family tiers, hidden list, themes & executor'), modelsSummary],
+    ['models', L('模型与协同', 'Models & Agents'), L('跨模型审查、GPT/Codex 渠道、默认档位、执行器与胶囊样式', 'Cross-family review, GPT/Codex channel, tiers, executor & capsule UI'), modelsSummary],
     ['stream', L('对话与过程流', 'Conversation & Stream'), L('思考正文、工具细节收起、置顶步骤计划与代码折叠', 'Thinking prose, tool collapse, pinned step plan & code folding'), streamSummary],
     ['workspace', L('工作区与面板', 'Workspace & Panels'), L('用量统计、子代理胶囊、侧栏与项目增强', 'Usage card, subagents, sidebar & Projects'), wsSummary],
     ['remote', L('远程控制', 'Remote Control'), L('本机网关开关、Cloudflare 域通道、扫码配对与设备吊销', 'Gateway switch, Cloudflare tunnel, QR pairing & devices'), getRemoteL1Summary(state, L)],
@@ -182,7 +192,18 @@ export function renderL1(p, base, catalog, { studioPrefs, state, L, doc }) {
   );
 }
 
-export function renderL2Models(p, catalog, { studioPrefs, state, L, renderCapsulePreview, doc }) {
+function getCodexChannelSummary(state, L) {
+  const ch = state?.codexStatus?.channel;
+  if (!ch) return L('点击配置', 'Configure');
+  const modelTag = ch.model || 'gpt-6.2-sol';
+  if (ch.authMode === 'api_key') {
+    const isRelay = Boolean(ch.baseUrl) || Boolean(state?.codexStatus?.isThirdPartyRelay);
+    return isRelay ? 'API Key · Relay' : `API Key · ${modelTag}`;
+  }
+  return `OAuth · ${modelTag}`;
+}
+
+export function renderL2Models(p, catalog, { studioPrefs, state, L, doc }) {
   const hostStoreReady = Boolean(studioPrefs.discoverHostPrefStore());
   const execVal = studioPrefs.getHostPref('orchestratorExecutorModel') ?? 0;
   const execOpts = [{ value: 0, label: L('跟随系统默认', 'System Default') }, ...catalog.executors];
@@ -194,7 +215,136 @@ export function renderL2Models(p, catalog, { studioPrefs, state, L, renderCapsul
   const hiddenSum = p.customizeModelList
     ? L(`隐藏 ${p.hiddenModels.length} 项`, `${p.hiddenModels.length} hidden`)
     : L('全部显示', 'All shown');
+  const selectedReviewModel = p.opusGateModel === 'codex' ? 'codex' : 'opus';
+  const gateSummary = selectedReviewModel === 'codex' ? 'Codex CLI' : `Opus · 5h≥${p.opusGateMinQuota5hPct ?? 20}%`;
+  const themeSummary = `${p.showEffortBar ? L('思考条开', 'Effort bar on') : L('思考条关', 'Effort bar off')} · ${p.effortTheme || 'auto'}`;
 
+  const execSelect = h(
+    'select',
+    { className: 'agy-ms-select', 'data-ms-host': 'orchestratorExecutorModel', disabled: !hostStoreReady, doc },
+    execOpts.map((o) =>
+      h('option', { value: String(o.value), selected: Number(execVal) === Number(o.value), doc }, o.label)
+    )
+  );
+
+  return fragmentWithDoc(
+    doc,
+    renderSectionL(
+      L,
+      '跨模型审查',
+      'Cross-Family Review Gate',
+      [
+        renderSegRowL(
+          L,
+          'opusGateMode',
+          '工作模式',
+          'Gate Mode',
+          '关闭停用；半自动仅在底栏亮起按需审查胶囊；受控自动在配额健康时对复杂方案及收尾节点自动审查',
+          'Off disables; Semi-auto shows a dock pill; Auto runs quota-guarded reviews on complex plans & checkpoints',
+          [['off', '关', 'Off'], OPT_SEMI_AUTO, ['auto', '受控自动', 'Auto']],
+          p.opusGateMode || 'semi',
+          'studio',
+          false,
+          doc
+        ),
+        renderSegRowL(
+          L,
+          'opusGateModel',
+          '审查模型 (High)',
+          'Review Model (High)',
+          '选择关键节点把关模型（Opus 固定 High；Codex 调用外部 Codex CLI 只读审查）',
+          'Choose cross-family reviewer (Opus uses High; Codex dispatches read-only external Codex CLI)',
+          REVIEW_MODELS,
+          selectedReviewModel,
+          'studio',
+          false,
+          doc
+        ),
+        renderDrillRow(
+          'models-opus-gate',
+          L('审查节点与配额熔断', 'Review Checkpoints & Floors'),
+          L('配置 plan/risk/debug/stop 节点、5h/周配额熔断水位与单会话上限', 'Fine-tune plan/risk/debug/stop triggers, 5h/weekly floors & session cap'),
+          gateSummary,
+          doc
+        ),
+      ],
+      '',
+      doc
+    ),
+    renderSectionL(
+      L,
+      'GPT / Codex 外部代理',
+      'GPT / Codex Agent',
+      [
+        ...renderSwitchList(
+          L,
+          'studio',
+          [
+            ['codexPluginEnabled', '启用 maga-codex 插件', 'Enable maga-codex Plugin', '默认关闭（Opt-in）。启用后注册只读 MCP 工具 codex_review，复用本机 ~/.codex/ 登录态，绝不复制 auth.json', 'Off by default (opt-in). Syncs read-only codex_review MCP tool reusing local ~/.codex/ auth without copying secrets', Boolean(p.codexPluginEnabled)],
+            ['codexExecEnabled', '启用 codex_exec 工作树隔离执行', 'Enable codex_exec Worktree Execution', '默认关闭。需同时开启上方插件；仅在独立 Git worktree 非受保护分支内以 --sandbox workspace-write 执行并自动做范围审计', 'Off by default. Requires plugin enabled; runs only inside linked non-protected Git worktrees under --sandbox workspace-write with diff scope audit', Boolean(p.codexExecEnabled)],
+          ],
+          doc
+        ),
+        renderCodexStatusRow(state, L, doc),
+        renderDrillRow(
+          'models-codex',
+          L('GPT / Codex 渠道与凭据配置', 'GPT / Codex Channel & Credentials'),
+          L('切换官方 ChatGPT OAuth 与 API Key / 中转站（0600 双槽位），配置模型、推理强度与仓库白名单', 'Switch between Official OAuth & API Key / Relay (0600 dual slots), model, effort & repo allowlist'),
+          getCodexChannelSummary(state, L),
+          doc
+        ),
+      ],
+      '',
+      doc
+    ),
+    renderSectionL(
+      L,
+      '原生模型目录与执行器',
+      'Model Catalog & Executor',
+      [
+        renderDrillRow(
+          'models-tiers',
+          L('按模型家族默认思考档位', 'Default Tier by Model Family'),
+          L('在模型菜单切换不同家族时默认选中的思考强度', 'Initial effort tier when picking a model family'),
+          L(`已设 ${tierCount} 项`, `${tierCount} set`),
+          doc
+        ),
+        renderDrillRow(
+          'models-hidden',
+          L('隐藏不常用模型', 'Hide Unused Models'),
+          L('动态勾选账号模型即可在底部选择器中隐藏', 'Hide rarely used models from the bottom picker'),
+          hiddenSum,
+          doc
+        ),
+        renderStackRow(
+          L('Orchestrator 执行器模型', 'Orchestrator Executor Model'),
+          L('开启 Orchestrator 开关后，负责执行搜索、编辑、构建与验证步骤的轻量模型', 'Faster model handling routine execution steps when Orchestrator is enabled'),
+          execSelect,
+          doc
+        ),
+      ],
+      '',
+      doc
+    ),
+    renderSectionL(
+      L,
+      '选择器外观',
+      'Picker Appearance',
+      renderDrillRow(
+        'models-theme',
+        L('胶囊与思考条样式', 'Capsule & Effort Bar UI'),
+        L('实时交互预览、思考条滑块样式、动效主题与 Orchestrator 图标', 'Live interactive preview, effort bar themes, slider ticks & Orchestrator icon'),
+        themeSummary,
+        doc
+      ),
+      '',
+      doc
+    )
+  );
+}
+
+export function renderL3ModelsTheme(p, { state = {}, L, renderCapsulePreview, doc } = {}) {
+  const activeStudioTab = state?.fxStudioTab || 'capsule';
   const capsuleTabNodes = renderSwitchList(
     L,
     'studio',
@@ -230,7 +380,7 @@ export function renderL2Models(p, catalog, { studioPrefs, state, L, renderCapsul
     renderOptGroup('orchestratorIcon', L('Orchestrator 图标', 'Orchestrator Icon'), mapLocalizedOptions(L, [['prism', '棱镜分流', 'Prism'], ['gravity', '引力核心', 'Gravity'], ['semicircle', '扇形声部', 'Fan'], ['none', '无', 'None']]), p.orchestratorIcon, 2, true, doc),
   ];
 
-  const activeTabNodes = state.fxStudioTab === 'slider' ? sliderTabNodes : state.fxStudioTab === 'orch' ? orchTabNodes : capsuleTabNodes;
+  const activeTabNodes = activeStudioTab === 'slider' ? sliderTabNodes : activeStudioTab === 'orch' ? orchTabNodes : capsuleTabNodes;
   const tabBtn = (id, label) =>
     h(
       'button',
@@ -240,81 +390,34 @@ export function renderL2Models(p, catalog, { studioPrefs, state, L, renderCapsul
         className: 'agy-ms-tab',
         role: 'tab',
         'data-ms-studio-tab': id,
-        'aria-selected': state.fxStudioTab === id ? 'true' : 'false',
+        'aria-selected': activeStudioTab === id ? 'true' : 'false',
       },
       label
     );
 
-  const execSelect = h(
-    'select',
-    { className: 'agy-ms-select', 'data-ms-host': 'orchestratorExecutorModel', disabled: !hostStoreReady, doc },
-    execOpts.map((o) =>
-      h('option', { value: String(o.value), selected: Number(execVal) === Number(o.value), doc }, o.label)
-    )
-  );
-
   const previewNode = typeof renderCapsulePreview === 'function' ? renderCapsulePreview(p, doc) : null;
 
-  return fragmentWithDoc(
-    doc,
-    renderSectionL(
-      L,
-      '胶囊与视觉主题',
-      'Capsule & Visual Themes',
-      [
-        previewNode,
+  return renderSectionL(
+    L,
+    '胶囊与视觉主题',
+    'Capsule & Visual Themes',
+    [
+      previewNode,
+      h(
+        'div',
+        { className: 'agy-ms-card-tabs', doc },
         h(
           'div',
-          { className: 'agy-ms-card-tabs', doc },
-          h(
-            'div',
-            { className: 'agy-ms-tabs is-3', role: 'tablist', 'aria-label': L('胶囊与主题配置分页', 'Capsule & theme tabs'), doc },
-            tabBtn('capsule', L('胶囊显示', 'Capsule')),
-            tabBtn('slider', L('滑条样式', 'Slider')),
-            tabBtn('orch', 'Orchestrator')
-          )
-        ),
-        activeTabNodes,
-      ],
-      '',
-      doc
-    ),
-    renderSectionL(
-      L,
-      '档位与模型列表',
-      'Tiers & Model List',
-      [
-        renderDrillRow(
-          'models-tiers',
-          L('按模型家族默认思考档位', 'Default Tier by Model Family'),
-          L('在模型菜单切换不同家族时默认选中的思考强度', 'Initial effort tier when picking a model family'),
-          L(`已设 ${tierCount} 项`, `${tierCount} set`),
-          doc
-        ),
-        renderDrillRow(
-          'models-hidden',
-          L('隐藏不常用模型', 'Hide Unused Models'),
-          L('动态勾选账号模型即可在底部选择器中隐藏', 'Hide rarely used models from the bottom picker'),
-          hiddenSum,
-          doc
-        ),
-      ],
-      '',
-      doc
-    ),
-    renderSectionL(
-      L,
-      'Orchestrator 执行器（重启持久保留）',
-      'Orchestrator Executor (Persistent)',
-      renderStackRow(
-        L('Orchestrator 执行器模型', 'Orchestrator Executor Model'),
-        L('开启 Orchestrator 开关后，负责执行搜索、编辑、构建与验证步骤的轻量模型', 'Faster model handling routine execution steps when Orchestrator is enabled'),
-        execSelect,
-        doc
+          { className: 'agy-ms-tabs is-3', role: 'tablist', 'aria-label': L('胶囊与主题配置分页', 'Capsule & theme tabs'), doc },
+          tabBtn('capsule', L('胶囊显示', 'Capsule')),
+          tabBtn('slider', L('滑条样式', 'Slider')),
+          tabBtn('orch', 'Orchestrator')
+        )
       ),
-      '',
-      doc
-    )
+      activeTabNodes,
+    ],
+    '',
+    doc
   );
 }
 
@@ -475,6 +578,9 @@ export function renderStepStreamPreview(mode, hideThinking, L, doc) {
 export function renderL2Stream(p, base, { studioPrefs, L, doc }) {
   const stepMode = studioPrefs.getStepStreamMode();
   const hideThinking = p.hideThinkingProse !== false;
+  const acMode = p.autoCompactMode === 'auto' ? L('全自动', 'Auto') : p.autoCompactMode === 'off' ? L('关闭', 'Off') : L('半自动', 'Semi');
+  const acMin = Math.max(1, Math.round((p.autoCompactMinWaitSec ?? 300) / 60));
+  const acSum = `${acMode} · ≥${p.autoCompactThresholdPct ?? 50}% / ${acMin}m`;
   return renderCard(
     [
       ...renderSwitchList(
@@ -507,6 +613,13 @@ export function renderL2Stream(p, base, { studioPrefs, L, doc }) {
         L('长代码块折叠与吸顶', 'Long Code Folding (>40 lines)'),
         L('超过 40 行的代码块自动折叠为预览并保持语言与复制栏吸顶', 'Collapses long code blocks with sticky language & copy bar'),
         base.modules?.claudeUxCodeFold !== false,
+        doc
+      ),
+      renderDrillRow(
+        'stream-auto-compact',
+        L('智能压缩上下文', 'Auto-Compact Context'),
+        L('长等待前趁热执行 /compact、高水位自动保护与原生插件同步', 'Warm /compact before long waits, high-water guard & plugin sync'),
+        acSum,
         doc
       ),
     ],
@@ -617,6 +730,8 @@ export function renderSettingsViewBody(viewName, { p, base, catalog, state, view
     'models-tiers': () => renderL3ModelTiers(p, catalog, viewCtx),
     'models-hidden': () => renderL3HiddenModels(p, catalog, viewCtx),
     'models-opus-gate': () => renderL3OpusGate(p, viewCtx),
+    'models-codex': () => renderL3Codex(p, viewCtx),
+    'models-theme': () => renderL3ModelsTheme(p, viewCtx),
     stream: () => renderL2Stream(p, base, viewCtx),
     'stream-auto-compact': () => renderL3AutoCompact(p, viewCtx),
     workspace: () => renderL2Workspace(p, base, viewCtx),
