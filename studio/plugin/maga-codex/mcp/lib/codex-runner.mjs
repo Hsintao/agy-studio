@@ -8,7 +8,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   canonicalizeMaybeMissingPath,
   evaluateRepoAccess,
@@ -17,9 +16,41 @@ import {
   redactMaskedOutput,
   resolvePolicyPaths,
 } from './codex-policy.mjs';
+import {
+  DEFAULT_ANALYSIS_SCHEMA_PATH,
+  DEFAULT_REVIEW_MODE,
+  DEFAULT_REVIEW_SCHEMA_PATH,
+  VALID_REVIEW_MODES,
+  buildCodexReviewPrompt,
+  mergeObservedCommands,
+  normalizeReviewMode,
+  resolveReviewSchemaPath,
+  validateAnalysisPayload,
+  validateReviewModePayload,
+  validateReviewPayload,
+} from './codex-review-modes.mjs';
+import {
+  SESSION_ID_RE,
+  recordCodexSessionBinding,
+  touchCodexSessionBinding,
+  verifyCodexSessionBinding,
+} from './codex-sessions.mjs';
 import { defaultIsPidAlive, killProcessTree, resolveCodexSpawnSpec } from './core.gen.mjs';
 
 export { DEFAULT_KILL_GRACE_MS, killProcessTree, resolveCodexExecutable, resolveCodexSpawnSpec } from './core.gen.mjs';
+export {
+  DEFAULT_ANALYSIS_SCHEMA_PATH,
+  DEFAULT_REVIEW_MODE,
+  DEFAULT_REVIEW_SCHEMA_PATH,
+  VALID_REVIEW_MODES,
+  buildCodexReviewPrompt,
+  mergeObservedCommands,
+  normalizeReviewMode,
+  resolveReviewSchemaPath,
+  validateAnalysisPayload,
+  validateReviewModePayload,
+  validateReviewPayload,
+};
 
 export const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
 export const MIN_TIMEOUT_MS = 5_000;
@@ -30,17 +61,11 @@ export const MAX_CONCURRENT_JOBS = 2;
 
 export const MODEL_ID_RE = /^[A-Za-z0-9][\w.:-]{0,127}$/;
 export const PROVIDER_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
-const VALID_VERDICTS = new Set(['APPROVE', 'REVISE', 'HOLD']);
-const VALID_SEVERITIES = new Set(['P0', 'P1', 'P2']);
 export const VALID_EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh']);
-const ROOT_KEYS = new Set(['verdict', 'summary', 'findings', 'commands_run']);
-const FINDING_KEYS = new Set(['severity', 'line_range', 'title', 'failure_scenario', 'minimal_fix']);
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-export const DEFAULT_REVIEW_SCHEMA_PATH = path.join(__dirname, 'review-schema.json');
 export const defaultActiveJobs = new Map();
 export const ACTIVE_JOBS = defaultActiveJobs;
+export const ACTIVE_REVIEW_SESSIONS = new Set();
 
 const isPlainObject = (val) => Boolean(val) && typeof val === 'object' && !Array.isArray(val);
 export const sanitizeEffortToken = (val, fallback = DEFAULT_REASONING_EFFORT) =>
@@ -81,65 +106,6 @@ export function validateFocusFiles(files, cwd, opts = {}) {
     normalized.push(rel ? rel.split(pathMod.sep).join('/') : '.');
   }
   return { ok: true, files: normalized };
-}
-
-export function buildCodexReviewPrompt(userPrompt, files = []) {
-  const cleanPrompt = String(userPrompt || '').trim();
-  const focusFiles = Array.isArray(files) ? files.map((f) => String(f || '').trim()).filter(Boolean).slice(0, 64) : [];
-  const header = [
-    'You are performing a read-only adversarial backend code review.',
-    'Constraints (MANDATORY):',
-    '- Report real, reproducible bugs and concrete design/concurrency/security defects ONLY.',
-    '- Cite exact `file:line` or `file:start-end` in each finding `line_range`.',
-    '- Emit at most 8 findings ordered by severity (P0 > P1 > P2); zero speculative defensive guards or style nits.',
-    '- Keep each `failure_scenario` and `minimal_fix` concise and actionable.',
-    '- When discussing live Windows desktop behavior that was not executed live, include `win32: unverified-live`.',
-    '- Record every read-only verification command you ran in `commands_run` (or `[]` if none).',
-  ];
-  if (focusFiles.length > 0) header.push('', 'Focus Files:', ...focusFiles.map((f) => `- ${f}`));
-  header.push('', 'Review Request:', cleanPrompt);
-  return header.join('\n');
-}
-
-/** Strict server-side JSON Schema validator matching review-schema.json. */
-export function validateReviewPayload(obj) {
-  const errors = [];
-  if (!isPlainObject(obj)) return { valid: false, errors: ['Root payload must be a JSON object'] };
-  for (const key of Object.keys(obj)) if (!ROOT_KEYS.has(key)) errors.push(`Unexpected root property: ${key}`);
-  for (const reqKey of ROOT_KEYS) if (!(reqKey in obj)) errors.push(`Missing required root property: ${reqKey}`);
-  if (!VALID_VERDICTS.has(obj.verdict)) errors.push(`Invalid verdict '${String(obj.verdict)}'`);
-  if (typeof obj.summary !== 'string' || !obj.summary.trim()) errors.push('summary must be a non-empty string');
-
-  if (!Array.isArray(obj.findings)) {
-    errors.push('findings must be an array');
-  } else {
-    obj.findings.forEach((item, idx) => {
-      if (!isPlainObject(item)) return errors.push(`findings[${idx}] must be an object`);
-      for (const key of Object.keys(item)) if (!FINDING_KEYS.has(key)) errors.push(`findings[${idx}] has unexpected property: ${key}`);
-      for (const reqKey of FINDING_KEYS) if (!(reqKey in item)) errors.push(`findings[${idx}] missing required property: ${reqKey}`);
-      if (!VALID_SEVERITIES.has(item.severity)) errors.push(`findings[${idx}].severity must be P0 | P1 | P2`);
-      for (const strKey of ['line_range', 'title', 'failure_scenario', 'minimal_fix']) {
-        if (typeof item[strKey] !== 'string' || !item[strKey].trim()) errors.push(`findings[${idx}].${strKey} must be a non-empty string`);
-      }
-    });
-  }
-  if (!Array.isArray(obj.commands_run) || obj.commands_run.some((c) => typeof c !== 'string')) errors.push('commands_run must be an array of strings');
-  if (errors.length > 0) return { valid: false, errors };
-  return {
-    valid: true,
-    value: {
-      verdict: obj.verdict,
-      summary: obj.summary.trim(),
-      findings: obj.findings.map((f) => ({
-        severity: f.severity,
-        line_range: f.line_range.trim(),
-        title: f.title.trim(),
-        failure_scenario: f.failure_scenario.trim(),
-        minimal_fix: f.minimal_fix.trim(),
-      })),
-      commands_run: obj.commands_run.map((c) => c.trim()).filter(Boolean),
-    },
-  };
 }
 
 export function estimateCodexCostUsd(model, usage = {}) {
@@ -195,13 +161,13 @@ export function consumeJsonlEvent(rawLineOrObj, acc) {
     const isCmdItem = item.type === 'command_execution' || item.type === 'exec_command' || item.type === 'shell_command';
     if (isCmdItem && ev.type === 'item.completed') {
       const rawCmd = Array.isArray(item.command) ? item.command.join(' ') : typeof item.command === 'string' ? item.command : typeof item.cmd === 'string' ? item.cmd : '';
-      const clean = redactMaskedOutput(rawCmd);
+      const clean = redactMaskedOutput(rawCmd).trim();
       if (clean && !acc._seenCmds.has(clean) && acc.commands_run.length < 128) { acc._seenCmds.add(clean); acc.commands_run.push(clean); }
     }
   }
   if (ev.type === 'exec_command_end' && ev.command) {
     const rawCmd = Array.isArray(ev.command) ? ev.command.join(' ') : String(ev.command);
-    const clean = redactMaskedOutput(rawCmd);
+    const clean = redactMaskedOutput(rawCmd).trim();
     if (clean && !acc._seenCmds.has(clean) && acc.commands_run.length < 128) { acc._seenCmds.add(clean); acc.commands_run.push(clean); }
   }
 }
@@ -408,11 +374,11 @@ export async function killAllActiveJobs(reason = 'shutdown', opts = {}) {
   return { ok: true, count: results.length, killed: results };
 }
 
-function readAndValidateOutputFile(outPath, fsMod) {
+function readAndValidateOutputFile(outPath, fsMod, mode = DEFAULT_REVIEW_MODE) {
   if (!fsMod.existsSync(outPath)) return { ok: false, details: ['Codex exited 0 without writing -o result.json'] };
   try {
     const parsed = JSON.parse(fsMod.readFileSync(outPath, 'utf8'));
-    const v = validateReviewPayload(parsed);
+    const v = validateReviewModePayload(mode, parsed);
     return v.valid ? { ok: true, value: v.value } : { ok: false, details: v.errors };
   } catch (err) {
     return { ok: false, details: [`Malformed JSON in result file: ${err?.message || err}`] };
@@ -429,17 +395,35 @@ export function appendTelemetryReceipt(entry, opts = {}) {
 }
 
 export async function runCodexReview(params = {}, opts = {}) {
-  const fsMod = opts.fsMod || fs;
+  const fsMod = opts.fsMod || opts.fsImpl || fs;
   const spawnFn = opts.spawnFn || spawn;
   const killFn = opts.killFn || process.kill;
   const nowFn = opts.now || Date.now;
   const env = opts.env || process.env;
   const platform = opts.platform || process.platform;
   const registry = opts.jobRegistry || defaultActiveJobs;
+  const activeSessions = opts.activeSessions || ACTIVE_REVIEW_SESSIONS;
   const codexBin = opts.codexBin || 'codex';
   const maxConcurrent = Number.isFinite(opts.maxConcurrentJobs) && opts.maxConcurrentJobs >= 1 ? Math.floor(opts.maxConcurrentJobs) : MAX_CONCURRENT_JOBS;
 
   if (typeof params.prompt !== 'string' || !params.prompt.trim()) return { ok: false, error: 'invalid_prompt', message: 'prompt must be a non-empty string' };
+  const modeCheck = normalizeReviewMode(params.mode);
+  if (!modeCheck.ok) {
+    return { ok: false, error: 'invalid_review_mode', code: 'invalid_review_mode', mode: modeCheck.mode, message: `Invalid Codex review mode '${modeCheck.mode}'. Expected 'code_review' or 'analysis'.` };
+  }
+  const reviewMode = modeCheck.mode;
+
+  const hasSessionId = params.session_id !== undefined && params.session_id !== null;
+  let sessionId = null;
+  if (hasSessionId) {
+    sessionId = typeof params.session_id === 'string' ? params.session_id.trim() : '';
+    if (!SESSION_ID_RE.test(sessionId)) {
+      return { ok: false, error: 'invalid_session_id', code: 'invalid_session_id', message: `Invalid Codex session_id '${String(params.session_id || '')}'.` };
+    }
+  }
+  const isResume = Boolean(sessionId);
+  const isEphemeral = !isResume && params.ephemeral !== false;
+
   const access = evaluateRepoAccess(params.cwd, opts);
   if (!access.allowed) return { ok: false, error: access.code, message: access.reason, repo_access: access };
 
@@ -456,6 +440,22 @@ export async function runCodexReview(params = {}, opts = {}) {
   }
   const model = modelCheck.model;
 
+  if (isResume) {
+    const bindingCheck = verifyCodexSessionBinding({
+      session_id: sessionId,
+      canonical_cwd: access.cwd,
+      mode: reviewMode,
+      provider_id: access.transport?.providerId || '',
+      base_url: access.transport?.baseUrl || '',
+    }, { ...opts, fsMod });
+    if (!bindingCheck.ok) {
+      return { ok: false, error: bindingCheck.code, code: bindingCheck.code, message: bindingCheck.message, session_id: sessionId };
+    }
+    if (activeSessions.has(sessionId)) {
+      return { ok: false, error: 'session_busy', code: 'session_busy', message: `Codex session '${sessionId}' is already active.`, session_id: sessionId };
+    }
+  }
+
   if (registry.size >= maxConcurrent) {
     return { ok: false, error: 'codex_concurrency_limit', message: `Maximum concurrent Codex reviews reached (${registry.size}/${maxConcurrent}).`, active_jobs: registry.size, max_concurrent_jobs: maxConcurrent };
   }
@@ -470,16 +470,26 @@ export async function runCodexReview(params = {}, opts = {}) {
   const startedAt = nowFn();
   const tmpDir = fsMod.mkdtempSync(path.join(opts.tmpBaseDir || os.tmpdir(), `maga-codex-job-${jobId}-`));
   const outPath = path.join(tmpDir, 'result.json');
-  const fullPrompt = buildCodexReviewPrompt(params.prompt, filesCheck.files);
+  const schemaPath = resolveReviewSchemaPath(reviewMode, opts);
+  const fullPrompt = buildCodexReviewPrompt(params.prompt, filesCheck.files, { mode: reviewMode, isResume, sessionId });
 
-  const rawArgs = ['exec', '-m', model];
+  const rawArgs = isResume
+    ? ['exec', '-C', access.cwd, '--sandbox', 'read-only', 'resume', '-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"']
+    : ['exec', '-m', model];
   if (providerId) rawArgs.push('-c', `model_provider="${providerId}"`);
-  rawArgs.push('-c', `model_reasoning_effort="${effort}"`, '-c', 'approval_policy="never"', '--sandbox', 'read-only', '--ephemeral', '--output-schema', opts.schemaPath || DEFAULT_REVIEW_SCHEMA_PATH, '--json', '-o', outPath, '-C', access.cwd, '--', '-');
+  if (isResume) {
+    rawArgs.push('-m', model, '-c', `model_reasoning_effort="${effort}"`, '--json', '--output-schema', schemaPath, '-o', outPath, sessionId, '-');
+  } else {
+    rawArgs.push('-c', `model_reasoning_effort="${effort}"`, '-c', 'approval_policy="never"', '--sandbox', 'read-only');
+    if (isEphemeral) rawArgs.push('--ephemeral');
+    rawArgs.push('--output-schema', schemaPath, '--json', '-o', outPath, '-C', access.cwd, '--', '-');
+  }
   const spawnSpec = !opts.spawnFn || opts.resolveSpawnSpec ? resolveCodexSpawnSpec(codexBin, rawArgs, opts) : { command: codexBin, args: rawArgs, spawnOptsPatch: {} };
   const childEnv = opts.codexHome ? { ...env, CODEX_HOME: opts.codexHome } : { ...env };
 
   const jsonlAcc = createJsonlAccumulator();
   let stdoutLineBuf = '', stderrBuf = '', spawnError = null, timedOut = false, childExited = false, cleanupUnresolved = false, activeChild = null;
+  if (isResume) activeSessions.add(sessionId);
   const job = { jobId, pid: null, cwd: access.cwd, model, startedAt, status: 'running', cancelReason: null, killPromise: null, child: null, platform, killFn, spawnFn, killGraceMs: opts.killGraceMs, onAfterKill: null };
   registry.set(jobId, job);
 
@@ -525,12 +535,47 @@ export async function runCodexReview(params = {}, opts = {}) {
       }, timeoutMs);
     });
 
-    const { usage } = finalizeJsonlAccumulator(jsonlAcc);
+    const parsedEvents = finalizeJsonlAccumulator(jsonlAcc);
+    const { usage } = parsedEvents;
+    const resolvedSessionId = isResume
+      ? (parsedEvents.thread_id || sessionId)
+      : (!isEphemeral && parsedEvents.thread_id && SESSION_ID_RE.test(parsedEvents.thread_id) ? parsedEvents.thread_id : null);
+    let sessionBindingWarning = null;
+    if (!isResume && !isEphemeral && resolvedSessionId) {
+      try {
+        const bindRes = recordCodexSessionBinding({
+          session_id: resolvedSessionId,
+          canonical_cwd: access.cwd,
+          mode: reviewMode,
+          provider_id: access.transport.providerId || '',
+          base_url: access.transport.baseUrl || '',
+        }, { ...opts, fsMod, now: nowFn });
+        if (bindRes && bindRes.ok === false) {
+          sessionBindingWarning = `Session binding could not be persisted (${bindRes.error || 'write_failed'}); codex_review resume will fail closed for this session_id.`;
+        }
+      } catch (err) {
+        sessionBindingWarning = `Session binding could not be persisted (${err?.code || err?.message || 'write_failed'}); codex_review resume will fail closed for this session_id.`;
+      }
+    } else if (isResume && !spawnError) {
+      try {
+        touchCodexSessionBinding(sessionId, { ...opts, fsMod, now: nowFn });
+      } catch {}
+    }
+
     const wallMs = Math.max(0, nowFn() - startedAt);
     const estimatedCostUsd = estimateCodexCostUsd(model, usage);
     const gitStat = collectGitStat(access.cwd, opts);
     const unresolvedNow = Boolean(cleanupUnresolved && !childExited);
-    const fail = (error, extra = {}) => ({ ok: false, error, job_id: jobId, wall_ms: wallMs, usage, estimated_cost_usd: estimatedCostUsd, git_stat: gitStat, ...(unresolvedNow ? { cleanup_unresolved: true } : {}), ...extra });
+    const sessionMeta = {
+      mode: reviewMode,
+      ...(resolvedSessionId ? { session_id: resolvedSessionId } : {}),
+      ...(sessionBindingWarning ? { session_resumable: false, session_binding_warning: sessionBindingWarning } : {}),
+    };
+    const fail = (error, extra = {}) => ({
+      ok: false, error, job_id: jobId, ...sessionMeta, commands_run: parsedEvents.commands_run,
+      wall_ms: wallMs, usage, estimated_cost_usd: estimatedCostUsd, git_stat: gitStat,
+      ...(unresolvedNow ? { cleanup_unresolved: true } : {}), ...extra,
+    });
 
     let result;
     if (spawnError) result = fail(spawnError.code === 'ENOENT' ? 'codex_binary_missing' : 'codex_spawn_failed', { message: redactMaskedOutput(spawnError.message || String(spawnError)) });
@@ -538,17 +583,50 @@ export async function runCodexReview(params = {}, opts = {}) {
     else if (job.cancelReason) result = fail(job.cancelReason === 'mcp_disconnect' ? 'codex_aborted' : 'codex_cancelled', { reason: job.cancelReason });
     else if (exitInfo.code !== 0) result = fail('codex_exec_failed', { exit_code: exitInfo.code, signal: exitInfo.signal, stderr_excerpt: redactMaskedOutput(stderrBuf).slice(0, 500) });
     else {
-      const checked = readAndValidateOutputFile(outPath, fsMod);
-      result = checked.ok
-        ? { ok: true, job_id: jobId, model, reasoning_effort: effort, ...checked.value, git_stat: gitStat, usage, estimated_cost_usd: estimatedCostUsd, wall_ms: wallMs, transport: access.transport }
-        : fail('invalid_review_schema', { details: checked.details });
+      const checked = readAndValidateOutputFile(outPath, fsMod, reviewMode);
+      if (!checked.ok) {
+        result = fail(reviewMode === 'analysis' ? 'invalid_analysis_schema' : 'invalid_review_schema', { details: checked.details });
+      } else {
+        const mergedCmds = mergeObservedCommands(checked.value.commands_run, parsedEvents.commands_run);
+        result = {
+          ok: true,
+          job_id: jobId,
+          ...sessionMeta,
+          model,
+          reasoning_effort: effort,
+          ...checked.value,
+          commands_run: mergedCmds,
+          ...(sessionBindingWarning && reviewMode === 'analysis' ? { open_risks: [...checked.value.open_risks, sessionBindingWarning] } : {}),
+          git_stat: gitStat,
+          usage,
+          estimated_cost_usd: estimatedCostUsd,
+          wall_ms: wallMs,
+          transport: access.transport,
+        };
+      }
     }
 
     appendTelemetryReceipt({
-      ts: new Date(nowFn()).toISOString(), kind: 'review', job_id: jobId, ok: result.ok, error: result.ok ? null : result.error,
-      cwd: access.cwd, model, reasoning_effort: effort, provider_id: access.transport.providerId,
-      is_third_party_relay: access.transport.isThirdPartyRelay, verdict: result.ok ? result.verdict : null,
-      findings_count: result.ok ? result.findings.length : 0, wall_ms: result.wall_ms, usage: result.usage, estimated_cost_usd: result.estimated_cost_usd,
+      ts: new Date(nowFn()).toISOString(),
+      kind: reviewMode === 'analysis' ? 'analysis' : 'review',
+      mode: reviewMode,
+      resumed: isResume,
+      job_id: jobId,
+      session_id: resolvedSessionId,
+      ok: result.ok,
+      error: result.ok ? null : result.error,
+      cwd: access.cwd,
+      model,
+      reasoning_effort: effort,
+      provider_id: access.transport.providerId,
+      is_third_party_relay: access.transport.isThirdPartyRelay,
+      verdict: result.ok ? result.verdict : null,
+      ...(reviewMode === 'analysis'
+        ? { evidence_count: result.ok ? result.verified_evidence.length : 0 }
+        : { findings_count: result.ok ? result.findings.length : 0 }),
+      wall_ms: result.wall_ms,
+      usage: result.usage,
+      estimated_cost_usd: result.estimated_cost_usd,
     }, opts);
     return result;
   } finally {
@@ -558,6 +636,7 @@ export async function runCodexReview(params = {}, opts = {}) {
       const lateClean = () => {
         if (lateCleaned) return;
         lateCleaned = true;
+        if (isResume) activeSessions.delete(sessionId);
         registry.delete(jobId);
         removeActivePid(jobId, opts);
       };
@@ -565,6 +644,7 @@ export async function runCodexReview(params = {}, opts = {}) {
       activeChild.once?.('close', lateClean);
       if (childExited) lateClean();
     } else {
+      if (isResume) activeSessions.delete(sessionId);
       registry.delete(jobId);
       removeActivePid(jobId, opts);
     }

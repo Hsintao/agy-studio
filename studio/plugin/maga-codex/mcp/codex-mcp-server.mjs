@@ -39,18 +39,31 @@ export const MCP_TOOLS = Object.freeze([
   {
     name: 'codex_review',
     description:
-      'Run an optional read-only cross-family backend code review via local OpenAI Codex CLI (--sandbox read-only --ephemeral) with relay repo allowlist enforcement and strict schema output.',
+      'Run an optional read-only cross-family backend code review or architecture/design analysis via local OpenAI Codex CLI (--sandbox read-only) with relay repo allowlist enforcement, strict schema output, and optional read-only session resume.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       required: ['cwd', 'prompt'],
       properties: {
         cwd: { type: 'string', description: 'Absolute repository or worktree directory path.' },
-        prompt: { type: 'string', description: 'Focused review instructions, diff scope, and invariants (no secrets).' },
+        prompt: { type: 'string', description: 'Focused review or analysis instructions, diff scope, and invariants (no secrets).' },
         files: {
           type: 'array',
           items: { type: 'string' },
           description: 'Optional list of focus file paths contained within cwd.',
+        },
+        mode: {
+          type: 'string',
+          enum: ['code_review', 'analysis'],
+          description: 'Optional mode: code_review (default adversarial findings) or analysis (architecture/design/experiment evaluation with verified_evidence).',
+        },
+        ephemeral: {
+          type: 'boolean',
+          description: 'Pass --ephemeral on new runs (default true). Set false to persist a read-only session_id for follow-up turns.',
+        },
+        session_id: {
+          type: 'string',
+          description: 'Optional session_id from an earlier non-ephemeral codex_review run to resume strictly under --sandbox read-only (must match cwd, mode, and provider).',
         },
         model: { type: 'string', description: 'Optional Codex model override.' },
         reasoning_effort: {
@@ -205,7 +218,7 @@ export async function handleToolCall(name, rawArgs = {}, runtimeOpts = {}) {
   const registry = runtimeOpts.jobRegistry || defaultActiveJobs;
 
   if (name === 'codex_review') {
-    const cleanArgs = pickFields(args, ['cwd', 'prompt', 'files', 'model', 'reasoning_effort', 'timeout_sec']);
+    const cleanArgs = pickFields(args, ['cwd', 'prompt', 'files', 'mode', 'ephemeral', 'session_id', 'model', 'reasoning_effort', 'timeout_sec']);
     const res = await runnerFn(cleanArgs, runtimeOpts);
     return makeToolResultPayload(res, !res?.ok);
   }

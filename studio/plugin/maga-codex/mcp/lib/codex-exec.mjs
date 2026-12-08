@@ -355,6 +355,7 @@ export function buildCodexExecPrompt(userPrompt, ownedFiles = [], { isResume = f
     '- NEVER modify `.git/`, `.githooks/`, `.agents/`, `AGENTS.md`, or `GEMINI.md` (root or nested).',
     '- NEVER run `git push`, `git reset --hard`, or write outside the worktree.',
     '- Run targeted local verification for your changes and return exact JSON matching the output schema.',
+    '- If sandbox restrictions (e.g. loopback bind EPERM or blocked host services) prevent a required verification check, keep `status: "PARTIAL"` (never report `"DONE"` for unrun required checks) and clearly separate completed edits/checks from the exact host-run verification commands pending for the parent agent inside `risks_or_notes`.',
     '',
     'Owned Files Scope:',
     ...scopeList,
