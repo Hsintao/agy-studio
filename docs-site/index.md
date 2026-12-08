@@ -4,7 +4,7 @@ layout: home
 hero:
   name: AGY Studio
   text: Spawning parallel agents is easy. Trusting what they merge is not.
-  tagline: Git worktree isolation, real exit-code merge verification, multi-model races on dirty edits, and local-loopback phone approvals for Google Antigravity Desktop.
+  tagline: Git worktree isolation, real exit-code merge verification, parallel subagents, and phone approvals for Google Antigravity Desktop.
   image:
     src: /images/icons/hero-emblem.png
     alt: AGY Studio Emblem
@@ -25,13 +25,13 @@ features:
     link: /workflows/verify-and-land
     linkText: Verify & Land
   - title: Isolated Worktrees & Dry-Run Rules
-    details: Bind each chat to its own Git worktree, match guardrails to repo type, replay stricter rules against local history first, and roll back across 10 snapshots.
+    details: Bind each chat to its own Git worktree, and choose the Git workflow policy for each repository.
     link: /projects/worktrees-and-governance
     linkText: Worktrees & Rules
-  - title: Multi-Model Races & Parallel Subagents
-    details: Fork dirty local edits to race 2–3 models with cross-model test suites, or dispatch read-only scouts, disjoint-file workers, and independent verifiers.
-    link: /workflows/fleet-and-race
-    linkText: Fleet & Race
+  - title: Parallel Subagents
+    details: Delegate to read-only scouts, workers with disjoint file scopes, runners, and independent verifiers.
+    link: /workflows/parallel-subagents
+    linkText: Parallel Subagents
   - title: Continuity & Mobile Approvals
     details: Resume dropped runs, compact on a warm prompt cache, pin goals across compactions, and approve blocked prompts from a loopback PWA or Android app.
     link: /remote/remote-control
@@ -85,7 +85,7 @@ Read https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md an
 
 <div class="agy-home-band">
 <div class="agy-tour-header">
-<h2>Fork → Race → Verify → Land</h2>
+<h2>Worktrees → Verify → Land</h2>
 <p>Jump straight to the workflow reference you need.</p>
 </div>
 <div class="agy-tour-grid">
@@ -96,17 +96,17 @@ Read https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md an
 <div class="agy-tour-body">
 <span class="agy-tour-tag is-rose">Worktrees &amp; Hub</span>
 <h3 class="agy-tour-title">Multi-Repo Worktrees &amp; Dry-Run Guardrails</h3>
-<p class="agy-tour-desc">Isolate chats per Git worktree, replay stricter rules against local history first, and track every active repo from one calm hub.</p>
+<p class="agy-tour-desc">Isolate chats per Git worktree, set repository guardrails, and track active projects in Projects.</p>
 </div>
 </a>
-<a class="agy-tour-card" :href="withBase('/workflows/fleet-and-race')">
+<a class="agy-tour-card" :href="withBase('/workflows/parallel-subagents')">
 <div class="agy-tour-media">
-<img :src="withBase('/images/demo-fork-race-v2.webp')" alt="Fork &amp; Race parallel model comparison across isolated Git worktrees" />
+<img :src="withBase('/images/demo-autonomy-capsule-v2.webp')" alt="AGY Studio autonomy capsule beside the composer" />
 </div>
 <div class="agy-tour-body">
 <span class="agy-tour-tag is-terra">Parallel Agents</span>
-<h3 class="agy-tour-title">Fork Dirty Edits &amp; Race 2–3 Models</h3>
-<p class="agy-tour-desc">Compare models in isolated worktrees using cross-model test suites, or coordinate read-only scouts and disjoint-file workers.</p>
+<h3 class="agy-tour-title">Delegate to Parallel Subagents</h3>
+<p class="agy-tour-desc">Keep research and implementation in separate contexts, then have an independent verifier check the result.</p>
 </div>
 </a>
 <a class="agy-tour-card" :href="withBase('/remote/remote-control')">

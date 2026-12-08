@@ -9,6 +9,7 @@
  * - Precomputes a `local-only` vs `git-tracked` Target Path Routing Table via read-only Git checks
  *   so approved skills/rules never hit `guard-main-branch` or get wiped on `wt:clean`.
  */
+import { transcriptPaths } from '../../core/shared/transcript.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -30,12 +31,14 @@ import {
   loadConversationWorktreeMap,
   normalizeRealPath,
 } from '../../core/daemon/worktrees.mjs';
-import { getRealPathPreserveCase } from '../plugin/maga-git-workflow/lib/worktree-core.mjs';
+import { getRealPathPreserveCase } from '../../core/shared/git-paths.mjs';
 import { readAuthorizedProjectCatalog } from './inbox-git-scan.mjs';
 import {
   DEFAULT_MAX_HARVEST_BYTES,
   DEFAULT_MAX_USER_TURNS,
+  extractCorrectionOutcomePairs,
   harvestTranscriptSignals,
+  scanRuleStructuralRot,
 } from './learn-harvest.mjs';
 import { renderLearnPackArchiveMarkdown, renderLearnPackPromptWithMeta } from './learn-prompt.mjs';
 import { isSubagentConversationFromDb } from './opus-gate-service.mjs';
@@ -354,7 +357,7 @@ export function discoverProjectTopLevelChats(
         let ts = parseTimestampAny(bind.updatedAt);
         if (!ts) {
           try {
-            const logFile = path.join(dirs.brainDir, path.basename(cid), '.system_generated', 'logs', 'transcript_full.jsonl');
+            const logFile = transcriptPaths(path.basename(cid), { brainDir: dirs.brainDir })?.full;
             const st = fs.statSync(logFile, { throwIfNoEntry: false });
             if (st?.mtimeMs) ts = Math.floor(st.mtimeMs);
           } catch {}
@@ -452,6 +455,7 @@ export async function buildLearnPackAsync(payload = {}, opts = {}) {
 
   const pivotGroups = new Map(); // sig -> { ...sample, cids: Set, count }
   const chatInterventions = [];
+  const correctionOutcomePairs = [];
 
   for (let idx = 0; idx < discovery.chats.length; idx += 1) {
     const chat = discovery.chats[idx];
@@ -470,6 +474,22 @@ export async function buildLearnPackAsync(payload = {}, opts = {}) {
     const fallbackTs = chat.updatedAt || nowMs;
     if (harvested.lastEventMs > maxObservedTs) maxObservedTs = harvested.lastEventMs;
     if (chat.updatedAt > maxObservedTs) maxObservedTs = chat.updatedAt;
+
+    const corrRes = extractCorrectionOutcomePairs(chat.id, {
+      brainDir: dirs.brainDir,
+      fsImpl,
+      maxBytes: opts.maxBytes || DEFAULT_MAX_HARVEST_BYTES,
+      repoRoot: resolvedDir,
+    });
+    for (const cp of corrRes.pairs || []) {
+      const evTs = cp.ts || harvested.lastEventMs || fallbackTs;
+      if (evTs > maxObservedTs) maxObservedTs = evTs;
+      if (evTs <= effectiveFloorMs) {
+        olderSignalCount += 1;
+        continue;
+      }
+      correctionOutcomePairs.push(cp);
+    }
 
     const freshPivots = [];
     for (const p of harvested.pivotPairs) {
@@ -533,8 +553,31 @@ export async function buildLearnPackAsync(payload = {}, opts = {}) {
 
   const recurringPivots = allPivots.filter((p) => p.chatCount >= 2);
   const singletonPivots = allPivots.filter((p) => p.chatCount === 1);
+  correctionOutcomePairs.sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0));
 
-  if (allPivots.length === 0 && chatInterventions.length === 0) {
+  let structuralRotFindings = [];
+  if (resolvedDir) {
+    const skipGitForNonGitMock =
+      !opts.execGitImpl &&
+      typeof opts.execGitAsync === 'function' &&
+      !fsImpl.existsSync(path.join(resolvedDir, '.git'));
+    if (!skipGitForNonGitMock) {
+      const rotRes = await scanRuleStructuralRot(resolvedDir, {
+        fsImpl,
+        ...(typeof opts.execGitImpl === 'function' ? { execGitImpl: opts.execGitImpl } : {}),
+      });
+      if (rotRes.ok && Array.isArray(rotRes.findings)) {
+        structuralRotFindings = rotRes.findings;
+      }
+    }
+  }
+
+  if (
+    allPivots.length === 0 &&
+    chatInterventions.length === 0 &&
+    correctionOutcomePairs.length === 0 &&
+    structuralRotFindings.length === 0
+  ) {
     return {
       ok: true,
       empty: true,
@@ -545,6 +588,8 @@ export async function buildLearnPackAsync(payload = {}, opts = {}) {
       scannedChats,
       watermarkMs: activeState.watermarkMs || 0,
       hasOlderInWindow: olderSignalCount > 0,
+      correctionPairCount: 0,
+      structuralRotCount: 0,
     };
   }
 
@@ -569,6 +614,8 @@ export async function buildLearnPackAsync(payload = {}, opts = {}) {
     recurringPivots,
     singletonPivots,
     chatInterventions,
+    correctionOutcomePairs,
+    structuralRotFindings,
     routingTable,
     priorPromotedDiff,
   });
@@ -589,6 +636,8 @@ export async function buildLearnPackAsync(payload = {}, opts = {}) {
     recurringPivots,
     singletonPivots,
     chatInterventions,
+    correctionOutcomePairs,
+    structuralRotFindings,
     routingTable,
     priorPromotedDiff,
     archivePath,
@@ -640,6 +689,8 @@ export async function buildLearnPackAsync(payload = {}, opts = {}) {
     recurringCount: recurringPivots.length,
     singletonCount: singletonPivots.length,
     interventionChatCount: chatInterventions.length,
+    correctionPairCount: correctionOutcomePairs.length,
+    structuralRotCount: structuralRotFindings.length,
     nextWatermarkMs,
     targetHashes: curTargetHashes,
     priorPromotedDiff,

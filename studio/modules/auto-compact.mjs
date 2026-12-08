@@ -10,6 +10,7 @@
  *   - `'off'`: immediately dismisses any queued request and stays quiet.
  */
 import { getActiveRouteCid, isComposerRunning, isHandoffBusy, L } from '../core/env.mjs';
+import { desktopRpc } from '../shared/rpc-client.mjs';
 
 export function createAutoCompactRuntime({
   studioPrefs,
@@ -151,10 +152,8 @@ export function createAutoCompactRuntime({
       }
     }
     clearCachedRequest(cid, req.id);
-    if (typeof window?.__agProjectCall === 'function') {
-      Promise.resolve(
-        window.__agProjectCall('dismissAutoCompactRequest', { cascadeId: cid, requestId: req.id || '' }, 3000)
-      ).catch(() => {});
+    if (desktopRpc.isAvailable()) {
+      desktopRpc.compact.request.dismiss({ cascadeId: cid, requestId: req.id || '' });
     }
     emitChange();
     return true;
@@ -163,17 +162,16 @@ export function createAutoCompactRuntime({
   async function executeClaimAndCompact(cid = getActiveRouteCid(), reqArg = null, { requireEmptyDraft = true } = {}) {
     const req = reqArg || getCachedEntry(cid)?.data?.request || null;
     if (disposed || inFlightClaim || !cid || !req || !req.id) return false;
-    if (typeof window?.__agProjectCall !== 'function') return false;
+    if (!desktopRpc.isAvailable()) return false;
     const bridgeTrigger = window.__agClaudeUxBridge?.triggerConversationCompact;
     if (typeof bridgeTrigger !== 'function') return false;
 
     inFlightClaim = true;
     emitChange();
     try {
-      const claimRes = await window.__agProjectCall(
-        'claimAutoCompactRequest',
+      const claimRes = await desktopRpc.compact.request.claim(
         { cascadeId: cid, requestId: req.id },
-        3000
+        { timeoutMs: 3000 }
       );
       if (disposed || !claimRes?.matched || !claimRes?.claimToken) {
         clearCachedRequest(cid, req.id);
@@ -187,22 +185,21 @@ export function createAutoCompactRuntime({
 
       const token = claimRes.claimToken;
       if (getLiveMode() === 'off') {
-        await window.__agProjectCall('dismissAutoCompactRequest', { cascadeId: cid, requestId: req.id }, 3000).catch(() => {});
+        await desktopRpc.compact.request.dismiss({ cascadeId: cid, requestId: req.id });
         clearCachedRequest(cid, req.id);
         return false;
       }
 
       if (getActiveRouteCid() !== cid || isCompactGateBusy(cid)) {
-        await window.__agProjectCall(
-          'releaseAutoCompactRequest',
+        await desktopRpc.compact.request.release(
           { cascadeId: cid, requestId: req.id, claimToken: token },
-          3000
-        ).catch(() => {});
+          { timeoutMs: 3000 }
+        );
         return false;
       }
 
       if (getBridgeCompactStatus(cid) !== 'idle') {
-        await window.__agProjectCall('dismissAutoCompactRequest', { cascadeId: cid, requestId: req.id }, 3000).catch(() => {});
+        await desktopRpc.compact.request.dismiss({ cascadeId: cid, requestId: req.id });
         clearCachedRequest(cid, req.id);
         return false;
       }
@@ -213,30 +210,27 @@ export function createAutoCompactRuntime({
 
       if (submitted) {
         handledRequestIds.add(req.id);
-        let commitRes = await window.__agProjectCall(
-          'commitAutoCompactRequest',
+        let commitRes = await desktopRpc.compact.request.commit(
           { cascadeId: cid, requestId: req.id, claimToken: token },
-          3000
-        ).catch(() => null);
+          { timeoutMs: 3000 }
+        );
         if (!disposed && !commitRes?.matched) {
           await new Promise((r) => setTimeout(r, commitRetryDelayMs));
           if (!disposed) {
-            await window.__agProjectCall(
-              'commitAutoCompactRequest',
+            await desktopRpc.compact.request.commit(
               { cascadeId: cid, requestId: req.id, claimToken: token },
-              3000
-            ).catch(() => null);
+              { timeoutMs: 3000 }
+            );
           }
         }
         clearCachedRequest(cid, req.id);
         return true;
       }
 
-      await window.__agProjectCall(
-        'releaseAutoCompactRequest',
+      await desktopRpc.compact.request.release(
         { cascadeId: cid, requestId: req.id, claimToken: token },
-        3000
-      ).catch(() => {});
+        { timeoutMs: 3000 }
+      );
       fallbackPillIds.add(req.id);
       return false;
     } finally {
@@ -283,7 +277,7 @@ export function createAutoCompactRuntime({
   }
 
   function fetchStatus(cid, { force = false, allowRetry = false, retryIndex = 0 } = {}) {
-    if (disposed || !cid || typeof window?.__agProjectCall !== 'function') return;
+    if (disposed || !cid || !desktopRpc.isAvailable()) return;
     const mode = getLiveMode();
     const prev = getCachedEntry(cid);
     if (!force && prev && Date.now() - prev.ts < 8000 && !prev.inFlight) {
@@ -299,7 +293,8 @@ export function createAutoCompactRuntime({
       inFlight: true,
       data: prev?.data || null,
     });
-    Promise.resolve(window.__agProjectCall('getAutoCompactStatus', { cascadeId: cid }, 3000))
+    desktopRpc.compact.status
+      .get({ cascadeId: cid })
       .then((res) => {
         const cur = getCachedEntry(cid);
         if (!cur || cur.reqGen !== myGen) return;

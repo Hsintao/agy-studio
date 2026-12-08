@@ -10,10 +10,10 @@ export const THEME_PALETTES = Object.freeze([
     name: '默认经典',
     tagline: 'AGY Studio 原生暖橙',
     lightBg: '#ffffff',
-    darkBg: '#0c0c0e',
+    darkBg: '#0f0e13',
     swatches: {
       light: { bg: '#ffffff', surface: '#f4f4f1', accent: '#d97757' },
-      dark: { bg: '#0c0c0e', surface: '#1e2026', accent: '#e18463' },
+      dark: { bg: '#0f0e13', surface: '#18171d', accent: '#f07a52' },
     },
   },
   {

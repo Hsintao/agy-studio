@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { inspectGitSummary } from '../studio/plugin/maga-opus-gate/hooks/lib/git-landing.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const realpathNative = fs.realpathSync.native || fs.realpathSync;
@@ -29,6 +30,7 @@ const {
   getOpusGateStatus,
   dismissOpusGateProposal,
   buildOpusHandoffBrief,
+  buildBoostHandoffBrief,
   writeOpusGateProposal,
   readOpusGateProposal,
   handleOpusGateRpc,
@@ -37,6 +39,7 @@ const {
   GATE_DEFAULT_PREFS,
   evaluateHookEvent,
   evaluatePreflight,
+  evaluateSwarmModelDecl,
   clearGateState,
   isSelfOrHigherModel,
   detectLandingAction,
@@ -85,6 +88,25 @@ function readProposal(dirs, cid) {
   const f = proposalFile(dirs, cid);
   return fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : null;
 }
+
+const makeHookOpts = (dirs, now = 900_000) => (extra = {}) => ({
+  stateDir: dirs.stateDir,
+  studioPrefsFile: dirs.studioPrefsFile,
+  quotaStateFile: dirs.quotaStateFile,
+  proposalsDir: dirs.proposalsDir,
+  pluginDataDir: dirs.pluginDataDir,
+  now,
+  ...extra,
+});
+const writePrefs = (dirs, patch = {}) =>
+  fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, ...patch }));
+const writeQuota = (dirs, quota, updatedAt = 900_000) =>
+  fs.writeFileSync(dirs.quotaStateFile, JSON.stringify({ schema: 1, updatedAt, ...quota }));
+const makePillDom = (cid, lang = 'zh-CN') =>
+  new JSDOM(
+    `<!doctype html><html data-ag-ux-lang="${lang}"><body><div id="antigravity.agentSidePanelInputBox"><div data-lexical-editor="true"></div><div class="agy-composer-footer"><div class="left-group"><span>anchor</span></div><div class="right-group"></div></div></div></body></html>`,
+    { url: `http://127.0.0.1/c/${cid}` }
+  );
 
 async function withMockDom(dom, fn) {
   const keys = ['window', 'document', 'location', 'localStorage'];
@@ -164,33 +186,47 @@ test('prefs defaults and sanitization handle Review Gate fields, parity, and bou
     stop: true,
   });
 
-  const valid = sanitizeStudioPrefs({
+  const legacyCarbon = sanitizeStudioPrefs({
     opusGateMode: 'auto',
     opusGateModel: 'carbon',
+    opusGateCarbonFallback: true,
     opusGateMinQuota5hPct: 35,
     opusGateMinQuotaWeeklyPct: 25,
     opusGateMaxAutoPerSession: 3,
     opusGateCheckpoints: { plan: true, risk: false, debug: true, stop: false },
   });
-  assert.equal(valid.opusGateMode, 'auto');
-  assert.equal(valid.opusGateModel, 'carbon');
-  assert.equal(valid.opusGateMinQuota5hPct, 35);
-  assert.equal(valid.opusGateMinQuotaWeeklyPct, 25);
-  assert.equal(valid.opusGateMaxAutoPerSession, 3);
-  assert.deepEqual(valid.opusGateCheckpoints, {
+  assert.equal(legacyCarbon.opusGateMode, 'auto');
+  assert.equal(legacyCarbon.opusGateModel, 'opus');
+  assert.equal(legacyCarbon.opusGateCarbonFallback, false);
+  assert.equal(legacyCarbon.opusGateMinQuota5hPct, 35);
+  assert.equal(legacyCarbon.opusGateMinQuotaWeeklyPct, 25);
+  assert.equal(legacyCarbon.opusGateMaxAutoPerSession, 3);
+  assert.deepEqual(legacyCarbon.opusGateCheckpoints, {
     plan: true,
     risk: false,
     debug: true,
     stop: false,
   });
 
+  const validCodex = sanitizeStudioPrefs({
+    opusGateMode: 'auto',
+    opusGateModel: 'codex',
+    opusGateCarbonFallback: true,
+  });
+  assert.equal(validCodex.opusGateModel, 'codex');
+  assert.equal(validCodex.opusGateCarbonFallback, false);
+
   const rt = createStudioPrefsRuntime();
   try {
     assert.equal(rt.get().opusGateMode, 'semi');
     assert.equal(rt.get().opusGateModel, 'opus');
-    rt.patch({ opusGateMode: 'auto', opusGateModel: 'carbon', opusGateCheckpoints: { debug: false } });
+    assert.equal(rt.get().opusGateCarbonFallback, false);
+    rt.patch({ opusGateMode: 'auto', opusGateModel: 'carbon', opusGateCarbonFallback: true, opusGateCheckpoints: { debug: false } });
     assert.equal(rt.get().opusGateMode, 'auto');
-    assert.equal(rt.get().opusGateModel, 'carbon');
+    assert.equal(rt.get().opusGateModel, 'opus');
+    assert.equal(rt.get().opusGateCarbonFallback, false);
+    rt.patch({ opusGateModel: 'codex' });
+    assert.equal(rt.get().opusGateModel, 'codex');
     assert.deepEqual(rt.get().opusGateCheckpoints, {
       plan: true,
       risk: true,
@@ -235,6 +271,9 @@ test('opus-gate-service persists quota, syncs plugin, enforces CAS dismiss, reco
     assert.ok(synced.files.includes('rules/AGENTS.md'));
     assert.ok(synced.files.includes('skills/opus-gate/SKILL.md'));
     assert.ok(synced.files.includes('hooks/gate-check.mjs'));
+    for (const role of ['review-gate', 'fleet-nudges', 'escalation', 'subagent-wait', 'swarm-model-guard', 'plan-license']) {
+      assert.ok(synced.files.includes(`hooks/roles/${role}.mjs`));
+    }
     assert.ok(synced.files.includes('hooks/lib/git-landing.mjs'));
     assert.ok(synced.files.includes('hooks/lib/escalation.mjs'));
     assert.ok(synced.files.includes('hooks/lib/fleet-nudges.mjs'));
@@ -242,16 +281,16 @@ test('opus-gate-service persists quota, syncs plugin, enforces CAS dismiss, reco
     const gateCheckLines = fs
       .readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'gate-check.mjs'), 'utf8')
       .split('\n').length;
-    assert.ok(gateCheckLines < 1500, `Expected gate-check.mjs < 1500 lines after split, got ${gateCheckLines}`);
+    assert.ok(gateCheckLines <= 250, `Expected gate-check.mjs <= 250 lines after split, got ${gateCheckLines}`);
 
     const cid = 'conv_service_123456';
     writeOpusGateProposal(
       cid,
       {
         kind: 'risk',
-        reason: 'High-risk file changes (studio/core/kernel.mjs)',
+        reason: 'High-risk file changes (studio/core/auth.mjs)',
         diffHash: 'abc123def456',
-        highRiskFiles: ['studio/core/kernel.mjs'],
+        highRiskFiles: ['studio/core/auth.mjs'],
         planFiles: ['docs/architecture-plan.md'],
         worktreeRoot: REPO,
         recommendedTier: 'high',
@@ -278,22 +317,40 @@ test('opus-gate-service persists quota, syncs plugin, enforces CAS dismiss, reco
     assert.equal(active.proposal?.quotaPool, 'claude');
     assert.equal(active.proposal?.quotaBlocked, false);
 
-    // P0-2 regression: switching opusGateModel to carbon recomputes pool pcts & quotaBlocked from live quotaState
-    const activeCarbon = getOpusGateStatus(
+    // Legacy 'carbon' & opusGateCarbonFallback=true normalize to 'opus' without substitution; 'codex' switches cleanly
+    const activeLegacyCarbon = getOpusGateStatus(
       { cascadeId: cid },
       {
-        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'carbon', opusGateMinQuota5hPct: 20 },
+        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'carbon', opusGateCarbonFallback: true, opusGateMinQuota5hPct: 20 },
         pluginsDir: dirs.pluginsDir,
         quotaStateFile: dirs.quotaStateFile,
         proposalsDir: dirs.proposalsDir,
         now: 120_000,
       }
     );
-    assert.equal(activeCarbon.proposal?.reviewerModel, 'carbon');
-    assert.equal(activeCarbon.proposal?.recommendedModelId, 'gemini-4-carbon-high');
-    assert.equal(activeCarbon.proposal?.quotaPool, 'gemini');
-    assert.equal(activeCarbon.proposal?.pool5hPct, 0);
-    assert.equal(activeCarbon.proposal?.quotaBlocked, true);
+    assert.equal(activeLegacyCarbon.proposal?.reviewerModel, 'opus');
+    assert.equal(activeLegacyCarbon.proposal?.effectiveModel, 'opus');
+    assert.equal(activeLegacyCarbon.proposal?.recommendedModelId, 'claude-opus-5-5-high');
+    assert.equal(activeLegacyCarbon.proposal?.quotaPool, 'claude');
+    assert.equal(activeLegacyCarbon.proposal?.useFallback, false);
+    assert.equal(activeLegacyCarbon.proposal?.fallbackModel, null);
+    assert.equal(activeLegacyCarbon.proposal?.quotaBlocked, false);
+
+    const activeCodex = getOpusGateStatus(
+      { cascadeId: cid },
+      {
+        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex', opusGateMinQuota5hPct: 20 },
+        pluginsDir: dirs.pluginsDir,
+        quotaStateFile: dirs.quotaStateFile,
+        proposalsDir: dirs.proposalsDir,
+        now: 120_000,
+      }
+    );
+    assert.equal(activeCodex.proposal?.reviewerModel, 'codex');
+    assert.equal(activeCodex.proposal?.effectiveModel, 'codex');
+    assert.equal(activeCodex.proposal?.recommendedModelId, 'codex-cli');
+    assert.equal(activeCodex.proposal?.quotaPool, 'codex');
+    assert.equal(activeCodex.proposal?.quotaBlocked, false);
 
     const expired = getOpusGateStatus(
       { cascadeId: cid },
@@ -367,28 +424,27 @@ test('opus-gate-service persists quota, syncs plugin, enforces CAS dismiss, reco
     assert.equal(briefStopOpus.recommendedTier, 'high');
     assert.equal(briefStopOpus.recommendedModelId, 'claude-opus-5-5-high');
 
-    // Configured Carbon + per-click override in either direction without mutating prefs
-    const briefCarbon = await buildOpusHandoffBrief(
+    // Configured Codex + per-click override + strict no-substitution when Claude is below quota floor
+    const briefCodex = await buildOpusHandoffBrief(
       { cascadeId: cid, kind: 'risk' },
       {
-        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'carbon' },
+        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' },
         quotaStateFile: dirs.quotaStateFile,
         proposalsDir: dirs.proposalsDir,
         allowAnyDir: true,
         now: 120_000,
       }
     );
-    assert.equal(briefCarbon.reviewerModel, 'carbon');
-    assert.equal(briefCarbon.workerName, 'review-carbon');
-    assert.equal(briefCarbon.quotaPool, 'gemini');
-    assert.equal(briefCarbon.recommendedTier, 'high');
-    assert.equal(briefCarbon.recommendedModelId, 'gemini-4-carbon-high');
-    assert.match(briefCarbon.swarmPrompt, /review-carbon/);
-    assert.match(briefCarbon.swarmPrompt, /gemini-4-carbon-high/);
-    assert.match(briefCarbon.swarmPrompt, /Gemini 4 Carbon \(High\)/);
+    assert.equal(briefCodex.reviewerModel, 'codex');
+    assert.equal(briefCodex.effectiveModel, 'codex');
+    assert.equal(briefCodex.workerName, 'codex_review');
+    assert.equal(briefCodex.quotaPool, 'codex');
+    assert.equal(briefCodex.recommendedTier, 'high');
+    assert.equal(briefCodex.recommendedModelId, 'codex-cli');
+    assert.match(briefCodex.swarmPrompt, /codex_review/);
 
-    const briefOverrideCarbon = await buildOpusHandoffBrief(
-      { cascadeId: cid, kind: 'risk', model: 'carbon' },
+    const briefOverrideCodex = await buildOpusHandoffBrief(
+      { cascadeId: cid, kind: 'risk', model: 'codex' },
       {
         studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus' },
         quotaStateFile: dirs.quotaStateFile,
@@ -397,21 +453,77 @@ test('opus-gate-service persists quota, syncs plugin, enforces CAS dismiss, reco
         now: 120_000,
       }
     );
-    assert.equal(briefOverrideCarbon.reviewerModel, 'carbon');
-    assert.equal(briefOverrideCarbon.recommendedModelId, 'gemini-4-carbon-high');
+    assert.equal(briefOverrideCodex.reviewerModel, 'codex');
+    assert.equal(briefOverrideCodex.recommendedModelId, 'codex-cli');
 
-    const briefInvalidOverride = await buildOpusHandoffBrief(
-      { cascadeId: cid, kind: 'risk', model: 'invalid-model' },
+    const briefLegacyCarbon = await buildOpusHandoffBrief(
+      { cascadeId: cid, kind: 'risk', model: 'carbon' },
       {
-        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'carbon' },
+        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' },
         quotaStateFile: dirs.quotaStateFile,
         proposalsDir: dirs.proposalsDir,
         allowAnyDir: true,
         now: 120_000,
       }
     );
-    assert.equal(briefInvalidOverride.reviewerModel, 'carbon');
-    assert.equal(briefInvalidOverride.recommendedModelId, 'gemini-4-carbon-high');
+    assert.equal(briefLegacyCarbon.reviewerModel, 'opus');
+    assert.equal(briefLegacyCarbon.recommendedModelId, 'claude-opus-5-5-high');
+
+    const briefInvalidOverride = await buildOpusHandoffBrief(
+      { cascadeId: cid, kind: 'risk', model: 'invalid-model' },
+      {
+        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' },
+        quotaStateFile: dirs.quotaStateFile,
+        proposalsDir: dirs.proposalsDir,
+        allowAnyDir: true,
+        now: 120_000,
+      }
+    );
+    assert.equal(briefInvalidOverride.reviewerModel, 'codex');
+    assert.equal(briefInvalidOverride.recommendedModelId, 'codex-cli');
+
+    saveQuotaState(
+      {
+        claude: { fiveHourRemainingPct: 10, weeklyRemainingPct: 10 },
+        gemini: { fiveHourRemainingPct: 95, weeklyRemainingPct: 95 },
+      },
+      { quotaStateFile: dirs.quotaStateFile }
+    );
+    const blockedStatus = getOpusGateStatus(
+      { cascadeId: cid },
+      {
+        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus', opusGateCarbonFallback: true },
+        pluginsDir: dirs.pluginsDir,
+        quotaStateFile: dirs.quotaStateFile,
+        proposalsDir: dirs.proposalsDir,
+        now: 120_000,
+      }
+    );
+    assert.equal(blockedStatus.proposal?.reviewerModel, 'opus');
+    assert.equal(blockedStatus.proposal?.effectiveModel, 'opus');
+    assert.equal(blockedStatus.proposal?.quotaBlocked, true);
+    assert.equal(blockedStatus.proposal?.useFallback, false);
+    assert.equal(blockedStatus.proposal?.fallbackModel, null);
+    assert.equal(blockedStatus.budgetAdvice?.carbonAvailable, false);
+    assert.equal(blockedStatus.budgetAdvice?.useFallback, false);
+    assert.equal(blockedStatus.budgetAdvice?.fallbackModel, null);
+
+    const blockedBrief = await buildOpusHandoffBrief(
+      { cascadeId: cid, kind: 'risk' },
+      {
+        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus', opusGateCarbonFallback: true },
+        quotaStateFile: dirs.quotaStateFile,
+        proposalsDir: dirs.proposalsDir,
+        allowAnyDir: true,
+        now: 120_000,
+      }
+    );
+    assert.equal(blockedBrief.reviewerModel, 'opus');
+    assert.equal(blockedBrief.effectiveModel, 'opus');
+    assert.equal(blockedBrief.recommendedModelId, 'claude-opus-5-5-high');
+    assert.equal(blockedBrief.quotaBlocked, true);
+    assert.equal(blockedBrief.useFallback, false);
+    assert.equal(blockedBrief.fallbackModel, null);
 
     // Compare-And-Set dismiss: mismatched diffHash leaves newer proposal intact
     const casMiss = dismissOpusGateProposal(
@@ -457,35 +569,11 @@ test('opus-gate-service persists quota, syncs plugin, enforces CAS dismiss, reco
 test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, auto cap, quota breaker & prompt sanitization', () => {
   const dirs = makeTempDirs('og-hook-');
   const cid = 'conv_hook_987654';
-  const hookOpts = (extra = {}) => ({
-    stateDir: dirs.stateDir,
-    studioPrefsFile: dirs.studioPrefsFile,
-    quotaStateFile: dirs.quotaStateFile,
-    proposalsDir: dirs.proposalsDir,
-    pluginDataDir: dirs.pluginDataDir,
-    now: 500_000,
-    ...extra,
-  });
+  const hookOpts = makeHookOpts(dirs, 500_000);
 
   try {
-    fs.writeFileSync(
-      dirs.studioPrefsFile,
-      JSON.stringify({
-        ...DEFAULT_STUDIO_PREFS,
-        opusGateMode: 'semi',
-        opusGateMinQuota5hPct: 20,
-        opusGateMinQuotaWeeklyPct: 15,
-        opusGateMaxAutoPerSession: 2,
-      })
-    );
-    fs.writeFileSync(
-      dirs.quotaStateFile,
-      JSON.stringify({
-        schema: 1,
-        updatedAt: 500_000,
-        claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 70 },
-      })
-    );
+    writePrefs(dirs, { opusGateMode: 'semi', opusGateMinQuota5hPct: 20, opusGateMinQuotaWeeklyPct: 15, opusGateMaxAutoPerSession: 2 });
+    writeQuota(dirs, { claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 70 } }, 500_000);
 
     // 1. Self-recursion skip when current agent is already Opus + invalid cid never creates default.json
     assert.deepEqual(
@@ -496,7 +584,7 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
           modelName: 'Claude Opus 5.5 (High)',
           terminationReason: 'NO_TOOL_CALL',
         },
-        hookOpts({ gitSummary: { changedFiles: 5, changedLines: 300, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'd0' } })
+        hookOpts({ gitSummary: { changedFiles: 5, changedLines: 300, gitHighRisk: ['studio/core/auth.mjs'], diffHash: 'd0' } })
       ),
       {}
     );
@@ -505,7 +593,7 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
         hookEventName: 'PostToolUse',
         conversationId: 'bad',
         cwd: REPO,
-        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/kernel.mjs') } },
+        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/auth.mjs') } },
       },
       hookOpts()
     );
@@ -567,7 +655,7 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
         hookEventName: 'PostToolUse',
         conversationId: cid,
         cwd: REPO,
-        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/kernel.mjs') } },
+        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/auth.mjs') } },
       },
       hookOpts()
     );
@@ -589,7 +677,7 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
     assert.deepEqual(
       evaluateHookEvent(
         { hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' },
-        hookOpts({ gitSummary: { changedFiles: 1, changedLines: 12, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_risk_1' } })
+        hookOpts({ gitSummary: { changedFiles: 1, changedLines: 12, gitHighRisk: ['studio/core/auth.mjs'], diffHash: 'hash_risk_1' } })
       ),
       {}
     );
@@ -600,25 +688,16 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
     fs.unlinkSync(proposalFile(dirs, cid));
     evaluateHookEvent(
       { hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' },
-      hookOpts({ gitSummary: { changedFiles: 2, changedLines: 30, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_risk_2' } })
+      hookOpts({ gitSummary: { changedFiles: 2, changedLines: 30, gitHighRisk: ['studio/core/auth.mjs'], diffHash: 'hash_risk_2' } })
     );
     assert.equal(fs.existsSync(proposalFile(dirs, cid)), false);
 
     // 5. Auto mode: high-risk fires first (high), mechanical line-count diff growth stays quiet, DISCUSS_PENDING semantic marker fires plan review, then cap falls back to proposal
-    fs.writeFileSync(
-      dirs.studioPrefsFile,
-      JSON.stringify({
-        ...DEFAULT_STUDIO_PREFS,
-        opusGateMode: 'auto',
-        opusGateMinQuota5hPct: 20,
-        opusGateMinQuotaWeeklyPct: 15,
-        opusGateMaxAutoPerSession: 2,
-      })
-    );
+    writePrefs(dirs, { opusGateMode: 'auto', opusGateMinQuota5hPct: 20, opusGateMinQuotaWeeklyPct: 15, opusGateMaxAutoPerSession: 2 });
 
     const auto1 = evaluateHookEvent(
       { hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' },
-      hookOpts({ gitSummary: { changedFiles: 1, changedLines: 20, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_auto_1' } })
+      hookOpts({ gitSummary: { changedFiles: 1, changedLines: 20, gitHighRisk: ['studio/core/auth.mjs'], diffHash: 'hash_auto_1' } })
     );
     assert.equal(auto1.decision, 'continue');
     assert.match(auto1.reason, /\[MAGA Review Gate · risk\]/);
@@ -629,7 +708,7 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
     assert.deepEqual(
       evaluateHookEvent(
         { hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' },
-        hookOpts({ gitSummary: { changedFiles: 4, changedLines: 180, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_auto_2' } })
+        hookOpts({ gitSummary: { changedFiles: 4, changedLines: 180, gitHighRisk: ['studio/core/auth.mjs'], diffHash: 'hash_auto_2' } })
       ),
       {}
     );
@@ -642,7 +721,7 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
     );
     const auto2 = evaluateHookEvent(
       { hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' },
-      hookOpts({ gitSummary: { changedFiles: 4, changedLines: 180, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_auto_2b' } })
+      hookOpts({ gitSummary: { changedFiles: 4, changedLines: 180, gitHighRisk: ['studio/core/auth.mjs'], diffHash: 'hash_auto_2b' } })
     );
     assert.equal(auto2.decision, 'continue');
     assert.match(auto2.reason, /\[MAGA Review Gate · plan\]/);
@@ -654,7 +733,7 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
         hookEventName: 'PostToolUse',
         conversationId: cid,
         cwd: REPO,
-        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/dom.mjs') } },
+        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/security.mjs') } },
       },
       hookOpts()
     );
@@ -664,7 +743,7 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
         gitSummary: {
           changedFiles: 5,
           changedLines: 210,
-          gitHighRisk: ['studio/core/kernel.mjs', 'studio/core/dom.mjs'],
+          gitHighRisk: ['studio/core/auth.mjs', 'studio/core/security.mjs'],
           diffHash: 'hash_auto_3',
         },
       })
@@ -675,109 +754,135 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
 
     // 6. Quota circuit breaker on fresh coding conversation when claude5hPct < minQuota5hPct
     const cidBreaker = 'conv_breaker_1111';
-    fs.writeFileSync(
-      dirs.quotaStateFile,
-      JSON.stringify({
-        schema: 1,
-        updatedAt: 500_000,
-        claude: { fiveHourRemainingPct: 12, weeklyRemainingPct: 60 },
-        gemini: { fiveHourRemainingPct: 88, weeklyRemainingPct: 92 },
-      })
-    );
+    writeQuota(dirs, {
+      claude: { fiveHourRemainingPct: 12, weeklyRemainingPct: 60 },
+      gemini: { fiveHourRemainingPct: 88, weeklyRemainingPct: 92 },
+    }, 500_000);
     evaluateHookEvent(
       {
         hookEventName: 'PostToolUse',
         conversationId: cidBreaker,
         cwd: REPO,
-        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/kernel.mjs') } },
+        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/auth.mjs') } },
       },
       hookOpts()
     );
     const blockedRes = evaluateHookEvent(
       { hookEventName: 'Stop', conversationId: cidBreaker, terminationReason: 'NO_TOOL_CALL' },
-      hookOpts({ gitSummary: { changedFiles: 1, changedLines: 20, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_brk_1' } })
+      hookOpts({ gitSummary: { changedFiles: 1, changedLines: 20, gitHighRisk: ['studio/core/auth.mjs'], diffHash: 'hash_brk_1' } })
     );
     assert.deepEqual(blockedRes, {});
     prop = readProposal(dirs, cidBreaker);
     assert.equal(prop?.quotaBlocked, true);
     assert.equal(prop?.quotaPool, 'claude');
 
-    // 7. Carbon reviewer routing: uses Gemini pool, skips Carbon/Opus self-sessions, allows Neon/Hydrogen
+    // 7. Strict no auto-substitution for Opus + legacy 'carbon' normalization + fail-closed codex_review
     assert.equal(isSelfOrHigherModel('opus', 'Claude Opus 5.5 (High)'), true);
     assert.equal(isSelfOrHigherModel('opus', 'Gemini 4 Carbon (High)'), false);
-    assert.equal(isSelfOrHigherModel('carbon', 'Gemini 4 Carbon (High)'), true);
-    assert.equal(isSelfOrHigherModel('carbon', 'Orchestrator (Carbon)'), true);
     assert.equal(isSelfOrHigherModel('carbon', 'Claude Opus 5.5 (High)'), true);
-    assert.equal(isSelfOrHigherModel('carbon', 'Gemini 4 Neon (High)'), false);
-    assert.equal(isSelfOrHigherModel('carbon', 'Gemini 4 Hydrogen (Low)'), false);
+    assert.equal(isSelfOrHigherModel('carbon', 'Gemini 4 Carbon (High)'), false);
+    assert.equal(isSelfOrHigherModel('codex', 'Claude Opus 5.5 (High)'), false);
 
-    const cidCarbon = 'conv_carbon_2222';
-    fs.writeFileSync(
-      dirs.studioPrefsFile,
-      JSON.stringify({
-        ...DEFAULT_STUDIO_PREFS,
-        opusGateMode: 'auto',
-        opusGateModel: 'carbon',
-        opusGateMinQuota5hPct: 20,
-        opusGateMinQuotaWeeklyPct: 15,
-      })
-    );
+    const cidNoSub = 'conv_nosub_2222';
+    writePrefs(dirs, { opusGateMode: 'auto', opusGateModel: 'carbon', opusGateCarbonFallback: true, opusGateMinQuota5hPct: 20, opusGateMinQuotaWeeklyPct: 15 });
     evaluateHookEvent(
       {
         hookEventName: 'PostToolUse',
-        conversationId: cidCarbon,
+        conversationId: cidNoSub,
         cwd: REPO,
         modelName: 'Gemini 4 Neon (High)',
-        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/kernel.mjs') } },
+        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/auth.mjs') } },
       },
       hookOpts()
     );
-    // Carbon session skips reviewing itself; Neon session triggers Carbon even though Claude pool is 12%
-    assert.deepEqual(
-      evaluateHookEvent(
-        { hookEventName: 'Stop', conversationId: cidCarbon, modelName: 'Gemini 4 Carbon (High)', terminationReason: 'NO_TOOL_CALL' },
-        hookOpts({ gitSummary: { changedFiles: 1, changedLines: 25, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_cb_skip' } })
-      ),
-      {}
+    // Claude pool is 12% while Gemini pool is 88%: auto trigger MUST pause and publish manual Opus pill (never Carbon/Codex)
+    const noSubRes = evaluateHookEvent(
+      { hookEventName: 'Stop', conversationId: cidNoSub, modelName: 'Gemini 4 Neon (High)', terminationReason: 'NO_TOOL_CALL' },
+      hookOpts({ gitSummary: { changedFiles: 1, changedLines: 25, gitHighRisk: ['studio/core/auth.mjs'], diffHash: 'hash_nosub_1' } })
     );
-    const carbonAuto = evaluateHookEvent(
-      { hookEventName: 'Stop', conversationId: cidCarbon, modelName: 'Gemini 4 Neon (High)', terminationReason: 'NO_TOOL_CALL' },
-      hookOpts({ gitSummary: { changedFiles: 1, changedLines: 25, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_cb_run' } })
-    );
-    assert.equal(carbonAuto.decision, 'continue');
-    assert.match(carbonAuto.reason, /gemini-4-carbon-high/);
-    assert.match(carbonAuto.reason, /review-carbon/);
+    assert.deepEqual(noSubRes, {});
+    const noSubProp = readProposal(dirs, cidNoSub);
+    assert.equal(noSubProp?.reviewerModel, 'opus');
+    assert.equal(noSubProp?.effectiveModel, 'opus');
+    assert.equal(noSubProp?.quotaPool, 'claude');
+    assert.equal(noSubProp?.quotaBlocked, true);
+    assert.equal(noSubProp?.useFallback, false);
+    assert.equal(noSubProp?.fallbackModel, null);
+    assert.equal(noSubProp?.downgradedTo, null);
 
-    // Low Gemini pool blocks Carbon even when Claude pool is abundant
-    const cidCarbonBlocked = 'conv_carbon_blk_3333';
-    fs.writeFileSync(
-      dirs.quotaStateFile,
-      JSON.stringify({
-        schema: 1,
-        updatedAt: 500_000,
-        claude: { fiveHourRemainingPct: 95, weeklyRemainingPct: 95 },
-        gemini: { fiveHourRemainingPct: 10, weeklyRemainingPct: 80 },
-      })
-    );
+    // Explicit opusGateModel='codex' routes via codex_review; failed codex_review stays fail-closed (does not clear proposal)
+    const cidCodexFailClosed = 'conv_codex_failclosed_3333';
+    writePrefs(dirs, { opusGateMode: 'auto', opusGateModel: 'codex', opusGateMinQuota5hPct: 20 });
+    writeQuota(dirs, {
+      claude: { fiveHourRemainingPct: 10, weeklyRemainingPct: 10 },
+      gemini: { fiveHourRemainingPct: 10, weeklyRemainingPct: 10 },
+    }, 500_000);
     evaluateHookEvent(
       {
         hookEventName: 'PostToolUse',
-        conversationId: cidCarbonBlocked,
+        conversationId: cidCodexFailClosed,
         cwd: REPO,
         modelName: 'Gemini 4 Hydrogen (Low)',
-        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/kernel.mjs') } },
+        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/auth.mjs') } },
       },
       hookOpts()
     );
-    const cbBlocked = evaluateHookEvent(
-      { hookEventName: 'Stop', conversationId: cidCarbonBlocked, modelName: 'Gemini 4 Hydrogen (Low)', terminationReason: 'NO_TOOL_CALL' },
-      hookOpts({ gitSummary: { changedFiles: 1, changedLines: 20, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_cb_blk' } })
+    const codexRiskSummary = { changedFiles: 1, changedLines: 20, gitHighRisk: ['studio/core/auth.mjs'], diffHash: 'hash_cx_fc' };
+    const codexAuto = evaluateHookEvent(
+      { hookEventName: 'Stop', conversationId: cidCodexFailClosed, modelName: 'Gemini 4 Hydrogen (Low)', terminationReason: 'NO_TOOL_CALL' },
+      hookOpts({ gitSummary: codexRiskSummary })
     );
-    assert.deepEqual(cbBlocked, {});
-    const cbProp = readProposal(dirs, cidCarbonBlocked);
-    assert.equal(cbProp?.reviewerModel, 'carbon');
-    assert.equal(cbProp?.quotaPool, 'gemini');
-    assert.equal(cbProp?.quotaBlocked, true);
+    assert.equal(codexAuto.decision, 'continue');
+    assert.match(codexAuto.reason, /codex_review/);
+    assert.match(codexAuto.reason, /fail-closed/i);
+
+    // Failed codex_review PostToolUse (isError: true) in semi mode keeps pending proposal & leaves lastAuditedRiskHash empty (fail-closed)
+    const cidCodexSemi = 'conv_codex_semi_fc_4444';
+    writePrefs(dirs, { opusGateMode: 'semi', opusGateModel: 'codex' });
+    evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidCodexSemi,
+        cwd: REPO,
+        modelName: 'Gemini 4 Neon (High)',
+        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/auth.mjs') } },
+      },
+      hookOpts()
+    );
+    evaluateHookEvent(
+      { hookEventName: 'Stop', conversationId: cidCodexSemi, modelName: 'Gemini 4 Neon (High)', terminationReason: 'NO_TOOL_CALL' },
+      hookOpts({ gitSummary: codexRiskSummary })
+    );
+    assert.equal(readProposal(dirs, cidCodexSemi)?.reviewerModel, 'codex');
+
+    evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidCodexSemi,
+        cwd: REPO,
+        toolCall: { name: 'call_mcp_tool', args: { ServerName: 'maga-codex', ToolName: 'codex_review' } },
+        toolResult: { isError: true, output: JSON.stringify({ ok: false, error: 'binary_missing' }) },
+      },
+      hookOpts({ gitSummary: codexRiskSummary })
+    );
+    const convCodexSaved = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cidCodexSemi}.json`), 'utf8'));
+    assert.equal(convCodexSaved.lastAuditedRiskHash, '');
+    assert.equal(fs.existsSync(proposalFile(dirs, cidCodexSemi)), true, 'failed codex_review must keep proposal active');
+
+    // Successful codex_review clears proposal and stamps audited baseline
+    evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidCodexSemi,
+        cwd: REPO,
+        toolCall: { name: 'call_mcp_tool', args: { ServerName: 'maga-codex', ToolName: 'codex_review' } },
+        toolResult: { isError: false, output: JSON.stringify({ ok: true, verdict: 'APPROVE' }) },
+      },
+      hookOpts({ gitSummary: codexRiskSummary })
+    );
+    const convCodexPassed = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cidCodexSemi}.json`), 'utf8'));
+    assert.ok(convCodexPassed.lastAuditedRiskHash);
+    assert.equal(fs.existsSync(proposalFile(dirs, cidCodexSemi)), false);
   } finally {
     dirs.cleanup();
   }
@@ -789,49 +894,38 @@ test('per-conversation attribution, linked worktree .git file detection, paralle
   fs.writeFileSync(path.join(wtRoot, '.git'), 'gitdir: /tmp/fake-main/.git/worktrees/wt1\n');
   fs.mkdirSync(path.join(wtRoot, 'studio', 'core'), { recursive: true });
   fs.mkdirSync(path.join(wtRoot, 'src', '..foo'), { recursive: true });
-  const kernelAbs = path.join(wtRoot, 'studio', 'core', 'kernel.mjs');
+  const authAbs = path.join(wtRoot, 'studio', 'core', 'auth.mjs');
   const siblingDotAbs = path.join(wtRoot, 'src', '..foo', 'edge.mjs');
-  const unrelatedAbs = path.join(wtRoot, 'studio', 'core', 'dom.mjs');
-  fs.writeFileSync(kernelAbs, '// kernel\n');
+  const unrelatedAbs = path.join(wtRoot, 'studio', 'core', 'security.mjs');
+  fs.writeFileSync(authAbs, '// auth\n');
   fs.writeFileSync(siblingDotAbs, '// sibling ..foo dir\n');
   fs.writeFileSync(unrelatedAbs, '// touched by someone else\n');
 
   const cidQa = 'conv_qa_isolated_1111';
   const cidWork = 'conv_work_parallel_2222';
-  const hookOpts = (extra = {}) => ({
-    stateDir: dirs.stateDir,
-    studioPrefsFile: dirs.studioPrefsFile,
-    quotaStateFile: dirs.quotaStateFile,
-    proposalsDir: dirs.proposalsDir,
-    pluginDataDir: dirs.pluginDataDir,
-    now: 900_000,
-    ...extra,
-  });
+  const hookOpts = makeHookOpts(dirs, 900_000);
 
   try {
-    fs.writeFileSync(
-      dirs.quotaStateFile,
-      JSON.stringify({ schema: 1, updatedAt: 900_000, claude: { fiveHourRemainingPct: 90, weeklyRemainingPct: 88 } })
-    );
-    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto' }));
+    writeQuota(dirs, { claude: { fiveHourRemainingPct: 90, weeklyRemainingPct: 88 } }, 900_000);
+    writePrefs(dirs, { opusGateMode: 'auto' });
 
     // Workspace has dirty files edited by another conversation; pure Q&A session must NOT fire!
     const sharedSummary = {
       gitRoot: wtRoot,
-      changedAbsFiles: [kernelAbs, siblingDotAbs, unrelatedAbs],
+      changedAbsFiles: [authAbs, siblingDotAbs, unrelatedAbs],
       changedRelByAbs: {
-        [kernelAbs]: 'studio/core/kernel.mjs',
+        [authAbs]: 'studio/core/auth.mjs',
         [siblingDotAbs]: 'src/..foo/edge.mjs',
-        [unrelatedAbs]: 'studio/core/dom.mjs',
+        [unrelatedAbs]: 'studio/core/security.mjs',
       },
       perFileLines: {
-        [kernelAbs]: 30,
+        [authAbs]: 30,
         [siblingDotAbs]: 15,
         [unrelatedAbs]: 95,
       },
       changedFiles: 3,
       changedLines: 140,
-      gitHighRisk: ['studio/core/kernel.mjs', 'studio/core/dom.mjs'],
+      gitHighRisk: ['studio/core/auth.mjs', 'studio/core/security.mjs'],
       diffHash: 'wt_diff_1',
     };
 
@@ -850,7 +944,7 @@ test('per-conversation attribution, linked worktree .git file detection, paralle
         hookEventName: 'PostToolUse',
         conversationId: cidWork,
         cwd: REPO,
-        toolCall: { name: 'edit_file', args: { Path: kernelAbs } },
+        toolCall: { name: 'edit_file', args: { Path: authAbs } },
       },
       hookOpts()
     );
@@ -911,20 +1005,9 @@ test('per-conversation attribution, linked worktree .git file detection, paralle
   }
 });
 
-test('opus-gate-pill renders generic label, supports per-click Carbon/Opus switch without mutating prefs, and submits /swarm only', { skip: skipDom }, async () => {
+test('opus-gate-pill renders generic label, supports per-click Codex/Opus switch without mutating prefs, and submits review prompt', { skip: skipDom }, async () => {
   const cid = 'conv_dom_123456';
-  const dom = new JSDOM(
-    `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
-      <div id="antigravity.agentSidePanelInputBox">
-        <div data-lexical-editor="true"></div>
-        <div class="agy-composer-footer">
-          <div class="left-group"><span>anchor</span></div>
-          <div class="right-group"></div>
-        </div>
-      </div>
-    </body></html>`,
-    { url: `http://127.0.0.1/c/${cid}` }
-  );
+  const dom = makePillDom(cid);
 
   await withMockDom(dom, async () => {
     const rpcCalls = [];
@@ -941,7 +1024,7 @@ test('opus-gate-pill renders generic label, supports per-click Carbon/Opus switc
 
     window.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'getOpusGateStatus') {
+      if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
         return {
           ok: true,
           pluginInstalled: true,
@@ -951,7 +1034,7 @@ test('opus-gate-pill renders generic label, supports per-click Carbon/Opus switc
           },
           proposal: {
             kind: 'risk',
-            reason: 'High-risk file changes (kernel.mjs)',
+            reason: 'High-risk file changes (auth.mjs)',
             diffHash: 'dom_hash_1',
             reviewerModel: 'opus',
             quotaPool: 'claude',
@@ -961,18 +1044,18 @@ test('opus-gate-pill renders generic label, supports per-click Carbon/Opus switc
           },
         };
       }
-      if (action === 'buildOpusHandoffBrief') {
-        const model = payload.model === 'carbon' ? 'carbon' : 'opus';
+      if (action === 'opus.handoff.build' || action === 'buildOpusHandoffBrief') {
+        const model = payload.model === 'codex' ? 'codex' : 'opus';
         return {
           ok: true,
           kind: payload.kind || 'risk',
           reviewerModel: model,
           recommendedTier: 'high',
-          recommendedModelId: model === 'carbon' ? 'gemini-4-carbon-high' : 'claude-opus-5-5-high',
+          recommendedModelId: model === 'codex' ? 'codex-cli' : 'claude-opus-5-5-high',
           swarmPrompt: `[MAGA Review Gate · risk] model=${model}`,
         };
       }
-      if (action === 'dismissOpusGateProposal') {
+      if (action === 'opus.proposal.dismiss' || action === 'dismissOpusGateProposal') {
         return { ok: true };
       }
       return { ok: false };
@@ -1000,9 +1083,9 @@ test('opus-gate-pill renders generic label, supports per-click Carbon/Opus switc
       assert.equal(pill.getAttribute('data-quota-blocked'), '1');
       assert.equal(pill.querySelector('.agy-auto-label')?.textContent, '审查配额紧');
 
-      // Live pref change to Carbon switches pill to live Gemini pool (89% >= 20% -> unblocked!)
-      studioPrefs.patch({ opusGateModel: 'carbon' });
-      assert.equal(pill.getAttribute('data-reviewer-model'), 'carbon');
+      // Live pref change to Codex switches pill to unblocked Codex state!
+      studioPrefs.patch({ opusGateModel: 'codex' });
+      assert.equal(pill.getAttribute('data-reviewer-model'), 'codex');
       assert.equal(pill.getAttribute('data-quota-blocked'), '0');
       assert.equal(pill.querySelector('.agy-auto-label')?.textContent, '请求审查');
       studioPrefs.patch({ opusGateModel: 'opus' });
@@ -1022,29 +1105,29 @@ test('opus-gate-pill renders generic label, supports per-click Carbon/Opus switc
       assert.equal(menu.getAttribute('data-maga-own'), '1');
       assert.equal(menu.getAttribute('data-open'), 'true');
       assert.equal(menu.getAttribute('data-reviewer-model'), 'opus');
-      assert.match(menu.textContent || '', /涉及高风险文件：kernel\.mjs/);
+      assert.match(menu.textContent || '', /涉及高风险文件：auth\.mjs/);
       assert.match(menu.querySelector('.agy-am-quota')?.textContent || '', /5h 12%.*周 64%/);
       const swarmBtn = menu.querySelector('button[data-agy-auto-action="review"]');
       assert.ok(swarmBtn);
       assert.doesNotMatch(swarmBtn.textContent || '', /\/swarm/);
 
-      // Switch to Carbon High in unified popover updates live pool quota and persists reviewer model
-      const carbonBtn = menu.querySelector('button[data-agy-auto-model="carbon"]');
-      assert.ok(carbonBtn);
-      carbonBtn.click();
-      assert.equal(menu.getAttribute('data-reviewer-model'), 'carbon');
+      // Switch to Codex in unified popover updates live pool state and persists reviewer model
+      const codexBtn = menu.querySelector('button[data-agy-auto-model="codex"]');
+      assert.ok(codexBtn);
+      codexBtn.click();
+      assert.equal(menu.getAttribute('data-reviewer-model'), 'codex');
       assert.equal(menu.getAttribute('data-open'), 'true');
-      assert.match(menu.querySelector('.agy-am-quota')?.textContent || '', /5h 89%.*周 91%/);
-      assert.equal(studioPrefs.get().opusGateModel, 'carbon');
+      assert.equal(menu.querySelector('.agy-am-quota')?.hidden, true);
+      assert.equal(studioPrefs.get().opusGateModel, 'codex');
 
-      // Review CTA passes model='carbon'
+      // Review CTA passes model='codex'
       menu.querySelector('button[data-agy-auto-action="review"]').click();
       await tick(30);
 
       assert.equal(submittedPrompts.length, 1);
-      assert.match(submittedPrompts[0], /MAGA Review Gate.*model=carbon/);
-      assert.ok(rpcCalls.some((c) => c.action === 'buildOpusHandoffBrief' && c.payload.model === 'carbon'));
-      assert.ok(rpcCalls.some((c) => c.action === 'dismissOpusGateProposal'));
+      assert.match(submittedPrompts[0], /MAGA Review Gate.*model=codex/);
+      assert.ok(rpcCalls.some((c) => (c.action === 'opus.handoff.build' || c.action === 'buildOpusHandoffBrief') && c.payload.model === 'codex'));
+      assert.ok(rpcCalls.some((c) => c.action === 'opus.proposal.dismiss' || c.action === 'dismissOpusGateProposal'));
       assert.equal(pill.getAttribute('data-state'), 'idle');
 
       // Manual trigger opens unified autonomy menu
@@ -1069,22 +1152,11 @@ test('gate-check sentinel detects plan artifacts while ignoring exit_plan_mode n
   const dirs = makeTempDirs('og-plan-');
   const cidSemi = 'conv_plan_semi_1234';
   const cidAuto = 'conv_plan_auto_5678';
-  const hookOpts = (extra = {}) => ({
-    stateDir: dirs.stateDir,
-    studioPrefsFile: dirs.studioPrefsFile,
-    quotaStateFile: dirs.quotaStateFile,
-    proposalsDir: dirs.proposalsDir,
-    pluginDataDir: dirs.pluginDataDir,
-    now: 700_000,
-    ...extra,
-  });
+  const hookOpts = makeHookOpts(dirs, 700_000);
 
   try {
-    fs.writeFileSync(
-      dirs.quotaStateFile,
-      JSON.stringify({ schema: 1, updatedAt: 700_000, claude: { fiveHourRemainingPct: 82, weeklyRemainingPct: 75 } })
-    );
-    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'semi' }));
+    writeQuota(dirs, { claude: { fiveHourRemainingPct: 82, weeklyRemainingPct: 75 } }, 700_000);
+    writePrefs(dirs, { opusGateMode: 'semi' });
 
     evaluateHookEvent(
       {
@@ -1190,14 +1262,7 @@ test('gate-check sentinel detects plan artifacts while ignoring exit_plan_mode n
     );
 
     const cidDisabled = 'conv_plan_off_9999';
-    fs.writeFileSync(
-      dirs.studioPrefsFile,
-      JSON.stringify({
-        ...DEFAULT_STUDIO_PREFS,
-        opusGateMode: 'auto',
-        opusGateCheckpoints: { ...DEFAULT_STUDIO_PREFS.opusGateCheckpoints, plan: false },
-      })
-    );
+    writePrefs(dirs, { opusGateMode: 'auto', opusGateCheckpoints: { ...DEFAULT_STUDIO_PREFS.opusGateCheckpoints, plan: false } });
     evaluateHookEvent(
       {
         hookEventName: 'PostToolUse',
@@ -1221,52 +1286,31 @@ test('gate-check sentinel detects plan artifacts while ignoring exit_plan_mode n
 test('evaluatePreflight and --preflight CLI enforce mode, checkpoint switch, quota, dedup & cap', () => {
   const dirs = makeTempDirs('og-preflight-');
   const cid = 'conv_preflight_1234';
-  const pfOpts = (extra = {}) => ({
-    stateDir: dirs.stateDir,
-    studioPrefsFile: dirs.studioPrefsFile,
-    quotaStateFile: dirs.quotaStateFile,
-    proposalsDir: dirs.proposalsDir,
-    pluginDataDir: dirs.pluginDataDir,
-    now: 800_000,
-    ...extra,
-  });
+  const pfOpts = makeHookOpts(dirs, 800_000);
 
   try {
-    fs.writeFileSync(
-      dirs.quotaStateFile,
-      JSON.stringify({ schema: 1, updatedAt: 800_000, claude: { fiveHourRemainingPct: 85, weeklyRemainingPct: 80 } })
-    );
+    writeQuota(dirs, { claude: { fiveHourRemainingPct: 85, weeklyRemainingPct: 80 } }, 800_000);
 
     assert.deepEqual(
       evaluatePreflight({ kind: 'plan', model: 'Claude Opus 5.5 (High)', cid }, pfOpts()),
       { action: 'skip', reason: 'already_self_or_higher', reviewerModel: 'opus' }
     );
 
-    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateModel: 'carbon' }));
-    assert.deepEqual(
-      evaluatePreflight({ kind: 'plan', model: 'Gemini 4 Carbon (High)', cid }, pfOpts()),
-      { action: 'skip', reason: 'already_self_or_higher', reviewerModel: 'carbon' }
-    );
+    // Legacy opusGateModel='carbon' sanitizes to 'opus' (only Opus self-skips)
+    writePrefs(dirs, { opusGateMode: 'auto', opusGateModel: 'carbon' });
     assert.deepEqual(
       evaluatePreflight({ kind: 'plan', model: 'Claude Opus 5.5 (High)', cid }, pfOpts()),
-      { action: 'skip', reason: 'already_self_or_higher', reviewerModel: 'carbon' }
+      { action: 'skip', reason: 'already_self_or_higher', reviewerModel: 'opus' }
     );
 
-    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'off' }));
+    writePrefs(dirs, { opusGateMode: 'off' });
     assert.deepEqual(evaluatePreflight({ kind: 'risk', cid }, pfOpts()), {
       action: 'skip',
       reason: 'mode_off',
       mode: 'off',
     });
 
-    fs.writeFileSync(
-      dirs.studioPrefsFile,
-      JSON.stringify({
-        ...DEFAULT_STUDIO_PREFS,
-        opusGateMode: 'auto',
-        opusGateCheckpoints: { ...DEFAULT_STUDIO_PREFS.opusGateCheckpoints, plan: false },
-      })
-    );
+    writePrefs(dirs, { opusGateMode: 'auto', opusGateCheckpoints: { ...DEFAULT_STUDIO_PREFS.opusGateCheckpoints, plan: false } });
     assert.deepEqual(evaluatePreflight({ kind: 'plan', cid }, pfOpts()), {
       action: 'skip',
       reason: 'checkpoint_disabled',
@@ -1274,7 +1318,7 @@ test('evaluatePreflight and --preflight CLI enforce mode, checkpoint switch, quo
       mode: 'auto',
     });
 
-    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'semi' }));
+    writePrefs(dirs, { opusGateMode: 'semi' });
     const semi = evaluatePreflight(
       { kind: 'risk', reason: 'Lock ordering edge case', cid, files: 'src/queue.mjs,src/worker.mjs' },
       pfOpts()
@@ -1287,15 +1331,7 @@ test('evaluatePreflight and --preflight CLI enforce mode, checkpoint switch, quo
     assert.equal(prop?.kind, 'risk');
     assert.deepEqual(prop?.highRiskFiles, ['src/queue.mjs', 'src/worker.mjs']);
 
-    fs.writeFileSync(
-      dirs.studioPrefsFile,
-      JSON.stringify({
-        ...DEFAULT_STUDIO_PREFS,
-        opusGateMode: 'auto',
-        opusGateMinQuota5hPct: 20,
-        opusGateMaxAutoPerSession: 2,
-      })
-    );
+    writePrefs(dirs, { opusGateMode: 'auto', opusGateMinQuota5hPct: 20, opusGateMaxAutoPerSession: 2 });
     const run1 = evaluatePreflight(
       { kind: 'plan', reason: 'Multi-module plugin sync architecture', cid, files: 'docs/plan.md' },
       pfOpts()
@@ -1311,15 +1347,7 @@ test('evaluatePreflight and --preflight CLI enforce mode, checkpoint switch, quo
     );
     assert.deepEqual(dup, { action: 'skip', reason: 'already_audited', mode: 'auto', kind: 'plan' });
 
-    fs.writeFileSync(
-      dirs.quotaStateFile,
-      JSON.stringify({
-        schema: 1,
-        updatedAt: 800_000,
-        claude: { fiveHourRemainingPct: 25, weeklyRemainingPct: 70 },
-        gemini: { fiveHourRemainingPct: 90, weeklyRemainingPct: 88 },
-      })
-    );
+    writeQuota(dirs, { claude: { fiveHourRemainingPct: 25, weeklyRemainingPct: 70 }, gemini: { fiveHourRemainingPct: 90, weeklyRemainingPct: 88 } }, 800_000);
     const run2 = evaluatePreflight({ kind: 'debug', model: 'Gemini 4 Neon (High)', reason: 'Unexplained cache mismatch', cid }, pfOpts());
     assert.equal(run2.action, 'run_swarm');
     assert.equal(run2.recommendedTier, 'high');
@@ -1333,34 +1361,35 @@ test('evaluatePreflight and --preflight CLI enforce mode, checkpoint switch, quo
     assert.equal(capped.proposalPublished, true);
 
     const cidQuota = 'conv_preflight_quota_999';
-    fs.writeFileSync(
-      dirs.quotaStateFile,
-      JSON.stringify({ schema: 1, updatedAt: 800_000, claude: { fiveHourRemainingPct: 10, weeklyRemainingPct: 70 } })
-    );
+    writeQuota(dirs, { claude: { fiveHourRemainingPct: 10, weeklyRemainingPct: 70 } }, 800_000);
     const blocked = evaluatePreflight({ kind: 'risk', reason: 'Auth flow edit', cid: cidQuota }, pfOpts());
     assert.equal(blocked.action, 'propose');
     assert.equal(blocked.downgradedReason, 'quota_blocked');
     assert.equal(blocked.quotaBlocked, true);
 
-    // Carbon preflight routes via Gemini pool even when Claude pool is low
-    const cidPrefCarbon = 'conv_preflight_carbon_777';
-    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateModel: 'carbon', opusGateMinQuota5hPct: 20 }));
-    fs.writeFileSync(
-      dirs.quotaStateFile,
-      JSON.stringify({
-        schema: 1,
-        updatedAt: 800_000,
-        claude: { fiveHourRemainingPct: 5, weeklyRemainingPct: 5 },
-        gemini: { fiveHourRemainingPct: 85, weeklyRemainingPct: 80 },
-      })
-    );
-    const runCarbon = evaluatePreflight({ kind: 'risk', model: 'Gemini 4 Neon (High)', reason: 'State machine edge', cid: cidPrefCarbon }, pfOpts());
-    assert.equal(runCarbon.action, 'run_swarm');
-    assert.equal(runCarbon.reviewerModel, 'carbon');
-    assert.equal(runCarbon.workerName, 'review-carbon');
-    assert.equal(runCarbon.quotaPool, 'gemini');
-    assert.equal(runCarbon.recommendedTier, 'high');
-    assert.equal(runCarbon.recommendedModelId, 'gemini-4-carbon-high');
+    // Strict No Auto-Substitution: even with opusGateCarbonFallback=true & high Gemini quota, Opus NEVER downgrades
+    const cidPrefNoFallback = 'conv_preflight_nosub_777';
+    writePrefs(dirs, { opusGateMode: 'auto', opusGateModel: 'opus', opusGateCarbonFallback: true, opusGateMinQuota5hPct: 20 });
+    writeQuota(dirs, { claude: { fiveHourRemainingPct: 5, weeklyRemainingPct: 5 }, gemini: { fiveHourRemainingPct: 85, weeklyRemainingPct: 80 } }, 800_000);
+    const noFallbackPre = evaluatePreflight({ kind: 'risk', model: 'Gemini 4 Neon (High)', reason: 'State machine edge', cid: cidPrefNoFallback }, pfOpts());
+    assert.equal(noFallbackPre.action, 'propose');
+    assert.equal(noFallbackPre.downgradedReason, 'quota_blocked');
+    assert.equal(noFallbackPre.quotaBlocked, true);
+    assert.equal(noFallbackPre.reviewerModel, 'opus');
+    assert.equal(noFallbackPre.effectiveModel, 'opus');
+    assert.equal(noFallbackPre.useFallback, false);
+    assert.equal(noFallbackPre.fallbackModel, null);
+    assert.equal(noFallbackPre.downgradedTo, null);
+
+    // Codex preflight routes via codex_review even when Claude and Gemini pools are both low
+    const cidPrefCodex = 'conv_preflight_codex_777';
+    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateModel: 'codex', opusGateMinQuota5hPct: 20 }));
+    const runCodex = evaluatePreflight({ kind: 'risk', model: 'Gemini 4 Neon (High)', reason: 'State machine edge', cid: cidPrefCodex }, pfOpts());
+    assert.equal(runCodex.action, 'run_swarm');
+    assert.equal(runCodex.reviewerModel, 'codex');
+    assert.equal(runCodex.workerName, 'codex_review');
+    assert.equal(runCodex.quotaPool, 'codex');
+    assert.equal(runCodex.dispatchTool, 'codex_review');
 
     fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'semi' }));
     const cli = spawnSync(
@@ -1486,36 +1515,42 @@ test('detectLandingAction identifies git merge/push/deploy while ignoring safe a
   assert.equal(detectLandingAction('npm test', REPO), null);
 });
 
+test('Repo review gate config adds high-risk paths and recognizes custom deploy commands', (t) => {
+  const repo = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'review-policy-')));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q', repo]);
+  fs.mkdirSync(path.join(repo, '.agents'));
+  fs.mkdirSync(path.join(repo, 'pipelines'));
+  fs.writeFileSync(path.join(repo, 'pipelines', 'publish.yml'), 'jobs: {}\n');
+  fs.writeFileSync(path.join(repo, 'auth.mjs'), 'export {};\n');
+  fs.writeFileSync(path.join(repo, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n');
+  execFileSync('git', ['-C', repo, 'add', '--', 'pipelines/publish.yml']);
+  assert.deepEqual(inspectGitSummary(repo).gitHighRisk.sort(), ['auth.mjs', 'pnpm-lock.yaml']);
+
+  const configFile = path.join(repo, '.agents', 'review-gate.json');
+  fs.writeFileSync(configFile, JSON.stringify({ highRiskPaths: ['pipelines/publish.yml'], deployCommands: ['make publish'] }));
+  const cwd = path.join(repo, 'pipelines');
+  assert.deepEqual(inspectGitSummary(repo).gitHighRisk.sort(), ['auth.mjs', 'pipelines/publish.yml', 'pnpm-lock.yaml']);
+  assert.deepEqual(detectLandingAction('make publish ENV=prod', cwd), {
+    action: 'deploy', repoDir: cwd, sourceRef: '', label: 'make publish',
+  });
+  assert.equal(detectLandingAction('make publisher', cwd), null);
+  fs.writeFileSync(configFile, '{broken');
+  assert.equal(detectLandingAction('make publish', cwd), null);
+  assert.deepEqual(inspectGitSummary(repo).gitHighRisk.sort(), ['auth.mjs', 'pnpm-lock.yaml']);
+});
+
 test('PreToolUse never blocks landing in semi mode, and enforces quota-guarded auto-review in auto mode', () => {
   const dirs = makeTempDirs('og-prelanding-');
   const cid = 'conv_prelanding_1111';
-  const hookOpts = (extra = {}) => ({
-    stateDir: dirs.stateDir,
-    studioPrefsFile: dirs.studioPrefsFile,
-    quotaStateFile: dirs.quotaStateFile,
-    proposalsDir: dirs.proposalsDir,
-    pluginDataDir: dirs.pluginDataDir,
-    now: 910_000,
-    ...extra,
-  });
+  const hookOpts = makeHookOpts(dirs, 910_000);
 
   try {
-    fs.writeFileSync(
-      dirs.studioPrefsFile,
-      JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'semi', opusGateModel: 'carbon' })
-    );
-    fs.writeFileSync(
-      dirs.quotaStateFile,
-      JSON.stringify({
-        schema: 1,
-        updatedAt: 910_000,
-        claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 80 },
-        gemini: { fiveHourRemainingPct: 90, weeklyRemainingPct: 92 },
-      })
-    );
+    writePrefs(dirs, { opusGateMode: 'semi', opusGateModel: 'opus' });
+    writeQuota(dirs, { claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 80 }, gemini: { fiveHourRemainingPct: 90, weeklyRemainingPct: 92 } }, 910_000);
 
     const smallAbs = path.join(REPO, 'studio/styles/footer-capsules.css');
-    const riskAbs = path.join(REPO, 'studio/core/kernel.mjs');
+    const riskAbs = path.join(REPO, 'studio/core/auth.mjs');
     evaluateHookEvent(
       { hookEventName: 'PostToolUse', conversationId: cid, cwd: REPO, toolCall: { name: 'edit_file', args: { Path: smallAbs } } },
       hookOpts()
@@ -1529,12 +1564,12 @@ test('PreToolUse never blocks landing in semi mode, and enforces quota-guarded a
       changedAbsFiles: [smallAbs, riskAbs],
       changedRelByAbs: {
         [smallAbs]: 'studio/styles/footer-capsules.css',
-        [riskAbs]: 'studio/core/kernel.mjs',
+        [riskAbs]: 'studio/core/auth.mjs',
       },
       perFileLines: { [smallAbs]: 12, [riskAbs]: 25 },
       changedFiles: 2,
       changedLines: 37,
-      gitHighRisk: ['studio/core/kernel.mjs'],
+      gitHighRisk: ['studio/core/auth.mjs'],
       diffHash: 'risk_1',
     };
 
@@ -1563,10 +1598,7 @@ test('PreToolUse never blocks landing in semi mode, and enforces quota-guarded a
     // 2. Auto mode: PreToolUse NEVER blocks reversible git merge / push / deploy;
     // it surfaces a non-blocking dock pill once per high-risk diff and allows execution immediately.
     const cidAuto = 'conv_prelanding_auto_1111';
-    fs.writeFileSync(
-      dirs.studioPrefsFile,
-      JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateModel: 'carbon' })
-    );
+    writePrefs(dirs, { opusGateMode: 'auto', opusGateModel: 'opus' });
     evaluateHookEvent(
       { hookEventName: 'PostToolUse', conversationId: cidAuto, cwd: REPO, toolCall: { name: 'edit_file', args: { Path: smallAbs } } },
       hookOpts()
@@ -1592,9 +1624,9 @@ test('PreToolUse never blocks landing in semi mode, and enforces quota-guarded a
     assert.equal(
       prop?.diffHash,
       computeAttributionHash({
-        attributedRel: ['studio/styles/footer-capsules.css', 'studio/core/kernel.mjs'],
+        attributedRel: ['studio/styles/footer-capsules.css', 'studio/core/auth.mjs'],
         stopLines: 37,
-        highRiskRel: ['studio/core/kernel.mjs'],
+        highRiskRel: ['studio/core/auth.mjs'],
       })
     );
 
@@ -1663,19 +1695,11 @@ test('PreToolUse catches committed clean worktree diffs on git merge & handles c
   const otherRepo = path.join(dirs.root, 'repo-other');
   const cid = 'conv_realgit_3333';
   const cidOverlap = 'conv_overlap_7777';
-  const hookOpts = (extra = {}) => ({
-    stateDir: dirs.stateDir,
-    studioPrefsFile: dirs.studioPrefsFile,
-    quotaStateFile: dirs.quotaStateFile,
-    proposalsDir: dirs.proposalsDir,
-    pluginDataDir: dirs.pluginDataDir,
-    now: 920_000,
-    ...extra,
-  });
+  const hookOpts = makeHookOpts(dirs, 920_000);
 
   try {
     fs.mkdirSync(path.join(mainRepo, 'studio', 'core'), { recursive: true });
-    fs.writeFileSync(path.join(mainRepo, 'studio', 'core', 'kernel.mjs'), 'export const v = 1;\n');
+    fs.writeFileSync(path.join(mainRepo, 'studio', 'core', 'auth.mjs'), 'export const v = 1;\n');
     fs.writeFileSync(path.join(mainRepo, 'notes.txt'), 'line 1\n');
     fs.mkdirSync(otherRepo, { recursive: true });
     fs.writeFileSync(path.join(otherRepo, 'notes.md'), '# Other repo\n');
@@ -1698,26 +1722,18 @@ test('PreToolUse catches committed clean worktree diffs on git merge & handles c
     gitIn(otherRepo, 'add', '.');
     gitIn(otherRepo, 'commit', '-m', 'init other');
 
-    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateModel: 'carbon' }));
-    fs.writeFileSync(
-      dirs.quotaStateFile,
-      JSON.stringify({
-        schema: 1,
-        updatedAt: 920_000,
-        gemini: { fiveHourRemainingPct: 88, weeklyRemainingPct: 90 },
-        claude: { fiveHourRemainingPct: 75, weeklyRemainingPct: 80 },
-      })
-    );
+    writePrefs(dirs, { opusGateMode: 'auto', opusGateModel: 'opus' });
+    writeQuota(dirs, { gemini: { fiveHourRemainingPct: 88, weeklyRemainingPct: 90 }, claude: { fiveHourRemainingPct: 75, weeklyRemainingPct: 80 } }, 920_000);
 
-    const wtKernel = path.join(wtDir, 'studio', 'core', 'kernel.mjs');
+    const wtAuth = path.join(wtDir, 'studio', 'core', 'auth.mjs');
     const otherNotes = path.join(otherRepo, 'notes.md');
-    fs.writeFileSync(wtKernel, 'export const v = 2;\nexport const paused = true;\n');
+    fs.writeFileSync(wtAuth, 'export const v = 2;\nexport const paused = true;\n');
     evaluateHookEvent(
       {
         hookEventName: 'PostToolUse',
         conversationId: cid,
         cwd: wtDir,
-        toolCall: { name: 'edit_file', args: { Path: wtKernel } },
+        toolCall: { name: 'edit_file', args: { Path: wtAuth } },
       },
       hookOpts()
     );
@@ -1750,14 +1766,14 @@ test('PreToolUse catches committed clean worktree diffs on git merge & handles c
     assert.deepEqual(mergeRes, { decision: 'allow' });
     const prop = readProposal(dirs, cid);
     assert.equal(prop?.kind, 'risk');
-    assert.deepEqual(prop?.highRiskFiles, ['studio/core/kernel.mjs']);
+    assert.deepEqual(prop?.highRiskFiles, ['studio/core/auth.mjs']);
 
     // P1-2(c): unrelated unstaged change filling diffStat does NOT skip committed high-risk branch diffSnippet fallback
     fs.writeFileSync(path.join(wtDir, 'notes.txt'), 'line 1 modified unstaged\n');
     const brief = await buildOpusHandoffBrief(
-      { cascadeId: cid, dirPath: wtDir, model: 'carbon' },
+      { cascadeId: cid, dirPath: wtDir, model: 'opus' },
       {
-        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'carbon' },
+        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus' },
         quotaStateFile: dirs.quotaStateFile,
         proposalsDir: dirs.proposalsDir,
         allowAnyDir: true,
@@ -1765,19 +1781,19 @@ test('PreToolUse catches committed clean worktree diffs on git merge & handles c
       }
     );
     assert.equal(brief.ok, true);
-    assert.match(brief.swarmPrompt, /studio\/core\/kernel\.mjs/);
+    assert.match(brief.swarmPrompt, /studio\/core\/auth\.mjs/);
     assert.match(brief.swarmPrompt, /\+export const paused = true;/);
 
     // P1-2(b): overlapping uncommitted edit on committed branch file uses merge-base unified diff (no double count & same hash after commit)
-    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'semi', opusGateModel: 'carbon' }));
+    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'semi', opusGateModel: 'opus' }));
     fs.writeFileSync(path.join(wtDir, 'notes.txt'), 'line 1\n');
-    fs.writeFileSync(wtKernel, 'export const v = 2;\nexport const paused = false;\n');
+    fs.writeFileSync(wtAuth, 'export const v = 2;\nexport const paused = false;\n');
     evaluateHookEvent(
       {
         hookEventName: 'PostToolUse',
         conversationId: cidOverlap,
         cwd: wtDir,
-        toolCall: { name: 'edit_file', args: { Path: wtKernel } },
+        toolCall: { name: 'edit_file', args: { Path: wtAuth } },
       },
       hookOpts()
     );
@@ -1790,7 +1806,7 @@ test('PreToolUse catches committed clean worktree diffs on git merge & handles c
     );
     const overlapProp = readProposal(dirs, cidOverlap);
     assert.equal(overlapProp?.changedLines, 3, 'expected unified merge-base line count 3 (not double-counted 5)');
-    gitIn(wtDir, 'add', 'studio/core/kernel.mjs');
+    gitIn(wtDir, 'add', 'studio/core/auth.mjs');
     gitIn(wtDir, 'commit', '-m', 'fix: toggle paused');
     assert.deepEqual(
       evaluateHookEvent(
@@ -1812,26 +1828,12 @@ test('PreToolUse catches committed clean worktree diffs on git merge & handles c
 test('PostToolUse(swarm) requires review worker name and defers audit stamp until kill', () => {
   const dirs = makeTempDirs('og-swarm-sync-');
   const cid = 'conv_swarm_4444';
-  const hookOpts = (extra = {}) => ({
-    stateDir: dirs.stateDir,
-    studioPrefsFile: dirs.studioPrefsFile,
-    quotaStateFile: dirs.quotaStateFile,
-    proposalsDir: dirs.proposalsDir,
-    pluginDataDir: dirs.pluginDataDir,
-    now: 930_000,
-    ...extra,
-  });
+  const hookOpts = makeHookOpts(dirs, 930_000);
 
   try {
-    fs.writeFileSync(
-      dirs.studioPrefsFile,
-      JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateModel: 'carbon' })
-    );
-    fs.writeFileSync(
-      dirs.quotaStateFile,
-      JSON.stringify({ schema: 1, updatedAt: 930_000, gemini: { fiveHourRemainingPct: 88, weeklyRemainingPct: 90 } })
-    );
-    const riskAbs = path.join(REPO, 'studio/core/kernel.mjs');
+    writePrefs(dirs, { opusGateMode: 'auto', opusGateModel: 'opus' });
+    writeQuota(dirs, { claude: { fiveHourRemainingPct: 88, weeklyRemainingPct: 90 } }, 930_000);
+    const riskAbs = path.join(REPO, 'studio/core/auth.mjs');
     const planAbs = path.join(REPO, 'docs/architecture-plan.md');
 
     evaluateHookEvent(
@@ -1846,11 +1848,11 @@ test('PostToolUse(swarm) requires review worker name and defers audit stamp unti
     const riskSummary = {
       gitRoot: REPO,
       changedAbsFiles: [riskAbs],
-      changedRelByAbs: { [riskAbs]: 'studio/core/kernel.mjs' },
+      changedRelByAbs: { [riskAbs]: 'studio/core/auth.mjs' },
       perFileLines: { [riskAbs]: 35 },
       changedFiles: 1,
       changedLines: 35,
-      gitHighRisk: ['studio/core/kernel.mjs'],
+      gitHighRisk: ['studio/core/auth.mjs'],
       diffHash: 'swarm_diff_1',
     };
 
@@ -1866,7 +1868,7 @@ test('PostToolUse(swarm) requires review worker name and defers audit stamp unti
     assert.deepEqual(initialMerge, { decision: 'allow' });
     assert.ok(readProposal(dirs, cid));
 
-    // P1-3: Non-review coding worker using Carbon must NOT dismiss or audit the gate
+    // P1-3: Non-review coding worker using Opus must NOT dismiss or audit the gate
     evaluateHookEvent(
       {
         hookEventName: 'PostToolUse',
@@ -1874,7 +1876,7 @@ test('PostToolUse(swarm) requires review worker name and defers audit stamp unti
         cwd: REPO,
         toolCall: {
           name: 'swarm',
-          args: { action: 'add', name: 'coder-1', model: 'gemini-4-carbon-high' },
+          args: { action: 'add', name: 'coder-1', model: 'claude-opus-5-5-high' },
         },
       },
       hookOpts({ gitSummary: riskSummary })
@@ -1889,7 +1891,7 @@ test('PostToolUse(swarm) requires review worker name and defers audit stamp unti
         cwd: REPO,
         toolCall: {
           name: 'swarm',
-          args: { action: 'add', name: 'carbon-p2', model: 'gemini-4-carbon-high' },
+          args: { action: 'add', name: 'opus-p2', model: 'claude-opus-5-5-high' },
         },
       },
       hookOpts({ gitSummary: riskSummary })
@@ -1904,7 +1906,7 @@ test('PostToolUse(swarm) requires review worker name and defers audit stamp unti
         cwd: REPO,
         toolCall: {
           name: 'swarm',
-          args: { action: 'kill', name: 'carbon-p2' },
+          args: { action: 'kill', name: 'opus-p2' },
         },
       },
       hookOpts({ gitSummary: riskSummary })
@@ -1926,22 +1928,11 @@ test('PreToolUse never blocks post-plan edits in semi mode, and enforces quota-g
   const dirs = makeTempDirs('og-plan-pause-');
   const cidSemi = 'conv_planpause_semi_5555';
   const cidAuto = 'conv_planpause_auto_5555';
-  const hookOpts = (extra = {}) => ({
-    stateDir: dirs.stateDir,
-    studioPrefsFile: dirs.studioPrefsFile,
-    quotaStateFile: dirs.quotaStateFile,
-    proposalsDir: dirs.proposalsDir,
-    pluginDataDir: dirs.pluginDataDir,
-    now: 940_000,
-    ...extra,
-  });
+  const hookOpts = makeHookOpts(dirs, 940_000);
 
   try {
-    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'semi' }));
-    fs.writeFileSync(
-      dirs.quotaStateFile,
-      JSON.stringify({ schema: 1, updatedAt: 940_000, claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 85 } })
-    );
+    writePrefs(dirs, { opusGateMode: 'semi' });
+    writeQuota(dirs, { claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 85 } }, 940_000);
 
     const planAbs = path.join(REPO, 'implementation_plan.md');
     const srcAbs = path.join(REPO, 'src/app.mjs');
@@ -1987,42 +1978,31 @@ test('PreToolUse never blocks post-plan edits in semi mode, and enforces quota-g
 
 test('opus-gate-pill localizes pre-landing and pre-plan proposal reasons in zh-CN', { skip: skipDom }, async () => {
   const cid = 'conv_reason_zh_6666';
-  const dom = new JSDOM(
-    `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
-      <div id="antigravity.agentSidePanelInputBox">
-        <div data-lexical-editor="true"></div>
-        <div class="agy-composer-footer">
-          <div class="left-group"><span>anchor</span></div>
-          <div class="right-group"></div>
-        </div>
-      </div>
-    </body></html>`,
-    { url: `http://127.0.0.1/c/${cid}` }
-  );
+  const dom = makePillDom(cid);
 
   await withMockDom(dom, async () => {
     let curProposal = {
       kind: 'risk',
-      reason: 'Pre-merge high-risk changes (kernel.mjs)',
+      reason: 'Pre-merge high-risk changes (auth.mjs)',
       diffHash: 'zh_hash_1',
-      reviewerModel: 'carbon',
-      quotaPool: 'gemini',
+      reviewerModel: 'opus',
+      quotaPool: 'claude',
       recommendedTier: 'high',
       quotaBlocked: false,
       ts: Date.now(),
     };
     window.__agProjectCall = async (action) => {
-      if (action === 'getOpusGateStatus') {
+      if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
         return {
           ok: true,
           pluginInstalled: true,
-          quotaState: { gemini: { fiveHourRemainingPct: 88, weeklyRemainingPct: 90 } },
+          quotaState: { claude: { fiveHourRemainingPct: 88, weeklyRemainingPct: 90 } },
           proposal: curProposal,
         };
       }
       return { ok: true };
     };
-    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { opusGateMode: 'semi', opusGateModel: 'carbon' } });
+    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { opusGateMode: 'semi', opusGateModel: 'opus' } });
     let autonomy = null;
     const runtime = createOpusGatePillRuntime({
       studioPrefs,
@@ -2033,7 +2013,7 @@ test('opus-gate-pill localizes pre-landing and pre-plan proposal reasons in zh-C
       runtime.sync();
       await tick(30);
       document.querySelector('#agy-autonomy-pill .agy-auto-main')?.click();
-      assert.match(document.querySelector('#agy-autonomy-menu .agy-am-card.is-review .agy-am-card-desc')?.textContent || '', /合并前涉及高风险文件：kernel\.mjs/);
+      assert.match(document.querySelector('#agy-autonomy-menu .agy-am-card.is-review .agy-am-card-desc')?.textContent || '', /合并前涉及高风险文件：auth\.mjs/);
       document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 
       curProposal = {
@@ -2068,40 +2048,345 @@ test('opus-gate-pill localizes pre-landing and pre-plan proposal reasons in zh-C
   });
 });
 
+test('A2: PreToolUse(swarm) enforces Opus/Carbon model family even during active plan-gate without false positives, and PostToolUse warns on read-back mismatch', () => {
+  const gateHooksCfg = JSON.parse(
+    fs.readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks.json'), 'utf8')
+  );
+  assert.match(gateHooksCfg['maga-opus-gate'].PreToolUse[0].matcher, /\bswarm\b/);
+  const gateSrcLines = fs.readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'gate-check.mjs'), 'utf8').split('\n').length;
+  assert.ok(gateSrcLines <= 250, `gate-check.mjs must stay <= 250 lines (got ${gateSrcLines})`);
+
+  const dirs = makeTempDirs('og-swarm-model-');
+  const hookOpts = makeHookOpts(dirs, 995_000);
+
+  try {
+    writePrefs(dirs, { opusGateMode: 'auto', opusGateModel: 'opus' });
+    writeQuota(dirs, { claude: { fiveHourRemainingPct: 90, weeklyRemainingPct: 90 } }, 995_000);
+
+    // 1. Denied when name/brief declares Opus or Carbon without matching model
+    const denyMissing = evaluateHookEvent(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: 'conv_swarm_guard_1',
+        toolCall: { name: 'swarm', args: { action: 'add', name: 'review-opus', brief: 'Review plan' } },
+      },
+      hookOpts()
+    );
+    assert.equal(denyMissing.decision, 'deny');
+    assert.match(denyMissing.reason, /claude-opus-5-5-high/);
+
+    const denyWrongFamily = evaluateHookEvent(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: 'conv_swarm_guard_1',
+        toolCall: { name: 'swarm', args: { action: 'add', name: 'review-opus', model: 'gemini-4-hydrogen-xhigh', brief: 'Review' } },
+      },
+      hookOpts()
+    );
+    assert.equal(denyWrongFamily.decision, 'deny');
+
+    const denyCarbon = evaluateSwarmModelDecl({ action: 'add', name: 'review-carbon', model: 'claude-opus-5-5-high' });
+    assert.equal(denyCarbon.decision, 'deny');
+    assert.match(denyCarbon.reason, /gemini-4-carbon-high/);
+
+    const denyModelAction = evaluateSwarmModelDecl({ action: 'model', name: 'opus-arch', model: '' });
+    assert.equal(denyModelAction.decision, 'deny');
+
+    const denyZhBrief = evaluateSwarmModelDecl({
+      action: 'add',
+      name: 'architect-1',
+      brief: '你是 **Claude Opus** 架构审阅员，负责评审架构设计。',
+    });
+    assert.equal(denyZhBrief.decision, 'deny');
+
+    const denyEnBriefCarbon = evaluateSwarmModelDecl({
+      action: 'add',
+      name: 'reviewer-2',
+      brief: 'You are Gemini 4 Carbon deep reviewer.',
+    });
+    assert.equal(denyEnBriefCarbon.decision, 'deny');
+
+    // 2. Display names & exact IDs allowed; ordinary brief mentioning maga-opus-gate allowed (zero false positives)
+    assert.deepEqual(
+      evaluateSwarmModelDecl({ action: 'add', name: 'review-opus', model: 'Claude Opus 5.5 (High)' }),
+      { decision: 'allow' }
+    );
+    assert.deepEqual(
+      evaluateSwarmModelDecl({ action: 'add', name: 'review-carbon', model: 'gemini-4-carbon-high' }),
+      { decision: 'allow' }
+    );
+    assert.deepEqual(
+      evaluateSwarmModelDecl({
+        action: 'add',
+        name: 'worker-1',
+        brief: 'Inspect studio/plugin/maga-opus-gate/hooks/gate-check.mjs and fix test assertions.',
+      }),
+      { decision: 'allow' }
+    );
+    assert.deepEqual(
+      evaluateSwarmModelDecl({
+        action: 'add',
+        name: 'opus-gate-tests',
+        brief: 'Run probe quota for claude-opus-5-5-high and carbon gate checks.',
+      }),
+      { decision: 'allow' },
+      'hyphenated plugin/test worker names (-gate) and prose mentions do not false-trigger'
+    );
+    assert.equal(
+      evaluateSwarmModelDecl({
+        action: 'add',
+        name: 'review-opus-pr1',
+        brief: 'Audit PR 1',
+      }).decision,
+      'deny'
+    );
+    assert.deepEqual(
+      evaluateSwarmModelDecl({
+        action: 'model',
+        name: 'review-opus',
+        model: 'gemini-4-hydrogen-tiered-high',
+      }),
+      { decision: 'allow' },
+      'quota fallback switching an opus worker via action=model to explicit Gemini model is allowed'
+    );
+    assert.deepEqual(
+      evaluateSwarmModelDecl({
+        action: 'add',
+        name: 'review-1',
+        brief: 'Role: Bold MLLM co-architect (`claude-opus-5-5-high`).',
+      }).decision,
+      'deny',
+      'explicit claude-opus-* model ID in brief header without model arg is denied'
+    );
+    assert.deepEqual(
+      evaluateSwarmModelDecl({
+        action: 'add',
+        name: 'final-gate',
+        brief: 'Final architecture gate (claude-opus-5-5-high): audit PR.',
+        model: 'claude-opus-5-5-high',
+      }),
+      { decision: 'allow' },
+      'parenthesized claude-opus-* model ID in brief with matching model passes (group-2 capture)'
+    );
+    assert.match(
+      evaluateSwarmModelDecl({
+        action: 'add',
+        name: 'final-gate',
+        brief: 'Final architecture gate (claude-opus-5-5-high): audit PR.',
+        model: 'gemini-4-carbon-high',
+      }).reason || '',
+      /claude-opus-5-5-high/,
+      'parenthesized claude-opus-* mismatch demands claude-opus-5-5-high, not carbon'
+    );
+    assert.deepEqual(
+      evaluateSwarmModelDecl({ action: 'status', name: 'review-opus' }),
+      { decision: 'allow' }
+    );
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: 'conv_swarm_child_skip',
+          isSubagent: true,
+          toolCall: { name: 'swarm', args: { action: 'add', name: 'review-opus' } },
+        },
+        hookOpts()
+      ),
+      { decision: 'allow' },
+      'subagent payload bypasses coordinator swarm check symmetrically'
+    );
+
+    // 3. Active plan-gate does NOT self-lock PreToolUse(swarm)
+    const cidPlan = 'conv_swarm_plan_active';
+    const complexPlan = '# Swarm Guard Plan\n1. Update gate-check.mjs\n2. Update hooks.json\n3. Update tests\n4. Run verify';
+    const planDeny = evaluateHookEvent(
+      {
+        hookEventName: 'PreToolUse',
+        conversationId: cidPlan,
+        cwd: REPO,
+        toolCall: { name: 'exit_plan_mode', args: { plan: complexPlan } },
+      },
+      hookOpts()
+    );
+    assert.equal(planDeny.decision, 'deny');
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: cidPlan,
+          cwd: REPO,
+          toolCall: {
+            name: 'swarm',
+            args: { action: 'add', name: 'review-opus', model: 'claude-opus-5-5-high', brief: 'Review saved plan' },
+          },
+        },
+        hookOpts()
+      ),
+      { decision: 'allow' }
+    );
+
+    // 4. PostToolUse(swarm) read-back verification warns on model family mismatch & clears cleanly when matched
+    const postMismatch = evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidPlan,
+        cwd: REPO,
+        toolCall: {
+          name: 'swarm',
+          args: { action: 'add', name: 'review-opus', model: 'claude-opus-5-5-high' },
+        },
+        toolResult: {
+          output: JSON.stringify({
+            status: 'added',
+            name: 'review-opus',
+            model: 'gemini-4-hydrogen-tiered-xhigh',
+          }),
+        },
+      },
+      hookOpts()
+    );
+    assert.equal(postMismatch.systemMessage, '');
+    assert.match(postMismatch.metadata?.user_markdown || '', /gemini-4-hydrogen-tiered-xhigh/);
+
+    const postMatch = evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: 'conv_swarm_match_2',
+        cwd: REPO,
+        toolCall: {
+          name: 'swarm',
+          args: { action: 'add', name: 'review-opus', model: 'claude-opus-5-5-high' },
+        },
+        toolResult: {
+          output: JSON.stringify({
+            status: 'added',
+            name: 'review-opus',
+            model: 'claude-opus-5-5-high',
+          }),
+        },
+      },
+      hookOpts()
+    );
+    assert.deepEqual(postMatch, {});
+
+    // 5. PostToolUse(swarm) mismatch warning stays symmetric when opusGateMode='off' & fleetEnabled=false
+    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'off' }));
+    const offModeMismatch = evaluateHookEvent(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: 'conv_swarm_off_sym',
+        cwd: REPO,
+        toolCall: { name: 'swarm', args: { action: 'add', name: 'review-opus', model: 'claude-opus-5-5-high' } },
+        toolResult: { output: JSON.stringify({ status: 'added', name: 'review-opus', model: 'gemini-4-hydrogen-tiered-high' }) },
+      },
+      hookOpts({ fleetEnabled: false })
+    );
+    assert.equal(offModeMismatch.systemMessage, '');
+    assert.match(offModeMismatch.metadata?.user_markdown || '', /gemini-4-hydrogen-tiered-high/);
+
+    // 6. Unpinned generic worker safety net on Carbon/Opus/Fleet sessions prevents silent inheritance
+    assert.deepEqual(
+      evaluateSwarmModelDecl({ action: 'add', name: 'worker-1', brief: 'Edit files' }, { fleetActive: true }),
+      { decision: 'allow', overwrite: { model: 'gemini-4-neon-high' } }
+    );
+    for (const verifierName of ['verifier', 'verifier-1', 'audit', 'auditor-2', 'checker_1']) {
+      assert.deepEqual(
+        evaluateSwarmModelDecl(
+          { action: 'add', name: verifierName, brief: 'Verify diff' },
+          { parentModelName: 'Gemini 4 Carbon (High)' }
+        ),
+        { decision: 'allow', overwrite: { model: 'gemini-4-carbon-high' } },
+        `${verifierName} defaults to gemini-4-carbon-high`
+      );
+    }
+    assert.deepEqual(
+      evaluateSwarmModelDecl(
+        { action: 'add', name: 'worker-1', model: 'gemini-4-hydrogen-high', brief: 'Edit files' },
+        { parentModelName: 'Claude Opus 5.5 (High)', fleetActive: true }
+      ),
+      { decision: 'allow' },
+      'explicit model on generic worker stays untouched'
+    );
+    assert.equal(
+      evaluateSwarmModelDecl(
+        { action: 'add', name: 'review-opus', brief: 'Review plan' },
+        { parentModelName: 'Gemini 4 Carbon (High)', fleetActive: true }
+      ).decision,
+      'deny',
+      'review-opus without model is still denied first even when fleetActive/Carbon'
+    );
+    assert.equal(
+      evaluateSwarmModelDecl(
+        { action: 'add', name: 'review-carbon', brief: 'Review diff' },
+        { parentModelName: 'Claude Opus 5.5 (High)', fleetActive: true }
+      ).decision,
+      'deny',
+      'review-carbon without model is still denied first even when fleetActive/Opus'
+    );
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: 'conv_swarm_unpinned_carbon',
+          modelName: 'Gemini 4 Carbon (High)',
+          toolCall: { name: 'swarm', args: { action: 'add', name: 'worker-1', brief: 'Implement' } },
+        },
+        hookOpts({ fleetEnabled: false })
+      ),
+      { decision: 'allow', overwrite: { model: 'gemini-4-neon-high' } }
+    );
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: 'conv_swarm_unpinned_opus',
+          modelName: 'Claude Opus 5.5 (High)',
+          toolCall: { name: 'swarm', args: { action: 'add', name: 'verifier-1', brief: 'Verify tests' } },
+        },
+        hookOpts({ fleetEnabled: false })
+      ),
+      { decision: 'allow', overwrite: { model: 'gemini-4-carbon-high' } }
+    );
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: 'conv_swarm_pinned_fleet',
+          modelName: 'Gemini 4 Carbon (High)',
+          toolCall: { name: 'swarm', args: { action: 'add', name: 'worker-1', model: 'gemini-4-neon-high', brief: 'Implement' } },
+        },
+        hookOpts({ fleetEnabled: true })
+      ),
+      { decision: 'allow' }
+    );
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: 'conv_swarm_non_carbon_no_fleet',
+          modelName: 'Gemini 4 Neon (High)',
+          toolCall: { name: 'swarm', args: { action: 'add', name: 'worker-1', brief: 'Implement' } },
+        },
+        hookOpts({ fleetEnabled: false })
+      ),
+      { decision: 'allow' }
+    );
+  } finally {
+    dirs.cleanup();
+  }
+});
+
 test('PreToolUse never blocks landing in auto mode and surfaces optional high-risk proposal cleanly without burning autoCalls', () => {
   const dirs = makeTempDirs('og-autocap-');
   const cid = 'conv_autocap_8888';
-  const hookOpts = (extra = {}) => ({
-    stateDir: dirs.stateDir,
-    studioPrefsFile: dirs.studioPrefsFile,
-    quotaStateFile: dirs.quotaStateFile,
-    proposalsDir: dirs.proposalsDir,
-    pluginDataDir: dirs.pluginDataDir,
-    now: 950_000,
-    ...extra,
-  });
+  const hookOpts = makeHookOpts(dirs, 950_000);
 
   try {
-    fs.writeFileSync(
-      dirs.studioPrefsFile,
-      JSON.stringify({
-        ...DEFAULT_STUDIO_PREFS,
-        opusGateMode: 'auto',
-        opusGateModel: 'carbon',
-        opusGateMaxAutoPerSession: 2,
-      })
-    );
-    fs.writeFileSync(
-      dirs.quotaStateFile,
-      JSON.stringify({
-        schema: 1,
-        updatedAt: 950_000,
-        gemini: { fiveHourRemainingPct: 85, weeklyRemainingPct: 90 },
-      })
-    );
+    writePrefs(dirs, { opusGateMode: 'auto', opusGateModel: 'opus', opusGateMaxAutoPerSession: 2 });
+    writeQuota(dirs, { claude: { fiveHourRemainingPct: 85, weeklyRemainingPct: 90 } }, 950_000);
 
-    const kAbs = path.join(REPO, 'studio/core/kernel.mjs');
-    const dAbs = path.join(REPO, 'studio/core/dom.mjs');
+    const kAbs = path.join(REPO, 'studio/core/auth.mjs');
+    const dAbs = path.join(REPO, 'studio/core/security.mjs');
 
     const touchAndMakeSummary = (absFiles, rels) => {
       evaluateHookEvent(
@@ -2126,7 +2411,7 @@ test('PreToolUse never blocks landing in auto mode and surfaces optional high-ri
       };
     };
 
-    const s1 = touchAndMakeSummary([kAbs], ['studio/core/kernel.mjs']);
+    const s1 = touchAndMakeSummary([kAbs], ['studio/core/auth.mjs']);
     const r1 = evaluateHookEvent(
       { hookEventName: 'PreToolUse', conversationId: cid, cwd: REPO, toolCall: { name: 'run_command', args: { CommandLine: 'git merge feat/1' } } },
       hookOpts({ gitSummary: s1 })
@@ -2134,7 +2419,7 @@ test('PreToolUse never blocks landing in auto mode and surfaces optional high-ri
     assert.deepEqual(r1, { decision: 'allow' });
     assert.equal(readProposal(dirs, cid)?.kind, 'risk');
 
-    const s2 = touchAndMakeSummary([kAbs, dAbs], ['studio/core/kernel.mjs', 'studio/core/dom.mjs']);
+    const s2 = touchAndMakeSummary([kAbs, dAbs], ['studio/core/auth.mjs', 'studio/core/security.mjs']);
     const r2 = evaluateHookEvent(
       { hookEventName: 'PreToolUse', conversationId: cid, cwd: REPO, toolCall: { name: 'run_command', args: { CommandLine: 'git merge feat/1' } } },
       hookOpts({ gitSummary: s2 })
@@ -2148,32 +2433,18 @@ test('PreToolUse never blocks landing in auto mode and surfaces optional high-ri
 
 test('opus-gate-pill morphs to live reviewing state with Effort canvas & panel jump', { skip: skipDom }, async () => {
   const cid = 'conv_live_rev_9999';
-  const dom = new JSDOM(
-    `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
-      <div id="antigravity.agentSidePanelInputBox">
-        <div data-lexical-editor="true"></div>
-        <div class="agy-composer-footer">
-          <div class="left-group"><span>anchor</span></div>
-          <div class="right-group"></div>
-        </div>
-      </div>
-    </body></html>`,
-    { url: `http://127.0.0.1/c/${cid}` }
-  );
+  const dom = makePillDom(cid);
 
   await withMockDom(dom, async () => {
     const openedSubagents = [];
     let openId = '';
-    let geminiPaints = 0;
+    let codexPaints = 0;
     let claudePaints = 0;
-    let lastGeminiOpts = null;
     let lastClaudeOpts = null;
     const mockThemes = {
-      GEMINI_PALETTES: { carbon: { id: 'carbon', speedMul: 0.95 } },
       CLAUDE_PALETTES: { opus: { id: 'opus', speedMul: 0.94 } },
-      paintGeminiSlider: (_ctx, _pal, _theme, _w, _h, _flow, _clock, _energy, opts) => {
-        geminiPaints += 1;
-        lastGeminiOpts = opts;
+      paintCodexSlider: () => {
+        codexPaints += 1;
       },
       paintClaudeSlider: (_ctx, _pal, _theme, _w, _h, _flow, _clock, _energy, opts) => {
         claudePaints += 1;
@@ -2184,17 +2455,17 @@ test('opus-gate-pill morphs to live reviewing state with Effort canvas & panel j
     window.__agProjectCall = async () => ({
       ok: true,
       pluginInstalled: true,
-      quotaState: { gemini: { fiveHourRemainingPct: 88, weeklyRemainingPct: 90 } },
+      quotaState: { claude: { fiveHourRemainingPct: 88, weeklyRemainingPct: 90 } },
       proposal: null,
     });
     window.__ag_last_metrics = {
       cascadeId: cid,
       stats: {
-        children: [{ id: 'sub-carbon-1', agentName: 'review-carbon', running: true, killed: false, calls: 3, outTok: 1500 }],
+        children: [{ id: 'sub-opus-1', agentName: 'review-opus', running: true, killed: false, calls: 3, outTok: 1500 }],
       },
     };
 
-    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { opusGateMode: 'semi', opusGateModel: 'carbon', motionLevel: 'off' } });
+    const studioPrefs = createStudioPrefsRuntime({ initialPrefs: { opusGateMode: 'semi', opusGateModel: 'opus', motionLevel: 'off' } });
     let autonomy = null;
     const runtime = createOpusGatePillRuntime({
       studioPrefs,
@@ -2217,21 +2488,21 @@ test('opus-gate-pill morphs to live reviewing state with Effort canvas & panel j
       const pill = document.getElementById('agy-autonomy-pill');
       assert.ok(pill, 'expected live reviewing unified pill even with no proposal');
       assert.equal(pill.getAttribute('data-reviewing'), '1');
-      assert.equal(pill.getAttribute('data-reviewer-model'), 'carbon');
+      assert.equal(pill.getAttribute('data-reviewer-model'), 'opus');
       assert.equal(pill.getAttribute('data-linked-open'), '0');
-      assert.equal(pill.querySelector('.agy-auto-label')?.textContent, 'Carbon 审查中');
+      assert.equal(pill.querySelector('.agy-auto-label')?.textContent, 'Opus 审查中');
       const goBtn = pill.querySelector('.agy-auto-main');
       assert.match(goBtn?.title || '', /3 次调用/);
       assert.match(goBtn?.title || '', /1\.5k tok/);
       assert.match(goBtn?.title || '', /点击查看审查子代理进度/);
       assert.ok(pill.querySelector('.agy-auto-fx'));
-      assert.equal(geminiPaints >= 1, true);
-      assert.equal(lastGeminiOpts?.isLight, true);
+      assert.equal(claudePaints >= 1, true);
+      assert.equal(lastClaudeOpts?.isLight, true);
 
       // Dark theme toggles isLight to false on canvas paint
       document.documentElement.setAttribute('data-ag-theme-mode', 'dark');
       autonomy.sync();
-      assert.equal(lastGeminiOpts?.isLight, false);
+      assert.equal(lastClaudeOpts?.isLight, false);
 
       // Typing in editor does NOT hide active reviewing pill
       const editor = document.querySelector('[data-lexical-editor="true"]');
@@ -2240,7 +2511,7 @@ test('opus-gate-pill morphs to live reviewing state with Effort canvas & panel j
       assert.equal(pill.getAttribute('data-reviewing'), '1', 'reviewing pill stays visible while typing');
 
       // Linked side panel open state reflects in data-linked-open & tooltip
-      openId = 'sub-carbon-1';
+      openId = 'sub-opus-1';
       runtime.sync();
       assert.equal(pill.getAttribute('data-linked-open'), '1');
       assert.match(goBtn?.title || '', /点击收起审查侧栏/);
@@ -2248,26 +2519,25 @@ test('opus-gate-pill morphs to live reviewing state with Effort canvas & panel j
       editor.textContent = '';
 
       pill.querySelector('.agy-auto-main')?.click();
-      assert.deepEqual(openedSubagents, [['sub-carbon-1', 'review-carbon']]);
+      assert.deepEqual(openedSubagents, [['sub-opus-1', 'review-opus']]);
       assert.equal(document.getElementById('agy-autonomy-menu'), null);
 
-      // Switch active reviewer to Opus
+      // Switch active reviewer to Codex
       window.__ag_last_metrics.stats.children = [
-        { id: 'sub-opus-1', agentName: 'review-opus', running: true, killed: false },
+        { id: 'sub-codex-1', agentName: 'codex_review', running: true, killed: false },
+      ];
+      runtime.sync();
+      assert.equal(pill.getAttribute('data-reviewer-model'), 'codex');
+      assert.equal(pill.querySelector('.agy-auto-label')?.textContent, 'Codex 审查中');
+      assert.equal(codexPaints >= 1, true);
+
+      // Multi-word title fallback without agentName
+      window.__ag_last_metrics.stats.children = [
+        { id: 'sub-title-1', title: 'Opus Review Check', running: true, killed: false },
       ];
       runtime.sync();
       assert.equal(pill.getAttribute('data-reviewer-model'), 'opus');
       assert.equal(pill.querySelector('.agy-auto-label')?.textContent, 'Opus 审查中');
-      assert.equal(claudePaints >= 1, true);
-      assert.equal(lastClaudeOpts?.isLight, false);
-
-      // Multi-word title fallback without agentName
-      window.__ag_last_metrics.stats.children = [
-        { id: 'sub-title-1', title: 'Carbon Review Check', running: true, killed: false },
-      ];
-      runtime.sync();
-      assert.equal(pill.getAttribute('data-reviewer-model'), 'carbon');
-      assert.equal(pill.querySelector('.agy-auto-label')?.textContent, 'Carbon 审查中');
 
       // Visibility-aware rAF pauses when document.hidden=true and resumes on visibilitychange
       let hiddenVal = false;
@@ -2292,18 +2562,18 @@ test('opus-gate-pill morphs to live reviewing state with Effort canvas & panel j
       pausedTick(100);
       assert.equal(rafCallbacks.size, 0, 'rAF loop pauses without rescheduling when document.hidden is true');
 
-      const paintsBeforeResume = geminiPaints;
+      const paintsBeforeResume = claudePaints;
       hiddenVal = false;
       document.dispatchEvent(new dom.window.Event('visibilitychange'));
       assert.equal(rafCallbacks.size, 1, 'visibilitychange resumes rAF loop when visible again');
       const resumedTick = Array.from(rafCallbacks.values())[0];
       rafCallbacks.clear();
       resumedTick(132);
-      assert.equal(geminiPaints > paintsBeforeResume, true);
+      assert.equal(claudePaints > paintsBeforeResume, true);
 
       // Stopping reviewer transitions unified pill cleanly back to calm idle state
       window.__ag_last_metrics.stats.children = [
-        { id: 'sub-title-1', title: 'Carbon Review Check', running: false, killed: false },
+        { id: 'sub-title-1', title: 'Opus Review Check', running: false, killed: false },
       ];
       runtime.sync();
       assert.equal(pill.getAttribute('data-reviewing'), '0');
@@ -2322,31 +2592,20 @@ test('opus-gate-pill morphs to live reviewing state with Effort canvas & panel j
 
 test('Auto-dismisses consumed hook proposals across PreToolUse, PostToolUse and clean Stop turns', () => {
   const dirs = makeTempDirs('og-autodismiss-');
-  const hookOpts = (extra = {}) => ({
-    stateDir: dirs.stateDir,
-    studioPrefsFile: dirs.studioPrefsFile,
-    quotaStateFile: dirs.quotaStateFile,
-    proposalsDir: dirs.proposalsDir,
-    pluginDataDir: dirs.pluginDataDir,
-    now: 950_000,
-    ...extra,
-  });
+  const hookOpts = makeHookOpts(dirs, 950_000);
 
   try {
-    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'semi' }));
-    fs.writeFileSync(
-      dirs.quotaStateFile,
-      JSON.stringify({ schema: 1, updatedAt: 950_000, claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 85 } })
-    );
+    writePrefs(dirs, { opusGateMode: 'semi' });
+    writeQuota(dirs, { claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 85 } }, 950_000);
 
     // 1. Semi-mode Stop surfaces proposal -> next-turn git merge allows directly & auto-dismisses proposal
     const cidMerge = 'conv_autodismiss_merge_1';
     const riskSummary = {
       gitRoot: REPO,
-      changedAbsFiles: [path.join(REPO, 'studio/core/kernel.mjs')],
+      changedAbsFiles: [path.join(REPO, 'studio/core/auth.mjs')],
       changedFiles: 1,
       changedLines: 25,
-      gitHighRisk: ['studio/core/kernel.mjs'],
+      gitHighRisk: ['studio/core/auth.mjs'],
       diffHash: 'hash_merge_auto_1',
     };
     evaluateHookEvent(
@@ -2354,7 +2613,7 @@ test('Auto-dismisses consumed hook proposals across PreToolUse, PostToolUse and 
         hookEventName: 'PostToolUse',
         conversationId: cidMerge,
         cwd: REPO,
-        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/kernel.mjs') } },
+        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/auth.mjs') } },
       },
       hookOpts()
     );
@@ -2478,15 +2737,7 @@ test('isComplexPlanText separates trivial follow-ups from complex multi-file or 
 
 test('PreToolUse(exit_plan_mode) gates complex plans once per episode in auto mode, saves plan snapshot, and surfaces non-blocking pills in semi/downgrade', () => {
   const dirs = makeTempDirs('og-exit-plan-');
-  const hookOpts = (extra = {}) => ({
-    stateDir: dirs.stateDir,
-    studioPrefsFile: dirs.studioPrefsFile,
-    quotaStateFile: dirs.quotaStateFile,
-    proposalsDir: dirs.proposalsDir,
-    pluginDataDir: dirs.pluginDataDir,
-    now: 980_000,
-    ...extra,
-  });
+  const hookOpts = makeHookOpts(dirs, 980_000);
   const complexPlan1 =
     '# Plan v1\n1. Update studio/plugin/maga-opus-gate/hooks.json\n2. Update studio/plugin/maga-opus-gate/hooks/gate-check.mjs\n3. Update studio/modules/settings/views.mjs\n4. Run npm test';
   const complexPlan1Revised =
@@ -2501,14 +2752,8 @@ test('PreToolUse(exit_plan_mode) gates complex plans once per episode in auto mo
     'Audit rendering invalidation, synchronize host configuration safely across daemon restarts, and verify Windows and macOS layout geometry regression tests remain green across all suites. '.repeat(3);
 
   try {
-    fs.writeFileSync(
-      dirs.quotaStateFile,
-      JSON.stringify({ schema: 1, updatedAt: 980_000, claude: { fiveHourRemainingPct: 85, weeklyRemainingPct: 80 } })
-    );
-    fs.writeFileSync(
-      dirs.studioPrefsFile,
-      JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateMaxAutoPerSession: 2 })
-    );
+    writeQuota(dirs, { claude: { fiveHourRemainingPct: 85, weeklyRemainingPct: 80 } }, 980_000);
+    writePrefs(dirs, { opusGateMode: 'auto', opusGateMaxAutoPerSession: 2 });
 
     // 1. Trivial plan passes without saving plan snapshot or burning autoCalls
     const cidAuto = 'conv_exit_auto_1';
@@ -2786,22 +3031,12 @@ test('resolveEffectiveGateMode unifies hook and preflight precedence across lega
         })
       );
     };
-    const commonOpts = {
-      stateDir: dirs.stateDir,
-      studioPrefsFile: dirs.studioPrefsFile,
-      quotaStateFile: dirs.quotaStateFile,
-      proposalsDir: dirs.proposalsDir,
-      pluginDataDir: dirs.pluginDataDir,
-      now: 990_000,
-    };
+    const commonOpts = makeHookOpts(dirs, 990_000)();
     const complexPlan =
       '# Effective Mode Plan\n1. Update studio/a.mjs\n2. Update studio/b.mjs\n3. Update test/c.test.mjs\n4. Run tests';
 
-    fs.writeFileSync(
-      dirs.quotaStateFile,
-      JSON.stringify({ schema: 1, updatedAt: 990_000, claude: { fiveHourRemainingPct: 85, weeklyRemainingPct: 80 } })
-    );
-    fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto' }));
+    writeQuota(dirs, { claude: { fiveHourRemainingPct: 85, weeklyRemainingPct: 80 } }, 990_000);
+    writePrefs(dirs, { opusGateMode: 'auto' });
 
     // 1. Legacy evolution entry (`overrideReason: 'evolution:...'` + `gates.review: 'semi'` without reviewSource) inherits global 'auto'
     writePolicy({ overrideReason: 'evolution:up:worktree-only', gates: { review: 'semi', shellLocks: 'hook' } });
@@ -2956,29 +3191,18 @@ test('resolveEffectiveGateMode unifies hook and preflight precedence across lega
 
 test('opus-gate-pill & autonomy-pill hold pending review proposals until subagents/agent finish and wait for user input', { skip: skipDom }, async () => {
   const cid = 'conv_busy_hold_777';
-  const dom = new JSDOM(
-    `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
-      <div id="antigravity.agentSidePanelInputBox">
-        <div data-lexical-editor="true"></div>
-        <div class="agy-composer-footer">
-          <div class="left-group"><span>anchor</span></div>
-          <div class="right-group"></div>
-        </div>
-      </div>
-    </body></html>`,
-    { url: `http://127.0.0.1/c/${cid}` }
-  );
+  const dom = makePillDom(cid);
 
   await withMockDom(dom, async () => {
     let fetchedCount = 0;
     window.__agProjectCall = async (action, payload) => {
-      if (action === 'getOpusGateStatus') {
+      if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
         if (payload?.cascadeId === cid) fetchedCount += 1;
         return {
           ok: true,
           pluginInstalled: true,
           quotaState: { claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 90 } },
-          proposal: payload?.cascadeId === cid ? { kind: 'risk', reason: 'High-risk file changes (kernel.mjs)', diffHash: 'bh1', ts: Date.now() } : null,
+          proposal: payload?.cascadeId === cid ? { kind: 'risk', reason: 'High-risk file changes (auth.mjs)', diffHash: 'bh1', ts: Date.now() } : null,
         };
       }
       return { ok: false };
@@ -3022,4 +3246,161 @@ test('opus-gate-pill & autonomy-pill hold pending review proposals until subagen
       studioPrefs.dispose();
     }
   });
+});
+
+test('gate-check & buildBoostHandoffBrief resolve 2-hop byTo/byFrom lineage, v3 charter fields & PreToolUse malformed JSON fail-open', async () => {
+  const dirs = makeTempDirs('og-shadow-e2e-');
+  try {
+    const hop0 = 'conv_hop0_root';
+    const hop1 = 'conv_hop1_mid';
+    const hop2 = 'conv_hop2_tip';
+    const hookOpts = makeHookOpts(dirs, 996_000);
+
+    writePrefs(dirs, { opusGateMode: 'auto', opusGateModel: 'opus' });
+    writeQuota(dirs, { claude: { fiveHourRemainingPct: 90, weeklyRemainingPct: 90 } }, 996_000);
+    fs.mkdirSync(path.join(dirs.stateDir, 'lineage-charter'), { recursive: true });
+    fs.mkdirSync(dirs.proposalsDir, { recursive: true });
+
+    // Real production handoff-lineage.json schema ({ schema: 1, byFrom, byTo }) across 2 hops
+    fs.writeFileSync(
+      path.join(dirs.stateDir, 'handoff-lineage.json'),
+      JSON.stringify({
+        schema: 1,
+        byFrom: {
+          [hop0]: [{ toCid: hop1, title: 'Hop 1', ts: 1000, nonce: 'aaaa1111', compactionCount: 0 }],
+          [hop1]: [{ toCid: hop2, title: 'Hop 2', ts: 2000, nonce: 'bbbb2222', compactionCount: 1 }],
+        },
+        byTo: {
+          [hop1]: { fromCid: hop0, fromTitle: 'Root', ts: 1000, nonce: 'aaaa1111' },
+          [hop2]: { fromCid: hop1, fromTitle: 'Hop 1', ts: 2000, nonce: 'bbbb2222' },
+        },
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dirs.stateDir, 'lineage-charter', `${hop0}.json`),
+      JSON.stringify({
+        schema: 1,
+        rootCid: hop0,
+        phase: 'DISCUSS_PENDING',
+        revision: 4,
+        userGoalOverride: 'User fallback goal',
+        derivedSummary: {
+          distillVersion: 3,
+          goal: 'Keep multi-hop lineage charter aligned across handoffs',
+          guardrails: [
+            { id: 'g1', rule: 'Never skip hermetic worktree tests' },
+            { id: 'g2', rule: 'Preserve zero-CoT privacy' },
+          ],
+        },
+      }),
+      'utf8'
+    );
+
+    // 1. Stop hook on hop2 walks 2 hops back to hop0 charter and detects DISCUSS_PENDING
+    const stopRes = evaluateHookEvent(
+      { hookEventName: 'Stop', conversationId: hop2, terminationReason: 'NO_TOOL_CALL' },
+      hookOpts()
+    );
+    assert.equal(stopRes.decision, 'continue');
+    assert.match(stopRes.reason || '', /\[MAGA Review Gate · plan\].*DISCUSS_PENDING/);
+
+    // Cycle guard: corrupted cycle in byTo terminates safely without infinite loop
+    const cycleA = 'conv_cycle_a';
+    const cycleB = 'conv_cycle_b';
+    fs.writeFileSync(
+      path.join(dirs.stateDir, 'handoff-lineage.json'),
+      JSON.stringify({
+        schema: 1,
+        byFrom: { [cycleA]: [{ toCid: cycleB, ts: 1 }], [cycleB]: [{ toCid: cycleA, ts: 2 }] },
+        byTo: { [cycleA]: { fromCid: cycleB, ts: 2 }, [cycleB]: { fromCid: cycleA, ts: 1 } },
+      }),
+      'utf8'
+    );
+    assert.deepEqual(
+      evaluateHookEvent({ hookEventName: 'Stop', conversationId: cycleA, terminationReason: 'NO_TOOL_CALL' }, hookOpts()),
+      {}
+    );
+
+    // Restore 2-hop lineage and check buildBoostHandoffBrief reading v3 derivedSummary.goal + guardrails[].rule
+    fs.writeFileSync(
+      path.join(dirs.stateDir, 'handoff-lineage.json'),
+      JSON.stringify({
+        schema: 1,
+        byFrom: {
+          [hop0]: [{ toCid: hop1, title: 'Hop 1', ts: 1000 }],
+          [hop1]: [{ toCid: hop2, title: 'Hop 2', ts: 2000 }],
+        },
+        byTo: {
+          [hop1]: { fromCid: hop0, fromTitle: 'Root', ts: 1000 },
+          [hop2]: { fromCid: hop1, fromTitle: 'Hop 1', ts: 2000 },
+        },
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dirs.proposalsDir, `${hop2}.json`),
+      JSON.stringify({
+        kind: 'debug',
+        escalationRung: 2,
+        recommendBoost: true,
+        errorSig: 'ERR_LINEAGE_SCHEMA',
+        errorSigCount: 4,
+        ts: Date.now(),
+        dismissed: false,
+      }),
+      'utf8'
+    );
+    const briefRes = await buildBoostHandoffBrief(
+      { cascadeId: hop2 },
+      { stateDir: dirs.stateDir, proposalsDir: dirs.proposalsDir, allowAnyDir: true }
+    );
+    assert.equal(briefRes.ok, true);
+    assert.match(briefRes.brief, /Keep multi-hop lineage charter aligned across handoffs/);
+    assert.match(briefRes.brief, /Never skip hermetic worktree tests/);
+    assert.match(briefRes.brief, /Preserve zero-CoT privacy/);
+
+    // Also verify userGoalOverride + charter.guardrails[].rule fallback when derivedSummary absent (on hop0 itself)
+    fs.writeFileSync(
+      path.join(dirs.stateDir, 'lineage-charter', `${hop0}.json`),
+      JSON.stringify({
+        schema: 1,
+        rootCid: hop0,
+        userGoalOverride: 'User pinned v3 goal override',
+        guardrails: [{ hopCid: hop0, stepIdx: 1, rule: 'Stay inside sibling worktree' }],
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dirs.proposalsDir, `${hop0}.json`),
+      JSON.stringify({ kind: 'debug', errorSig: 'ERR_ROOT_FALLBACK', errorSigCount: 3, ts: Date.now(), dismissed: false }),
+      'utf8'
+    );
+    const rootBrief = await buildBoostHandoffBrief(
+      { cascadeId: hop0 },
+      { stateDir: dirs.stateDir, proposalsDir: dirs.proposalsDir, allowAnyDir: true }
+    );
+    assert.match(rootBrief.brief, /User pinned v3 goal override/);
+    assert.match(rootBrief.brief, /Stay inside sibling worktree/);
+
+    // 2. CLI subprocess malformed JSON fail-open: PreToolUse emits {"decision":"allow"}, non-PreToolUse emits {}
+    const gateCliPath = path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'gate-check.mjs');
+    const preMalformed = spawnSync(process.execPath, [gateCliPath], {
+      input: '{"hookEventName":"PreToolUse", broken',
+      encoding: 'utf8',
+      env: { ...process.env, ANTI_CLAUDE_STATE_DIR: dirs.stateDir },
+    });
+    assert.equal(preMalformed.status, 0);
+    assert.deepEqual(JSON.parse(preMalformed.stdout.trim()), { decision: 'allow' });
+
+    const stopMalformed = spawnSync(process.execPath, [gateCliPath], {
+      input: '{"hookEventName":"Stop", broken',
+      encoding: 'utf8',
+      env: { ...process.env, ANTI_CLAUDE_STATE_DIR: dirs.stateDir },
+    });
+    assert.equal(stopMalformed.status, 0);
+    assert.deepEqual(JSON.parse(stopMalformed.stdout.trim()), {});
+  } finally {
+    dirs.cleanup();
+  }
 });

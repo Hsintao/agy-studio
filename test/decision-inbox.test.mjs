@@ -5,6 +5,8 @@
  * Strictly hermetic: uses `mkdtempSync` temp sandboxes and injected paths/callbacks;
  * NEVER reads or writes live `~/.gemini/antigravity/anti-claude/`.
  */
+import { isWsWriteMethod } from '../remote/gateway/ws-router.mjs';
+import { READ_METHODS, READ_PASSTHROUGH_SPECS } from '../remote/gateway/ws-rpc-specs.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -26,8 +28,6 @@ const {
   BLOCKING_INBOX_KINDS,
   INBOX_SCHEMA_VERSION,
   buildDecisionInbox,
-  dismissInboxItem,
-  handleInboxRpc,
   invalidateInboxGitCache,
   resetInboxGitCache,
   sanitizeInboxForRemote,
@@ -192,24 +192,20 @@ async function withMockDom(dom, fn) {
 }
 
 test('Remote ACL: studio.inbox stays read-only and never forwards force or write/land RPCs', () => {
-  // Verify gateway strictly exposes only read-only studio.inbox and NEVER landWorktreeFromReceipt / dismissInboxItem
-  const wsSrc = fs.readFileSync(path.join(REPO, 'remote', 'gateway', 'ws-server.mjs'), 'utf8');
-  assert.match(wsSrc, /'studio\.inbox'/);
-  assert.equal(wsSrc.includes('landWorktreeFromReceipt'), false, 'ws-server.mjs must never expose landWorktreeFromReceipt');
-  assert.equal(wsSrc.includes('dismissInboxItem'), false, 'ws-server.mjs must never expose dismissInboxItem');
-  const writeMatch = wsSrc.match(/const WRITE_METHODS = new Set\(\[([^\]]+)\]\)/);
-  assert.ok(writeMatch, 'WRITE_METHODS set found');
-  assert.equal(writeMatch[1].includes('studio.inbox'), false, 'studio.inbox must NOT be in WRITE_METHODS');
-  assert.equal(writeMatch[1].includes('land'), false, 'WRITE_METHODS must NOT contain any land action');
+  assert.equal(READ_METHODS.has('studio.inbox'), true);
+  for (const method of ['studio.inbox', 'landWorktreeFromReceipt', 'dismissInboxItem']) {
+    assert.equal(isWsWriteMethod(method), false);
+  }
+  assert.equal(READ_METHODS.has('landWorktreeFromReceipt'), false);
+  assert.equal(READ_METHODS.has('dismissInboxItem'), false);
 
   const bridgeSrc = fs.readFileSync(path.join(REPO, 'core', 'daemon', 'remote-bridge.mjs'), 'utf8');
   assert.equal(bridgeSrc.includes('landWorktreeFromReceipt'), false, 'remote-bridge.mjs must never expose landWorktreeFromReceipt');
   assert.equal(bridgeSrc.includes('dismissInboxItem'), false, 'remote-bridge.mjs must never expose dismissInboxItem');
 
-  // Verify ws-server.mjs studio.inbox spec does NOT forward force:true from Remote clients (CP2 P1-1)
-  const inboxSpecMatch = wsSrc.match(/'studio\.inbox':\s*\{[\s\S]*?\n\s*\},/);
-  assert.ok(inboxSpecMatch, 'studio.inbox passthrough spec exists');
-  assert.equal(inboxSpecMatch[0].includes('params.force'), false, 'ws-server studio.inbox must never forward force from Remote');
+  assert.deepEqual(READ_PASSTHROUGH_SPECS['studio.inbox'].build({ projectId: 'project-one', force: true }), {
+    params: { projectId: 'project-one' },
+  });
 });
 
 test('Daemon Inbox Aggregator: all 6 kinds, priority sort, anti-spoofing locks.json, subagent bubble-up, collision, stall & zero CoT leakage', async () => {
@@ -554,16 +550,19 @@ test('Daemon Inbox Aggregator: all 6 kinds, priority sort, anti-spoofing locks.j
     );
     assert.equal(inboxAfterInv.gitFromCache, false, 'invalidateInboxGitCache forces fresh scan');
 
-    // Dismissal semantics (P2-3): blocking items rejected; landable dismissed then resurfaced on new commit
-    const blockDis = dismissInboxItem({ id: inbox.items[0].id, kind: 'lock' }, { stateDir: env.stateDir, now });
-    assert.equal(blockDis.ok, false);
-    assert.equal(blockDis.error, 'blocking_item_not_dismissible');
-
-    const landDis = dismissInboxItem(
-      { id: landItem.id, kind: 'landable', fingerprint: landItem.fingerprint },
-      { stateDir: env.stateDir, now }
+    // Persisted dismissal semantics: blocking items stay visible; landable hidden while fingerprint matches and resurfaces on new commit
+    fs.writeFileSync(
+      path.join(env.stateDir, 'inbox-dismissals.json'),
+      JSON.stringify({
+        schema: 1,
+        updatedAt: now,
+        entries: {
+          [inbox.items[0].id]: { dismissedAt: now, fingerprint: inbox.items[0].fingerprint, kind: 'lock' },
+          [landItem.id]: { dismissedAt: now, fingerprint: landItem.fingerprint, kind: 'landable' },
+        },
+      }),
+      'utf8'
     );
-    assert.equal(landDis.ok, true);
 
     const inboxAfterDis = await buildDecisionInbox(
       { liveConversations },
@@ -580,6 +579,7 @@ test('Daemon Inbox Aggregator: all 6 kinds, priority sort, anti-spoofing locks.j
         now: now + 5000,
       }
     );
+    assert.equal(inboxAfterDis.counts.lock, 1, 'blocking lock item cannot be suppressed by dismissal ledger');
     assert.equal(inboxAfterDis.counts.landable, 0, 'dismissed landable hidden while headSha unchanged');
 
     // Make a new commit on feat/alpha -> fingerprint changes -> landable auto-resurfaces!
@@ -604,11 +604,6 @@ test('Daemon Inbox Aggregator: all 6 kinds, priority sort, anti-spoofing locks.j
       }
     );
     assert.equal(inboxResurfaced.counts.landable, 1, 'landable resurfaces automatically after new commit changes headSha');
-
-    // RPC wrapper test
-    const rpcRes = await handleInboxRpc('dismissInboxItem', { id: 'approval:abc:123', kind: 'approval' }, { stateDir: env.stateDir, now });
-    assert.equal(rpcRes.ok, false);
-    assert.equal(rpcRes.error, 'blocking_item_not_dismissible');
 
     // Remote studio.inbox: fail-closed unknown_project & strict allowlist sanitization (P1-3)
     await assert.rejects(
@@ -879,11 +874,8 @@ test('Remote PWA Inbox View: Pure DOM, desktop overlay + mobile inline, offline 
   });
 });
 
-test('fork-race modal anti-flicker & desktop inbox retirement', () => {
+test('desktop decision inbox stays retired', () => {
   assert.equal(OWN_HOST_IDS.has('agy-decision-inbox'), false);
-  const css = fs.readFileSync(path.join(REPO, 'studio/styles/fork-race.css'), 'utf8');
-  assert.match(css, /html\[data-agy-platform="win32"\][\s\S]*?backdrop-filter:\s*none\s*!important/);
-  assert.match(css, /contain:\s*layout style\s*!important/);
 });
 
 test('Opus audit corner cases: active-run landable suppression, server-side land guard, nested reflog cache bust, real updatedAt, stall/verdict/200-cap hygiene', async () => {
@@ -1042,27 +1034,7 @@ test('Opus audit corner cases: active-run landable suppression, server-side land
     const revItem = inboxIdle.items.find((i) => i.kind === 'review' && i.cid === cidAlpha);
     assert.ok(revItem, 'review proposal appears once chat & subagents are idle');
 
-    // 4. P2-10: dismissInboxItem reports proposal_updated when a newer proposal overwrote the slot
-    fs.writeFileSync(
-      path.join(env.stateDir, 'opus-gate-proposals', `${cidAlpha}.json`),
-      JSON.stringify({ kind: 'risk', diffHash: 'hash-v2-newer', ts: now - 10_000, reason: 'Newer diff', reviewerModel: 'opus' }),
-      'utf8'
-    );
-    const staleDismiss = dismissInboxItem(
-      {
-        id: revItem.id,
-        kind: 'review',
-        cid: cidAlpha,
-        fingerprint: revItem.fingerprint,
-        diffHash: 'hash-v1',
-        ts: now - 30_000,
-      },
-      { stateDir: env.stateDir, now }
-    );
-    assert.equal(staleDismiss.ok, false);
-    assert.equal(staleDismiss.error, 'proposal_updated');
-
-    // 5. P0-2: New commit on nested branch `feat/alpha` immediately busts 20s Git cache via reflog/ref signature
+    // 4. P0-2: New commit on nested branch `feat/alpha` immediately busts 20s Git cache via reflog/ref signature
     fs.writeFileSync(path.join(env.wtAlpha, 'alpha.js'), 'export const a = 2;\n', 'utf8');
     gitSync(env.wtAlpha, ['add', 'alpha.js']);
     gitSync(env.wtAlpha, ['commit', '-m', 'feat: second nested-branch commit']);
@@ -1183,6 +1155,193 @@ test('Opus audit corner cases: active-run landable suppression, server-side land
     } finally {
       fs.rmSync(corruptAgDir, { recursive: true, force: true });
     }
+  } finally {
+    resetInboxGitCache();
+    fs.rmSync(env.root, { recursive: true, force: true });
+  }
+});
+
+test('Pillar 2 Inbox: 300s command timeout cap, unmasked sibling silence, per-child stepIdx dedupe & remote projection', async () => {
+  const env = makeHermeticGitWorkspace();
+  resetInboxGitCache();
+  try {
+    const cidParent = '99999999-1111-4111-8111-111111111111';
+    const cidBusyChild = '99999999-2222-4222-8222-222222222222';
+    const cidSilentChild = '99999999-3333-4333-8333-333333333333';
+    const cidLongTimeoutCmd = '99999999-4444-4444-8444-444444444444';
+    const now = 1_760_000_000_000;
+
+    fs.writeFileSync(
+      path.join(env.convWtDir, `${cidParent}.json`),
+      JSON.stringify({ cid: cidParent, repoRoot: env.repoDir, worktreePath: env.repoDir, branch: 'main', updatedAt: now }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(env.convWtDir, `${cidLongTimeoutCmd}.json`),
+      JSON.stringify({ cid: cidLongTimeoutCmd, repoRoot: env.repoDir, worktreePath: env.repoDir, branch: 'main', updatedAt: now }),
+      'utf8'
+    );
+
+    // Busy sibling has fresh task-1.log 20s ago; silent sibling has stale task-1.log 12m ago;
+    // standalone command has NotificationTimeoutSeconds=900 (15m) but has been silent 6m (> 300s cap).
+    const busyTasksDir = path.join(env.brainDir, cidBusyChild, '.system_generated', 'tasks');
+    const silentTasksDir = path.join(env.brainDir, cidSilentChild, '.system_generated', 'tasks');
+    const cmdTasksDir = path.join(env.brainDir, cidLongTimeoutCmd, '.system_generated', 'tasks');
+    fs.mkdirSync(busyTasksDir, { recursive: true });
+    fs.mkdirSync(silentTasksDir, { recursive: true });
+    fs.mkdirSync(cmdTasksDir, { recursive: true });
+
+    const busyLog = path.join(busyTasksDir, 'task-1.log');
+    const silentLog = path.join(silentTasksDir, 'task-1.log');
+    const cmdLog = path.join(cmdTasksDir, 'task-1.log');
+    fs.writeFileSync(busyLog, 'active\n', 'utf8');
+    fs.writeFileSync(silentLog, 'silent\n', 'utf8');
+    fs.writeFileSync(cmdLog, 'waiting\n', 'utf8');
+    fs.utimesSync(busyLog, new Date(now - 20_000), new Date(now - 20_000));
+    fs.utimesSync(silentLog, new Date(now - 12 * 60_000), new Date(now - 12 * 60_000));
+    fs.utimesSync(cmdLog, new Date(now - 6 * 60_000), new Date(now - 6 * 60_000));
+
+    // Order silent child BEFORE parent in liveConversations to verify parent-first pass prevents duplicate alerts
+    const liveConversations = [
+      {
+        id: cidSilentChild,
+        title: 'Worker Beta',
+        parentConversationId: cidParent,
+        status: 'RUNNING',
+        notFullyIdle: true,
+        lastModifiedTime: now - 12 * 60_000,
+      },
+      {
+        id: cidBusyChild,
+        title: 'Worker Alpha',
+        parentConversationId: cidParent,
+        status: 'RUNNING',
+        lastModifiedTime: now - 20_000,
+      },
+      {
+        id: cidParent,
+        title: 'Parent Orchestrator',
+        status: 'RUNNING',
+        lastModifiedTime: now - 25 * 60_000,
+      },
+      {
+        id: cidLongTimeoutCmd,
+        title: 'Long Timeout Build',
+        status: 'RUNNING',
+        notFullyIdle: true,
+        lastModifiedTime: now - 6 * 60_000,
+      },
+    ];
+
+    const inspectBgState = (cid) => {
+      if (cid === cidParent) {
+        return { kind: 'subagent', detail: 'Swarm', toolName: 'invoke_subagent', count: 2 };
+      }
+      if (cid === cidBusyChild) {
+        return { kind: 'command', detail: 'npm run watch', toolName: 'run_command', stepIdx: 3, count: 1 };
+      }
+      if (cid === cidSilentChild) {
+        return {
+          kind: 'command',
+          detail: 'pytest -k slow',
+          toolName: 'run_command',
+          stepIdx: 9,
+          count: 2,
+          tasks: [
+            { stepIdx: 5, kind: 'command', toolName: 'run_command', detail: 'cargo build', notificationTimeoutSec: 60, isDaemon: false },
+            { stepIdx: 9, kind: 'command', toolName: 'run_command', detail: 'pytest -k slow', notificationTimeoutSec: 900, isDaemon: false },
+          ],
+        };
+      }
+      if (cid === cidLongTimeoutCmd) {
+        return {
+          kind: 'command',
+          detail: 'npm run e2e',
+          toolName: 'run_command',
+          stepIdx: 4,
+          notificationTimeoutSec: 900,
+          count: 1,
+        };
+      }
+      return { kind: 'bg-wait', detail: '', toolName: '', count: 0 };
+    };
+
+    const inbox = await buildDecisionInbox(
+      { liveConversations },
+      {
+        authorizedDirs: [env.repoDir],
+        nativeProjectsDir: env.nativeProjectsDir,
+        convWtDir: env.convWtDir,
+        brainDir: env.brainDir,
+        conversationsDir: env.conversationsDir,
+        stateDir: env.stateDir,
+        inspectBgState,
+        skipGitScan: true,
+        now,
+      }
+    );
+
+    assert.equal(inbox.ok, true);
+    const childAlerts = inbox.items.filter((it) => it.kind === 'swarm_alert' && it.meta?.childCid === cidSilentChild);
+    assert.equal(childAlerts.length, 2, 'emits distinct per-step alerts for silent child even when sibling is busy');
+    assert.ok(childAlerts.every((it) => it.cid === cidParent && it.parentCid === ''), 'child alerts attribute to top-level parent');
+    assert.deepEqual(
+      childAlerts.map((it) => it.meta.stepIdx).sort((a, b) => a - b),
+      [5, 9]
+    );
+    assert.match(childAlerts[0].summary, /^Subagent Worker Beta command silent 12m · /);
+
+    // No alert for busy child, no duplicate standalone alert with cid === cidSilentChild, and no generic parent subagent alert
+    assert.equal(inbox.items.some((it) => it.meta?.childCid === cidBusyChild), false);
+    assert.equal(inbox.items.some((it) => it.cid === cidSilentChild), false);
+    assert.equal(
+      inbox.items.some((it) => it.cid === cidParent && !it.meta?.childCid),
+      false,
+      'generic parent subagent alert suppressed once specific child alerts are emitted'
+    );
+
+    // 300s cap triggers on 6m-silent command despite notificationTimeoutSec=900
+    const cmdAlert = inbox.items.find((it) => it.cid === cidLongTimeoutCmd && it.meta?.alertType === 'stall');
+    assert.ok(cmdAlert, '300s cap surfaces 6m-silent command even with 900s notificationTimeoutSec');
+    assert.match(cmdAlert.summary, /^Command silent 6m · npm run e2e$/);
+
+    // Persisted step-5 dismissal leaves step 9 active
+    const step5 = childAlerts.find((it) => it.meta.stepIdx === 5);
+    fs.writeFileSync(
+      path.join(env.stateDir, 'inbox-dismissals.json'),
+      JSON.stringify({
+        schema: 1,
+        updatedAt: now,
+        entries: {
+          [step5.id]: { dismissedAt: now, fingerprint: step5.fingerprint, kind: 'swarm_alert' },
+        },
+      }),
+      'utf8'
+    );
+
+    const afterDis = await buildDecisionInbox(
+      { liveConversations },
+      {
+        authorizedDirs: [env.repoDir],
+        nativeProjectsDir: env.nativeProjectsDir,
+        convWtDir: env.convWtDir,
+        brainDir: env.brainDir,
+        conversationsDir: env.conversationsDir,
+        stateDir: env.stateDir,
+        inspectBgState,
+        skipGitScan: true,
+        now: now + 1000,
+      }
+    );
+    const remainingChildAlerts = afterDis.items.filter((it) => it.meta?.childCid === cidSilentChild);
+    assert.equal(remainingChildAlerts.length, 1);
+    assert.equal(remainingChildAlerts[0].meta.stepIdx, 9);
+
+    // Remote sanitizer preserves validated childCid & stepIdx
+    const remote = sanitizeInboxForRemote(afterDis, { homeDir: env.root });
+    const remoteChild = remote.items.find((it) => it.meta?.childCid === cidSilentChild);
+    assert.ok(remoteChild);
+    assert.equal(remoteChild.meta.stepIdx, 9);
   } finally {
     resetInboxGitCache();
     fs.rmSync(env.root, { recursive: true, force: true });

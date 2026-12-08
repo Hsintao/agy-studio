@@ -946,7 +946,7 @@ test('quota popover: refreshes userTier after account switch and preserves speci
   assert.match(pop.querySelector('.ag-qp-tier').textContent, /Ultra/, 'shows initial Ultra tier');
   assert.deepEqual(
     [...pop.querySelectorAll('.ag-qp-tab')].map((b) => b.textContent.trim()),
-    ['Gemini', 'Claude / GPT']
+    ['Gemini', 'Claude']
   );
 
   /* Switch account in-place from Ultra to Pro with a dedicated Gemini 4 Argon quota group */
@@ -970,7 +970,7 @@ test('quota popover: refreshes userTier after account switch and preserves speci
   assert.equal(fetchArgs[fetchArgs.length - 1]?.forceRefresh, true, 'passes protobuf { forceRefresh: true } to raw RPC client');
   assert.deepEqual(
     [...pop.querySelectorAll('.ag-qp-tab')].map((b) => b.textContent.trim()),
-    ['Gemini', 'Claude / GPT', 'Gemini 4 Argon'],
+    ['Gemini', 'Claude', 'Gemini 4 Argon'],
     'specific Gemini model group keeps its distinct name instead of duplicating Gemini'
   );
   const activeTab = pop.querySelector('.ag-qp-tab[data-active="true"]');
@@ -980,18 +980,18 @@ test('quota popover: refreshes userTier after account switch and preserves speci
   /* Segmented tabs switch pool directly; redundant review button and companion pools summary are omitted */
   assert.equal(pop.querySelector('.ag-qp-other-pools'), null, 'omits redundant companion pools block below segmented tabs');
   assert.equal(pop.querySelector('[data-ag-qp-opus]'), null, 'omits redundant review button in quota popover header');
-  const claudeTab = [...pop.querySelectorAll('.ag-qp-tab')].find((el) => /Claude \/ GPT/i.test(el.textContent || ''));
-  assert.ok(claudeTab, 'segmented tab includes Claude / GPT');
+  const claudeTab = [...pop.querySelectorAll('.ag-qp-tab')].find((el) => /^Claude$/i.test(el.textContent || ''));
+  assert.ok(claudeTab, 'segmented tab includes Claude');
   claudeTab.click();
   assert.equal(
     pop.querySelector('.ag-qp-tab[data-active="true"]')?.textContent.trim(),
-    'Claude / GPT',
+    'Claude',
     'clicking segmented tab focuses its pool'
   );
   assert.match(
     ring.title,
-    /Gemini.*Claude \/ GPT/,
-    'context ring hover title summarizes both Gemini and Claude / GPT quota pools'
+    /Gemini.*Claude/,
+    'context ring hover title summarizes both Gemini and Claude quota pools'
   );
   assert.doesNotMatch(
     ring.title.split('Click for plan usage')[1] || '',
@@ -1109,7 +1109,7 @@ test('projects workspace: 3-level Claude Projects flow (grid -> detail page with
     scheduledTasks: []
   };
   h.window.__agProjectCall = async (action, payload) => {
-    if (action === 'listContexts') {
+    if (action === 'project.context.list' || action === 'listContexts') {
       return {
         ok: true,
         contexts: {
@@ -1123,7 +1123,7 @@ test('projects workspace: 3-level Claude Projects flow (grid -> detail page with
         }
       };
     }
-    if (action === 'readContext') {
+    if (action === 'project.context.read' || action === 'readContext') {
       return {
         ok: true,
         dirPath: payload.dirPath,
@@ -1132,10 +1132,10 @@ test('projects workspace: 3-level Claude Projects flow (grid -> detail page with
         lastModifiedMs: Date.now()
       };
     }
-    if (action === 'pickFolder') {
+    if (action === 'host.folder.pick' || action === 'pickFolder') {
       return { ok: true, canceled: false, folderPath: '/Volumes/GM7/CivilLaw/Guide', name: 'Guide' };
     }
-    if (action === 'saveContext') {
+    if (action === 'project.context.save' || action === 'saveContext') {
       savedPayload = payload;
       mockState.instructions = payload.instructions;
       mockState.extraFolders = payload.extraFolders || [];
@@ -1147,7 +1147,7 @@ test('projects workspace: 3-level Claude Projects flow (grid -> detail page with
         lastModifiedMs: Date.now()
       };
     }
-    if (action === 'saveScheduledTask') {
+    if (action === 'project.task.save' || action === 'saveScheduledTask') {
       savedScheduledPayload = payload;
       const t = { ...payload.task, id: 'ac-daily-briefing-1', sidecarId: payload.task.frequency !== 'manual' ? 'ac-daily-briefing-1' : '', syncedSidecar: payload.task.frequency !== 'manual' };
       mockState.scheduledTasks = [t];
@@ -1511,13 +1511,18 @@ test('customizations layout enhancement: mounts category tabs, frames skills lis
   const rpcCalls = [];
   h.window.__agProjectCall = async (action, payload) => {
     rpcCalls.push({ action, payload });
-    if (action === 'createLocalSkill') {
+    if (action === 'host.skill.create' || action === 'createLocalSkill') {
       return { ok: true, folderName: 'lint-check', dirPath: '/Users/demo/.gemini/config/skills/lint-check' };
     }
-    if (action === 'createLocalAgent') {
+    if (action === 'host.agent.create' || action === 'createLocalAgent') {
       return { ok: true, name: 'code-reviewer', filePath: '/Users/demo/.gemini/config/agents/code-reviewer.md' };
     }
-    if (action === 'openSkillsDir' || action === 'openAgentsDir') return { ok: true };
+    if (
+      action === 'host.skills.open' ||
+      action === 'openSkillsDir' ||
+      action === 'host.agents.open' ||
+      action === 'openAgentsDir'
+    ) return { ok: true };
     return { ok: false };
   };
 
@@ -1571,7 +1576,7 @@ test('customizations layout enhancement: mounts category tabs, frames skills lis
   await h.microtasks();
   await h.microtasks();
   assert.ok(
-    rpcCalls.some((c) => c.action === 'createLocalSkill' && c.payload.name === 'lint-check'),
+    rpcCalls.some((c) => (c.action === 'host.skill.create' || c.action === 'createLocalSkill') && c.payload.name === 'lint-check'),
     'invokes createLocalSkill RPC'
   );
   assert.match(h.doc.getElementById('ag-claude-project-modal').textContent, /lint-check/);
@@ -1598,7 +1603,7 @@ test('customizations layout enhancement: mounts category tabs, frames skills lis
   agentModal2.querySelector('[data-ag-agent-save]').click();
   await h.microtasks();
   await h.microtasks();
-  const agentCall = rpcCalls.find((c) => c.action === 'createLocalAgent');
+  const agentCall = rpcCalls.find((c) => c.action === 'host.agent.create' || c.action === 'createLocalAgent');
   assert.ok(agentCall, 'invokes createLocalAgent RPC');
   assert.equal(agentCall.payload.name, 'code-reviewer');
   assert.deepEqual(Array.from(agentCall.payload.tools), ['read_file', 'edit_file', 'write_file', 'search_web']);
@@ -1687,7 +1692,12 @@ test('project <-> conversation relationship: sidebar project pills, filter chips
   const rpcCalls = [];
   h.window.__agProjectCall = async (action, payload) => {
     rpcCalls.push({ action, payload });
-    if (action === 'readContext' || action === 'listContexts') {
+    if (
+      action === 'project.context.read' ||
+      action === 'readContext' ||
+      action === 'project.context.list' ||
+      action === 'listContexts'
+    ) {
       return {
         ok: true,
         gitBranch: 'main',
@@ -1700,7 +1710,7 @@ test('project <-> conversation relationship: sidebar project pills, filter chips
         },
       };
     }
-    if (action === 'readProjectWorkspaceStatus') {
+    if (action === 'project.workspace.read' || action === 'readProjectWorkspaceStatus') {
       return { ok: true, isGit: true, branch: 'main', commits: [], dirtyFiles: [], changedFiles: 0, added: 0, deleted: 0 };
     }
     return { ok: true };

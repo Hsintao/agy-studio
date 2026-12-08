@@ -360,7 +360,7 @@ process.exit(1);
         Write-Output "Will create / manage:"
         Write-Output "  + %USERPROFILE%\.gemini\antigravity\anti-claude\ — AGY Studio runtime bundles (custom.js/css), prefs, and local state"
         Write-Output "  + Scheduled Task AGYStudioDaemon (Startup .vbs fallback on restricted GPOs) — User-level headless background daemon running core/daemon.mjs"
-        Write-Output "  + %USERPROFILE%\.gemini\config\plugins\maga-{opus-gate,auto-compact,git-workflow,anchors}\ — 4 managed Antigravity hook/skill plugins (synced idempotently)"
+        Write-Output "  + %USERPROFILE%\.gemini\config\plugins\maga-{opus-gate,auto-compact,git-workflow,anchors,fleet}\ — 5 managed Antigravity hook/skill/agent plugins (synced idempotently)"
         if (-not $NoShortcutArg) {
           Write-Output "  + %APPDATA%\Microsoft\Windows\Start Menu\Programs\Antigravity (AGY Studio).lnk — Optional launcher shortcut passing --remote-debugging-port=0 (skip via -NoShortcut)"
         }

@@ -136,7 +136,7 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
       if (ch.id === 'agy-capsule-picker-host' || ch.hasAttribute('data-agy-picker-host')) continue;
       if (ch.getAttribute?.('data-agy-model-wrap') === '1') continue;
       if (ch.hasAttribute('data-agy-sub-pill')) continue;
-      if (OWN_FOOTER_PILL_IDS.has(ch.id)) continue;
+      if (ch.id !== 'agy-main-subagent-pill' && OWN_FOOTER_PILL_IDS.has(ch.id)) continue;
       if (ch.tagName === 'INPUT') continue;
       if (ch === addCtxBtn) continue;
       if (ch.getAttribute?.('data-deck-model-bubble') === 'hidden' || ch.querySelector?.('button[data-deck-model-bubble="hidden"]')) continue;
@@ -269,7 +269,7 @@ export function createFooterUnifiedRuntime({ onTierChange, kernel } = {}) {
     const pillSigs = [];
     if (leftGroup) {
       for (const ch of leftGroup.children) {
-        if (ch.hasAttribute('data-agy-sub-pill') || OWN_ROW1_PILL_IDS.has(ch.id)) {
+        if (ch.hasAttribute('data-agy-sub-pill') || ch.id === 'agy-main-subagent-pill' || OWN_ROW1_PILL_IDS.has(ch.id)) {
           pillSigs.push(`${ch.getAttribute('data-agy-sub-pill') || ch.id}:${ch.hidden ? '1' : '0'}:${ch.getAttribute('data-sig') || ''}`);
         } else if (
           ch.id !== 'agy-capsule-picker-host' &&

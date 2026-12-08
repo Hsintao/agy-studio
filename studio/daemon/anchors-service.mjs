@@ -7,6 +7,8 @@
  * - Executes user-click-only Milestone Handoff (`ConversationService/CreateConversation` with
  *   sanitized `<untrusted_reference>` wrapping and HTTP 200 + `conversation.id` read-back verification)
  */
+import { transcriptPaths } from '../../core/shared/transcript.mjs';
+import { redactSensitiveText } from '../../core/shared/redact.mjs';
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -26,9 +28,8 @@ import {
 } from './plugin-sync.mjs';
 import {
   readCompactionGenerationCount,
-  redactSensitiveText,
   resolveAnchorPaths,
-} from '../plugin/maga-anchors/hooks/anchor-guard.mjs';
+} from '../../core/shared/anchor-paths.mjs';
 import {
   buildFallbackHandoffTitle,
   generateHandoffTitle,
@@ -55,8 +56,16 @@ const PLUGIN_FILES = [
   'hooks.json',
   'skills/anchors/SKILL.md',
   'hooks/anchor-guard.mjs',
+  'hooks/lib/anchor-paths.mjs',
+  'hooks/lib/core.gen.mjs',
 ];
-const REQUIRED_PLUGIN_FILES = ['plugin.json', 'hooks.json', 'hooks/anchor-guard.mjs'];
+const REQUIRED_PLUGIN_FILES = [
+  'plugin.json',
+  'hooks.json',
+  'hooks/anchor-guard.mjs',
+  'hooks/lib/anchor-paths.mjs',
+  'hooks/lib/core.gen.mjs',
+];
 const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/anchor-guard.mjs']);
 const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
 const LEGACY_ANCHORS_MARKER = '<!-- BEGIN maga-anchors-local -->';
@@ -262,8 +271,8 @@ function resolveCharterGitRoots(cid, rawRepoRoot, paths) {
   let inferredRepoRoot = typeof rawRepoRoot === 'string' ? rawRepoRoot.trim() : '';
   if (cid && !inferredRepoRoot) {
     const convWt = readJsonSafeOrNull(path.join(paths.stateDir, 'conv-worktrees', `${cid}.json`));
-    if (convWt?.mainRoot || convWt?.worktreePath) {
-      inferredRepoRoot = convWt.mainRoot || convWt.worktreePath;
+    if (convWt?.repoRoot || convWt?.mainRoot || convWt?.worktreePath) {
+      inferredRepoRoot = convWt.repoRoot || convWt.mainRoot || convWt.worktreePath;
     }
   }
   const gitRoots = inferredRepoRoot ? resolveRepoGitRoots(inferredRepoRoot) : null;
@@ -292,7 +301,7 @@ export function getAnchorsStatus(payload = {}, opts = {}) {
   );
   const handoffSummaryMeta = shouldInspectHandoffContext ? getCachedHandoffSummaryMeta(cid, paths) : null;
   const charterPreview = shouldInspectHandoffContext
-    ? syncAndBuildLineageCharter(cid, paths, { gitRoots, persist: false, opts })
+    ? syncAndBuildLineageCharter(cid, paths, { gitRoots, persist: opts.persist !== false, opts })
     : null;
   const activeParentSchedules = shouldInspectHandoffContext ? readActiveParentSchedules(cid, paths) : [];
   const handoffReArmed = Boolean(
@@ -563,7 +572,10 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
   const cid = getSafeCid(payload.cascadeId || payload.cid);
   if (!cid) return { ok: false, error: 'missing_cid' };
 
-  const status = getAnchorsStatus({ cascadeId: cid, repoRoot: payload.repoRoot }, opts);
+  const status = getAnchorsStatus(
+    { cascadeId: cid, repoRoot: payload.repoRoot },
+    payload.promptOnly === true ? { ...opts, persist: false } : opts
+  );
   const cleanNextStep = sanitizeControlChars(payload.nextStep || '', 2000);
   const validatedRoots =
     resolveRepoGitRoots(typeof payload.repoRoot === 'string' ? payload.repoRoot.trim() : '') ||
@@ -600,7 +612,7 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
     }
   }
 
-  const transcriptFullPath = path.join(paths.brainDir, cid, '.system_generated', 'logs', 'transcript_full.jsonl');
+  const transcriptFullPath = transcriptPaths(cid, { brainDir: paths.brainDir }).full;
   const [gitSnapshot, txCtx, activeParentSchedules] = await Promise.all([
     opts.gitSnapshotOverride !== undefined
       ? Promise.resolve(opts.gitSnapshotOverride)
@@ -933,8 +945,8 @@ export async function handleAnchorsRpc(action, payload = {}, opts = {}) {
       let repoRoot = typeof payload.repoRoot === 'string' ? payload.repoRoot.trim() : '';
       if (cid && !repoRoot) {
         const convWt = readJsonSafeOrNull(path.join(paths.stateDir, 'conv-worktrees', `${cid}.json`));
-        if (convWt?.mainRoot || convWt?.worktreePath) {
-          repoRoot = convWt.mainRoot || convWt.worktreePath;
+        if (convWt?.repoRoot || convWt?.mainRoot || convWt?.worktreePath) {
+          repoRoot = convWt.repoRoot || convWt.mainRoot || convWt.worktreePath;
         }
       }
       const gitRoots = repoRoot ? resolveRepoGitRoots(repoRoot) : null;

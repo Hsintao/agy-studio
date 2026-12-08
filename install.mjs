@@ -1,8 +1,6 @@
 #!/usr/bin/env node
 /**
- * Anti-Claude — install.mjs
- * Standalone, zero-dependency CLI installer, CDP daemon manager, step-stream unlocker,
- * auto-updater, doctor & uninstaller (Node.js >= 22).
+ * Standalone AGY Studio installer, daemon manager, updater, and uninstaller (Node.js >= 22).
  *
  * Commands:
  *   node install.mjs install [--cli] [--cli-only] [--no-cli] [--no-cli-statusline] [--no-auto-update] [--no-step-unlock] [--no-agents-rule] [--overwrite-local]
@@ -12,19 +10,10 @@
  *   node install.mjs sync-fonts
  *   node install.mjs uninstall          Idempotent: a second run is a no-op
  *
- * Everything lives under ~/.gemini/antigravity/anti-claude/ (zero external git/runtime dependencies):
- *   user/                live config.json, custom.css, custom.js, i18n.override.json
- *   install-state.json   ownership of every file / setting this tool changed + sync timestamps
- *   backup/              pre-install originals of user/ files (when pre-existing)
- *   base/                last deployed template copies (3-way merge base, local-edit detection)
- *   incoming/            new template versions held back because the user edited the live file
- *
- * Legacy ~/.gemini/antigravity/theme-patch and com.antigravity.theme installations are migrated
- * and retired automatically during install / sync-upgrade.
- *
+ * Installs runtime files and stores backups under ~/.gemini/antigravity/anti-claude/.
+ * Legacy theme installations are retired during install or sync-upgrade.
  * Exit codes: 0 = ok / partial (see "status"), 1 = failed.
  */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -108,10 +97,7 @@ const __dirname = path.dirname(__filename);
 const AGY_STATE_PBTXT = path.join(AGY_DIR, 'antigravity_state.pbtxt');
 const AGY_CONFIG_JSON = path.join(GEMINI_DIR, 'config', 'config.json');
 
-/* -------------------------------------------------------------------------- */
-/* Generic helpers                                                            */
-/* -------------------------------------------------------------------------- */
-
+// Generic helpers
 function isPlainObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
@@ -199,10 +185,7 @@ function finalize(report, { critical = [], warnings = [] } = {}) {
   return out;
 }
 
-/* -------------------------------------------------------------------------- */
-/* Environment probes                                                         */
-/* -------------------------------------------------------------------------- */
-
+// Environment probes
 export function getAntigravityAppFingerprint() {
   if (process.platform === 'darwin') {
     const plist = '/Applications/Antigravity.app/Contents/Info.plist';
@@ -346,10 +329,7 @@ function detectAntigravityCli() {
   };
 }
 
-/* -------------------------------------------------------------------------- */
-/* Source validation & git self-pull                                          */
-/* -------------------------------------------------------------------------- */
-
+// Source validation & git self-pull
 const JSON_INVALID = Symbol('json_invalid');
 
 export function validateSourceRoot(root = __dirname) {
@@ -406,10 +386,7 @@ function rollbackSelfRepo(targetSha) {
   }
 }
 
-/* -------------------------------------------------------------------------- */
-/* Live CDP (with per-request deadline and close/error handling)              */
-/* -------------------------------------------------------------------------- */
-
+// Live CDP (with per-request deadline and close/error handling)
 function rankCdpPageTarget(t) {
   const url = String(t?.url || '');
   const title = String(t?.title || '');
@@ -573,10 +550,7 @@ export async function cdpPrefs(setMap, extraKeys = []) {
   });
 }
 
-/* -------------------------------------------------------------------------- */
-/* Legacy step-stream rollback (host config files are strictly read-only now) */
-/* -------------------------------------------------------------------------- */
-
+// Legacy step-stream rollback (host config files are strictly read-only now)
 /**
  * LEGACY_HOST_FILE_RESTORE_ALLOWLIST
  * Rollback-only helper for pre-v2.0 `install-state.json` records where older
@@ -619,10 +593,7 @@ async function revertStepUnlock(state) {
   return out;
 }
 
-/* -------------------------------------------------------------------------- */
-/* AGENTS.md rule                                                             */
-/* -------------------------------------------------------------------------- */
-
+// AGENTS.md rule
 function findMarkedRuleSpan(text) {
   for (const [bTag, eTag] of [
     [RULE_BEGIN, RULE_END],
@@ -651,10 +622,7 @@ function removeAgentsMdRule() {
   return true;
 }
 
-/* -------------------------------------------------------------------------- */
-/* User layer deploy / restore (`~/.gemini/antigravity/anti-claude/user/`)    */
-/* -------------------------------------------------------------------------- */
-
+// User layer deploy / restore (`~/.gemini/antigravity/anti-claude/user/`)
 function deployFile(f, text, state) {
   writeFileAtomic(path.join(USER_DIR, f), text);
   writeFileAtomic(path.join(BASE_DIR, f), text);
@@ -913,10 +881,7 @@ function runLiveTeardownOnce() {
   }
 }
 
-/* -------------------------------------------------------------------------- */
-/* Antigravity CLI (agy) layer deploy / restore                               */
-/* -------------------------------------------------------------------------- */
-
+// Antigravity CLI (agy) layer deploy / restore
 export function buildCliStatusLineCommand(nodePath = stableNodePath(), scriptPath = AGY_CLI_STATUSLINE_FILE) {
   return `"${nodePath}" "${scriptPath}"`;
 }
@@ -1120,10 +1085,7 @@ function restoreCliLayer(state, sharedSaveDir = null) {
   return out;
 }
 
-/* -------------------------------------------------------------------------- */
-/* Commands                                                                   */
-/* -------------------------------------------------------------------------- */
-
+// Commands
 async function cmdDoctor() {
   const state = readJsonSafe(STATE_FILE, null);
   const pbtxt = readTextSafe(AGY_STATE_PBTXT) || '';

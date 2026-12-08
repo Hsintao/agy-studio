@@ -128,9 +128,9 @@ test('prefs-schema, studio-prefs & settings views expose collapseToolDetails and
     rt.patch({ collapseToolDetails: true }, { skipDaemon: true });
     assert.equal(dom.window.document.documentElement.hasAttribute('data-agy-collapse-tool-details'), false);
 
-    const html = renderL2Stream(rt.get(), { modules: {} }, { studioPrefs: rt, L: (zh) => zh });
-    assert.match(html, /data-ms-key="collapseToolDetails"/);
-    assert.match(html, /data-ms-key="stepPlanDockEnabled"/);
+    const streamCard = renderL2Stream(rt.get(), { modules: {} }, { studioPrefs: rt, L: (zh) => zh });
+    assert.ok(streamCard.querySelector('[data-ms-key="collapseToolDetails"]'));
+    assert.ok(streamCard.querySelector('[data-ms-key="stepPlanDockEnabled"]'));
     rt.dispose();
   });
 });
@@ -252,7 +252,7 @@ test('step-stream auto-collapses running tool-group-collapsible without ghost fl
     mod.sync();
     assert.equal(waitBtn.getAttribute('aria-expanded'), 'true');
 
-    // 5b. Auto-collapsed tool group re-expands if a WAITING step arrives later
+    // 5b. Active status=2 step stays open until finished, auto-collapses on DONE (status=3), and re-expands if a WAITING step arrives later
     const laterWrap = doc.createElement('div');
     laterWrap.className = 'relative';
     const laterBtn = doc.createElement('button');
@@ -275,8 +275,11 @@ test('step-stream auto-collapses running tool-group-collapsible without ghost fl
     doc.querySelector('[data-testid="agent-response"]').appendChild(laterWrap);
 
     mod.sync();
+    assert.equal(laterBtn.getAttribute('aria-expanded'), 'true');
+    laterSteps[0].status = 3;
+    mod.sync();
     assert.equal(laterBtn.getAttribute('aria-expanded'), 'false');
-    laterSteps[0].status = 9;
+    laterSteps.push({ status: 9 });
     mod.sync();
     assert.equal(laterBtn.getAttribute('aria-expanded'), 'true');
 

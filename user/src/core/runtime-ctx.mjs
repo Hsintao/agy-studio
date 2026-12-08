@@ -2,6 +2,177 @@
  * Shared runtime context, feature state, async lifecycle & DOM primitives
  * for modular user/src/* runtime (compiled via esbuild to user/custom.js).
  */
+import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
+
+/**
+ * Frozen cross-module hook keys exposed on `rt.hooks` (ratcheted downward over time).
+ */
+export const RUNTIME_HOOK_KEYS = Object.freeze([
+  'activeReactFiber',
+  'composerHasExistingDraft',
+  'setComposerText',
+  'closeInlineEdit',
+  'renderInlineEditMeta',
+  'discoverAgentInputProps',
+  'getActiveCascadeId',
+  'closeQuotaPopover',
+  'renderQuotaPopoverBody',
+  'updateComposerRingVisuals',
+  'discoverQuotaService',
+  'fetchQuotaSummary',
+  'applyUiI18nState',
+  'teardownCodeBlocks',
+  'RECENT_PIN_SVG',
+  'RECENT_MORE_SVG',
+  'RECENT_FOLDER_SVG',
+  'RECENT_RENAME_SVG',
+  'RECENT_ARCHIVE_SVG',
+  'RECENT_TRASH_SVG',
+  'syncSidebarEnhancements',
+  'syncSidebarHideNativeProjects',
+  'isSummaryPinned',
+  'isSidebarVisibleSummary',
+  'protoSeconds',
+  'findSidebarBindings',
+  'getSidebarListHost',
+  'navigateSidebarConversation',
+  'closeRecentRowMenu',
+  'syncRecentSection',
+  'scheduleSidebarSync',
+  'classifySidebarConversation',
+  'pendingGlyphSvg',
+  'renderRunningGlyphHtml',
+  'formatRunningStatusTooltip',
+  'formatRunningPillText',
+  'formatRunningBreakdownTooltip',
+  'pickDominantRunningSubkind',
+  'formatRelativeAge',
+  'openRecentRowMenu',
+  'mutateRecentConversationAnnotation',
+  'triggerNewConversationFromSidebar',
+  'isSidebarProjectsCapActive',
+  'syncSidebarProjects',
+  'startSidebarProjectInlineRename',
+  'hasDroppedContextPayload',
+  'extractDroppedContextMentions',
+  'attachConversationDragTransfer',
+  'attachFileDragTransfer',
+  'syncCustomizationsEnhancement',
+  'teardownCustomizationsEnhancement',
+  'appendDroppedMentionsToPdComposer',
+  'decodeFileUriToPath',
+  'formatShortHomePath',
+  'resolveProjectsStoreAndBindings',
+  'collectNativeProjects',
+  'openConversationFromProject',
+  'startNewChatInProjectById',
+  'syncConvProjectTopbar',
+  'showProjectsFloatingNotice',
+  'openProjectInstructionsModal',
+  'openProjectsView',
+  'closeProjectsView',
+  'triggerNativeNewProject',
+  'syncProjectsWorkspace',
+  'teardownProjectsWorkspace',
+  'refreshProjectsLanguageUi',
+  'refreshProjectsViewIfOpen',
+  'ensureSharedModalEscBound',
+  'closeProjectsModal',
+  'getConversationBranchBadge',
+  'invalidateOverviewSnapshotCache',
+  'renderOverviewPanel',
+  'syncOverviewPanel',
+  'teardownOverviewPanel',
+  'reconcileSettingsPanel',
+  'syncSettingsStatsGroup',
+  'updateSettingsNavLabel',
+  'scheduleSync',
+]);
+
+/**
+ * Frozen cross-module hook registry on `rt.hooks`.
+ * @typedef {Object} RuntimeHooks
+ * @property {Function=} activeReactFiber
+ * @property {Function=} composerHasExistingDraft
+ * @property {Function=} setComposerText
+ * @property {Function=} closeInlineEdit
+ * @property {Function=} renderInlineEditMeta
+ * @property {Function=} discoverAgentInputProps
+ * @property {Function=} getActiveCascadeId
+ * @property {Function=} closeQuotaPopover
+ * @property {Function=} renderQuotaPopoverBody
+ * @property {Function=} updateComposerRingVisuals
+ * @property {Function=} discoverQuotaService
+ * @property {Function=} fetchQuotaSummary
+ * @property {Function=} applyUiI18nState
+ * @property {Function=} teardownCodeBlocks
+ * @property {string=} RECENT_PIN_SVG
+ * @property {string=} RECENT_MORE_SVG
+ * @property {string=} RECENT_FOLDER_SVG
+ * @property {string=} RECENT_RENAME_SVG
+ * @property {string=} RECENT_ARCHIVE_SVG
+ * @property {string=} RECENT_TRASH_SVG
+ * @property {Function=} syncSidebarEnhancements
+ * @property {Function=} syncSidebarHideNativeProjects
+ * @property {Function=} isSummaryPinned
+ * @property {Function=} isSidebarVisibleSummary
+ * @property {Function=} protoSeconds
+ * @property {Function=} findSidebarBindings
+ * @property {Function=} getSidebarListHost
+ * @property {Function=} navigateSidebarConversation
+ * @property {Function=} closeRecentRowMenu
+ * @property {Function=} syncRecentSection
+ * @property {Function=} scheduleSidebarSync
+ * @property {Function=} classifySidebarConversation
+ * @property {Function=} pendingGlyphSvg
+ * @property {Function=} renderRunningGlyphHtml
+ * @property {Function=} formatRunningStatusTooltip
+ * @property {Function=} formatRunningPillText
+ * @property {Function=} formatRunningBreakdownTooltip
+ * @property {Function=} pickDominantRunningSubkind
+ * @property {Function=} formatRelativeAge
+ * @property {Function=} openRecentRowMenu
+ * @property {Function=} mutateRecentConversationAnnotation
+ * @property {Function=} triggerNewConversationFromSidebar
+ * @property {Function=} isSidebarProjectsCapActive
+ * @property {Function=} syncSidebarProjects
+ * @property {Function=} startSidebarProjectInlineRename
+ * @property {Function=} hasDroppedContextPayload
+ * @property {Function=} extractDroppedContextMentions
+ * @property {Function=} attachConversationDragTransfer
+ * @property {Function=} attachFileDragTransfer
+ * @property {Function=} syncCustomizationsEnhancement
+ * @property {Function=} teardownCustomizationsEnhancement
+ * @property {Function=} appendDroppedMentionsToPdComposer
+ * @property {Function=} decodeFileUriToPath
+ * @property {Function=} formatShortHomePath
+ * @property {Function=} resolveProjectsStoreAndBindings
+ * @property {Function=} collectNativeProjects
+ * @property {Function=} openConversationFromProject
+ * @property {Function=} startNewChatInProjectById
+ * @property {Function=} syncConvProjectTopbar
+ * @property {Function=} showProjectsFloatingNotice
+ * @property {Function=} openProjectInstructionsModal
+ * @property {Function=} openProjectsView
+ * @property {Function=} closeProjectsView
+ * @property {Function=} triggerNativeNewProject
+ * @property {Function=} syncProjectsWorkspace
+ * @property {Function=} teardownProjectsWorkspace
+ * @property {Function=} refreshProjectsLanguageUi
+ * @property {Function=} refreshProjectsViewIfOpen
+ * @property {Function=} ensureSharedModalEscBound
+ * @property {Function=} closeProjectsModal
+ * @property {Function=} getConversationBranchBadge
+ * @property {Function=} invalidateOverviewSnapshotCache
+ * @property {Function=} renderOverviewPanel
+ * @property {Function=} syncOverviewPanel
+ * @property {Function=} teardownOverviewPanel
+ * @property {Function=} reconcileSettingsPanel
+ * @property {Function=} syncSettingsStatsGroup
+ * @property {Function=} updateSettingsNavLabel
+ * @property {Function=} scheduleSync
+ */
+
 export function createCustomRuntime(ctxArg) {
   const CFG_ROOT = (ctxArg && (ctxArg.config || ctxArg)) || {};
   const MODS = (ctxArg && (ctxArg.modules || (ctxArg.config && ctxArg.config.modules))) || {};
@@ -221,7 +392,7 @@ export function createCustomRuntime(ctxArg) {
         localStorage.setItem(MODULE_STORAGE_KEY, JSON.stringify(localModOverrides));
       }
     } catch {}
-    if (typeof window.__agProjectCall !== 'function') return;
+    if (!desktopRpc.isAvailable()) return;
     const modulesPayload = {};
     for (const [modKey, featKey] of Object.entries(BRIDGED_MOD_FEAT_MAP)) {
       modulesPayload[modKey] = Boolean(FEAT[featKey]);
@@ -235,23 +406,27 @@ export function createCustomRuntime(ctxArg) {
         unifiedRecentCollapsed: Boolean(state.unifiedRecentCollapsed),
       },
     };
-    window
-      .__agProjectCall('saveUiPrefs', reqPayload, 5000)
+    desktopRpc.studio.uiPrefs
+      .save(reqPayload)
       .then((res) => {
         if (state.disposed) return;
         if (!res || !res.ok) {
           cancelLater(prefsSyncRetryTimer);
           prefsSyncRetryTimer = later(() => {
-            if (!state.disposed && typeof window.__agProjectCall === 'function') {
-              window.__agProjectCall('saveUiPrefs', reqPayload, 5000).catch(() => {});
+            if (!state.disposed && desktopRpc.isAvailable()) {
+              desktopRpc.studio.uiPrefs.save(reqPayload);
             }
           }, 450);
         }
-      })
-      .catch(() => {});
+      });
   }
 
+  /** @type {RuntimeHooks} */
   const hooks = Object.create(null);
+  for (const key of RUNTIME_HOOK_KEYS) {
+    hooks[key] = undefined;
+  }
+  Object.seal(hooks);
 
   function scheduleSync(topics = ['all'], urgent = false) {
     if (typeof hooks.scheduleSync === 'function') {

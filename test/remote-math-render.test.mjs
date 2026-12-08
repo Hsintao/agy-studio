@@ -13,7 +13,7 @@ async function withDom(fn) {
   const prevDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
   globalThis.document = dom.window.document;
   try {
-    const mdMod = await import(pathToFileURL(path.join(PWA_DIR, 'src', 'markdown-render.mjs')).href);
+    const mdMod = await import(pathToFileURL(path.join(PWA_DIR, 'src', 'timeline-markdown.mjs')).href);
     const tlMod = await import(pathToFileURL(path.join(PWA_DIR, 'src', 'timeline-view.mjs')).href);
     const mathMod = await import(pathToFileURL(path.join(PWA_DIR, 'src', 'math-render.mjs')).href);
     await fn({ dom, mdMod, tlMod, mathMod });

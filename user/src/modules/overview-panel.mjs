@@ -1,6 +1,8 @@
 /**
  * Enhanced Right Overview Panel (compact shortcuts, live context & cache, dual-window quotas, subagents & skills).
  */
+import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
+
 export function createOverviewPanelModule(rt, metricsQuota) {
   const { FEAT, L, FILE_MANAGER_EN, state: rtState, later, cancelLater, escapeHtml, hooks } = rt;
   const {
@@ -29,7 +31,6 @@ export function createOverviewPanelModule(rt, metricsQuota) {
   const formatShortHomePath = (...args) => hooks.formatShortHomePath?.(...args) || '';
   const showProjectsFloatingNotice = (...args) => hooks.showProjectsFloatingNotice?.(...args);
   const openProjectInstructionsModal = (...args) => hooks.openProjectInstructionsModal?.(...args);
-  const openConversationFromProject = (...args) => hooks.openConversationFromProject?.(...args);
   const openProjectsView = (...args) => hooks.openProjectsView?.(...args);
 
   /* ==========================================================================
@@ -46,7 +47,6 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     context: true,
     quota: true,
     otherPools: true,
-    sidechats: true,
     connectors: false,
     invMemory: false,
     invSkills: false,
@@ -98,18 +98,29 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     return String(Math.round(v));
   }
 
-  function ovQuotaUsedColor(usedPct, groupDisplayName = '') {
+  function ovQuotaUsedColor(usedPct, groupOrName = '') {
     if (usedPct >= 90) return '#DC2626';
     if (usedPct >= 75) return '#D97706';
-    if (/claude|opus|sonnet/i.test(String(groupDisplayName || ''))) {
+    const g = groupOrName && typeof groupOrName === 'object' ? groupOrName : null;
+    const dn = String(g ? g.displayName : groupOrName || '').trim();
+    if (g?.source === 'codex' || /^gpt\b|\bcodex\b/i.test(dn)) {
+      return '#10A37F';
+    }
+    if (/claude|opus|sonnet/i.test(dn)) {
       return 'var(--ag-ov-claude, #D97757)';
     }
     return 'var(--ag-ov-blue, #2F75C3)';
   }
 
-  function isCoreQuotaPool(displayName) {
-    const dn = String(displayName || '').trim();
-    return /^gemini(?:\s+models?)?$/i.test(dn) || /claude|opus|sonnet/i.test(dn);
+  function isCoreQuotaPool(groupOrName) {
+    const g = groupOrName && typeof groupOrName === 'object' ? groupOrName : null;
+    if (g?.source === 'codex') return true;
+    const dn = String(g ? g.displayName : groupOrName || '').trim();
+    return (
+      /^gemini(?:\s+models?)?$/i.test(dn) ||
+      /claude|opus|sonnet/i.test(dn) ||
+      /^gpt(?:\s*\(|$)|\bcodex\b/i.test(dn)
+    );
   }
 
   function localizeQuotaWindowTag(rawWin, fallbackName = '') {
@@ -208,63 +219,25 @@ export function createOverviewPanelModule(rt, metricsQuota) {
   }
 
   function ensureOverviewSnapshot(dirPath, cid = '', force = false) {
-    if (typeof window.__agProjectCall !== 'function') return null;
+    if (!desktopRpc.isAvailable()) return null;
     const key = getSnapshotCacheKey(dirPath, cid);
     const now = Date.now();
     const cached = ovSnapshotCache.get(key);
     if (!force && cached && now - cached.ts < 15000) return cached.data;
     if (!ovSnapshotInFlight.has(key)) {
-      const p = Promise.resolve(
-        window.__agProjectCall('getOverviewSnapshot', { dirPath: dirPath || '', cid: cid || '', force: Boolean(force) }, 6000)
-      )
+      const p = desktopRpc.studio.overview
+        .get({ dirPath: dirPath || '', cid: cid || '', force: Boolean(force) })
         .then((res) => {
           if (rtState.disposed || !res || !res.ok) return;
           ovSnapshotCache.set(key, { ts: Date.now(), data: res });
           if (FEAT.overviewPanel) renderOverviewPanel(false);
         })
-        .catch(() => {})
         .finally(() => {
           ovSnapshotInFlight.delete(key);
         });
       ovSnapshotInFlight.set(key, p);
     }
     return cached ? cached.data : null;
-  }
-
-  function collectMergedSidechats(curCid, stats, summaries) {
-    const byId = new Map();
-    if (stats && Array.isArray(stats.children)) {
-      for (const ch of stats.children) {
-        if (!ch || !ch.id) continue;
-        byId.set(ch.id, Object.assign({}, ch));
-      }
-    }
-    if (curCid && summaries && typeof summaries === 'object') {
-      for (const [id, sum] of Object.entries(summaries)) {
-        if (!sum || id === curCid) continue;
-        const parentId = sum.parentConversationId || (sum.trajectoryMetadata && sum.trajectoryMetadata.parentConversationId) || '';
-        if (parentId !== curCid) continue;
-        const title = String((sum.annotations && sum.annotations.title) || sum.summary || '').trim();
-        const agentName = String(sum.agentName || (sum.trajectoryMetadata && sum.trajectoryMetadata.agentName) || '').trim();
-        const status = sum.status ?? '';
-        const running = Boolean(
-          !sum.killed &&
-            (Boolean(sum.notFullyIdle) ||
-              status === 2 ||
-              status === 3 ||
-              status === 4 ||
-              /RUNNING|IN_PROGRESS|ACTIVE/i.test(String(status)))
-        );
-        const prev = byId.get(id) || { id, calls: 0, outTok: 0 };
-        byId.set(id, Object.assign({}, prev, {
-          title: title || prev.title || '',
-          agentName: agentName || prev.agentName || '',
-          running: running || Boolean(prev.running),
-          killed: Boolean(sum.killed || prev.killed)
-        }));
-      }
-    }
-    return Array.from(byId.values()).slice(0, 12);
   }
 
   function buildOvChevronSvg(isOpen) {
@@ -299,8 +272,11 @@ export function createOverviewPanelModule(rt, metricsQuota) {
       }
     } else if (action === 'finder') {
       const effectiveDir = resolveEffectiveOverviewDir(ws);
-      if (effectiveDir && typeof window.__agProjectCall === 'function') {
-        window.__agProjectCall('revealFile', { targetPath: effectiveDir, dirPath: ws.dirPath || effectiveDir, openFolder: true }, 5000);
+      if (effectiveDir && desktopRpc.isAvailable()) {
+        desktopRpc.host.file.reveal(
+          { targetPath: effectiveDir, dirPath: ws.dirPath || effectiveDir, openFolder: true },
+          { timeoutMs: 5000 }
+        );
       }
     } else if (action === 'copy-path') {
       const effectiveDir = resolveEffectiveOverviewDir(ws);
@@ -315,8 +291,8 @@ export function createOverviewPanelModule(rt, metricsQuota) {
         openProjectInstructionsModal(ws.project);
       } else {
         const globalPath = actionEl.getAttribute('data-path') || '';
-        if (globalPath && typeof window.__agProjectCall === 'function') {
-          window.__agProjectCall('revealFile', { targetPath: globalPath, dirPath: '' }, 5000);
+        if (globalPath && desktopRpc.isAvailable()) {
+          desktopRpc.host.file.reveal({ targetPath: globalPath, dirPath: '' }, { timeoutMs: 5000 });
         }
       }
     } else if (action === 'compact') {
@@ -341,25 +317,25 @@ export function createOverviewPanelModule(rt, metricsQuota) {
       }, 620);
       discoverQuotaService(true);
       fetchQuotaSummary(true);
-    } else if (action === 'sidechat') {
-      const cid = actionEl.getAttribute('data-cid') || '';
-      if (cid) openConversationFromProject(cid);
     } else if (action === 'reveal-path') {
       const targetPath = actionEl.getAttribute('data-path') || '';
-      if (targetPath && typeof window.__agProjectCall === 'function') {
+      if (targetPath && desktopRpc.isAvailable()) {
         const effectiveDir = resolveEffectiveOverviewDir(ws);
-        window.__agProjectCall('revealFile', { targetPath, dirPath: ws.dirPath || effectiveDir || '' }, 5000);
+        desktopRpc.host.file.reveal(
+          { targetPath, dirPath: ws.dirPath || effectiveDir || '' },
+          { timeoutMs: 5000 }
+        );
       }
     } else if (action === 'open-plugins') {
       const pluginsBtn = document.querySelector('button[data-testid="overview-panel-row-plugins"]');
       if (pluginsBtn) pluginsBtn.click();
     } else if (action === 'open-skills-dir') {
-      if (typeof window.__agProjectCall === 'function') {
-        window.__agProjectCall('openSkillsDir', {}, 5000);
+      if (desktopRpc.isAvailable()) {
+        desktopRpc.host.skills.open();
       }
     } else if (action === 'open-agents-dir') {
-      if (typeof window.__agProjectCall === 'function') {
-        window.__agProjectCall('openAgentsDir', {}, 5000);
+      if (desktopRpc.isAvailable()) {
+        desktopRpc.host.agents.open();
       }
     } else if (action === 'toggle-connectors-more') {
       ovCollapseState.connectorsExtra = !ovCollapseState.connectorsExtra;
@@ -399,7 +375,6 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     const ovPrimaryIdx = groups.length > 0 ? detectDefaultGroupIndex(groups) : 0;
     const minuteBucket = Math.floor(Date.now() / 60000);
 
-    const mergedChildren = collectMergedSidechats(curCid, stats, ws.summaries);
     const snapSig = snap
       ? `${snap.workspace?.worktreePath || snap.workspace?.dirPath}|${snap.workspace?.isWorktree ? 1 : 0}|${snap.workspace?.git?.branch}:${snap.workspace?.git?.added}:${snap.workspace?.git?.deleted}:${snap.workspace?.git?.changedFiles}|r${snap.rules?.length}|s${snap.skills?.total}|a${snap.agents?.total}|c${snap.connectors?.length}`
       : 'nosnap';
@@ -409,13 +384,12 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     const quotaDisplayMode = typeof getQuotaDisplayMode === 'function' ? getQuotaDisplayMode() : 'used';
     const isRemainingMode = quotaDisplayMode === 'remaining';
     const quotaSig = `${quotaDisplayMode}|${rtState.cachedUserTierName}|${ovPrimaryIdx}|${curModelLabel}|m${minuteBucket}|${groups
-      .map((g) => `${g.displayName}:${(g.buckets || []).map((b) => `${b.window}=${b.remaining?.value ?? b.remainingFraction}:${b.resetTime?.seconds ?? ''}`).join(',')}`)
+      .map((g) => `${g.source || ''}:${g.displayName}:${(g.buckets || []).map((b) => `${b.window}=${b.remaining?.value ?? b.remainingFraction}:${b.resetTime?.seconds ?? ''}`).join(',')}`)
       .join(';')}`;
-    const subSig = mergedChildren.map((c) => `${c.id}:${c.running ? 1 : 0}:${c.title}:${c.calls}`).join('|');
     const colSig = Object.keys(OV_DEFAULT_OPEN)
       .map((k) => (ovCollapseState[k] ? '1' : '0'))
       .join('');
-    const renderSig = `${FEAT.i18n ? 'zh' : 'en'}||${curCid}||${ws.dirPath}||${snapSig}||${ctxSig}||${quotaSig}||${subSig}||${colSig}`;
+    const renderSig = `${FEAT.i18n ? 'zh' : 'en'}||${curCid}||${ws.dirPath}||${snapSig}||${ctxSig}||${quotaSig}||${colSig}`;
 
     if (!force && sectionsEl.getAttribute('data-render-sig') === renderSig) return;
     sectionsEl.setAttribute('data-render-sig', renderSig);
@@ -621,7 +595,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
       const pIdx = ovPrimaryIdx >= 0 && ovPrimaryIdx < groups.length ? ovPrimaryIdx : 0;
       const featuredIndices = [pIdx];
       groups.forEach((g, idx) => {
-        if (idx !== pIdx && isCoreQuotaPool(g?.displayName)) {
+        if (idx !== pIdx && isCoreQuotaPool(g)) {
           featuredIndices.push(idx);
         }
       });
@@ -650,7 +624,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
             const remPctStr = fmtOvQuotaPct(remRaw);
             const barRaw = isRemainingMode ? remRaw : usedRaw;
             const winTag = localizeQuotaWindowTag(b.window, b.displayName || '');
-            const col = ovQuotaUsedColor(usedRaw, grp.displayName);
+            const col = ovQuotaUsedColor(usedRaw, grp);
             const litCount = barRaw <= 0 ? 0 : Math.min(20, Math.max(1, Math.round(barRaw / 5)));
             const segsHtml = Array.from({ length: 20 }, (_, i) =>
               `<span class="ag-ov-seg" style="background:${i < litCount ? col : 'var(--ag-ov-track)'}"></span>`
@@ -708,7 +682,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
           const barRaw = isRemainingMode ? remRaw : usedRaw;
           const displayPctStr = isRemainingMode ? remPctStr : usedPctStr;
           const winTag = localizeQuotaWindowTag(b.window, b.displayName || '');
-          const col = ovQuotaUsedColor(usedRaw, g.displayName);
+          const col = ovQuotaUsedColor(usedRaw, g);
           const resetTxt = formatResetLabel(b, usedRaw);
           const rowTipBase = isRemainingMode
             ? L(`可用 ${remPctStr}% · 已用 ${usedPctStr}%`, `${remPctStr}% left · ${usedPctStr}% used`)
@@ -758,42 +732,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
         ${ovCollapseState.quota ? `<div class="ag-ov-card-body ag-ov-quota-body">${quotaInnerHtml}</div>` : ''}
       </section>`;
 
-    /* ---- 4. Side chats / Subagents (Rendered only when children exist) ---- */
-    const sidechatsCardHtml =
-      mergedChildren.length > 0
-        ? `<section class="ag-ov-card" data-ov-card="sidechats">
-            <div class="ag-ov-card-hdr">
-              <button type="button" class="ag-ov-hdr-toggle" data-ag-ov-collapse="sidechats">
-                ${buildOvChevronSvg(ovCollapseState.sidechats)}
-                <span>${L('子智能体', 'Side chats')}</span>
-              </button>
-              <span class="ag-ov-count-pill">${mergedChildren.length}</span>
-            </div>
-            ${
-              ovCollapseState.sidechats
-                ? `<div class="ag-ov-list-body">
-                    ${mergedChildren
-                      .map((ch) => {
-                        const label = ch.title || ch.agentName || ch.id.slice(0, 8);
-                        const statusHtml = ch.running
-                          ? `<span class="ag-ov-status-run">${L('运行中', 'Running')}</span>`
-                          : `<span class="ag-ov-muted">${L('已完成', 'Done')}</span>`;
-                        const iconHtml = ch.running
-                          ? `<i class="ag-ov-dot-live"></i>`
-                          : `<svg width="13" height="13" class="ag-ov-muted ag-ov-shrink0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3.5 8.2 6.5 11.2 12.5 4.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-                        return `<button type="button" class="ag-ov-row-btn" data-ag-ov-action="sidechat" data-cid="${escapeHtml(ch.id)}">
-                          <span class="ag-ov-row-left">${iconHtml}<span class="ag-ov-trunc">${escapeHtml(label)}</span></span>
-                          ${statusHtml}
-                        </button>`;
-                      })
-                      .join('')}
-                  </div>`
-                : ''
-            }
-          </section>`
-        : '';
-
-    /* ---- 5. Connectors & Inventory (Claude Code Style, Default Collapsed) ---- */
+    /* ---- 4. Connectors & Inventory (Claude Code Style, Default Collapsed; native Subagents section lives below) ---- */
     const skillsData = (snap && snap.skills) || { total: 0, userCount: 0, items: [] };
     const agentsData = (snap && snap.agents) || { total: 0, items: [] };
     const connList = (snap && Array.isArray(snap.connectors) && snap.connectors) || [];
@@ -911,7 +850,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
         }
       </section>`;
 
-    const nextHtml = `${envCardHtml}${ctxCardHtml}${quotaCardHtml}${sidechatsCardHtml}${connectorsCardHtml}`;
+    const nextHtml = `${envCardHtml}${ctxCardHtml}${quotaCardHtml}${connectorsCardHtml}`;
     if (sectionsEl !== lastOverviewSectionsEl || nextHtml !== lastOverviewSectionsHtml || !sectionsEl.firstElementChild) {
       lastOverviewSectionsEl = sectionsEl;
       lastOverviewSectionsHtml = nextHtml;

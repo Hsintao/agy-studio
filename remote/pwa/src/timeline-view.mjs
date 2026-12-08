@@ -2,8 +2,10 @@
  * AGY Studio Remote PWA — Conversation Timeline, Step Cards & Waiting Step Cards
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
+import { SILENT_RESUME_SENTINEL } from '../../shared/protocol.mjs';
 import {
   appendNodes,
+  buildTimelineLoadingSkeleton,
   clearNode,
   copyTextWithFeedback,
   el,
@@ -11,785 +13,26 @@ import {
   formatTime,
   hasBackgroundTasks,
   isConversationTurnActive,
-  isRunningStatus,
   normalizeRunStatus,
   normalizeStepStatus,
 } from './ui-helpers.mjs';
-import { renderSafeMarkdown } from './markdown-render.mjs';
+import { renderSafeMarkdown } from './timeline-markdown.mjs';
+import {
+  buildToolDetailsRow,
+  buildToolExecutionIndex,
+  captureOpenDetailsFromDom,
+  collectLiveExecutionState,
+  humanizeToolCategory,
+  isActivityStep,
+  isInternalSystemStep,
+  isVisibleActivityStep,
+  makeTrackedDetails,
+  renderActivityGroup,
+  renderLiveExecutionPanel,
+} from './timeline-tools.mjs';
+import { isErrorStep, renderErrorGroup, renderWaitingCards } from './timeline-waiting.mjs';
 
-export { renderSafeMarkdown };
-
-const SILENT_RESUME_SENTINEL = '\u2063\u200B\u2063';
-
-const TOOL_CATEGORY_LABELS = [
-  [/^(?:read_file|view_file|viewFile|view_file_outline|view_code_item|read_resource)$/i, '读取'],
-  [/^(?:edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|codeAction)$/i, '代码编辑'],
-  [/^(?:run_command|runCommand|command_status|send_command_input|manage_task)$/i, '命令'],
-  [/^(?:grep|grep_search|find_by_name|list_dir|list_resources)$/i, '搜索'],
-  [/^(?:search_web|read_url_content|search_marketplace|mcpTool|call_mcp_tool)$/i, '外部工具'],
-  [/^(?:enter_plan_mode|exit_plan_mode)$/i, '规划'],
-  [/^(?:update_steps|update_focus)$/i, '进度'],
-  [/^(?:schedule)$/i, '定时'],
-  [/^(?:read_board|post_message|swarm|swarm_wait|invoke_subagent|send_message|run_workflow)$/i, '协作'],
-];
-
-const openDetailKeysByCid = new Map(); // cid -> Set<string>
-
-function getOpenDetailKeySet(cid) {
-  const key = String(cid || '__default__');
-  let set = openDetailKeysByCid.get(key);
-  if (!set) {
-    set = new Set();
-    openDetailKeysByCid.set(key, set);
-    if (openDetailKeysByCid.size > 32) {
-      const oldest = openDetailKeysByCid.keys().next().value;
-      if (oldest !== undefined) openDetailKeysByCid.delete(oldest);
-    }
-  }
-  return set;
-}
-
-function captureOpenDetailsFromDom(container, cid) {
-  if (!container || !cid) return;
-  const set = getOpenDetailKeySet(cid);
-  const nodes = container.querySelectorAll?.('details[data-detail-key]');
-  if (!nodes || nodes.length === 0) return;
-  for (const node of nodes) {
-    const dk = node.getAttribute('data-detail-key');
-    if (!dk) continue;
-    if (node.open) set.add(dk);
-    else set.delete(dk);
-  }
-}
-
-function makeTrackedDetails(props, detailKey, cid, ...children) {
-  const openSet = cid ? getOpenDetailKeySet(cid) : null;
-  const isOpen = detailKey && openSet ? openSet.has(detailKey) : Boolean(props?.open);
-  const detailsEl = el(
-    'details',
-    {
-      ...props,
-      ...(detailKey ? { 'data-detail-key': detailKey } : {}),
-      ...(isOpen ? { open: true } : {}),
-    },
-    ...children
-  );
-  if (detailKey && openSet) {
-    detailsEl.addEventListener('toggle', () => {
-      if (detailsEl.open) openSet.add(detailKey);
-      else openSet.delete(detailKey);
-    });
-  }
-  return detailsEl;
-}
-
-function unwrapNestedString(val) {
-  if (typeof val !== 'string') return '';
-  let s = val.trim();
-  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
-    try {
-      const unq = JSON.parse(s);
-      if (typeof unq === 'string') s = unq.trim();
-    } catch {}
-  }
-  return s;
-}
-
-function parseToolArgsObject(rawArgs) {
-  if (!rawArgs) return null;
-  if (typeof rawArgs === 'object' && !Array.isArray(rawArgs)) return rawArgs;
-  if (typeof rawArgs !== 'string') return null;
-  const trimmed = rawArgs.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = JSON.parse(trimmed);
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function shortenDisplayPath(rawPath) {
-  const line = unwrapNestedString(rawPath).split('\n')[0];
-  if (!line) return '';
-  const norm = line.replace(/\\/g, '/');
-  if (norm.startsWith('/') || /^[A-Za-z]:\//.test(norm)) {
-    const parts = norm.split('/').filter(Boolean);
-    return parts.length > 2 ? `…/${parts.slice(-2).join('/')}` : norm;
-  }
-  return line;
-}
-
-function humanizeToolCategory(toolName) {
-  const clean = String(toolName || '').trim();
-  if (!clean) return '操作';
-  for (const [re, label] of TOOL_CATEGORY_LABELS) {
-    if (re.test(clean)) return label;
-  }
-  return clean;
-}
-
-function parseChecklistSteps(parsed) {
-  const rawSteps = parsed?.steps ?? parsed?.Steps;
-  let arr = Array.isArray(rawSteps) ? rawSteps : null;
-  if (!arr && typeof rawSteps === 'string') {
-    try {
-      const dec = JSON.parse(rawSteps);
-      if (Array.isArray(dec)) arr = dec;
-    } catch {}
-  }
-  if (!arr || arr.length === 0) return null;
-  const items = [];
-  for (const s of arr) {
-    if (!s || typeof s !== 'object') continue;
-    const title = unwrapNestedString(String(s.title || s.Title || '')).trim();
-    const status = unwrapNestedString(String(s.status || s.Status || 'pending')).toLowerCase();
-    if (title) items.push({ title, status });
-  }
-  if (items.length === 0) return null;
-  const done = items.filter((x) => x.status === 'done').length;
-  const inProgress = items.filter((x) => x.status === 'in_progress').length;
-  return { items, done, inProgress, total: items.length };
-}
-
-function extractToolPreview(tc, fallbackText = '') {
-  const name = String(tc?.name || tc?.toolName || '').trim();
-  const parsed = parseToolArgsObject(tc?.args ?? tc?.arguments ?? tc?.argumentsJson ?? '');
-  if (parsed) {
-    if (/^update_steps$/i.test(name)) {
-      const cl = parseChecklistSteps(parsed);
-      if (cl) {
-        const active = cl.items.find((x) => x.status === 'in_progress');
-        return active ? `${cl.done}/${cl.total} · ${active.title}`.slice(0, 72) : `已完成 ${cl.done}/${cl.total} 项`;
-      }
-    }
-    if (/^invoke_subagent$/i.test(name)) {
-      const role = unwrapNestedString(String(parsed.Role || parsed.role || parsed.TypeName || ''));
-      const prompt = unwrapNestedString(String(parsed.Prompt || parsed.prompt || ''));
-      const combined = [role, prompt].filter(Boolean).join(' · ');
-      if (combined) return combined.slice(0, 72);
-    }
-    const candidate =
-      parsed.toolSummary ||
-      parsed.focus ||
-      parsed.CommandLine ||
-      parsed.commandLine ||
-      parsed.command ||
-      parsed.Path ||
-      parsed.path ||
-      parsed.AbsolutePath ||
-      parsed.TargetFile ||
-      parsed.Query ||
-      parsed.query ||
-      parsed.Description ||
-      parsed.Prompt ||
-      parsed.Action ||
-      '';
-    if (typeof candidate === 'string' && candidate.trim()) {
-      const unq = unwrapNestedString(candidate);
-      if (unq) {
-        if (/path|file/i.test(Object.keys(parsed).find((k) => parsed[k] === candidate) || '') || /^[A-Za-z]:[\\/]|^\//.test(unq)) {
-          return shortenDisplayPath(unq).slice(0, 72);
-        }
-        return unq.split('\n')[0].slice(0, 72);
-      }
-    }
-  }
-  const direct = unwrapNestedString(String(fallbackText || ''));
-  if (direct) return direct.split('\n')[0].slice(0, 72);
-  const rawArgs = tc?.args ?? tc?.arguments ?? tc?.argumentsJson ?? '';
-  if (typeof rawArgs === 'string') {
-    const trimmed = rawArgs.trim();
-    if (trimmed && trimmed !== '{}' && trimmed !== 'null' && trimmed !== '[]') {
-      return trimmed.split('\n')[0].slice(0, 72);
-    }
-  }
-  return '';
-}
-
-function isInternalSystemStep(step) {
-  const t = String(step?.type || '');
-  return t === 'SYSTEM_MESSAGE' || t === '101';
-}
-
-function isActivityStep(step) {
-  const t = String(step?.type || '');
-  if (t === 'TOOL_CALL' || t === 'GENERIC' || t === '132') {
-    return !step?.error || (Array.isArray(step?.toolCalls) && step.toolCalls.length > 0);
-  }
-  if (t === 'PLANNER_RESPONSE' || t === '15') {
-    const hasVisibleText = Boolean(String(step?.text || '').trim());
-    return !hasVisibleText && !step?.error;
-  }
-  return false;
-}
-
-function isVisibleActivityStep(step, hideThinkingProse = true) {
-  if (!step || !isActivityStep(step)) return false;
-  if (Array.isArray(step.toolCalls) && step.toolCalls.length > 0) return true;
-  const t = String(step.type || '');
-  if ((t === 'TOOL_CALL' || t === 'GENERIC' || t === '132') && String(step.text || '').trim()) {
-    return true;
-  }
-  if (!hideThinkingProse && String(step.thinking || '').trim()) {
-    return true;
-  }
-  return false;
-}
-
-function hasUsefulArgs(raw) {
-  if (!raw) return false;
-  if (typeof raw === 'object') return Object.keys(raw).length > 0;
-  const s = String(raw).trim();
-  return Boolean(s && s !== '{}' && s !== 'null' && s !== '[]');
-}
-
-function buildToolExecutionIndex(steps) {
-  const execById = new Map();
-  const planArgsById = new Map();
-  if (!Array.isArray(steps)) return { execById, planArgsById };
-  for (const step of steps) {
-    if (!step) continue;
-    const t = String(step.type || '');
-    const tcs = Array.isArray(step.toolCalls) ? step.toolCalls : [];
-    if (t === 'PLANNER_RESPONSE' || t === '15') {
-      for (const tc of tcs) {
-        if (tc?.id && hasUsefulArgs(tc.args)) planArgsById.set(String(tc.id), { name: tc.name || '', args: tc.args });
-      }
-    } else if (t === 'TOOL_CALL' || t === 'GENERIC' || t === '132') {
-      for (const tc of tcs) {
-        if (!tc?.id) continue;
-        execById.set(String(tc.id), {
-          tc,
-          stepIdx: step.idx,
-          status: step.status,
-          createdAt: step.createdAt || '',
-          fallbackText: tcs.length === 1 ? step.text || '' : '',
-        });
-      }
-    }
-  }
-  return { execById, planArgsById };
-}
-
-function buildFormattedToolBody(tc, fallbackText = '') {
-  const name = String(tc?.name || tc?.toolName || 'tool').trim();
-  const rawArgs = tc?.args ?? tc?.arguments ?? tc?.argumentsJson ?? '';
-  const parsed = parseToolArgsObject(rawArgs);
-  const outText =
-    typeof tc?.output === 'string' ? tc.output : tc?.output ? JSON.stringify(tc.output, null, 2) : '';
-  const bodyNodes = [];
-
-  if (parsed && /^(?:run_command|runCommand)$/i.test(name)) {
-    const cmd = unwrapNestedString(String(parsed.CommandLine || parsed.commandLine || parsed.command || fallbackText || ''));
-    const summary = unwrapNestedString(String(parsed.toolSummary || ''));
-    const metaTags = [];
-    if (parsed.IsDaemon === true || parsed.IsDaemon === 'true') metaTags.push('后台守护');
-    if (parsed.NotificationTimeoutSeconds) metaTags.push(`超时 ${parsed.NotificationTimeoutSeconds}s`);
-    if (summary && summary !== cmd) {
-      bodyNodes.push(el('div', { className: 'rc-tool-kv-note', text: summary }));
-    }
-    if (metaTags.length > 0) {
-      bodyNodes.push(
-        el('div', { className: 'rc-tool-tags' }, ...metaTags.map((t) => el('span', { className: 'rc-pill', 'data-tone': 'info', text: t })))
-      );
-    }
-    if (cmd) {
-      const copyBtn = el('button', {
-        type: 'button',
-        className: 'rc-code-copy',
-        text: '复制',
-        onClick: () => copyTextWithFeedback(copyBtn, cmd),
-      });
-      bodyNodes.push(
-        el(
-          'div',
-          { className: 'rc-tool-section' },
-          el('div', { className: 'rc-tool-sec-head' }, el('span', { text: '命令' }), copyBtn),
-          el('pre', { className: 'rc-pre', text: cmd })
-        )
-      );
-    }
-  } else if (parsed && /^update_focus$/i.test(name)) {
-    const focus = unwrapNestedString(String(parsed.focus || fallbackText || ''));
-    if (focus) bodyNodes.push(el('div', { className: 'rc-tool-kv-note', text: focus }));
-  } else if (parsed && /^update_steps$/i.test(name)) {
-    const cl = parseChecklistSteps(parsed);
-    if (cl) {
-      bodyNodes.push(
-        el(
-          'div',
-          { className: 'rc-checklist' },
-          ...cl.items.map((item) => {
-            const icon =
-              item.status === 'done'
-                ? '✓'
-                : item.status === 'in_progress'
-                  ? '●'
-                  : item.status === 'failed'
-                    ? '✕'
-                    : item.status === 'skipped'
-                      ? '–'
-                      : '○';
-            return el(
-              'div',
-              { className: 'rc-checklist-item', 'data-status': item.status },
-              el('span', { className: 'rc-checklist-icon', text: icon }),
-              el('span', { className: 'rc-checklist-text', text: item.title })
-            );
-          })
-        )
-      );
-    }
-  } else if (parsed && /^(?:read_file|view_file|edit_file|write_file|replace_file_content)$/i.test(name)) {
-    const filePath = unwrapNestedString(String(parsed.Path || parsed.path || parsed.AbsolutePath || parsed.TargetFile || ''));
-    const startLine = parsed.StartLine ?? parsed.startLine;
-    const endLine = parsed.EndLine ?? parsed.endLine;
-    if (filePath) {
-      const rangeStr = startLine || endLine ? ` (L${startLine || 1}–${endLine || 'EOF'})` : '';
-      bodyNodes.push(el('div', { className: 'rc-tool-kv-mono', text: `${filePath}${rangeStr}` }));
-    }
-    const targetSnippet = unwrapNestedString(String(parsed.Target || parsed.Replacement || parsed.Content || ''));
-    if (targetSnippet) {
-      bodyNodes.push(el('pre', { className: 'rc-pre', text: targetSnippet.slice(0, 1200) }));
-    }
-  } else if (parsed && /^invoke_subagent$/i.test(name)) {
-    const role = unwrapNestedString(String(parsed.Role || parsed.TypeName || ''));
-    const prompt = unwrapNestedString(String(parsed.Prompt || ''));
-    if (role) bodyNodes.push(el('div', { className: 'rc-tool-kv-note', text: `子代理角色：${role}` }));
-    if (prompt) bodyNodes.push(el('pre', { className: 'rc-pre', text: prompt.slice(0, 1600) }));
-  } else if (parsed) {
-    bodyNodes.push(el('pre', { className: 'rc-pre', text: JSON.stringify(parsed, null, 2) }));
-  } else if (typeof rawArgs === 'string' && rawArgs.trim()) {
-    bodyNodes.push(el('pre', { className: 'rc-pre', text: rawArgs }));
-  }
-
-  if (outText) {
-    bodyNodes.push(
-      el(
-        'div',
-        { className: 'rc-tool-section' },
-        el('div', { className: 'rc-tool-sec-head' }, el('span', { text: '输出' })),
-        el('pre', { className: 'rc-pre', text: outText })
-      )
-    );
-  }
-  return bodyNodes;
-}
-
-function buildToolDetailsRow(tc, fallbackText = '', { status = '', stepIdx = null, detailKey = '', cid = '' } = {}) {
-  const name = tc?.name || tc?.toolName || 'tool';
-  const preview = extractToolPreview(tc, fallbackText);
-  const normSt = status ? normalizeStepStatus(status) : null;
-  const isActive = normSt && (normSt.label === 'RUNNING' || normSt.label === 'QUEUED' || normSt.label === 'WAITING');
-  const isError = normSt && normSt.label === 'ERROR';
-
-  const summary = el(
-    'summary',
-    { className: 'rc-tool-row-sum' },
-    isActive ? el('span', { className: 'rc-pulse rc-tool-pulse' }) : null,
-    el('span', { className: 'rc-tool-row-name', text: name }),
-    preview ? el('span', { className: 'rc-tool-row-preview', text: preview }) : null,
-    isActive
-      ? el('span', { className: 'rc-pill rc-tool-status-pill', 'data-tone': normSt.tone, text: normSt.label === 'RUNNING' ? '执行中' : normSt.label })
-      : isError
-        ? el('span', { className: 'rc-pill rc-tool-status-pill', 'data-tone': 'danger', text: '失败' })
-        : null,
-    stepIdx != null ? el('span', { className: 'rc-tool-step-idx', text: `#${stepIdx}` }) : null
-  );
-
-  const bodyNodes = buildFormattedToolBody(tc, fallbackText);
-
-  return makeTrackedDetails(
-    { className: `rc-tool-row${isActive ? ' is-running' : ''}` },
-    detailKey,
-    cid,
-    summary,
-    bodyNodes.length > 0
-      ? el('div', { className: 'rc-details-body' }, ...bodyNodes)
-      : el('div', { className: 'rc-details-body' }, el('span', { className: 'rc-convo-meta', text: '无更多参数输出' }))
-  );
-}
-
-function renderActivityGroup(stepsBatch, { hideThinkingProse = true, execById = null, planArgsById = null, cid = '', groupKey = '' } = {}) {
-  const tools = [];
-  const thinkingList = [];
-  const seenIds = new Set();
-
-  for (const step of stepsBatch) {
-    if (!step) continue;
-    const t = String(step.type || '');
-    const stepTools = Array.isArray(step.toolCalls) ? step.toolCalls : [];
-    if (stepTools.length > 0) {
-      for (let ti = 0; ti < stepTools.length; ti++) {
-        const tc = stepTools[ti];
-        const tcId = String(tc?.id || '');
-        if (tcId && seenIds.has(tcId)) continue;
-        if (tcId) seenIds.add(tcId);
-
-        let mergedTc = tc;
-        let status = step.status || '';
-        let stepIdx = step.idx ?? null;
-        let fallbackText = stepTools.length === 1 ? step.text || '' : '';
-
-        if ((t === 'PLANNER_RESPONSE' || t === '15') && tcId && execById?.has(tcId)) {
-          const ex = execById.get(tcId);
-          mergedTc = {
-            ...tc,
-            name: tc.name || ex.tc?.name || 'tool',
-            args: hasUsefulArgs(tc.args) ? tc.args : hasUsefulArgs(ex.tc?.args) ? ex.tc.args : '',
-            output: ex.tc?.output || tc.output || '',
-          };
-          status = ex.status || status;
-          stepIdx = ex.stepIdx ?? stepIdx;
-          fallbackText = ex.fallbackText || fallbackText;
-        } else if (tcId && planArgsById?.has(tcId) && !hasUsefulArgs(tc.args)) {
-          const pl = planArgsById.get(tcId);
-          mergedTc = { ...tc, name: tc.name || pl.name || 'tool', args: pl.args };
-        }
-        tools.push({ tc: mergedTc, fallbackText, status, stepIdx, rowKey: `${groupKey}:t:${tcId || `${step.idx ?? 'x'}-${ti}`}` });
-      }
-    } else if ((t === 'TOOL_CALL' || t === 'GENERIC' || t === '132') && step.text) {
-      tools.push({
-        tc: { name: 'runCommand', args: step.text },
-        fallbackText: step.text,
-        status: step.status || '',
-        stepIdx: step.idx ?? null,
-        rowKey: `${groupKey}:raw:${step.idx ?? 'x'}`,
-      });
-    }
-    if (!hideThinkingProse && step.thinking && String(step.thinking).trim()) {
-      thinkingList.push(String(step.thinking).trim());
-    }
-  }
-
-  if (tools.length === 0 && thinkingList.length === 0) {
-    return null;
-  }
-
-  const runningCount = tools.filter((it) => {
-    const st = normalizeStepStatus(it.status).label;
-    return st === 'RUNNING' || st === 'QUEUED' || st === 'WAITING';
-  }).length;
-
-  let summaryText = '';
-  if (tools.length > 0) {
-    const cats = [];
-    const seen = new Set();
-    for (const item of tools) {
-      const cat = humanizeToolCategory(item.tc?.name || item.tc?.toolName);
-      if (!seen.has(cat)) {
-        seen.add(cat);
-        cats.push(cat);
-      }
-    }
-    const verb = runningCount > 0 ? '正在执行' : '已执行';
-    if (tools.length === 1) {
-      const preview = extractToolPreview(tools[0].tc, tools[0].fallbackText);
-      summaryText = preview ? `${verb} ${cats[0]} · ${preview}` : `${verb} 1 项操作 · ${cats[0]}`;
-    } else {
-      const catSummary = cats.slice(0, 3).join('、') + (cats.length > 3 ? ' 等' : '');
-      summaryText = `${verb} ${tools.length} 项操作 · ${catSummary}`;
-    }
-  } else {
-    const totalChars = thinkingList.reduce((acc, s) => acc + s.length, 0);
-    summaryText = `思考过程 (${totalChars} 字)`;
-  }
-
-  const body = el('div', { className: 'rc-activity-body' });
-  for (const t of thinkingList) {
-    body.appendChild(el('pre', { className: 'rc-pre rc-activity-thinking', text: t }));
-  }
-  for (const item of tools) {
-    body.appendChild(
-      buildToolDetailsRow(item.tc, item.fallbackText, {
-        status: item.status,
-        stepIdx: item.stepIdx,
-        detailKey: item.rowKey,
-        cid,
-      })
-    );
-  }
-
-  return makeTrackedDetails(
-    { className: `rc-activity-group${runningCount > 0 ? ' is-running' : ''}` },
-    groupKey,
-    cid,
-    el(
-      'summary',
-      { className: 'rc-activity-summary' },
-      runningCount > 0 ? el('span', { className: 'rc-pulse rc-tool-pulse' }) : null,
-      el('span', { text: summaryText }),
-      runningCount > 0 ? el('span', { className: 'rc-pill rc-tool-status-pill', 'data-tone': 'info', text: `${runningCount} 运行中` }) : null
-    ),
-    body
-  );
-}
-
-function collectLiveExecutionState({ steps, execById, planArgsById, state, convo, cid }) {
-  const runningTasks = [];
-  const seenTaskKeys = new Set();
-  let latestFocus = '';
-  let latestChecklist = null;
-
-  if (Array.isArray(steps)) {
-    for (const step of steps) {
-      if (!step) continue;
-      const t = String(step.type || '');
-      const stepSt = normalizeStepStatus(step.status).label;
-      const tcs = Array.isArray(step.toolCalls) ? step.toolCalls : [];
-
-      for (let ti = 0; ti < tcs.length; ti++) {
-        const tc = tcs[ti];
-        const name = String(tc?.name || tc?.toolName || '').trim();
-        const tcId = String(tc?.id || '');
-        const mergedArgs = hasUsefulArgs(tc?.args) ? tc.args : (tcId && planArgsById.get(tcId)?.args) || '';
-        const parsed = parseToolArgsObject(mergedArgs);
-
-        if (/^update_focus$/i.test(name) && parsed?.focus) {
-          const f = unwrapNestedString(String(parsed.focus));
-          if (f) latestFocus = f;
-        }
-        if (/^update_steps$/i.test(name) && parsed) {
-          const cl = parseChecklistSteps(parsed);
-          if (cl) latestChecklist = cl;
-        }
-
-        if ((t === 'TOOL_CALL' || t === 'GENERIC' || t === '132') && (stepSt === 'RUNNING' || stepSt === 'QUEUED')) {
-          const dedupKey = tcId || `step:${step.idx}:${ti}`;
-          if (!seenTaskKeys.has(dedupKey)) {
-            seenTaskKeys.add(dedupKey);
-            runningTasks.push({
-              key: dedupKey,
-              stepIdx: step.idx,
-              status: step.status,
-              createdAt: step.createdAt || '',
-              tc: { ...tc, name: name || 'tool', args: mergedArgs },
-              fallbackText: tcs.length === 1 ? step.text || '' : '',
-            });
-          }
-        }
-      }
-
-      if (tcs.length === 0 && (t === 'TOOL_CALL' || t === 'GENERIC' || t === '132') && (stepSt === 'RUNNING' || stepSt === 'QUEUED')) {
-        const dedupKey = `raw:${step.idx}`;
-        if (!seenTaskKeys.has(dedupKey)) {
-          seenTaskKeys.add(dedupKey);
-          runningTasks.push({
-            key: dedupKey,
-            stepIdx: step.idx,
-            status: step.status,
-            createdAt: step.createdAt || '',
-            tc: { name: 'runCommand', args: step.text || '' },
-            fallbackText: step.text || '',
-          });
-        }
-      }
-    }
-  }
-
-  const runningSubagents = [];
-  const seenSubIds = new Set();
-  if (Array.isArray(convo?.runningSubagents)) {
-    for (const sub of convo.runningSubagents) {
-      if (sub?.id && !seenSubIds.has(sub.id)) {
-        seenSubIds.add(sub.id);
-        runningSubagents.push(sub);
-      }
-    }
-  }
-  if (Array.isArray(state?.conversations)) {
-    for (const c of state.conversations) {
-      if (c && c.parentConversationId === cid && isRunningStatus(c.status) && !seenSubIds.has(c.id)) {
-        seenSubIds.add(c.id);
-        runningSubagents.push({
-          id: c.id,
-          title: c.title || c.summary || c.id.slice(0, 8),
-          status: c.status,
-          stepCount: c.stepCount || 0,
-        });
-      }
-    }
-  }
-
-  return { runningTasks, runningSubagents, latestFocus, latestChecklist };
-}
-
-function renderLiveExecutionPanel({
-  cid,
-  isLiveRunning,
-  backgroundRunning = false,
-  lastToolCategory,
-  runningTasks,
-  runningSubagents,
-  latestFocus,
-  latestChecklist,
-  onSelectConversation,
-}) {
-  const activeCount = runningTasks.length + runningSubagents.length;
-  const hasChecklist = Boolean(latestChecklist && latestChecklist.items.length > 0);
-  const hasDetails = activeCount > 0 || Boolean(latestFocus) || hasChecklist;
-  if (!isLiveRunning && !backgroundRunning && activeCount === 0) return null;
-
-  let headline = '';
-  if (!isLiveRunning && (activeCount > 0 || backgroundRunning)) {
-    headline = activeCount > 0 ? `后台运行中 · ${activeCount} 个任务` : '后台任务运行中';
-  } else if (activeCount > 0) {
-    headline = `正在执行 ${activeCount} 个任务`;
-  } else if (lastToolCategory) {
-    headline = `正在执行中 · ${lastToolCategory}`;
-  } else {
-    headline = '正在执行中，等待宿主返回步骤…';
-  }
-
-  const subHint = latestFocus
-    ? latestFocus
-    : hasChecklist
-      ? `进度 ${latestChecklist.done}/${latestChecklist.total}`
-      : '';
-
-  if (!hasDetails) {
-    return el(
-      'div',
-      { className: 'rc-live-status-row' },
-      el('span', { className: 'rc-pulse' }),
-      el('span', { className: 'rc-live-status-text', text: headline })
-    );
-  }
-
-  const body = el('div', { className: 'rc-live-tasks-body' });
-
-  if (latestFocus) {
-    body.appendChild(
-      el(
-        'div',
-        { className: 'rc-live-focus-row' },
-        el('span', { className: 'rc-live-focus-label', text: '当前焦点' }),
-        el('span', { className: 'rc-live-focus-text', text: latestFocus })
-      )
-    );
-  }
-
-  if (runningTasks.length > 0) {
-    const taskListEl = el('div', { className: 'rc-live-task-list' });
-    for (const task of runningTasks) {
-      const cat = humanizeToolCategory(task.tc?.name);
-      const preview = extractToolPreview(task.tc, task.fallbackText) || task.tc?.name || '执行中';
-      const detailNodes = buildFormattedToolBody(task.tc, task.fallbackText);
-      const taskKey = `live-task:${task.key}`;
-      taskListEl.appendChild(
-        makeTrackedDetails(
-          { className: 'rc-live-task-item' },
-          taskKey,
-          cid,
-          el(
-            'summary',
-            { className: 'rc-live-task-sum' },
-            el('span', { className: 'rc-pulse rc-tool-pulse' }),
-            el('span', { className: 'rc-pill rc-live-task-cat', 'data-tone': 'info', text: cat }),
-            el('span', { className: 'rc-live-task-title', text: preview }),
-            task.stepIdx != null ? el('span', { className: 'rc-tool-step-idx', text: `#${task.stepIdx}` }) : null,
-            task.createdAt ? el('span', { className: 'rc-step-time', text: formatTime(task.createdAt) }) : null
-          ),
-          el(
-            'div',
-            { className: 'rc-live-task-detail' },
-            ...(detailNodes.length > 0
-              ? detailNodes
-              : [el('span', { className: 'rc-convo-meta', text: '任务正在后台运行，等待输出…' })])
-          )
-        )
-      );
-    }
-    body.appendChild(taskListEl);
-  }
-
-  if (runningSubagents.length > 0) {
-    const subWrap = el('div', { className: 'rc-live-sub-list' });
-    for (const sub of runningSubagents) {
-      subWrap.appendChild(
-        el(
-          'div',
-          { className: 'rc-live-sub-row' },
-          el('span', { className: 'rc-pulse rc-tool-pulse' }),
-          el('span', { className: 'rc-pill', 'data-tone': 'info', text: '子代理' }),
-          el('span', { className: 'rc-live-task-title', text: sub.title || sub.id.slice(0, 8) }),
-          el('span', { className: 'rc-convo-meta', text: `${sub.stepCount ?? 0} 步` }),
-          el('button', {
-            type: 'button',
-            className: 'rc-btn is-sm',
-            text: '跟踪',
-            onClick: () => onSelectConversation?.(sub.id),
-          })
-        )
-      );
-    }
-    body.appendChild(subWrap);
-  }
-
-  if (hasChecklist) {
-    body.appendChild(
-      el(
-        'div',
-        { className: 'rc-live-checklist-wrap' },
-        el(
-          'div',
-          { className: 'rc-live-checklist-head' },
-          el('span', { text: '执行进度清单' }),
-          el('span', { className: 'rc-pill', 'data-tone': 'info', text: `${latestChecklist.done}/${latestChecklist.total}` })
-        ),
-        el(
-          'div',
-          { className: 'rc-checklist' },
-          ...latestChecklist.items.map((item) => {
-            const icon =
-              item.status === 'done'
-                ? '✓'
-                : item.status === 'in_progress'
-                  ? '●'
-                  : item.status === 'failed'
-                    ? '✕'
-                    : item.status === 'skipped'
-                      ? '–'
-                      : '○';
-            return el(
-              'div',
-              { className: 'rc-checklist-item', 'data-status': item.status },
-              el('span', { className: 'rc-checklist-icon', text: icon }),
-              el('span', { className: 'rc-checklist-text', text: item.title })
-            );
-          })
-        )
-      )
-    );
-  }
-
-  return makeTrackedDetails(
-    { className: 'rc-live-tasks-panel' },
-    'live-tasks-panel',
-    cid,
-    el(
-      'summary',
-      { className: 'rc-live-tasks-summary' },
-      el(
-        'span',
-        { className: 'rc-live-tasks-sum-left' },
-        el('span', { className: 'rc-pulse' }),
-        el('span', { className: 'rc-live-tasks-headline', text: headline }),
-        subHint ? el('span', { className: 'rc-live-tasks-sub', text: subHint }) : null
-      ),
-      el(
-        'span',
-        { className: 'rc-live-tasks-sum-right' },
-        activeCount > 0
-          ? el('span', { className: 'rc-pill', 'data-tone': 'info', text: `${activeCount} 项详情` })
-          : el('span', { className: 'rc-live-tasks-toggle-hint', text: '详情' }),
-        el('span', { className: 'rc-live-tasks-chevron', text: '▸' })
-      )
-    ),
-    body
-  );
-}
+export { renderSafeMarkdown, renderWaitingCards };
 
 export function renderStepCard(
   step,
@@ -967,364 +210,6 @@ export function renderStepCard(
   return card;
 }
 
-const askQuestionDrafts = new Map(); // key -> Array<{ selectedIds: Set<string>, writeIn: string }>
-
-function getAskQuestionDraft(draftKey, count) {
-  let arr = askQuestionDrafts.get(draftKey);
-  if (!Array.isArray(arr) || arr.length !== count) {
-    arr = Array.from({ length: count }, () => ({ selectedIds: new Set(), writeIn: '' }));
-    askQuestionDrafts.set(draftKey, arr);
-    if (askQuestionDrafts.size > 24) {
-      const oldest = askQuestionDrafts.keys().next().value;
-      if (oldest !== undefined) askQuestionDrafts.delete(oldest);
-    }
-  }
-  return arr;
-}
-
-function renderAskQuestionCard(w, { canWrite = false, hostAttached = false, isBusy = false, onApprove = null } = {}) {
-  const hash = String(w.waitingStepHash || '');
-  const questions = Array.isArray(w.questions) ? w.questions : [];
-  const draftKey = hash || `step:${w.stepIndex ?? 0}:${questions.length}`;
-  const draft = getAskQuestionDraft(draftKey, questions.length);
-  const interactive = Boolean(canWrite && hostAttached && !isBusy && hash);
-
-  const buildAnswersPayload = () =>
-    questions.map((q, idx) => {
-      const d = draft[idx] || { selectedIds: new Set(), writeIn: '' };
-      const selIds = Array.from(d.selectedIds);
-      const writeIn = !q.isMultiSelect && selIds.length > 0 ? '' : String(d.writeIn || '').trim();
-      const skipped = selIds.length === 0 && !writeIn;
-      return {
-        selectedOptionIds: skipped ? [] : selIds,
-        writeInResponse: skipped ? '' : writeIn,
-        skipped,
-      };
-    });
-
-  const hasAnyAnswer = () =>
-    draft.some((d) => (d.selectedIds && d.selectedIds.size > 0) || Boolean(String(d.writeIn || '').trim()));
-
-  const submitBtn = el('button', {
-    type: 'button',
-    className: 'rc-btn is-sm is-primary rc-ask-submit',
-    disabled: !interactive || !hasAnyAnswer(),
-    text: isBusy ? '提交中…' : '提交回答',
-    onClick: () => {
-      if (!interactive || !hasAnyAnswer()) return;
-      onApprove?.(w, 'answer_question', { answers: buildAnswersPayload() });
-    },
-  });
-
-  const cancelBtn = el('button', {
-    type: 'button',
-    className: 'rc-btn is-sm',
-    disabled: !interactive,
-    text: '取消',
-    onClick: () => {
-      if (!interactive) return;
-      onApprove?.(w, 'cancel_question');
-    },
-  });
-
-  const syncSubmitState = () => {
-    submitBtn.disabled = !interactive || !hasAnyAnswer();
-  };
-
-  const questionNodes = questions.map((q, qIdx) => {
-    const qDraft = draft[qIdx];
-    const optButtons = [];
-    const writeInInput = el('input', {
-      type: 'text',
-      className: 'rc-ask-writein',
-      placeholder: '其他（输入自定义回答…）',
-      value: qDraft.writeIn || '',
-      disabled: !interactive,
-      onInput: (ev) => {
-        const val = String(ev.target.value || '');
-        qDraft.writeIn = val;
-        if (!q.isMultiSelect && val.trim()) {
-          qDraft.selectedIds.clear();
-          for (const b of optButtons) {
-            b.classList.remove('is-selected');
-            b.setAttribute('aria-pressed', 'false');
-          }
-        }
-        syncSubmitState();
-      },
-    });
-
-    const opts = Array.isArray(q.options) ? q.options : [];
-    for (const opt of opts) {
-      const optId = String(opt.id || '');
-      const rawText = String(opt.text || '');
-      const isRec = /^\(Recommended\)\s*/i.test(rawText);
-      const displayText = isRec ? rawText.replace(/^\(Recommended\)\s*/i, '') : rawText;
-      const selected = qDraft.selectedIds.has(optId);
-      const btn = el(
-        'button',
-        {
-          type: 'button',
-          className: `rc-ask-option${selected ? ' is-selected' : ''}`,
-          'data-option-id': optId,
-          'aria-pressed': selected ? 'true' : 'false',
-          disabled: !interactive,
-          onClick: () => {
-            if (!interactive) return;
-            if (q.isMultiSelect) {
-              if (qDraft.selectedIds.has(optId)) qDraft.selectedIds.delete(optId);
-              else qDraft.selectedIds.add(optId);
-              const nowSel = qDraft.selectedIds.has(optId);
-              btn.classList.toggle('is-selected', nowSel);
-              btn.setAttribute('aria-pressed', nowSel ? 'true' : 'false');
-            } else {
-              qDraft.selectedIds.clear();
-              qDraft.selectedIds.add(optId);
-              qDraft.writeIn = '';
-              writeInInput.value = '';
-              for (const b of optButtons) {
-                const match = b === btn;
-                b.classList.toggle('is-selected', match);
-                b.setAttribute('aria-pressed', match ? 'true' : 'false');
-              }
-            }
-            syncSubmitState();
-          },
-        },
-        el('span', { className: `rc-ask-indicator${q.isMultiSelect ? ' is-multi' : ''}` }),
-        el(
-          'span',
-          { className: 'rc-ask-option-text' },
-          isRec ? el('span', { className: 'rc-ask-rec-badge', text: '推荐' }) : null,
-          displayText
-        )
-      );
-      optButtons.push(btn);
-    }
-
-    return el(
-      'div',
-      { className: 'rc-ask-q' },
-      el(
-        'div',
-        { className: 'rc-ask-q-head' },
-        el('span', { className: 'rc-ask-q-title', text: `${questions.length > 1 ? `${qIdx + 1}. ` : ''}${q.question}` }),
-        el('span', {
-          className: 'rc-pill',
-          'data-tone': q.isMultiSelect ? 'info' : 'neutral',
-          text: q.isMultiSelect ? '多选' : '单选',
-        })
-      ),
-      el('div', { className: 'rc-ask-options' }, ...optButtons),
-      writeInInput
-    );
-  });
-
-  let footerEl;
-  if (!canWrite) {
-    footerEl = el('div', {
-      className: 'rc-convo-meta',
-      text: '只读观察模式 (observe)：如需直接在手机端选择提交，请在电脑桌面端将此设备升为协作 (steer)。',
-    });
-  } else if (!hostAttached) {
-    footerEl = el('div', { className: 'rc-convo-meta', text: '宿主离线，暂无法提交回答' });
-  } else {
-    footerEl = el('div', { className: 'rc-waiting-actions' }, submitBtn, cancelBtn);
-  }
-
-  return el(
-    'div',
-    { className: 'rc-waiting-card rc-ask-card', 'data-waiting-hash': hash },
-    el(
-      'div',
-      { className: 'rc-waiting-head' },
-      el('span', { text: `❓ 请选择方案（${questions.length} 题）` }),
-      el('span', { className: 'rc-pill', 'data-tone': 'info', text: `step #${w.stepIndex ?? '?'}` })
-    ),
-    ...questionNodes,
-    footerEl
-  );
-}
-
-export function renderWaitingCards(
-  waitingSteps,
-  { canWrite = false, hostAttached = false, busyHash = '', onApprove = null } = {}
-) {
-  if (!Array.isArray(waitingSteps) || waitingSteps.length === 0) return [];
-  return waitingSteps.map((w) => {
-    const hash = String(w.waitingStepHash || '');
-    const isBusy = Boolean(busyHash && hash && busyHash === hash);
-    if (w.interactionCase === 'askQuestion' && Array.isArray(w.questions) && w.questions.length > 0) {
-      return renderAskQuestionCard(w, { canWrite, hostAttached, isBusy, onApprove });
-    }
-    const isPermission = !w.interactionCase || w.interactionCase === 'permission';
-
-    let footerEl;
-    if (!canWrite) {
-      footerEl = el('div', {
-        className: 'rc-convo-meta',
-        text: `只读观察模式 (observe)：请在电脑桌面端点击 Allow Once / Deny，或在「AGY Studio 设置 → 远程控制」中一键升为协作 (steer) / 重新配对${hash ? ` · hash:${hash.slice(0, 8)}` : ''}`,
-      });
-    } else if (!isPermission) {
-      footerEl = el('div', {
-        className: 'rc-convo-meta',
-        text: `该交互类型 (${w.interactionCase}) 暂请在桌面端完成${hash ? ` · hash:${hash.slice(0, 8)}` : ''}`,
-      });
-    } else if (!hostAttached) {
-      footerEl = el(
-        'div',
-        { className: 'rc-waiting-actions' },
-        el('button', { type: 'button', className: 'rc-btn is-sm is-primary', disabled: true, text: '仅本次允许 (Allow Once)' }),
-        el('button', { type: 'button', className: 'rc-btn is-sm is-danger', disabled: true, text: '拒绝 (Deny)' }),
-        el('span', { className: 'rc-convo-meta', text: '宿主离线，无法提交审批' })
-      );
-    } else {
-      footerEl = el(
-        'div',
-        { className: 'rc-waiting-actions' },
-        el('button', {
-          type: 'button',
-          className: 'rc-btn is-sm is-primary',
-          disabled: isBusy || !hash,
-          text: isBusy ? '提交中…' : '仅本次允许 (Allow Once)',
-          onClick: () => onApprove?.(w, 'allow_once'),
-        }),
-        el('button', {
-          type: 'button',
-          className: 'rc-btn is-sm is-danger',
-          disabled: isBusy || !hash,
-          text: '拒绝 (Deny)',
-          onClick: () => onApprove?.(w, 'deny'),
-        }),
-        hash ? el('span', { className: 'rc-mono', text: `hash:${hash.slice(0, 8)}` }) : null
-      );
-    }
-
-    return el(
-      'div',
-      { className: 'rc-waiting-card' },
-      el(
-        'div',
-        { className: 'rc-waiting-head' },
-        el('span', { text: `⏳ 等待审批 · ${w.toolName || w.interactionCase || '操作确认'}` }),
-        el('span', {
-          className: 'rc-pill',
-          'data-tone': 'warn',
-          text: `step #${w.stepIndex ?? '?'}`,
-        })
-      ),
-      w.commandLine ? el('pre', { className: 'rc-pre', text: String(w.commandLine) }) : null,
-      w.action ? el('div', { className: 'rc-mono', text: `动作: ${w.action}` }) : null,
-      footerEl
-    );
-  });
-}
-
-function isErrorStep(step) {
-  const t = String(step?.type || '');
-  return t === 'ERROR_MESSAGE' || t === '17';
-}
-
-function extractErrorStepText(step) {
-  if (!step || typeof step !== 'object') return '';
-  const direct = String(step.text || '').trim();
-  if (direct) return direct;
-  const e = step.error;
-  if (!e) return '';
-  if (typeof e === 'string') return e.trim();
-  return String(
-    e.userErrorMessage || e.shortError || e.fullError || e.message || JSON.stringify(e, null, 2) || ''
-  ).trim();
-}
-
-function summarizeErrorReason(rawText) {
-  const s = String(rawText || '').trim();
-  if (!s) return { summary: '', attempt: '' };
-  const firstLine = s.split(/\r?\n/).find((l) => l.trim())?.trim() || s;
-  const attMatch = /\battempt\s+(\d+)\b/i.exec(firstLine);
-  const attempt = attMatch ? `第 ${attMatch[1]} 次` : '';
-  let clean = firstLine
-    .replace(/^API error(?:\s*\(attempt\s+\d+\))?\s*:\s*/i, '')
-    .replace(/Post\s+"https?:\/\/[^"]+"\s*:\s*/i, '')
-    .replace(/request failed\s*:\s*/i, '')
-    .trim();
-  if (!clean) clean = firstLine;
-  if (clean.length > 68) clean = `${clean.slice(0, 67)}…`;
-  return { summary: clean, attempt };
-}
-
-function renderErrorGroup(errBatch, { cid = '', groupKey = '' } = {}) {
-  const count = errBatch.length;
-  const latest = errBatch[count - 1] || {};
-  const first = errBatch[0] || {};
-  const latestRaw = extractErrorStepText(latest) || errBatch.map(extractErrorStepText).find(Boolean) || '';
-  const { summary, attempt } = summarizeErrorReason(latestRaw);
-  const firstIdx = first?.idx;
-  const lastIdx = latest?.idx;
-  const idxSpan =
-    firstIdx != null
-      ? lastIdx != null && lastIdx !== firstIdx
-        ? `#${firstIdx}–${lastIdx}`
-        : `#${firstIdx}`
-      : '';
-  const tFirst = formatTime(first.createdAt);
-  const tLast = formatTime(latest.createdAt);
-  const timeSpan =
-    tFirst && tLast && tFirst !== tLast
-      ? `${tFirst}–${tLast.slice(-2)}`
-      : tLast || tFirst || '';
-
-  const fallbackSummary = idxSpan ? `详情不可用（${idxSpan}）` : '详情不可用';
-  const headlineSummary = summary || fallbackSummary;
-  const headline =
-    count > 1
-      ? `⚠ API 错误 ×${count} · ${headlineSummary}`
-      : `⚠ API 错误 · ${headlineSummary}`;
-
-  const body = el('div', { className: 'rc-error-group-body' });
-  for (const s of errBatch) {
-    const idxStr = s?.idx ?? '?';
-    const ts = formatTime(s?.createdAt);
-    const raw = extractErrorStepText(s) || '（错误详情未记录，无可用堆栈或消息文本）';
-    body.appendChild(
-      el(
-        'div',
-        { className: 'rc-error-entry' },
-        el(
-          'div',
-          { className: 'rc-error-entry-meta' },
-          el('span', { text: `#${idxStr}` }),
-          ts ? el('span', { text: ts }) : null
-        ),
-        el('pre', { className: 'rc-pre', text: raw })
-      )
-    );
-  }
-
-  return makeTrackedDetails(
-    { className: 'rc-error-group' },
-    groupKey || `err:${firstIdx ?? 'x'}`,
-    cid,
-    el(
-      'summary',
-      { className: 'rc-error-group-sum' },
-      el(
-        'span',
-        { className: 'rc-error-sum-main' },
-        el('span', { className: 'rc-error-sum-text', text: headline }),
-        attempt ? el('span', { className: 'rc-pill rc-error-attempt', 'data-tone': 'danger', text: attempt }) : null
-      ),
-      el(
-        'span',
-        { className: 'rc-error-sum-meta' },
-        timeSpan ? el('span', { className: 'rc-error-sum-time', text: timeSpan }) : null,
-        el('span', { className: 'rc-error-chevron', text: '▸' })
-      )
-    ),
-    body
-  );
-}
-
 export function renderDetailTimeline({
   state,
   refs,
@@ -1430,7 +315,7 @@ export function renderDetailTimeline({
   clearNode(refs.timeline);
 
   if (state.snapshotLoading && !snap) {
-    refs.timeline.appendChild(el('div', { className: 'rc-empty', text: '正在加载会话快照…' }));
+    refs.timeline.appendChild(buildTimelineLoadingSkeleton());
     return;
   }
 
@@ -1449,25 +334,31 @@ export function renderDetailTimeline({
 
   const steps = Array.isArray(snap?.steps) ? snap.steps : [];
   const { execById, planArgsById } = buildToolExecutionIndex(steps);
+  const frag = document.createDocumentFragment();
 
   if (snap?.hasMore && Number.isInteger(snap?.nextBeforeIdx) && snap.nextBeforeIdx > 0 && onLoadOlder) {
-    refs.timeline.appendChild(
+    frag.appendChild(
       el(
         'div',
         { className: 'rc-load-older-wrap' },
-        el('button', {
-          type: 'button',
-          className: 'rc-btn is-sm rc-load-older-btn',
-          disabled: Boolean(loadingOlder),
-          text: loadingOlder ? '正在加载更早消息…' : `加载更早消息（步骤 #${snap.nextBeforeIdx} 之前）`,
-          onClick: () => onLoadOlder(cid, snap.nextBeforeIdx),
-        })
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'rc-btn is-sm rc-load-older-btn',
+            'data-loading': loadingOlder ? 'true' : 'false',
+            disabled: Boolean(loadingOlder),
+            onClick: () => onLoadOlder(cid, snap.nextBeforeIdx),
+          },
+          loadingOlder ? el('span', { className: 'rc-mini-spinner', 'aria-hidden': 'true' }) : null,
+          el('span', { text: loadingOlder ? '正在加载更早消息…' : `加载更早消息（步骤 #${snap.nextBeforeIdx} 之前）` })
+        )
       )
     );
   }
 
   if (steps.length === 0 && !streamText && waiting.length === 0 && subWaitingList.length === 0) {
-    refs.timeline.appendChild(el('div', { className: 'rc-empty', text: '该会话暂无可显示步骤。' }));
+    frag.appendChild(el('div', { className: 'rc-empty', text: '该会话暂无可显示步骤。' }));
   } else {
     let activityBatch = [];
     let errorBatch = [];
@@ -1481,13 +372,13 @@ export function renderDetailTimeline({
         cid,
         groupKey: `act:${firstIdx}`,
       });
-      if (groupEl) refs.timeline.appendChild(groupEl);
+      if (groupEl) frag.appendChild(groupEl);
       activityBatch = [];
     };
     const flushErrors = () => {
       if (errorBatch.length === 0) return;
       const firstIdx = errorBatch[0]?.idx ?? 'x';
-      refs.timeline.appendChild(renderErrorGroup(errorBatch, { cid, groupKey: `err:${firstIdx}` }));
+      frag.appendChild(renderErrorGroup(errorBatch, { cid, groupKey: `err:${firstIdx}` }));
       errorBatch = [];
     };
 
@@ -1511,7 +402,7 @@ export function renderDetailTimeline({
       }
       flushActivity();
       flushErrors();
-      refs.timeline.appendChild(
+      frag.appendChild(
         renderStepCard(step, { hideThinkingProse, compact: true, onOpenArtifact, onDownloadFile, cid, execById, planArgsById })
       );
     }
@@ -1539,7 +430,7 @@ export function renderDetailTimeline({
 
   const hasLiveStreamCard = Boolean(isLiveRunning && (streamText || visibleStreamThinking) && !duplicatesLastStep);
   if (hasLiveStreamCard) {
-    refs.timeline.appendChild(
+    frag.appendChild(
       el(
         'div',
         { className: 'rc-stream-card' },
@@ -1563,7 +454,7 @@ export function renderDetailTimeline({
     );
   }
 
-  const liveExec = collectLiveExecutionState({ steps, execById, planArgsById, state, convo, cid });
+  const liveExec = collectLiveExecutionState({ steps, snap, execById, planArgsById, state, convo, cid });
   const livePanel = renderLiveExecutionPanel({
     cid,
     isLiveRunning: isLiveRunning && !hasLiveStreamCard && waiting.length === 0,
@@ -1576,7 +467,7 @@ export function renderDetailTimeline({
     onSelectConversation,
   });
   if (livePanel) {
-    refs.timeline.appendChild(livePanel);
+    frag.appendChild(livePanel);
   }
 
   for (const card of renderWaitingCards(waiting, {
@@ -1586,13 +477,13 @@ export function renderDetailTimeline({
       (state.approvingByCid instanceof Map ? state.approvingByCid.get(cid) : '') || state.approvingHash || '',
     onApprove,
   })) {
-    refs.timeline.appendChild(card);
+    frag.appendChild(card);
   }
 
   for (const sub of subWaitingList) {
     if (!sub || !sub.id || !Array.isArray(sub.waitingSteps) || sub.waitingSteps.length === 0) continue;
     const firstW = sub.waitingSteps[0];
-    refs.timeline.appendChild(
+    frag.appendChild(
       el(
         'div',
         { className: 'rc-waiting-card' },
@@ -1616,6 +507,8 @@ export function renderDetailTimeline({
       )
     );
   }
+
+  refs.timeline.appendChild(frag);
 
   if (wasNearBottom) {
     refs.timeline.scrollTop = refs.timeline.scrollHeight;

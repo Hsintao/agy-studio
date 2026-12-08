@@ -3,12 +3,15 @@
  * Inspects active steps (`WHERE status IN (1, 2, 8)`) only for `notFullyIdle` conversations
  * to classify `subagent`, `command` (`run_command`), `timer` (`schedule`), or `bg-wait`.
  */
-import { statSync } from 'node:fs';
+import { copyFileSync, existsSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parseProtoFields, readUtf8 } from './lib/proto-wire.mjs';
+import { parseProtoFields } from './lib/proto-wire.mjs';
+import { extractToolCallFromStep } from '../../core/shared/auto-compact-core.mjs';
+
+export { extractToolCallFromStep };
 
 let DefaultDatabaseSync = null;
 try {
@@ -58,7 +61,32 @@ function inspectDbFiles(dbPath) {
   };
 }
 
+let uncTmpSeq = 0;
+
+function isUncPath(p) {
+  return typeof p === 'string' && p.startsWith('\\\\');
+}
+
 function withReadOnlyDb(dbPath, meta, fn, DbCtor) {
+  if (isUncPath(dbPath)) {
+    uncTmpSeq = (uncTmpSeq + 1) % 100000;
+    const tmpBase = path.join(tmpdir(), `ac-bg-unc-${process.pid}-${Date.now()}-${uncTmpSeq}.db`);
+    let tmpDb = null;
+    try {
+      copyFileSync(dbPath, tmpBase);
+      if (existsSync(`${dbPath}-wal`)) {
+        try { copyFileSync(`${dbPath}-wal`, `${tmpBase}-wal`); } catch {}
+      }
+      tmpDb = new DbCtor(tmpBase, { readOnly: true, timeout: 150 });
+      return fn(tmpDb);
+    } finally {
+      try { tmpDb?.close(); } catch {}
+      for (const sfx of ['', '-wal', '-shm']) {
+        try { rmSync(`${tmpBase}${sfx}`, { force: true }); } catch {}
+      }
+    }
+  }
+
   const run = (useImmutable) => {
     let db = null;
     try {
@@ -87,77 +115,31 @@ function withReadOnlyDb(dbPath, meta, fn, DbCtor) {
   }
 }
 
-function parseArgsJson(rawStr) {
-  const s = String(rawStr || '').trim();
-  if (!s) return null;
+function parsePbTimestampMs(buf) {
+  if (!(buf instanceof Uint8Array) || buf.length === 0 || buf.length > 24) return 0;
+  const ts = parseProtoFields(buf);
+  const sec = Number(ts.get(1)?.[0] || 0);
+  if (!Number.isFinite(sec) || sec < 1_500_000_000 || sec > 4_000_000_000) return 0;
+  const nanos = Number(ts.get(2)?.[0] || 0);
+  const msPart = Number.isFinite(nanos) && nanos >= 0 && nanos < 1e9 ? Math.floor(nanos / 1e6) : 0;
+  return sec * 1000 + msPart;
+}
+
+export function extractStepTimestamps(metadataBuf) {
+  if (!(metadataBuf instanceof Uint8Array) || metadataBuf.length === 0) {
+    return { startedAtMs: 0, updatedAtMs: 0 };
+  }
   try {
-    const parsed = JSON.parse(s);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function extractToolFromSubFields(toolBytes) {
-  if (!(toolBytes instanceof Uint8Array)) return { toolName: '', argsObj: null };
-  const tc = parseProtoFields(toolBytes);
-  const rawName = readUtf8(tc.get(2)?.[0]).trim();
-  const toolName = rawName ? rawName.split(':').pop().trim() : '';
-  const argsObj = parseArgsJson(readUtf8(tc.get(3)?.[0]));
-  return { toolName, argsObj };
-}
-
-function extractRepeatedKvArgs(stepPayloadBuf) {
-  const top = parseProtoFields(stepPayloadBuf);
-  const rawList = top.get(140) || [];
-  if (!rawList.length) return null;
-  const fallback = {};
-  for (const val of rawList) {
-    if (!(val instanceof Uint8Array)) continue;
-    const nested = parseProtoFields(val);
-    for (const subVal of nested.get(1) || []) {
-      if (!(subVal instanceof Uint8Array)) continue;
-      const kv = parseProtoFields(subVal);
-      const k = readUtf8(kv.get(1)?.[0]).trim();
-      const v = readUtf8(kv.get(2)?.[0]).trim();
-      if (k) fallback[k] = v;
-    }
-  }
-  return Object.keys(fallback).length > 0 ? fallback : null;
-}
-
-export function extractToolCallFromStep(metadataBuf, stepPayloadBuf) {
-  let toolName = '';
-  let argsObj = null;
-
-  if (metadataBuf) {
     const meta = parseProtoFields(metadataBuf);
-    const tcRaw = meta.get(4)?.[0];
-    if (tcRaw instanceof Uint8Array) {
-      const parsed = extractToolFromSubFields(tcRaw);
-      toolName = parsed.toolName;
-      argsObj = parsed.argsObj;
-    }
+    const createdAtMs = parsePbTimestampMs(meta.get(1)?.[0]);
+    const updatedAtMs = parsePbTimestampMs(meta.get(6)?.[0]);
+    return {
+      startedAtMs: createdAtMs || updatedAtMs || 0,
+      updatedAtMs: Math.max(createdAtMs, updatedAtMs),
+    };
+  } catch {
+    return { startedAtMs: 0, updatedAtMs: 0 };
   }
-
-  if ((!toolName || !argsObj) && stepPayloadBuf) {
-    const top = parseProtoFields(stepPayloadBuf);
-    const body = top.get(5)?.[0];
-    if (body instanceof Uint8Array) {
-      const f5 = parseProtoFields(body);
-      const tcRaw = f5.get(4)?.[0];
-      if (tcRaw instanceof Uint8Array) {
-        const parsed = extractToolFromSubFields(tcRaw);
-        if (!toolName && parsed.toolName) toolName = parsed.toolName;
-        if (!argsObj && parsed.argsObj) argsObj = parsed.argsObj;
-      }
-    }
-    if (!argsObj) {
-      argsObj = extractRepeatedKvArgs(stepPayloadBuf);
-    }
-  }
-
-  return { toolName, argsObj };
 }
 
 function cleanSingleLine(str) {
@@ -227,16 +209,16 @@ export function inspectConversationBgState(
   { conversationsDir = CONV_DIR, DatabaseSyncImpl = DefaultDatabaseSync } = {}
 ) {
   if (!cid || !SAFE_ID_RE.test(cid)) {
-    return { kind: 'bg-wait', detail: '', toolName: '', count: 0, degraded: true };
+    return { kind: 'bg-wait', detail: '', toolName: '', count: 0, tasks: [], degraded: true };
   }
   if (!DatabaseSyncImpl) {
-    return { kind: 'bg-wait', detail: '', toolName: '', count: 0, degraded: true };
+    return { kind: 'bg-wait', detail: '', toolName: '', count: 0, tasks: [], degraded: true };
   }
 
   const dbPath = path.join(conversationsDir, `${cid}.db`);
   const meta = inspectDbFiles(dbPath);
   if (!meta) {
-    return { kind: 'bg-wait', detail: '', toolName: '', count: 0, degraded: true };
+    return { kind: 'bg-wait', detail: '', toolName: '', count: 0, tasks: [], degraded: true };
   }
 
   const cacheKey = `${conversationsDir}:${cid}`;
@@ -272,11 +254,13 @@ export function inspectConversationBgState(
 
     let best = null;
     let matchedCount = 0;
+    const tasks = [];
 
     for (const row of rows) {
       const stepType = Number(row.step_type ?? 0);
       const stepIdx = Number(row.idx ?? 0);
       const { toolName, argsObj } = extractToolCallFromStep(row.metadata, row.step_payload);
+      const { startedAtMs, updatedAtMs } = extractStepTimestamps(row.metadata);
       let candidate = null;
 
       if (stepType === STEP_INVOKE_SUBAGENT || SUBAGENT_TOOLS.has(toolName)) {
@@ -285,6 +269,8 @@ export function inspectConversationBgState(
           detail: formatSubagentDetail(argsObj, toolName),
           toolName: toolName || 'invoke_subagent',
           stepIdx,
+          notificationTimeoutSec: 0,
+          isDaemon: false,
         };
       } else if (toolName === 'run_command') {
         const cmd = getCaseInsensitiveArg(argsObj, 'commandline') || getCaseInsensitiveArg(argsObj, 'command') || '';
@@ -306,11 +292,23 @@ export function inspectConversationBgState(
           detail: formatScheduleDetail(argsObj),
           toolName: 'schedule',
           stepIdx,
+          notificationTimeoutSec: 0,
+          isDaemon: false,
         };
       }
 
       if (!candidate) continue;
       matchedCount += 1;
+      tasks.push({
+        stepIdx: candidate.stepIdx,
+        kind: candidate.kind,
+        toolName: candidate.toolName,
+        detail: candidate.detail,
+        notificationTimeoutSec: candidate.notificationTimeoutSec,
+        isDaemon: candidate.isDaemon,
+        ...(startedAtMs > 0 ? { startedAtMs } : {}),
+        ...(updatedAtMs > 0 ? { updatedAtMs } : {}),
+      });
       if (
         !best ||
         KIND_RANK[candidate.kind] > KIND_RANK[best.kind] ||
@@ -320,12 +318,16 @@ export function inspectConversationBgState(
       }
     }
 
+    tasks.sort((a, b) => (KIND_RANK[b.kind] - KIND_RANK[a.kind]) || (b.stepIdx - a.stepIdx));
+
     const result = best
       ? {
           kind: best.kind,
           detail: best.detail,
           toolName: best.toolName,
+          stepIdx: best.stepIdx,
           count: matchedCount,
+          tasks,
           ...(best.notificationTimeoutSec > 0 ? { notificationTimeoutSec: best.notificationTimeoutSec } : {}),
           ...(best.isDaemon ? { isDaemon: true } : {}),
         }
@@ -334,12 +336,13 @@ export function inspectConversationBgState(
           detail: '',
           toolName: '',
           count: rows.length,
+          tasks: [],
         };
 
     setBoundedCache(cacheKey, { stamp: meta.stamp, result });
     return result;
   } catch {
-    return { kind: 'bg-wait', detail: '', toolName: '', count: 0, degraded: true };
+    return { kind: 'bg-wait', detail: '', toolName: '', count: 0, tasks: [], degraded: true };
   }
 }
 

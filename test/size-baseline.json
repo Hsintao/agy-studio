@@ -9,5 +9,26 @@
     "vendor/": "Vendored third-party MIT snapshot (agy-capsule); preserved verbatim for upstream diffability.",
     "test/": "Hermetic regression test suites; governed by domain splits rather than runtime module ceiling."
   },
-  "oversizeRatchet": {}
+  "oversizeRatchet": {},
+  "cssImportantMax": 2888,
+  "userInnerHtmlMax": 46,
+  "runtimeHooksMax": 79,
+  "authoredMjsLineExceptions": {
+    "test/anchors.test.mjs": 2152,
+    "test/audit-regressions.test.mjs": 4088,
+    "test/auto-compact.test.mjs": 1904,
+    "test/autonomy-profiles.test.mjs": 1521,
+    "test/handoff-upgrade.test.mjs": 2925,
+    "test/opus-gate.test.mjs": 3563,
+    "test/remote-liquid-glass.test.mjs": 1850,
+    "test/remote-mobile-ux.test.mjs": 1750,
+    "test/remote-phase2.test.mjs": 3619,
+    "test/remote.test.mjs": 2501,
+    "test/studio.test.mjs": 6553,
+    "test/ui.test.mjs": 1816,
+    "test/windows.test.mjs": 1726,
+    "vendor/agy-capsule/effort_bar.mjs": 1727,
+    "vendor/agy-capsule/effort_upstream.mjs": 2590,
+    "vendor/agy-capsule/motion_themes.mjs": 1599
+  }
 }

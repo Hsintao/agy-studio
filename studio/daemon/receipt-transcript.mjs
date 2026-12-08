@@ -2,7 +2,7 @@
  * AGY Studio v2.0 — Deterministic Transcript & Command Evidence Parser
  *
  * Pure leaf module (zero dependency on `receipt-service.mjs`):
- * - Parses `brain/<cid>/.system_generated/logs/transcript_full.jsonl` strictly without reading
+ * - Parses full conversation transcripts strictly without reading
  *   `thinking`, `rawThinking`, or `PLANNER_RESPONSE.content` prose (Invariant I12).
  * - Analyzes shell commands for test runners, exit-code masking (`|| true`, unprotected pipes,
  *   `;` chains, `&`), workspace `Cwd` / `cd` scoping, and secret redaction.
@@ -13,8 +13,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { ANTIGRAVITY_BRAIN_DIR, HOME } from '../../core/daemon/env.mjs';
 import { isPathInsideDir } from '../../core/daemon/projects.mjs';
-import { SAFE_CID_RE } from '../../core/daemon/worktrees.mjs';
-import { getRealPathPreserveCase } from '../plugin/maga-git-workflow/lib/worktree-core.mjs';
+import { WORKTREE_CID_RE as SAFE_CID_RE, getRealPathPreserveCase } from '../../core/shared/git-paths.mjs';
+import { parseTranscriptLine, transcriptPaths } from '../../core/shared/transcript.mjs';
 
 export const MAX_RECEIPT_COMMANDS = 30;
 const MAX_TRANSCRIPT_READ_BYTES = 4 * 1024 * 1024;
@@ -458,19 +458,14 @@ export function parseTranscriptEvidence(
   const cleanCid = typeof cid === 'string' ? cid.trim() : '';
   if (!cleanCid || !SAFE_CID_RE.test(cleanCid)) return empty;
 
-  const transcriptPath = path.join(brainDir, path.basename(cleanCid), '.system_generated', 'logs', 'transcript_full.jsonl');
+  const { full: transcriptPath } = transcriptPaths(cleanCid, { brainDir });
   const { exists, sizeBytes, lines } = readTranscriptLinesSafe(transcriptPath);
   if (!exists) return empty;
 
   const projected = [];
   for (let i = 0; i < lines.length; i += 1) {
-    let raw;
-    try {
-      raw = JSON.parse(lines[i]);
-    } catch {
-      continue;
-    }
-    if (!raw || typeof raw !== 'object') continue;
+    const raw = parseTranscriptLine(lines[i]);
+    if (!raw) continue;
     const type = String(raw.type || '');
     const source = String(raw.source || '');
     const status = String(raw.status || '');
@@ -558,11 +553,13 @@ export function parseTranscriptEvidence(
         const action = String(tc.args?.action || '').trim().toLowerCase();
         const workerName = String(tc.args?.name || '').trim().toLowerCase();
         const model = String(tc.args?.model || '').trim();
+        // Recognize active Opus review workers while keeping historical Carbon transcript parsing safe.
         if (action === 'add' && (workerName === 'review-opus' || workerName === 'review-carbon' || /opus|carbon/i.test(model))) {
+          const isHistoricalCarbon = workerName === 'review-carbon' || /carbon/i.test(model);
           swarmReviews.push({
             stepIndex: step.stepIndex,
-            workerName: workerName || (/carbon/i.test(model) ? 'review-carbon' : 'review-opus'),
-            model: model || (workerName === 'review-carbon' ? 'gemini-4-carbon-high' : 'claude-opus-5-5-high'),
+            workerName: workerName || (isHistoricalCarbon ? 'review-carbon' : 'review-opus'),
+            model: model || (isHistoricalCarbon ? 'gemini-4-carbon-high' : 'claude-opus-5-5-high'),
             ts: matched?.completedAtMs || step.createdAtMs,
           });
         }

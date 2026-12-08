@@ -103,9 +103,11 @@ export function createLineageCharterCardView({ onOpenHop, onMutate } = {}) {
   const goalCancelBtn = makeEl('button', 'agy-hlb-mini-btn', '');
   goalCancelBtn.type = 'button';
   goalEditWrap.append(goalInp, goalSaveBtn, goalCancelBtn);
+  const targetsEl = makeEl('div', 'agy-hlb-targets');
+  targetsEl.hidden = true;
   const stateLineEl = makeEl('div', 'agy-hlb-state-line', '');
   stateLineEl.hidden = true;
-  secGoal.append(goalHdr, goalTextEl, goalEditWrap, stateLineEl);
+  secGoal.append(goalHdr, goalTextEl, goalEditWrap, targetsEl, stateLineEl);
 
   // 3. Execution Path / Milestones
   const secMs = makeEl('div', 'agy-hlb-sec agy-hlb-sec-ms');
@@ -322,6 +324,7 @@ export function createLineageCharterCardView({ onOpenHop, onMutate } = {}) {
       wt: view.activeWorktreeRoot || '',
       hops: (view.hopNodes || []).map((n) => `${n.hopIndex}:${n.cid}:${n.title}`),
       ms: (view.milestones || []).map((m) => `${m.id}:${m.stage || ''}:${m.status}:${m.text}`),
+      ptgt: (view.pinnedTargets || []).map((t) => `${t?.id || ''}:${t?.key || ''}:${t?.text || ''}:${t?.hopIndex ?? ''}`),
       grd: (view.guardrails || []).map((g) => `${g.id}:${g.rule}`),
       tomb: (view.tombstones || []).map((t) => `${t.id}:${t.text}`),
       art: (view.chainArtifacts || []).map((a) => `${a.name}:${a.hopIndex}`),
@@ -375,6 +378,33 @@ export function createLineageCharterCardView({ onOpenHop, onMutate } = {}) {
       setLeafText(stateLineEl, tr(`当前进展：${curState}`, `Current: ${curState}`));
     } else {
       stateLineEl.hidden = true;
+    }
+
+    // 2b. Pinned Quantitative Targets
+    targetsEl.replaceChildren();
+    const targets = Array.isArray(view.pinnedTargets) ? view.pinnedTargets.filter((t) => t && t.text) : [];
+    if (targets.length > 0) {
+      targetsEl.hidden = false;
+      for (const t of targets) {
+        const chip = makeEl('span', 'agy-hlb-target-chip');
+        if (t.hopIndex !== undefined && t.hopIndex !== null) {
+          chip.title = tr(`量化目标 (来自 H${Number(t.hopIndex)})`, `Pinned target (from H${Number(t.hopIndex)})`);
+        }
+        const txt = makeEl('span', 'agy-hlb-target-text', t.text);
+        const rmBtn = makeEl('button', 'agy-hlb-target-rm', '×');
+        rmBtn.type = 'button';
+        rmBtn.title = tr('移除量化目标（不再自动钉住）', 'Dismiss pinned target');
+        rmBtn.setAttribute('aria-label', tr(`移除目标 ${t.text}`, `Dismiss target ${t.text}`));
+        rmBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (t.id) void onMutate?.({ op: 'dismiss', id: t.id });
+        });
+        chip.append(txt, rmBtn);
+        targetsEl.appendChild(chip);
+      }
+    } else {
+      targetsEl.hidden = true;
     }
 
     // 3. Milestones list

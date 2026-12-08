@@ -6,7 +6,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  HIGH_RISK_PATH_RE,
+  isHighRiskPath,
+  loadReviewGateConfig,
   findGitRootSync,
   getGitCommonDirNoSpawn,
   normFsPathKey,
@@ -81,6 +82,7 @@ export function computeAttributionHash(attr) {
 
 export function computeAttribution(conv, git, { injectedSummary = false } = {}) {
   const root = git.gitRoot || '';
+  const repoPolicy = loadReviewGateConfig(root);
   if (Array.isArray(git.changedAbsFiles)) {
     const gitMap = new Map(
       git.changedAbsFiles.map((p) => {
@@ -131,7 +133,7 @@ export function computeAttribution(conv, git, { injectedSummary = false } = {}) 
       attributedAbs.push(matchedAbs);
       attributedRel.push(rel);
       stopLines += Number(git.perFileLines?.[matchedAbs] || git.perFileLines?.[abs] || 0);
-      if (HIGH_RISK_PATH_RE.test(rel) && !highRiskRel.includes(rel)) {
+      if (isHighRiskPath(rel, repoPolicy) && !highRiskRel.includes(rel)) {
         highRiskRel.push(rel);
       }
     }
@@ -152,7 +154,7 @@ export function computeAttribution(conv, git, { injectedSummary = false } = {}) 
     sanitizePathDisplay(normalizeRelPath(abs, root) || path.basename(abs))
   );
   const gitHigh = Array.isArray(git.gitHighRisk) ? git.gitHighRisk.map((p) => sanitizePathDisplay(p)) : [];
-  const highRiskSet = new Set([...touchedRel.filter((p) => HIGH_RISK_PATH_RE.test(p)), ...gitHigh]);
+  const highRiskSet = new Set([...touchedRel.filter((p) => isHighRiskPath(p, repoPolicy)), ...gitHigh]);
   return {
     stopFiles: Number(git.changedFiles || 0),
     stopLines: Number(git.changedLines || 0),
@@ -194,20 +196,23 @@ export function buildProposalRecord({
     lastErrorSig: sanitizePromptText(errorSig || conv.lastErrorSig, 160),
     ...(escalationRung > 0 ? { escalationRung, recommendBoost: Boolean(recommendBoost), errorSig: sanitizePromptText(errorSig || conv.lastErrorSig, 160), errorSigCount: Number(errorSigCount) || 0 } : {}),
     reviewerModel: quotaPolicy.reviewerModel,
+    effectiveModel: quotaPolicy.effectiveModel || quotaPolicy.reviewerModel,
     recommendedModelId: quotaPolicy.recommendedModelId,
     workerName: quotaPolicy.workerName,
     quotaPool: quotaPolicy.quotaPool,
     pool5hPct: quotaPolicy.pool5hPct,
     poolWeeklyPct: quotaPolicy.poolWeeklyPct,
     recommendedTier: 'high',
-    quotaBlocked: !quotaPolicy.healthy,
-    carbonSelfBlocked: Boolean(quotaPolicy.carbonSelfBlocked),
-    fallbackAvailable: Boolean(quotaPolicy.fallbackAvailable),
-    fallbackModel: quotaPolicy.fallbackModel || '',
-    fallbackModelId: quotaPolicy.fallbackModelId || '',
-    fallbackWorkerName: quotaPolicy.fallbackWorkerName || '',
-    fallbackFrom: quotaPolicy.fallbackFrom || '',
-    fallbackReason: quotaPolicy.fallbackReason || '',
+    quotaBlocked: Boolean(quotaPolicy.quotaBlocked ?? !quotaPolicy.healthy),
+    downgradedTo: null,
+    useFallback: false,
+    carbonSelfBlocked: false,
+    fallbackAvailable: false,
+    fallbackModel: null,
+    fallbackModelId: '',
+    fallbackWorkerName: '',
+    fallbackFrom: '',
+    fallbackReason: '',
     claude5hPct: quota.claude5hPct,
     claudeWeeklyPct: quota.claudeWeeklyPct,
     gemini5hPct: quota.gemini5hPct,

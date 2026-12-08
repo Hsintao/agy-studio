@@ -9,13 +9,18 @@
  * - Distills coherent `goal`, `currentState`, staged `milestones`, `guardrails`, and `tombstones` via
  *   `gemini-3.8-flash` (`loadProjectSuggestionsConfig`), plus clean deterministic fallback when offline.
  */
+import { parseTranscriptLine, readTranscriptTailSync, transcriptPaths } from '../../core/shared/transcript.mjs';
+import { redactSensitiveText } from '../../core/shared/redact.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { redactSensitiveText, sha1Short } from '../plugin/maga-anchors/hooks/anchor-guard.mjs';
 import {
-  extractCleanHandoffUserRequest,
+  CHARTER_ID_PREFIXES,
+  sha1Short,
+} from '../../core/shared/anchor-paths.mjs';
+import {
   sanitizeUntrustedSummaryBlock,
+  unwrapHandoffUserRequestLines,
 } from './handoff-transcript.mjs';
 import {
   DEFAULT_GEMINI_BASE_URL,
@@ -24,7 +29,8 @@ import {
   loadProjectSuggestionsConfig,
 } from './project-suggestions.mjs';
 
-export const CHARTER_DISTILL_VERSION = 2;
+export const CHARTER_DISTILL_VERSION = 3;
+export { CHARTER_ID_PREFIXES };
 
 const MAX_TAIL_BYTES = 1536 * 1024;
 const MAX_HEAD_BYTES = 64 * 1024;
@@ -69,11 +75,37 @@ export function truncateAtNaturalBoundary(rawText, maxLen = 120) {
   return `${cleanCut}…`;
 }
 
+function cleanDanglingMarkdown(rawText) {
+  const src = String(rawText || '').trim();
+  if (!src) return '';
+  const hasEllipsis = src.endsWith('…');
+  let body = hasEllipsis ? src.slice(0, -1).trimEnd() : src;
+  // Strip trailing colons (`:`, `：`) and orphaned `**` so truncated/label bullets never leave `**:`
+  body = body.replace(/[:：]+\s*$/, '').trimEnd();
+  while ((body.match(/\*\*/g) || []).length % 2 === 1) {
+    const idx = body.lastIndexOf('**');
+    if (idx === -1) break;
+    body = (body.slice(0, idx) + body.slice(idx + 2)).replace(/\s{2,}/g, ' ').trimEnd();
+  }
+  body = body.replace(/[:：]+\s*$/, '').trimEnd();
+  // Repair odd unpaired inline-code backticks introduced by raw input or length truncation
+  if ((body.match(/`/g) || []).length % 2 === 1) {
+    const tickIdx = body.lastIndexOf('`');
+    if (tickIdx !== -1) {
+      body = (body.slice(0, tickIdx) + body.slice(tickIdx + 1)).replace(/\s{2,}/g, ' ').trimEnd();
+    }
+    body = body.replace(/[:：]+\s*$/, '').trimEnd();
+  }
+  if (!body) return '';
+  return hasEllipsis ? `${body}…` : body;
+}
+
 export function cleanCharterSnippet(rawText, maxLen = 180, { stripUuid = false } = {}) {
   let s = String(rawText || '');
-  // Remove fenced code blocks, markdown table rows/rules, and leading patrol timestamps
+  // Remove fenced code blocks, unclosed fences, markdown table rows/rules, and leading patrol timestamps
   s = s
     .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/```[\s\S]*$/g, ' ')
     .replace(/^\s*\|.*\|\s*$/gm, ' ')
     .replace(/^\s*[:|-\s]{4,}\s*$/gm, ' ')
     .replace(/`?\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:CST|UTC|PST|EST)\b`?/gi, ' ');
@@ -82,19 +114,23 @@ export function cleanCharterSnippet(rawText, maxLen = 180, { stripUuid = false }
   }
   s = sanitizeUntrustedSummaryBlock(redactSensitiveText(s), Math.max(maxLen * 2, 320))
     .replace(/\r?\n+/g, ' ')
-    .replace(/^\s*[-*•>+]\s*/, '')
+    .replace(/^\s*(?:[-•](?=\s+(?!\d))|[*+](?=\s)|>(?![=\d]|\s*\d))\s*/, '')
     .replace(/\s+/g, ' ')
     .trim();
-  return truncateAtNaturalBoundary(s, maxLen);
+  // Unwrap leading bold prefix labels (e.g. `**Title**: details` or `**Title**`) before truncation
+  s = s.replace(/^\*\*([^*\n]+?)\*\*(\s*[:：]\s*|\s*$)/, '$1$2').trim();
+  s = cleanDanglingMarkdown(s);
+  return cleanDanglingMarkdown(truncateAtNaturalBoundary(s, maxLen));
 }
 
 function stripHandoffPromptFocus(rawReq) {
   const text = String(rawReq || '').trim();
   if (!text) return '';
   if (!SYNTHETIC_HEADER_RE.test(text)) return text;
-  const nextIdx = text.search(/^##\s+Next Instruction\b/im);
-  if (nextIdx === -1) return '';
-  const afterHdr = text.slice(nextIdx).replace(/^##\s+Next Instruction[^\n]*\n?/i, '').trim();
+  const hdrMatches = [...text.matchAll(/^##\s+Next Instruction\b[^\n]*(?:\n|$)/gim)];
+  if (hdrMatches.length === 0) return '';
+  const lastHdr = hdrMatches[hdrMatches.length - 1];
+  const afterHdr = text.slice((lastHdr.index || 0) + lastHdr[0].length).trim();
   if (
     !afterHdr ||
     /continue directly with the unfinished next step/i.test(afterHdr) ||
@@ -159,55 +195,31 @@ export function parseCheckpointSections(rawCheckpoint) {
   };
 }
 
-function readBoundedLines(transcriptPath) {
-  let st;
+function readBoundedSteps(transcriptPath) {
+  const headSteps = [];
+  let fd;
   try {
-    st = fs.statSync(transcriptPath);
+    const stat = fs.statSync(transcriptPath);
+    if (stat.isFile() && stat.size > MAX_TAIL_BYTES) {
+      fd = fs.openSync(transcriptPath, 'r');
+      const buffer = Buffer.alloc(Math.min(stat.size, MAX_HEAD_BYTES));
+      const bytesRead = fs.readSync(fd, buffer, 0, buffer.length, 0);
+      const end = buffer.subarray(0, bytesRead).lastIndexOf(10);
+      if (end >= 0) headSteps.push(...buffer.toString('utf8', 0, end).split('\n').map(parseTranscriptLine).filter(Boolean));
+    }
   } catch {
-    return [];
-  }
-  if (!st.isFile() || st.size <= 0) return [];
-
-  const fd = fs.openSync(transcriptPath, 'r');
-  const headLines = [];
-  const tailLines = [];
-  try {
-    if (st.size > MAX_TAIL_BYTES) {
-      const headLen = Math.min(st.size, MAX_HEAD_BYTES);
-      const hBuf = Buffer.allocUnsafe(headLen);
-      const hRead = fs.readSync(fd, hBuf, 0, headLen, 0);
-      if (hRead > 0) {
-        const hStr = hBuf.subarray(0, hRead).toString('utf8');
-        const cut = hStr.lastIndexOf('\n');
-        const valid = cut > 0 ? hStr.slice(0, cut) : hStr;
-        headLines.push(...valid.split(/\r?\n/).filter(Boolean));
-      }
-    }
-
-    const readStart = st.size > MAX_TAIL_BYTES ? st.size - MAX_TAIL_BYTES : 0;
-    const readLen = st.size - readStart;
-    const tBuf = Buffer.allocUnsafe(readLen);
-    const tRead = fs.readSync(fd, tBuf, 0, readLen, readStart);
-    if (tRead > 0) {
-      let tStr = tBuf.subarray(0, tRead).toString('utf8');
-      if (readStart > 0) {
-        const nl = tStr.indexOf('\n');
-        tStr = nl >= 0 ? tStr.slice(nl + 1) : '';
-      }
-      tailLines.push(...tStr.split(/\r?\n/).filter(Boolean));
-    }
+    // Keep the bounded tail available if the head read failed.
   } finally {
-    try {
-      fs.closeSync(fd);
-    } catch {}
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
   }
-  return [...headLines, ...tailLines];
+  return headSteps.concat(readTranscriptTailSync(transcriptPath, { maxBytes: MAX_TAIL_BYTES }));
 }
 
 function scanHopDistillEvidence(hopNode, brainDir) {
   const cid = hopNode.cid;
-  const tfPath = path.join(brainDir, cid, '.system_generated', 'logs', 'transcript_full.jsonl');
-  const lines = readBoundedLines(tfPath);
+  const tfPath = transcriptPaths(cid, { brainDir })?.full;
 
   let latestCheckpointRaw = '';
   let latestSteps = [];
@@ -215,14 +227,21 @@ function scanHopDistillEvidence(hopNode, brainDir) {
   const seenUserText = new Set();
   let lastAssistantRaw = '';
 
-  for (const line of lines) {
-    let step;
-    try {
-      step = JSON.parse(line);
-    } catch {
-      continue;
+  const parsedSteps = [];
+  const userSlotByStepIdx = new Map();
+  for (const step of readBoundedSteps(tfPath)) {
+    if (step.type === 'USER_INPUT' && Number.isInteger(step.step_index) && step.step_index >= 0) {
+      const prevSlot = userSlotByStepIdx.get(step.step_index);
+      if (prevSlot !== undefined) {
+        parsedSteps[prevSlot] = step;
+        continue;
+      }
+      userSlotByStepIdx.set(step.step_index, parsedSteps.length);
     }
-    if (!step || typeof step !== 'object') continue;
+    parsedSteps.push(step);
+  }
+
+  for (const step of parsedSteps) {
 
     if (step.type === 'CHECKPOINT' && typeof step.content === 'string' && step.content.trim()) {
       latestCheckpointRaw = step.content;
@@ -261,9 +280,9 @@ function scanHopDistillEvidence(hopNode, brainDir) {
     }
 
     if ((step.source === 'USER_EXPLICIT' || step.source === 'USER') && step.type === 'USER_INPUT') {
-      const rawReq = extractCleanHandoffUserRequest(step.content);
-      if (!rawReq || isNoiseUserTurn(rawReq)) continue;
-      const unwrapped = stripHandoffPromptFocus(rawReq);
+      const rawLines = unwrapHandoffUserRequestLines(step.content);
+      if (!rawLines) continue;
+      const unwrapped = stripHandoffPromptFocus(rawLines).replace(/\s+/g, ' ').trim();
       if (!unwrapped || isNoiseUserTurn(unwrapped)) continue;
       const cleaned = cleanCharterSnippet(unwrapped, hopNode.hopIndex === 0 && userTurns.length === 0 ? 360 : 220, {
         stripUuid: true,
@@ -321,52 +340,94 @@ function scanHopDistillEvidence(hopNode, brainDir) {
     hop: `H${hopNode.hopIndex}`,
     hopIndex: hopNode.hopIndex,
     cid: cid.slice(0, 8),
+    fullCid: cid,
     title: cleanCharterSnippet(hopNode.title || '', 100),
     isCurrent: Boolean(hopNode.isCurrent),
     checkpoint,
     latestSteps,
     userTurns: compactUsers.map((u) => u.text),
+    totalUserTurns: userTurns.length,
     assistantTail,
     artifacts,
   };
 }
 
-export function collectChainDistillEvidence(hopNodes = [], paths = {}) {
+export function collectChainDistillEvidence(
+  hopNodes = [],
+  paths = {},
+  { cachedDigests = {}, deterministicSignals = null } = {}
+) {
+  const list = Array.isArray(hopNodes) ? hopNodes : [];
   const hops = [];
+  const updatedDigests = {};
   let cjkChars = 0;
   let totalChars = 0;
 
-  for (const node of Array.isArray(hopNodes) ? hopNodes : []) {
+  for (let i = 0; i < list.length; i += 1) {
+    const node = list[i];
     if (!node?.cid || !paths?.brainDir) continue;
-    const h = scanHopDistillEvidence(node, paths.brainDir);
+    const isSealedAncestor = Number(node.hopIndex) < list.length - 1;
+    const tfPath = transcriptPaths(node.cid, { brainDir: paths.brainDir })?.full;
+    let curSize = -1;
+    try {
+      const st = fs.statSync(tfPath, { throwIfNoEntry: false });
+      if (st && st.isFile()) curSize = st.size;
+    } catch {
+      curSize = -1;
+    }
+
+    let h = null;
+    const cached = isSealedAncestor ? cachedDigests?.[node.cid] : null;
+    if (isSealedAncestor && curSize >= 0 && cached && cached.size === curSize && cached.evidence) {
+      h = {
+        ...cached.evidence,
+        hop: `H${node.hopIndex}`,
+        hopIndex: node.hopIndex,
+        cid: node.cid.slice(0, 8),
+        fullCid: cached.evidence.fullCid || node.cid,
+        title: cleanCharterSnippet(node.title || cached.evidence.title || '', 100),
+        isCurrent: Boolean(node.isCurrent),
+      };
+    } else {
+      h = scanHopDistillEvidence(node, paths.brainDir);
+      if (isSealedAncestor && curSize >= 0) {
+        updatedDigests[node.cid] = { size: curSize, evidence: h };
+      }
+    }
+
     hops.push(h);
-    const sample = [h.title, ...h.userTurns, h.assistantTail].join(' ');
+    const sample = [h.title, ...(h.userTurns || []), h.assistantTail].join(' ');
     totalChars += sample.length;
     const m = sample.match(/[\u4e00-\u9fff]/g);
     if (m) cjkChars += m.length;
   }
 
   const primaryLang = cjkChars >= 8 || (totalChars > 0 && cjkChars / totalChars >= 0.12) ? 'zh' : 'en';
+  // Structural digest only: excludes volatile streaming assistantTail, latestSteps, title, and userTurns
+  const pinnedTargetKeys = Array.isArray(deterministicSignals?.pinnedTargetKeys)
+    ? deterministicSignals.pinnedTargetKeys
+    : [];
   const digest = {
     v: CHARTER_DISTILL_VERSION,
-    hops: hops.map((h) => ({
-      hop: h.hop,
-      cid: h.cid,
-      title: h.title,
-      cp: h.checkpoint,
-      steps: h.latestSteps,
-      u: h.userTurns,
-      a: h.assistantTail,
-      art: h.artifacts,
-    })),
+    hopCids: hops.map((h) => h.fullCid || h.cid),
+    checkpoints: hops.map((h) => ({ hop: h.hop, cp: h.checkpoint, art: h.artifacts })),
+    decisions: Array.isArray(deterministicSignals?.decisionKeys) ? deterministicSignals.decisionKeys : [],
+    guardrails: Array.isArray(deterministicSignals?.guardrailKeys) ? deterministicSignals.guardrailKeys : [],
+    ...(pinnedTargetKeys.length > 0 ? { pinnedTargets: pinnedTargetKeys } : {}),
   };
   const evidenceHash = crypto.createHash('sha1').update(JSON.stringify(digest)).digest('hex').slice(0, 16);
+  const tipHopIndex = Math.max(0, hops.length - 1);
+  const tipHop = hops[hops.length - 1] || null;
+  const tipUserTurnCount = Number(tipHop?.totalUserTurns ?? tipHop?.userTurns?.length ?? 0) || 0;
 
   return {
     version: CHARTER_DISTILL_VERSION,
     primaryLang,
     evidenceHash,
     hopCount: hops.length,
+    tipHopIndex,
+    tipUserTurnCount,
+    updatedDigests,
     hops,
   };
 }
@@ -468,7 +529,11 @@ export function buildCleanFallbackCharter({
   }
 
   const tailHop = hops[hops.length - 1] || null;
-  const activeStep = tailHop?.latestSteps?.find((s) => s.status === 'in_progress') || tailHop?.checkpoint?.nextBullets?.[0] || '';
+  const inProgressStep = tailHop?.latestSteps?.find((s) => s.status === 'in_progress') || null;
+  const liveActiveStepText = inProgressStep?.title
+    ? cleanCharterSnippet(inProgressStep.title, 110, { stripUuid: true })
+    : '';
+  const activeStep = inProgressStep || tailHop?.checkpoint?.nextBullets?.[0] || '';
   const currentState = cleanCharterSnippet(
     (typeof activeStep === 'string' ? activeStep : activeStep?.title) || tailHop?.assistantTail || '',
     110,
@@ -478,7 +543,8 @@ export function buildCleanFallbackCharter({
   return {
     goal: rawGoal,
     currentState,
-    milestones: milestones.slice(0, 8),
+    liveActiveStepText,
+    milestones: milestones.slice(0, Math.max(8, hops.length + 4)),
   };
 }
 
@@ -505,44 +571,95 @@ const CHARTER_DISTILL_SCHEMA = {
   },
 };
 
-export function sanitizeDistilledCharterPayload(rawParsed, { evidenceHash = '', hopCount = 1 } = {}) {
+export function sanitizeDistilledCharterPayload(
+  rawParsed,
+  {
+    evidenceHash = '',
+    hopCount = 1,
+    tipHopIndex = Math.max(0, hopCount - 1),
+    tipUserTurnCount = 0,
+    prevDerived = null,
+    isTipOnly = undefined,
+    forceFullSealedRebuild = false,
+    now = Date.now(),
+  } = {}
+) {
   if (!rawParsed || typeof rawParsed !== 'object') return null;
 
-  const goal = cleanCharterSnippet(rawParsed.goal || '', 110, { stripUuid: true });
+  const resolvedTipHopIndex = Math.max(
+    0,
+    Number.isFinite(Number(tipHopIndex)) ? Number(tipHopIndex) : Math.max(0, hopCount - 1)
+  );
+  const useTipOnly =
+    isTipOnly !== undefined
+      ? Boolean(isTipOnly)
+      : Boolean(
+          prevDerived?.distillVersion === CHARTER_DISTILL_VERSION &&
+            resolvedTipHopIndex >= 1 &&
+            prevDerived.sealedUpToHop === resolvedTipHopIndex - 1 &&
+            Array.isArray(prevDerived.sealedMilestones) &&
+            !forceFullSealedRebuild
+        );
+
+  const parsedGoal = cleanCharterSnippet(rawParsed.goal || '', 110, { stripUuid: true });
+  const goal =
+    parsedGoal || (useTipOnly ? cleanCharterSnippet(prevDerived?.goal || '', 110, { stripUuid: true }) : '');
   const currentState = cleanCharterSnippet(rawParsed.currentState || '', 120, { stripUuid: true });
 
-  const milestones = [];
-  const seenMs = new Set();
-  for (const item of Array.isArray(rawParsed.milestones) ? rawParsed.milestones : []) {
-    if (!item || typeof item !== 'object') continue;
-    const title = cleanCharterSnippet(item.title || '', 96, { stripUuid: true });
-    if (!title || isNoiseUserTurn(title)) continue;
+  const parseMilestoneItem = (item, list, seenSet) => {
+    if (!item || typeof item !== 'object') return;
+    const title = cleanCharterSnippet(item.title || item.text || '', 96, { stripUuid: true });
+    if (!title || isNoiseUserTurn(title)) return;
     const norm = title.toLowerCase();
-    if (seenMs.has(norm)) continue;
-    seenMs.add(norm);
+    if (seenSet.has(norm)) return;
+    seenSet.add(norm);
 
     const rawStage = String(item.stage || '').trim();
     const stageMatch = rawStage.match(/^H(\d+)$/i);
-    const hopIndex = stageMatch
+    const hopIdx = stageMatch
       ? Math.max(0, Math.min(Math.max(0, hopCount - 1), Number.parseInt(stageMatch[1], 10)))
       : Math.max(0, hopCount - 1);
     const stage = stageMatch
-      ? `H${hopIndex}`
+      ? `H${hopIdx}`
       : /^(?:next|下一步|待办)$/i.test(rawStage)
         ? rawStage
-        : `H${hopIndex}`;
+        : `H${hopIdx}`;
 
     const rawStatus = String(item.status || '').trim().toLowerCase();
     const status = VALID_MILESTONE_STATUSES.has(rawStatus) ? rawStatus : 'pending';
-    milestones.push({
-      id: `dms:${stage}:${sha1Short(title)}`,
+    list.push({
+      id: `${CHARTER_ID_PREFIXES.distilledMilestone}${stage}:${sha1Short(title)}`,
       stage,
       text: title,
       status,
-      hopIndex,
+      hopIndex: hopIdx,
       source: 'distilled',
+      updatedAtMs: 0,
     });
-    if (milestones.length >= 8) break;
+  };
+
+  let sealedMilestones = [];
+  let milestones = [];
+  if (useTipOnly) {
+    sealedMilestones = prevDerived.sealedMilestones.map((m) => ({ ...m }));
+    const seenMs = new Set(sealedMilestones.map((m) => String(m.text || '').toLowerCase()).filter(Boolean));
+    const tipParsed = [];
+    for (const item of Array.isArray(rawParsed.milestones) ? rawParsed.milestones : []) {
+      parseMilestoneItem(item, tipParsed, seenMs);
+    }
+    const tipMilestones = tipParsed.filter((m) => m.hopIndex >= resolvedTipHopIndex).slice(0, 6);
+    milestones = [...sealedMilestones, ...tipMilestones];
+  } else {
+    const fullCap = Math.max(12, hopCount + 4);
+    const seenMs = new Set();
+    const fullParsed = [];
+    for (const item of Array.isArray(rawParsed.milestones) ? rawParsed.milestones : []) {
+      parseMilestoneItem(item, fullParsed, seenMs);
+      if (fullParsed.length >= fullCap) break;
+    }
+    sealedMilestones = fullParsed.filter((m) => m.hopIndex < resolvedTipHopIndex);
+    const tipMilestones = fullParsed.filter((m) => m.hopIndex >= resolvedTipHopIndex).slice(0, 6);
+    milestones = [...sealedMilestones, ...tipMilestones];
   }
 
   const guardrails = [];
@@ -571,15 +688,29 @@ export function sanitizeDistilledCharterPayload(rawParsed, { evidenceHash = '', 
 
   if (!goal && milestones.length === 0) return null;
 
+  const guardrailIds = {};
+  for (const g of guardrails) {
+    guardrailIds[g] = `${CHARTER_ID_PREFIXES.distilledGuardrail}${sha1Short(g)}`;
+  }
+  const tombstoneIds = {};
+  for (const t of tombstones) {
+    tombstoneIds[t] = `${CHARTER_ID_PREFIXES.distilledTombstone}${sha1Short(t)}`;
+  }
+
   return {
     distillVersion: CHARTER_DISTILL_VERSION,
     evidenceHash,
-    derivedAtMs: Date.now(),
+    derivedAtMs: Number(now) > 0 ? Math.floor(Number(now)) : Date.now(),
+    sealedUpToHop: resolvedTipHopIndex - 1,
+    tipUserTurnCount: Math.max(0, Number(tipUserTurnCount) || 0),
     goal,
     currentState,
+    sealedMilestones,
     milestones,
     guardrails,
+    guardrailIds,
     tombstones,
+    tombstoneIds,
     activeInvariants: guardrails.slice(0, 5),
   };
 }
@@ -596,19 +727,45 @@ export async function distillCharterWithFlash(evidence, opts = {}) {
     return { ok: false, reason: 'empty_evidence' };
   }
 
+  const prevDerived = opts.prevDerived && typeof opts.prevDerived === 'object' ? opts.prevDerived : null;
+  const tipHopIndex = Number.isFinite(Number(evidence.tipHopIndex))
+    ? Number(evidence.tipHopIndex)
+    : Math.max(0, evidence.hops.length - 1);
+  const isTipOnly = Boolean(
+    prevDerived?.distillVersion === CHARTER_DISTILL_VERSION &&
+      tipHopIndex >= 1 &&
+      prevDerived.sealedUpToHop === tipHopIndex - 1 &&
+      Array.isArray(prevDerived.sealedMilestones) &&
+      !opts.forceFullSealedRebuild
+  );
+
   const isZh = evidence.primaryLang === 'zh';
   const cleanModel = cfg.model || DEFAULT_SUGGESTIONS_MODEL;
   const cleanBase = cfg.baseUrl || DEFAULT_GEMINI_BASE_URL;
   const url = `${cleanBase}/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`;
 
+  const milestoneGuidance = isTipOnly
+    ? `- "milestones": ONLY milestones for the active tip hop ("H${tipHopIndex}") and optionally "Next" (up to 6 milestones total). Do NOT repeat \`priorSummary.sealedMilestones\`; they are already frozen.`
+    : `- "milestones": 4 to ${Math.max(12, evidence.hopCount + 4)} ordered phase milestones tracing how the work progressed across hops (\`H0\`, \`H1\`, ..., \`H${tipHopIndex}\`, and \`"Next"\` for planned next steps).`;
+
   const systemPrompt = [
     'You synthesize crisp, high-signal multi-hop engineering/research trajectory charters inside an AI IDE.',
     `Output MUST be written in ${isZh ? 'concise idiomatic Chinese (preserving exact technical/English terms, identifiers, hyperparams, model/dataset names)' : 'concise English'}.`,
+    ...(isTipOnly
+      ? [
+          '',
+          'Incremental `tip_only` mode:',
+          '- Preserve `priorSummary.goal` unless the tip hop explicitly pivots the overarching objective.',
+          `- Emit ONLY tip-hop milestones ("H${tipHopIndex}" and optionally "Next", max 6).`,
+          '- Merge active `guardrails` (<= 6) and `tombstones` (<= 5) across `priorSummary` and `tipHop`, excluding superseded items.',
+        ]
+      : []),
     '',
     'Fields to return as strict JSON:',
     `- "goal": 1 crisp sentence (${isZh ? '<= 55 Chinese chars' : '<= 110 chars'}) capturing the true overarching project objective across all hops.`,
+    '  - When `pinnedTargets` is provided, retain those exact quantitative numbers/comparators (e.g. `>=`, `%`, `pp`, `ms`) verbatim.',
     `- "currentState": 1 crisp sentence (${isZh ? '<= 65 Chinese chars' : '<= 120 chars'}) stating the latest factual state + immediate next focus.`,
-    '- "milestones": 4 to 8 ordered phase milestones tracing how the work progressed across hops (`H0`, `H1`, ..., and `"Next"` for planned next steps).',
+    milestoneGuidance,
     '  - Each milestone `{ "stage": "H0"|"H1"|...|"Next", "title": "...", "status": "done"|"active"|"pending" }`.',
     `  - "title" must be ${isZh ? '12–42 Chinese chars' : '5–14 words'}, concrete, self-contained, and scannable.`,
     '  - Merge repetitive download/training progress checks on the same task into ONE consolidated milestone.',
@@ -622,10 +779,34 @@ export async function distillCharterWithFlash(evidence, opts = {}) {
     '- Base facts strictly on the provided multi-hop evidence; never invent metrics or unverified results.',
   ].join('\n');
 
-  const compactInput = {
-    hopCount: evidence.hopCount,
-    hops: evidence.hops,
-  };
+  const tipHop = evidence.hops[evidence.hops.length - 1];
+  const pinnedTargetTexts = Array.isArray(opts.pinnedTargets)
+    ? opts.pinnedTargets.map((t) => (typeof t === 'string' ? t : t?.text || '')).filter(Boolean).slice(0, 4)
+    : [];
+  const compactInput = isTipOnly
+    ? {
+        mode: 'tip_only',
+        hopCount: evidence.hopCount,
+        tipHopIndex,
+        ...(pinnedTargetTexts.length > 0 ? { pinnedTargets: pinnedTargetTexts } : {}),
+        priorSummary: {
+          goal: prevDerived.goal || '',
+          sealedMilestones: prevDerived.sealedMilestones.map((m) => ({
+            stage: m.stage || `H${m.hopIndex ?? 0}`,
+            title: m.text,
+            status: m.status,
+          })),
+          guardrails: Array.isArray(prevDerived.guardrails) ? prevDerived.guardrails : [],
+          tombstones: Array.isArray(prevDerived.tombstones) ? prevDerived.tombstones : [],
+        },
+        tipHop,
+      }
+    : {
+        mode: 'full',
+        hopCount: evidence.hopCount,
+        ...(pinnedTargetTexts.length > 0 ? { pinnedTargets: pinnedTargetTexts } : {}),
+        hops: evidence.hops,
+      };
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs || FLASH_TIMEOUT_MS);
@@ -670,6 +851,12 @@ export async function distillCharterWithFlash(evidence, opts = {}) {
     const distilled = sanitizeDistilledCharterPayload(parsed, {
       evidenceHash: evidence.evidenceHash,
       hopCount: evidence.hopCount,
+      tipHopIndex,
+      tipUserTurnCount: evidence.tipUserTurnCount || 0,
+      prevDerived,
+      isTipOnly,
+      forceFullSealedRebuild: Boolean(opts.forceFullSealedRebuild),
+      now: opts.now,
     });
     if (!distilled) return { ok: false, reason: 'invalid_schema_output' };
     return { ok: true, distilled };

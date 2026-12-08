@@ -13,6 +13,8 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { createWsRpcRouter } from '../remote/gateway/ws-router.mjs';
+
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const GW_DIR = path.join(REPO, 'remote', 'gateway');
 const PWA_DIR = path.join(REPO, 'remote', 'pwa');
@@ -345,6 +347,45 @@ test('Gateway STRICT_CSP enforces self-only policy and blocks ws:/wss: schemes',
   );
   assert.equal(transportMod.STRICT_CSP.includes('ws:'), false);
   assert.equal(transportMod.STRICT_CSP.includes('wss:'), false);
+});
+
+test('In-memory WebSocket router preserves media, turbo, idempotency and private upload RPC frames', async (t) => {
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-rpc-'));
+  t.after(() => fs.rmSync(remoteDir, { recursive: true, force: true }));
+  const device = { deviceId: 'device-one', role: 'steer' };
+  const frames = [];
+  const writes = [];
+  let globalPreset = 3;
+  const route = createWsRpcRouter({
+    remoteDir, maxWritesPerMinute: 20, maxConcurrentWrites: 4, idempotencyTtlMs: 600_000,
+    now: Date.now, verifyClientDeviceLive: () => device,
+    udsClient: { async request(method, params, opts) {
+      if (method === 'bridge.health') return { globalPreset };
+      writes.push({ method, params, opts });
+      return { sent: true };
+    } },
+  });
+  const client = { sendJson: (frame) => frames.push(frame) };
+  const cascadeId = '11111111-1111-4111-8111-111111111111';
+  const req = (reqId, method, params) => route(client, { type: 'req', reqId, method, params });
+  const params = { cascadeId, text: '', idempotencyKey: 'media-once', media: [{ mimeType: ' IMAGE/PNG ', dataBase64: ' AA== ' }] };
+  await req(1, 'convo.send', { ...params, media: [{ mimeType: 'text/plain', dataBase64: 'AA==' }] });
+  await req(2, 'convo.send', params);
+  globalPreset = '2';
+  await req(3, 'convo.send', params);
+  await req(4, 'convo.send', params);
+  await req(5, 'file.prepareUpload', { cascadeId });
+  assert.deepEqual(frames, [
+    { type: 'res', reqId: 1, ok: false, error: 'unsupported_media_mime' },
+    { type: 'res', reqId: 2, ok: false, error: 'turbo_write_confirmation_required' },
+    { type: 'res', reqId: 3, ok: true, result: { sent: true } },
+    { type: 'res', reqId: 4, ok: true, result: { sent: true }, replayed: true },
+    { type: 'res', reqId: 5, ok: false, error: 'method_not_supported' },
+  ]);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].method, 'convo.send');
+  assert.deepEqual(writes[0].params.media, [{ name: 'remote-image.png', mimeType: 'image/png', dataBase64: 'AA==' }]);
+  assert.equal(writes[0].opts.write, true);
 });
 
 test('Gateway enforces 127.0.0.1 bind, >95B UDS path fallback, Host/Origin checks, CSP, traversal defense & query-stripped audit', async () => {

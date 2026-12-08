@@ -1,0 +1,496 @@
+/**
+ * AGY Studio Codex Review — Pure Node Stdio MCP Server (JSON-RPC 2.0).
+ * Pure Node built-ins + ./lib/* only (I5 standalone plugin invariant).
+ * Never writes diagnostic logs to stdout; reaps all active jobs on stdin EOF/signals.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import { fileURLToPath } from 'node:url';
+import {
+  classifyCodexTransport,
+  evaluateRepoAccess,
+  evaluateWorktreeIsolation,
+  isCodexExecEnabled,
+  probeCodexAuthStatus,
+  readCodexConfig,
+} from './lib/codex-policy.mjs';
+import {
+  cancelJob,
+  defaultActiveJobs,
+  killAllActiveJobs,
+  listActiveJobs,
+  probeCodexBinary,
+  reapStaleRecordedPids,
+  runCodexReview,
+} from './lib/codex-runner.mjs';
+import { runCodexExec, runCodexResume } from './lib/codex-exec.mjs';
+import { probeOfficialCodexQuota, summarizeCodexTelemetry } from './lib/codex-quota.mjs';
+
+const DEFAULT_PROTOCOL_VERSION = '2025-03-26';
+
+function pickFields(obj, keys) {
+  const out = {};
+  for (const k of keys) if (Object.prototype.hasOwnProperty.call(obj, k) && obj[k] !== undefined) out[k] = obj[k];
+  return out;
+}
+
+export const MCP_TOOLS = Object.freeze([
+  {
+    name: 'codex_review',
+    description:
+      'Run an optional read-only cross-family backend code review via local OpenAI Codex CLI (--sandbox read-only --ephemeral) with relay repo allowlist enforcement and strict schema output.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['cwd', 'prompt'],
+      properties: {
+        cwd: { type: 'string', description: 'Absolute repository or worktree directory path.' },
+        prompt: { type: 'string', description: 'Focused review instructions, diff scope, and invariants (no secrets).' },
+        files: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional list of focus file paths contained within cwd.',
+        },
+        model: { type: 'string', description: 'Optional Codex model override.' },
+        reasoning_effort: {
+          type: 'string',
+          enum: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+          description: 'Optional reasoning effort override (default from config or high).',
+        },
+        timeout_sec: {
+          type: 'number',
+          description: 'Optional wall-clock timeout in seconds (clamped 5..1800, default 900).',
+        },
+      },
+    },
+  },
+  {
+    name: 'codex_exec',
+    description:
+      'Run an opt-in worktree-isolated Codex write session (--sandbox workspace-write) with explicit owned_files fence, pre/post git delta audit, and strict schema output.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['cwd', 'prompt', 'owned_files'],
+      properties: {
+        cwd: { type: 'string', description: 'Linked Git worktree directory path.' },
+        prompt: { type: 'string', description: 'Clear implementation spec and verification instructions (no secrets).' },
+        owned_files: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Worktree-relative file paths or directory prefixes Codex may edit or create.',
+        },
+        model: { type: 'string', description: 'Optional Codex model override.' },
+        reasoning_effort: {
+          type: 'string',
+          enum: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+          description: 'Optional reasoning effort override.',
+        },
+        timeout_sec: {
+          type: 'number',
+          description: 'Optional wall-clock timeout in seconds (clamped 5..1800, default 900).',
+        },
+        allow_non_worktree: {
+          type: 'boolean',
+          description: 'Allow unprotected primary feature branch when true (never overrides protected repos/branches).',
+        },
+        ephemeral: {
+          type: 'boolean',
+          description: 'Pass --ephemeral (default false so session_id can be resumed).',
+        },
+      },
+    },
+  },
+  {
+    name: 'codex_resume',
+    description:
+      'Resume an earlier worktree-isolated Codex write session by session_id under workspace-write config and owned_files audit.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['cwd', 'session_id', 'prompt'],
+      properties: {
+        cwd: { type: 'string', description: 'Linked Git worktree directory path.' },
+        session_id: { type: 'string', description: 'Thread/session identifier returned by an earlier codex_exec run.' },
+        prompt: { type: 'string', description: 'Follow-up instructions (no secrets).' },
+        owned_files: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Worktree-relative file paths or directory prefixes permitted for this turn.',
+        },
+        model: { type: 'string', description: 'Optional Codex model override.' },
+        reasoning_effort: {
+          type: 'string',
+          enum: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+          description: 'Optional reasoning effort override.',
+        },
+        timeout_sec: {
+          type: 'number',
+          description: 'Optional wall-clock timeout in seconds (clamped 5..1800, default 900).',
+        },
+        allow_non_worktree: {
+          type: 'boolean',
+          description: 'Allow unprotected primary feature branch when true.',
+        },
+      },
+    },
+  },
+  {
+    name: 'codex_status',
+    description:
+      'Inspect local Codex CLI binary, auth configuration boolean, active provider/relay transport, exec opt-in, active jobs, telemetry, and optional repo/worktree verdict.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        cwd: { type: 'string', description: 'Optional target repository/worktree path to evaluate against relay and worktree policy.' },
+      },
+    },
+  },
+  {
+    name: 'codex_quota',
+    description:
+      'Probe official ChatGPT Codex rate limits via app-server (short-circuits on third-party relays) and summarize local Codex telemetry/cost.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        window_days: { type: 'number', description: 'Telemetry window in days (default 7).' },
+        probe_official: { type: 'boolean', description: 'Whether to query app-server for official quota (default true; skipped on relays).' },
+      },
+    },
+  },
+  {
+    name: 'codex_cancel',
+    description:
+      'Cancel a specific running codex_review/codex_exec/codex_resume job by job_id or cancel all active jobs ("all"), terminating entire process trees.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        job_id: { type: 'string', description: 'Target job_id, or "all" / omitted to cancel all active jobs.' },
+      },
+    },
+  },
+]);
+
+function makeJsonRpcResult(id, result) {
+  return { jsonrpc: '2.0', id, result };
+}
+
+function makeJsonRpcError(id, code, message, data = undefined) {
+  const err = { code, message };
+  if (data !== undefined) err.data = data;
+  return { jsonrpc: '2.0', id, error: err };
+}
+
+function makeToolResultPayload(obj, isError = false) {
+  return {
+    content: [{ type: 'text', text: JSON.stringify(obj, null, 2) }],
+    isError: Boolean(isError),
+  };
+}
+
+export async function handleToolCall(name, rawArgs = {}, runtimeOpts = {}) {
+  const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {};
+  const runnerFn = runtimeOpts.runCodexReviewFn || runCodexReview;
+  const execFn = runtimeOpts.runCodexExecFn || runCodexExec;
+  const resumeFn = runtimeOpts.runCodexResumeFn || runCodexResume;
+  const probeQuotaFn = runtimeOpts.probeOfficialCodexQuotaFn || probeOfficialCodexQuota;
+  const summarizeTelemetryFn = runtimeOpts.summarizeCodexTelemetryFn || summarizeCodexTelemetry;
+  const cancelJobFn = runtimeOpts.cancelJobFn || cancelJob;
+  const killAllFn = runtimeOpts.killAllActiveJobsFn || killAllActiveJobs;
+  const listJobsFn = runtimeOpts.listActiveJobsFn || listActiveJobs;
+  const registry = runtimeOpts.jobRegistry || defaultActiveJobs;
+
+  if (name === 'codex_review') {
+    const cleanArgs = pickFields(args, ['cwd', 'prompt', 'files', 'model', 'reasoning_effort', 'timeout_sec']);
+    const res = await runnerFn(cleanArgs, runtimeOpts);
+    return makeToolResultPayload(res, !res?.ok);
+  }
+
+  if (name === 'codex_exec') {
+    const cleanArgs = pickFields(args, ['cwd', 'prompt', 'owned_files', 'model', 'reasoning_effort', 'timeout_sec', 'allow_non_worktree', 'ephemeral']);
+    const res = await execFn(cleanArgs, runtimeOpts);
+    return makeToolResultPayload(res, !res?.ok);
+  }
+
+  if (name === 'codex_resume') {
+    const cleanArgs = pickFields(args, ['cwd', 'session_id', 'prompt', 'owned_files', 'model', 'reasoning_effort', 'timeout_sec', 'allow_non_worktree']);
+    const res = await resumeFn(cleanArgs, runtimeOpts);
+    return makeToolResultPayload(res, !res?.ok);
+  }
+
+  if (name === 'codex_status') {
+    const binary = probeCodexBinary(runtimeOpts);
+    const { exists, configPath, config } = readCodexConfig(runtimeOpts);
+    const transport = classifyCodexTransport(config, runtimeOpts);
+    const auth = probeCodexAuthStatus(runtimeOpts);
+    const execEnabled = isCodexExecEnabled(runtimeOpts);
+    const telemetry = summarizeTelemetryFn(runtimeOpts);
+    const activeJobs = listJobsFn(registry, runtimeOpts.now || Date.now);
+    const status = {
+      ok: true,
+      codex: binary,
+      auth: {
+        configured: Boolean(auth.configured),
+        method: auth.method,
+        summary: auth.summary,
+      },
+      config: {
+        exists,
+        config_path: configPath,
+        model: config.model || null,
+        reasoning_effort: config.model_reasoning_effort || null,
+      },
+      transport,
+      exec_enabled: execEnabled,
+      telemetry,
+      active_jobs: activeJobs,
+    };
+    if (typeof args.cwd === 'string' && args.cwd.trim()) {
+      status.repo_access = evaluateRepoAccess(args.cwd, runtimeOpts);
+      status.worktree_isolation = evaluateWorktreeIsolation({ ...runtimeOpts, cwd: args.cwd });
+    }
+    return makeToolResultPayload(status, false);
+  }
+
+  if (name === 'codex_quota') {
+    const { config } = readCodexConfig(runtimeOpts);
+    const transport = classifyCodexTransport(config, runtimeOpts);
+    const officialQuota = args.probe_official === false
+      ? { available: false, reason: 'probe_skipped', accountType: null, planType: null, primary: null, secondary: null, credits: null }
+      : await probeQuotaFn({ ...runtimeOpts, transport });
+    const telemetry = summarizeTelemetryFn({ ...runtimeOpts, windowDays: args.window_days });
+    return makeToolResultPayload({ ok: true, transport, official_quota: officialQuota, telemetry }, false);
+  }
+
+  if (name === 'codex_cancel') {
+    const target = typeof args.job_id === 'string' ? args.job_id.trim() : '';
+    const res =
+      !target || target.toLowerCase() === 'all'
+        ? await killAllFn('mcp_cancel', runtimeOpts)
+        : await cancelJobFn(target, 'mcp_cancel', runtimeOpts);
+    return makeToolResultPayload(res, !res?.ok);
+  }
+
+  return null;
+}
+
+export async function dispatchJsonRpcMessage(msg, runtimeOpts = {}) {
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+    return makeJsonRpcError(null, -32600, 'Invalid Request');
+  }
+  const hasId = Object.prototype.hasOwnProperty.call(msg, 'id') && msg.id !== undefined;
+  const id = hasId ? msg.id : null;
+  const method = typeof msg.method === 'string' ? msg.method : '';
+
+  if (!method) {
+    return hasId ? makeJsonRpcError(id, -32600, 'Invalid Request: missing method') : null;
+  }
+
+  // Notifications carry no id and expect no JSON-RPC response.
+  if (!hasId || method.startsWith('notifications/')) {
+    return null;
+  }
+
+  if (method === 'initialize') {
+    const reqProto = msg.params?.protocolVersion;
+    const protocolVersion =
+      typeof reqProto === 'string' && reqProto.trim() ? reqProto.trim() : DEFAULT_PROTOCOL_VERSION;
+    return makeJsonRpcResult(id, {
+      protocolVersion,
+      capabilities: {
+        tools: {},
+      },
+      serverInfo: {
+        name: 'maga-codex',
+        version: '1.0.0',
+      },
+    });
+  }
+
+  if (method === 'ping') {
+    return makeJsonRpcResult(id, {});
+  }
+
+  if (method === 'tools/list') {
+    return makeJsonRpcResult(id, { tools: MCP_TOOLS });
+  }
+
+  if (method === 'tools/call') {
+    const toolName = typeof msg.params?.name === 'string' ? msg.params.name : '';
+    if (!toolName) {
+      return makeJsonRpcError(id, -32602, 'Invalid params: missing tool name');
+    }
+    const toolRes = await handleToolCall(toolName, msg.params?.arguments || {}, runtimeOpts);
+    if (!toolRes) {
+      return makeJsonRpcError(id, -32602, `Invalid params: unknown tool '${toolName}'`);
+    }
+    return makeJsonRpcResult(id, toolRes);
+  }
+
+  return makeJsonRpcError(id, -32601, `Method not found: ${method}`);
+}
+
+export function createMcpServer(opts = {}) {
+  const input = opts.input || process.stdin;
+  const output = opts.output || process.stdout;
+  const activeQuotaProbes = new Set();
+  const baseProbeQuota = opts.probeOfficialCodexQuotaFn || probeOfficialCodexQuota;
+  let shuttingDown = false;
+  const runtimeOpts = {
+    ...opts,
+    jobRegistry: opts.jobRegistry || defaultActiveJobs,
+    probeOfficialCodexQuotaFn: (probeOpts = {}) => {
+      const ac = new AbortController();
+      if (shuttingDown) ac.abort();
+      const entry = { controller: ac, promise: null };
+      const p = Promise.resolve()
+        .then(() => baseProbeQuota({ ...probeOpts, signal: probeOpts.signal || ac.signal }))
+        .finally(() => activeQuotaProbes.delete(entry));
+      entry.promise = p;
+      activeQuotaProbes.add(entry);
+      return p;
+    },
+  };
+  const killAllFn = runtimeOpts.killAllActiveJobsFn || killAllActiveJobs;
+  if (!runtimeOpts.skipStartupReap) {
+    void reapStaleRecordedPids(runtimeOpts).catch(() => {});
+  }
+
+  let lineBuf = '';
+  const decoder = new StringDecoder('utf8');
+  let inputClosed = false;
+  let shutdownPromise = null;
+  const inFlight = new Set();
+
+  const writeMessage = (payload) => {
+    if (!payload || output.destroyed || output.writableEnded) return;
+    try {
+      output.write(`${JSON.stringify(payload)}\n`);
+    } catch {}
+  };
+
+  const processLine = async (rawLine) => {
+    const trimmed = rawLine.trim();
+    if (!trimmed) return;
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      writeMessage(makeJsonRpcError(null, -32700, 'Parse error'));
+      return;
+    }
+
+    try {
+      const resp = await dispatchJsonRpcMessage(parsed, runtimeOpts);
+      if (resp) writeMessage(resp);
+    } catch (err) {
+      const hasId = parsed && typeof parsed === 'object' && parsed.id !== undefined;
+      if (hasId) {
+        writeMessage(makeJsonRpcError(parsed.id, -32603, String(err?.message || err || 'Internal error')));
+      }
+    }
+  };
+
+  const onData = (chunk) => {
+    lineBuf += typeof chunk === 'string' ? chunk : decoder.write(chunk);
+    const lines = lineBuf.split(/\r?\n/);
+    lineBuf = lines.pop() || '';
+    for (const line of lines) {
+      const p = processLine(line).finally(() => inFlight.delete(p));
+      inFlight.add(p);
+    }
+  };
+
+  const shutdown = (reason = 'mcp_disconnect') => {
+    if (shuttingDown) return shutdownPromise;
+    shuttingDown = true;
+    shutdownPromise = (async () => {
+      for (const entry of activeQuotaProbes) entry.controller.abort();
+      const quotaWait = activeQuotaProbes.size > 0
+        ? Promise.race([
+            Promise.allSettled([...activeQuotaProbes].map((e) => e.promise)),
+            new Promise((resolve) => {
+              const t = setTimeout(resolve, Math.max(300, (runtimeOpts.killGraceMs ?? 200) + 150));
+              t?.unref?.();
+            }),
+          ])
+        : Promise.resolve();
+      await Promise.allSettled([
+        Promise.resolve().then(() => killAllFn(reason, runtimeOpts)),
+        quotaWait,
+      ]);
+      if (inFlight.size > 0) {
+        await Promise.race([
+          Promise.allSettled([...inFlight]),
+          new Promise((resolve) => {
+            const t = setTimeout(resolve, 50);
+            t?.unref?.();
+          }),
+        ]);
+      }
+      if (typeof opts.onShutdown === 'function') {
+        try {
+          await opts.onShutdown(reason);
+        } catch {}
+      }
+    })();
+    return shutdownPromise;
+  };
+
+  const onInputClose = () => {
+    if (!inputClosed) {
+      inputClosed = true;
+      lineBuf += decoder.end();
+      if (lineBuf.trim()) {
+        const p = processLine(lineBuf).finally(() => inFlight.delete(p));
+        inFlight.add(p);
+        lineBuf = '';
+      }
+    }
+    void shutdown('mcp_disconnect');
+  };
+
+  input.on('data', onData);
+  input.once('end', onInputClose);
+  input.once('close', onInputClose);
+
+  return {
+    shutdown,
+    waitIdle: () => Promise.allSettled([...inFlight]),
+    destroy: () => {
+      input.removeListener('data', onData);
+      input.removeListener('end', onInputClose);
+      input.removeListener('close', onInputClose);
+    },
+  };
+}
+
+function isDirectMain() {
+  if (!process.argv[1]) return false;
+  try {
+    const selfPath = fs.realpathSync.native(fileURLToPath(import.meta.url)).toLowerCase();
+    const entryPath = fs.realpathSync.native(path.resolve(process.argv[1])).toLowerCase();
+    return selfPath === entryPath;
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectMain()) {
+  const server = createMcpServer({
+    onShutdown: () => {
+      // Allow pending stdout flushes briefly before exiting.
+      const exitTimer = setTimeout(() => process.exit(0), 25);
+      exitTimer.unref?.();
+    },
+  });
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+    process.once(sig, () => {
+      void server.shutdown(`signal_${sig}`).then(() => process.exit(0));
+    });
+  }
+}

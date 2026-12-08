@@ -5,9 +5,10 @@
  */
 import { markOwn, setAttr, setStyle } from '../core/dom.mjs';
 import { isZhUi, L } from '../core/env.mjs';
+import { h } from '../shared/dom-kit.mjs';
+import { desktopRpc } from '../shared/rpc-client.mjs';
 import {
   SPANS,
-  esc,
   fmtTokens,
   exact,
   localDay,
@@ -17,7 +18,7 @@ import {
   buildChevronSvg,
   buildRefreshIconSvg,
   formatShareLabel,
-  buildUsageBodyHtml,
+  buildUsageBody,
   resolveUsageInteraction,
   createSharedUsageTooltip,
 } from './usage-card-core.mjs';
@@ -242,6 +243,7 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
     if (!target || disposed) return;
     tooltip.hide();
     const card = ensureDetailCard(target.slot);
+    const doc = card.ownerDocument;
     const isEmptyChats = target.chatIds.length === 0;
     const cached = isEmptyChats ? { data: EMPTY_DATA } : detailCache.get(target.cacheKey);
     const data = cached?.data || null;
@@ -251,9 +253,9 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
     const globalTotal = Number(data?.globalTotalTokens || 0);
     const shareOfGlobalPct = data && totals && totals.all > 0 && globalTotal > 0 ? (totals.all / globalTotal) * 100 : null;
 
-    let bodyHtml = '';
+    let bodyEl = null;
     if (uiState.open) {
-      const res = buildUsageBodyHtml({
+      const res = buildUsageBody({
         data,
         today,
         period: uiState.period,
@@ -265,9 +267,10 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
           ? L('本项目暂无对话用量，发起对话后将自动统计', 'No usage for this project yet. Start a chat to track tokens.')
           : L('所选对话暂无 Token 用量记录', 'No token usage recorded for this project yet.'),
         shareOfGlobalPct,
+        doc,
       });
       lastRenderCtx = res.renderCtx;
-      bodyHtml = res.bodyHtml;
+      bodyEl = res.bodyEl;
     } else {
       lastRenderCtx = null;
     }
@@ -280,24 +283,43 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
     }
 
     const shareLabel = shareOfGlobalPct !== null ? formatShareLabel(shareOfGlobalPct) : '';
-    const sharePillHtml = shareLabel ? `<span class="agy-usage-share-pill">${esc(shareLabel)}</span>` : '';
+    const sharePillEl = shareLabel ? h('span', { className: 'agy-usage-share-pill', doc }, shareLabel) : null;
+    const refreshLbl = L('刷新项目用量', 'Refresh project usage');
+    const refreshBtn = isEmptyChats
+      ? null
+      : h(
+          'button',
+          {
+            doc,
+            type: 'button',
+            className: 'ag-ov-icon-btn',
+            'data-agy-usage-action': 'refresh',
+            title: refreshLbl,
+            'aria-label': refreshLbl,
+          },
+          buildRefreshIconSvg(busy, doc)
+        );
+
+    const hdrEl = h(
+      'div',
+      { className: 'ag-ov-card-hdr', doc },
+      h(
+        'button',
+        { type: 'button', className: 'ag-ov-hdr-toggle', 'data-agy-usage-action': 'toggle', doc },
+        buildChevronSvg(uiState.open, doc),
+        h('span', { doc }, L('项目用量', 'Project Usage'))
+      ),
+      h(
+        'div',
+        { className: 'agy-usage-hdr-right', doc },
+        sharePillEl,
+        h('span', { className: 'ag-ov-muted ag-ov-tabular', doc }, badgeText),
+        refreshBtn
+      )
+    );
 
     setAttr(card, 'data-empty', isEmptyChats || (data && totals?.all === 0) ? 'true' : 'false');
-    card.innerHTML = `<div class="ag-ov-card-hdr">
-      <button type="button" class="ag-ov-hdr-toggle" data-agy-usage-action="toggle">
-        ${buildChevronSvg(uiState.open)}
-        <span>${esc(L('项目用量', 'Project Usage'))}</span>
-      </button>
-      <div class="agy-usage-hdr-right">
-        ${sharePillHtml}
-        <span class="ag-ov-muted ag-ov-tabular">${esc(badgeText)}</span>
-        ${
-          isEmptyChats
-            ? ''
-            : `<button type="button" class="ag-ov-icon-btn" data-agy-usage-action="refresh" title="${esc(L('刷新项目用量', 'Refresh project usage'))}" aria-label="${esc(L('刷新项目用量', 'Refresh project usage'))}">${buildRefreshIconSvg(busy)}</button>`
-        }
-      </div>
-    </div>${bodyHtml}`;
+    card.replaceChildren(...(bodyEl ? [hdrEl, bodyEl] : [hdrEl]));
 
     syncHeroBadge(target.view, data, totals);
     syncChatUsageBadges(target.view, data?.byChat);
@@ -305,7 +327,7 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
 
   function fetchDetailUsage(target, force = false) {
     if (disposed || !target || target.chatIds.length === 0) return;
-    if (typeof window.__agProjectCall !== 'function') return;
+    if (!desktopRpc.isAvailable()) return;
     const { cacheKey, chatIds } = target;
     if (detailInFlight.has(cacheKey)) return;
     const now = Date.now();
@@ -317,7 +339,8 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
     if (liveBefore && liveBefore.cacheKey === cacheKey) renderDetailCard(liveBefore);
 
     const activeId = window.__ag_last_metrics?.cascadeId || '';
-    Promise.resolve(window.__agProjectCall('getUsageStats', { conversationIds: chatIds, force, activeId }, 12000))
+    desktopRpc.studio.usage
+      .get({ conversationIds: chatIds, force, activeId })
       .then((res) => {
         if (disposed) return;
         if (res && res.ok) {
@@ -327,7 +350,6 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
           detailCache.set(cacheKey, { data: res, ts: Date.now() });
         }
       })
-      .catch(() => {})
       .finally(() => {
         detailInFlight.delete(cacheKey);
         if (disposed) return;
@@ -453,7 +475,7 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
 
     applyGridBadges(view);
 
-    if (!hasAnyIds || typeof window.__agProjectCall !== 'function') return;
+    if (!hasAnyIds || !desktopRpc.isAvailable()) return;
     const stale = now - gridCache.ts >= CACHE_TTL_MS;
     if (!missingOrChanged && !stale) return;
 
@@ -464,7 +486,8 @@ export function createProjectUsageRuntime({ motionThemes, studioPrefs } = {}) {
     const seq = ++gridReqSeq;
 
     const activeId = window.__ag_last_metrics?.cascadeId || '';
-    Promise.resolve(window.__agProjectCall('getUsageStats', { projectGroups, activeId }, 12000))
+    desktopRpc.studio.usage
+      .get({ projectGroups, activeId })
       .then((res) => {
         if (disposed || seq !== gridReqSeq || !res || !res.ok || !res.byProject) return;
         for (const [pid, stat] of Object.entries(res.byProject)) {

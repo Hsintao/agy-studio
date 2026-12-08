@@ -56,7 +56,7 @@ if (Test-Path (Join-Path $dest '.git')) {
 
 ## Method 2 — Prebuilt Release Archive (No `git` or `npm install` Required)
 
-Downloads the official prebuilt Release archive (`user/custom.js` and `studio/prebuilt/studio-entry.js` are already bundled, so `install.sh` / `install.ps1` skip `npm` automatically).
+The prebuilt release includes the desktop runtime, Remote PWA, and self-contained managed plugins. Both installers skip `npm` when they detect the prebuilt archive.
 
 ### macOS
 
@@ -163,7 +163,7 @@ Preview every managed path and untouched host file with zero disk changes via `n
 - **Manages only**:
   - `~/.gemini/antigravity/anti-claude/` runtime bundles, prefs, and local state.
   - User-level background daemon: macOS `~/Library/LaunchAgents/com.antigravity.anti-claude.daemon.plist` / Windows Scheduled Task `AGYStudioDaemon` (running headlessly via `conhost.exe --headless`, with Startup `.vbs` fallback on restricted GPOs).
-  - 5 default managed plugins under `~/.gemini/config/plugins/`: `maga-opus-gate`, `maga-auto-compact`, `maga-git-workflow`, `maga-anchors`, `maga-fleet`.
+  - 5 default managed plugins under `~/.gemini/config/plugins/`: `maga-opus-gate`, `maga-auto-compact`, `maga-git-workflow`, `maga-anchors`, `maga-fleet` (plus optional opt-in `maga-fast-io` via `--with-rules` and `maga-codex` via Settings `codexPluginEnabled`, never copying `~/.codex/auth.json`).
   - Optional Windows Start Menu launcher `Antigravity (AGY Studio)` (`--remote-debugging-port=0`, skip via `-NoShortcut`).
 - **Never modifies**:
   - Official binaries (`/Applications/Antigravity.app`, `Antigravity.exe`, `app.asar` — `0 bytes` changed).

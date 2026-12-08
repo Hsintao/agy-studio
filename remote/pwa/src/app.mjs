@@ -12,13 +12,14 @@ import {
 import { createConvoActionHandlers, createConvoActionSheetController } from './convo-actions.mjs';
 import { downloadRemoteFile } from './file-transfer.mjs';
 import { openNewProjectModal } from './project-modal.mjs';
-import {
-  clearDeviceIdentity,
-  defaultDeviceName,
-  loadDeviceIdentity,
-} from './crypto-store.mjs';
+import { clearDeviceIdentity, loadDeviceIdentity } from './crypto-store.mjs';
 import { renderOverviewPanel } from './overview-panel.mjs';
-import { computeRemoteInboxBadgeCount, renderDecisionInboxView } from './inbox-view.mjs';
+import {
+  computeRemoteInboxBadgeCount,
+  dismissRemoteInboxItem,
+  renderDecisionInboxView,
+  restoreRemoteInboxDismissals,
+} from './inbox-view.mjs';
 import { createPairViewController } from './pair-view.mjs';
 import {
   renderFilterChipsView,
@@ -27,154 +28,65 @@ import {
 } from './sidebar-view.mjs';
 import {
   buildOpusReviewPrompt,
-  renderMobileMoreMenu,
   renderOpusGateBanner,
   renderResumeBanner,
 } from './studio-panel.mjs';
 import {
+  applyAppearanceTuning,
+  applyLiquidGlassLevel,
+  applyWallpaperPrefs,
+} from './wallpaper.mjs';
+import {
   STORAGE_KEYS,
-  applyNativeThemeSync, applyThemePref, normalizePaletteId, readInitialAppearancePrefs,
+  applyLiquidGlassPref,
+  applyNativeThemeSync,
+  applyThemePref,
+  bindLiquidGlassMediaListener,
   bindNativeAndroidBridge,
   bindViewportHeightSync,
   createAlertManager,
   createMobileHistoryController,
-  createMoreMenuController,
   createNewChatController,
   createOpusGateActions,
-  defaultOverviewCollapsed,
   layoutButtonLabel,
-  loadComposerFooterVis,
   navigateToReauth,
-  readStoredJsonSet,
-  readStoredPref,
   renderConnectionNoticeBar,
   renderSlashCommandBar,
   saveConversationDraft,
-  saveNewChatTurboDefault,
   saveTurboConfirmedCid,
   syncTurboConfirmBar,
-  themeButtonLabel,
   writeStoredJsonSet,
   writeStoredPref,
 } from './mobile-enhancements.mjs';
 import { createTapSessionController } from './tap-session.mjs';
 import { renderDetailTimeline as renderTimelineView } from './timeline-view.mjs';
-import { createInitialViewerState, createViewerController } from './viewer-drawer.mjs';
+import { createViewerController } from './viewer-drawer.mjs';
 import {
-  DESKTOP_BREAKPOINT_PX,
-  PANE_WIDTH_BOUNDS,
   UUID_RE,
-  clampPaneWidth,
   collectPendingApprovals,
   copyTextWithFeedback,
   formatPresetBadge,
-  getDefaultPaneWidth,
   isConversationTurnActive,
   isRunningStatus,
   isSafeNonTurboPreset,
   normalizeWsStatus,
   requiresTurboAck,
-  resolveLayoutMode,
 } from './ui-helpers.mjs';
 import {
   createWorkspaceShellDom,
   renderSidebarProjectsBar as renderSidebarProjectsBarView,
 } from './workspace-shell.mjs';
 import { createIdempotencyKey } from './ws-client.mjs';
+import { createInitialAppState, resetAppStateForUnpair } from './app-state.mjs';
+import { createAppAppearanceController } from './app-appearance.mjs';
+import {
+  applyLayoutAttrsToDom,
+  bindGlobalUiListeners,
+  buildWorkspaceShellHandlers,
+  resolveAppLayoutMode,
+} from './app-layout.mjs';
 
-const storedLayoutPref = readStoredPref(STORAGE_KEYS.layoutPref, 'auto');
-const initialLayoutPref =
-  storedLayoutPref === 'desktop' || storedLayoutPref === 'mobile' ? storedLayoutPref : 'auto';
-const { themePref: initialThemePref, palettePref: initialPalettePref } = readInitialAppearancePrefs();
-const storedGroupBy = readStoredPref(STORAGE_KEYS.sidebarGroupBy, 'auto');
-const storedOverviewCol = readStoredPref(STORAGE_KEYS.overviewCollapsed, '');
-
-const state = {
-  identity: null,
-  health: null,
-  pairingCode: '',
-  deviceName: defaultDeviceName(),
-  turboAcknowledged: false,
-  pairingBusy: false,
-  pairingError: '',
-  showFullFingerprint: false,
-  wsStatus: 'disconnected',
-  wsDetail: '',
-  wsRttMs: null,
-  hostAttached: false,
-  source: 'cdp',
-  globalPreset: null,
-  capabilities: null,
-  conversations: [],
-  filter: 'all', // all | running | waiting
-  includeSubagents: false,
-  searchQuery: '',
-  selectedId: null,
-  snapshots: new Map(), // cascadeId -> snapshot object
-  streams: new Map(), // cascadeId -> streaming text string
-  snapshotLoading: false,
-  snapshotError: '',
-  mobileView: 'list', // list | detail
-  mobileTab: 'chats', // chats | approvals | overview
-  layoutPref: initialLayoutPref, // auto | desktop | mobile
-  themePref: initialThemePref, // auto | light | dark
-  palettePref: initialPalettePref,
-  sidebarCollapsed: readStoredPref(STORAGE_KEYS.sidebarCollapsed, 'false') === 'true',
-  overviewCollapsed:
-    storedOverviewCol === 'true' || storedOverviewCol === 'false'
-      ? storedOverviewCol === 'true'
-      : defaultOverviewCollapsed(),
-  sidebarGroupBy: storedGroupBy === 'project' || storedGroupBy === 'recent' ? storedGroupBy : 'auto',
-  composerFooterVis: loadComposerFooterVis(),
-  pinnedCollapsed: false,
-  collapsedProjects: readStoredJsonSet(STORAGE_KEYS.collapsedProjects),
-  expandedProjectGroups: new Set(),
-  loadingOlderCid: '',
-  draftText: '',
-  draftMedia: [],
-  draftMediaByCid: new Map(),
-  draftIdempotencyKey: createIdempotencyKey(),
-  turboWriteConfirmed: false,
-  turboConfirmedCids: new Set(),
-  newChatTurboDefault: false,
-  pendingApproveKeys: new Map(),
-  pendingResumeKeys: new Map(),
-  cancelConfirmArmedCid: '',
-  studioOverview: null,
-  inboxOpen: false,
-  inboxFilter: 'all',
-  inboxData: null,
-  inboxLoading: false,
-  inboxError: '',
-  studioDrawerOpen: false,
-  moreMenuOpen: false,
-  selectedProjectId: '',
-  resumeState: null,
-  modelCatalog: null,
-  slashCommands: null,
-  usageRange: 'day',
-  viewer: createInitialViewerState(),
-  modelPopoverOpen: false,
-  contextPopoverOpen: false,
-  showHiddenModels: false,
-  modelSelectBusy: false,
-  streamStartedAt: 0,
-  sendBusy: false,
-  cancelBusy: false,
-  resumeBusy: false,
-  compactBusy: false,
-  opusDismissBusy: false,
-  approvingHash: '',
-  approvingByCid: new Map(),
-  actionError: '',
-  actionNotice: '',
-  newChatOpen: false,
-  newChatBusy: false,
-  newChatProjectId: '',
-  newChatPrompt: '',
-  newChatTurboConfirmed: false,
-  newChatError: '',
-};
+const state = createInitialAppState();
 
 const alertManager = createAlertManager({
   resolveProjectName: (c) => resolveConversationProjectInfo(state, c)?.name || '',
@@ -209,185 +121,32 @@ function setActionNotice(msg) {
 }
 
 function getResolvedLayoutMode() {
-  const w = typeof window !== 'undefined' ? window.innerWidth : DESKTOP_BREAKPOINT_PX;
-  return resolveLayoutMode(state.layoutPref, w);
-}
-
-function syncPaneAriaValues(viewportWidth, sbRes, ovRes) {
-  if (!workspaceRefs) return;
-  if (workspaceRefs.sidebarResizer) {
-    workspaceRefs.sidebarResizer.setAttribute('aria-valuemin', String(sbRes.min));
-    workspaceRefs.sidebarResizer.setAttribute('aria-valuemax', String(sbRes.max));
-    workspaceRefs.sidebarResizer.setAttribute('aria-valuenow', String(sbRes.value));
-  }
-  if (workspaceRefs.overviewResizer) {
-    workspaceRefs.overviewResizer.setAttribute('aria-valuemin', String(ovRes.min));
-    workspaceRefs.overviewResizer.setAttribute('aria-valuemax', String(ovRes.max));
-    workspaceRefs.overviewResizer.setAttribute('aria-valuenow', String(ovRes.value));
-  }
+  return resolveAppLayoutMode(state);
 }
 
 function applyLayoutAttrs() {
-  if (!rootEl) return;
-  applyThemePref(state.themePref, state.palettePref);
-  const resolvedMode = getResolvedLayoutMode();
-  lastResolvedLayoutMode = resolvedMode;
-  const vw = typeof window !== 'undefined' ? Number(window.innerWidth || DESKTOP_BREAKPOINT_PX) : DESKTOP_BREAKPOINT_PX;
-  rootEl.setAttribute('data-layout-mode', resolvedMode);
-  rootEl.setAttribute('data-mobile-view', state.mobileView);
-  rootEl.setAttribute('data-mobile-tab', state.mobileTab);
-  rootEl.setAttribute('data-sidebar-collapsed', state.sidebarCollapsed ? 'true' : 'false');
-  rootEl.setAttribute('data-overview-collapsed', state.overviewCollapsed ? 'true' : 'false');
-
-  const rawSb = Number(readStoredPref(STORAGE_KEYS.sidebarWidth, ''));
-  const rawOv = Number(readStoredPref(STORAGE_KEYS.overviewWidth, ''));
-  const hasStoredSb = Number.isFinite(rawSb) && rawSb >= PANE_WIDTH_BOUNDS.sidebar.min;
-  const hasStoredOv = Number.isFinite(rawOv) && rawOv >= PANE_WIDTH_BOUNDS.overview.min;
-  const defSb = getDefaultPaneWidth('sidebar', vw);
-  const defOv = getDefaultPaneWidth('overview', vw);
-  const initOv = hasStoredOv ? Math.min(PANE_WIDTH_BOUNDS.overview.max, Math.round(rawOv)) : defOv;
-  const sbRes = clampPaneWidth('sidebar', hasStoredSb ? rawSb : defSb, {
-    viewportWidth: vw,
-    otherPaneWidth: state.overviewCollapsed ? 0 : initOv,
-    otherCollapsed: state.overviewCollapsed,
-  });
-  const ovRes = clampPaneWidth('overview', hasStoredOv ? rawOv : defOv, {
-    viewportWidth: vw,
-    otherPaneWidth: state.sidebarCollapsed ? 0 : sbRes.value,
-    otherCollapsed: state.sidebarCollapsed,
-  });
-
-  if (rootEl.style?.setProperty) {
-    if (resolvedMode === 'desktop' && (hasStoredSb || sbRes.value < defSb)) {
-      rootEl.style.setProperty('--rc-sidebar-w', `${sbRes.value}px`);
-    } else {
-      rootEl.style.removeProperty('--rc-sidebar-w');
-    }
-    if (resolvedMode === 'desktop' && (hasStoredOv || ovRes.value < defOv)) {
-      rootEl.style.setProperty('--rc-overview-w', `${ovRes.value}px`);
-    } else {
-      rootEl.style.removeProperty('--rc-overview-w');
-    }
-  }
-  syncPaneAriaValues(vw, sbRes, ovRes);
-
-  if (workspaceRefs && rootEl.contains(workspaceRefs.topbar)) {
-    workspaceRefs.layoutModeBtn.textContent = layoutButtonLabel(state.layoutPref);
-    workspaceRefs.sidebarToggleBtn.setAttribute('aria-pressed', state.sidebarCollapsed ? 'false' : 'true');
-    workspaceRefs.overviewToggleBtn.setAttribute('aria-pressed', state.overviewCollapsed ? 'false' : 'true');
-    workspaceRefs.navChatsBtn.setAttribute('aria-pressed', state.mobileTab === 'chats' ? 'true' : 'false');
-    workspaceRefs.navApprovalsBtn.setAttribute('aria-pressed', state.mobileTab === 'approvals' ? 'true' : 'false');
-    workspaceRefs.navOverviewBtn.setAttribute('aria-pressed', state.mobileTab === 'overview' ? 'true' : 'false');
-    workspaceRefs.draftInput.placeholder =
-      resolvedMode === 'mobile'
-        ? '输入指令…'
-        : vw <= 1260
-          ? '输入指令继续当前会话（⌘/Ctrl+Enter 发送，支持粘贴截图）…'
-          : '输入指令继续当前会话（Ctrl/Cmd + Enter 发送，可 Ctrl/Cmd+V 粘贴截图）…';
-    workspaceRefs.searchInput.placeholder =
-      resolvedMode === 'mobile' ? '搜索会话 / ID…' : '搜索会话 (⌘K) / ID…';
-    renderMoreMenu();
-  }
+  const mode = applyLayoutAttrsToDom({ rootEl, state, workspaceRefs, renderMoreMenu });
+  if (mode) lastResolvedLayoutMode = mode;
 }
 
 function ensureGlobalUiListeners() {
   if (globalListenersBound || typeof window === 'undefined') return;
   globalListenersBound = true;
-  let resizeRaf = 0;
-  window.addEventListener('resize', () => {
-    if (resizeRaf) return;
-    resizeRaf = window.requestAnimationFrame(() => {
-      resizeRaf = 0;
-      const prevMode = lastResolvedLayoutMode;
-      const nextMode = getResolvedLayoutMode();
-      applyLayoutAttrs();
-      if (state.identity && prevMode && prevMode !== nextMode) {
-        renderSidebarList();
-        renderDecisionInbox();
-      }
-    });
+  bindGlobalUiListeners({
+    rootEl,
+    state,
+    getWorkspaceRefs: () => workspaceRefs,
+    getLastLayoutMode: () => lastResolvedLayoutMode,
+    applyLayoutAttrs,
+    renderFilterChips,
+    renderSidebarList,
+    renderDecisionInbox,
+    renderMoreMenu,
+    renderNewChatOverlay,
+    viewerCtrl,
+    syncComposerControls,
+    refreshDecisionInbox,
   });
-  window.addEventListener('keydown', (ev) => {
-    if (ev.isComposing || ev.keyCode === 229) return;
-    if (ev.key === 'Escape' && (state.modelPopoverOpen || state.contextPopoverOpen || state.moreMenuOpen || state.newChatOpen || state.viewer.open || state.inboxOpen)) {
-      state.modelPopoverOpen = false;
-      state.contextPopoverOpen = false;
-      state.moreMenuOpen = false;
-      if (!state.newChatBusy) state.newChatOpen = false;
-      if (state.viewer.open) state.viewer.open = false;
-      if (state.inboxOpen) state.inboxOpen = false;
-      renderMoreMenu();
-      renderNewChatOverlay();
-      viewerCtrl.render();
-      renderDecisionInbox();
-      syncComposerControls();
-      return;
-    }
-    if (!(ev.metaKey || ev.ctrlKey) || ev.altKey) return;
-    if (!state.identity || !workspaceRefs || !rootEl?.contains(workspaceRefs.topbar)) return;
-    const key = String(ev.key || '').toLowerCase();
-    if (key === 'j' && !ev.shiftKey) {
-      ev.preventDefault();
-      if (getResolvedLayoutMode() === 'mobile') {
-        state.mobileTab = 'approvals';
-        state.mobileView = 'list';
-        applyLayoutAttrs();
-        renderSidebarList();
-        refreshDecisionInbox({ force: false });
-      } else {
-        state.inboxOpen = !state.inboxOpen;
-        renderDecisionInbox();
-        if (state.inboxOpen) refreshDecisionInbox({ force: false });
-      }
-      return;
-    }
-    if (key === 'k') {
-      ev.preventDefault();
-      if (getResolvedLayoutMode() === 'desktop' && state.sidebarCollapsed) {
-        state.sidebarCollapsed = false;
-        writeStoredPref(STORAGE_KEYS.sidebarCollapsed, 'false');
-        applyLayoutAttrs();
-      } else if (getResolvedLayoutMode() === 'mobile') {
-        state.mobileTab = 'chats';
-        state.mobileView = 'list';
-        applyLayoutAttrs();
-        renderSidebarList();
-      }
-      workspaceRefs.searchInput?.focus();
-    } else if (key === 'b' && !ev.shiftKey) {
-      if (getResolvedLayoutMode() !== 'desktop') return;
-      ev.preventDefault();
-      state.sidebarCollapsed = !state.sidebarCollapsed;
-      writeStoredPref(STORAGE_KEYS.sidebarCollapsed, state.sidebarCollapsed ? 'true' : 'false');
-      applyLayoutAttrs();
-    } else if (ev.key === '.' && !ev.shiftKey) {
-      if (getResolvedLayoutMode() !== 'desktop') return;
-      ev.preventDefault();
-      state.overviewCollapsed = !state.overviewCollapsed;
-      writeStoredPref(STORAGE_KEYS.overviewCollapsed, state.overviewCollapsed ? 'true' : 'false');
-      applyLayoutAttrs();
-    }
-  });
-  if (typeof document !== 'undefined') {
-    document.addEventListener('click', (ev) => {
-      const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [];
-      if (state.moreMenuOpen && workspaceRefs?.moreMenu) {
-        const insideMenu =
-          path.includes(workspaceRefs.moreMenu) || workspaceRefs.moreMenu.contains(ev.target);
-        if (!insideMenu) {
-          state.moreMenuOpen = false;
-          renderMoreMenu();
-        }
-      }
-      if ((!state.modelPopoverOpen && !state.contextPopoverOpen) || !workspaceRefs?.composerCard) return;
-      if (path.includes(workspaceRefs.composerCard) || workspaceRefs.composerCard.contains(ev.target)) {
-        return;
-      }
-      state.modelPopoverOpen = false;
-      state.contextPopoverOpen = false;
-      syncComposerControls();
-    });
-  }
 }
 
 function updateGlobalPreset(nextPreset) {
@@ -408,104 +167,25 @@ async function handleUnpairDevice() {
   state.moreMenuOpen = false;
   tapSession.dispose();
   await clearDeviceIdentity().catch(() => {});
-  state.identity = null;
-  state.conversations = [];
-  state.snapshots.clear();
-  state.streams.clear();
-  state.selectedId = null;
-  state.mobileView = 'list';
-  state.mobileTab = 'chats';
-  state.turboAcknowledged = false;
-  state.turboWriteConfirmed = false;
-  state.turboConfirmedCids = new Set();
-  state.newChatTurboDefault = false;
-  saveTurboConfirmedCid(null, '', false);
-  saveNewChatTurboDefault(null, false);
-  state.draftMedia = [];
-  state.draftMediaByCid.clear();
-  state.loadingOlderCid = '';
-  state.draftIdempotencyKey = createIdempotencyKey();
-  state.pendingApproveKeys.clear();
-  state.pendingResumeKeys.clear();
-  state.approvingByCid.clear();
-  state.approvingHash = '';
-  state.studioOverview = null;
-  state.inboxOpen = false;
-  state.inboxFilter = 'all';
-  state.inboxData = null;
-  state.inboxLoading = false;
-  state.inboxError = '';
-  state.studioDrawerOpen = false;
-  state.selectedProjectId = '';
-  state.resumeState = null;
-  state.modelCatalog = null;
-  state.slashCommands = null;
-  state.viewer = createInitialViewerState();
-  state.modelPopoverOpen = false;
-  state.contextPopoverOpen = false;
-  state.newChatOpen = false;
-  state.newChatBusy = false;
-  state.newChatTurboConfirmed = false;
-  alertManager.reset();
-  state.showHiddenModels = false;
-  state.modelSelectBusy = false;
-  state.streamStartedAt = 0;
-  setActionNotice('');
-  resetCancelConfirm();
+  resetAppStateForUnpair(state, { alertManager, resetCancelConfirm, setActionNotice });
   workspaceRefs = null;
   pairView.loadHealthForPairing();
 }
 
-const moreMenuCtrl = createMoreMenuController({
+const { syncActiveCustomTheme, renderMoreMenu } = createAppAppearanceController({
   state,
-  getMenuEl: () => workspaceRefs?.moreMenu,
-  getWsClient: () => tapSession.getWsClient(),
-  renderMenu: renderMobileMoreMenu,
-  formatPresetBadge,
-  layoutButtonLabel,
-  themeButtonLabel,
-  writeThemePref: (v) => writeStoredPref(STORAGE_KEYS.themePref, v),
-  writePalettePref: (v) => writeStoredPref(STORAGE_KEYS.palettePref, normalizePaletteId(v)),
-  getLayoutMode: getResolvedLayoutMode,
-  onToggleDesktopOverview: () => {
-    state.overviewCollapsed = !state.overviewCollapsed;
-    writeStoredPref(STORAGE_KEYS.overviewCollapsed, state.overviewCollapsed ? 'true' : 'false');
-    applyLayoutAttrs();
-  },
-  onToggleSidebarGroupBy: () => {
-    const order = ['auto', 'project', 'recent'];
-    const cur = order.includes(state.sidebarGroupBy) ? state.sidebarGroupBy : 'auto';
-    const next = order[(order.indexOf(cur) + 1) % order.length];
-    state.sidebarGroupBy = next;
-    writeStoredPref(STORAGE_KEYS.sidebarGroupBy, next);
-    renderFilterChips();
-    renderSidebarList();
-    setActionNotice(
-      next === 'auto'
-        ? '列表风格已切换：跟随桌面端'
-        : next === 'project'
-          ? '列表风格已切换：按项目（官方）'
-          : '列表风格已切换：平铺'
-    );
-  },
-  onToggleNewChatTurboDefault: () => {
-    state.newChatTurboDefault = !state.newChatTurboDefault;
-    saveNewChatTurboDefault(state.identity, state.newChatTurboDefault);
-    setActionNotice(
-      state.newChatTurboDefault ? '已开启：新会话默认确认 TURBO' : '已关闭：新会话需手动确认 TURBO'
-    );
-  },
   alertManager,
-  setActionNotice,
-  writeLayoutPref: (v) => writeStoredPref(STORAGE_KEYS.layoutPref, v),
+  getWorkspaceRefs: () => workspaceRefs,
+  getTapSession: () => tapSession,
+  getResolvedLayoutMode,
   applyLayoutAttrs,
+  renderFilterChips,
   renderSidebarList,
   renderStudioPanels,
   syncComposerControls: () => syncComposerControls(),
-  refreshAllData: () => tapSession.refreshAllData(),
+  setActionNotice,
   handleUnpairDevice,
 });
-const renderMoreMenu = () => moreMenuCtrl.render();
 
 function toggleMoreMenu(ev) {
   ev?.stopPropagation?.();
@@ -526,120 +206,29 @@ function ensureWorkspaceShell() {
     rootEl,
     state,
     layoutButtonLabel,
-    handlers: {
-      onToggleSidebar: () => {
-        state.sidebarCollapsed = !state.sidebarCollapsed;
-        writeStoredPref(STORAGE_KEYS.sidebarCollapsed, state.sidebarCollapsed ? 'true' : 'false');
-        applyLayoutAttrs();
-      },
-      onCycleLayoutMode: () => {
-        const order = ['auto', 'desktop', 'mobile'];
-        const next = order[(order.indexOf(state.layoutPref) + 1) % order.length];
-        state.layoutPref = next;
-        writeStoredPref(STORAGE_KEYS.layoutPref, next);
-        applyLayoutAttrs();
-        renderSidebarList();
-      },
-      onToggleOverview: () => {
-        state.overviewCollapsed = !state.overviewCollapsed;
-        writeStoredPref(STORAGE_KEYS.overviewCollapsed, state.overviewCollapsed ? 'true' : 'false');
-        applyLayoutAttrs();
-      },
-      onToggleInbox: () => {
-        state.inboxOpen = !state.inboxOpen;
-        renderDecisionInbox();
-        if (state.inboxOpen) refreshDecisionInbox({ force: false });
-      },
-      onResizePane: (kind, widthPx, { commit = false } = {}) => {
-        const cssVar = kind === 'sidebar' ? '--rc-sidebar-w' : '--rc-overview-w';
-        const storeKey = kind === 'sidebar' ? STORAGE_KEYS.sidebarWidth : STORAGE_KEYS.overviewWidth;
-        const vw = typeof window !== 'undefined' ? Number(window.innerWidth || DESKTOP_BREAKPOINT_PX) : DESKTOP_BREAKPOINT_PX;
-        if (widthPx === null) {
-          rootEl?.style?.removeProperty?.(cssVar);
-          if (commit) {
-            writeStoredPref(storeKey, '');
-            applyLayoutAttrs();
-          }
-          return;
-        }
-        const otherPane = kind === 'sidebar' ? workspaceRefs?.overviewPane : workspaceRefs?.sidebar;
-        const otherCollapsed = kind === 'sidebar' ? state.overviewCollapsed : state.sidebarCollapsed;
-        const clamped = clampPaneWidth(kind, widthPx, {
-          viewportWidth: vw,
-          otherPaneWidth: otherCollapsed ? 0 : Math.round(otherPane?.getBoundingClientRect?.().width || 0),
-          otherCollapsed,
-        });
-        rootEl?.style?.setProperty?.(cssVar, `${clamped.value}px`);
-        const resizerEl = kind === 'sidebar' ? workspaceRefs?.sidebarResizer : workspaceRefs?.overviewResizer;
-        resizerEl?.setAttribute('aria-valuemax', String(clamped.max));
-        resizerEl?.setAttribute('aria-valuenow', String(clamped.value));
-        if (commit) writeStoredPref(storeKey, String(clamped.value));
-      },
-      onRefreshAll: () => tapSession.refreshAllData(),
-      onUnpair: () => handleUnpairDevice(),
-      onToggleMoreMenu: toggleMoreMenu,
-      onSearchInput: (q) => {
-        state.searchQuery = q;
-        renderSidebarList();
-      },
-      onOpenNewChat: () => {
-        state.newChatOpen = true;
-        state.newChatProjectId = state.selectedProjectId || '';
-        state.newChatError = '';
-        state.newChatTurboConfirmed = Boolean(state.newChatTurboDefault);
-        mobileHistory.enterModal();
-        renderNewChatOverlay();
-      },
-      onBackToList: () => mobileHistory.leaveDetail(),
-      onOpenArtifacts: () => viewerCtrl.openArtifacts(state.selectedId || ''),
-      onOpenGitDiff: () => viewerCtrl.openGit({ cascadeId: state.selectedId || '' }),
-      onOpenReceipt: () => viewerCtrl.openReceipt(state.selectedId || ''),
-      onRefreshSelectedSnapshot: () => {
-        if (state.selectedId) {
-          tapSession.fetchAndRenderSnapshot(state.selectedId);
-          tapSession.refreshStudioOverview(state.selectedId);
-        }
-      },
-      onOpenSelectedConvoActions: () => {
-        if (state.selectedId) convoActionSheet.open(state.selectedId);
-      },
-      onDismissActionBanner: () => {
-        state.actionError = '';
-        setActionNotice('');
-        syncComposerControls();
-      },
-      onToggleTurboWrite: (checked) => {
-        state.turboWriteConfirmed = Boolean(checked);
-        if (state.selectedId) {
-          if (state.turboWriteConfirmed) state.turboConfirmedCids.add(state.selectedId);
-          else state.turboConfirmedCids.delete(state.selectedId);
-          saveTurboConfirmedCid(state.identity, state.selectedId, state.turboWriteConfirmed);
-        }
-        syncComposerControls();
-      },
-      onDraftInput: (val, target) => {
-        state.draftText = val;
-        if (state.selectedId) saveConversationDraft(state.selectedId, state.draftText);
-        state.draftIdempotencyKey = createIdempotencyKey();
-        state.actionError = '';
-        autoResizeTextarea(target);
-        syncComposerControls();
-      },
-      onSendDraft: () => handleSendDraft(),
-      onAttachImageFiles: (files) => attachImageFiles(files),
-      onCancelConvo: () => handleCancelConvo(),
-      onSwitchMobileTab: (tab) => {
-        state.mobileTab = tab;
-        state.mobileView = 'list';
-        applyLayoutAttrs();
-        renderSidebarList();
-        if (tab === 'approvals') {
-          refreshDecisionInbox({ force: false });
-        } else if (tab === 'overview') {
-          renderStudioPanels();
-        }
-      },
-    },
+    handlers: buildWorkspaceShellHandlers({
+      rootEl,
+      state,
+      getWorkspaceRefs: () => workspaceRefs,
+      getTapSession: () => tapSession,
+      syncActiveCustomTheme,
+      applyLayoutAttrs,
+      renderSidebarList,
+      renderStudioPanels,
+      renderDecisionInbox,
+      refreshDecisionInbox,
+      renderNewChatOverlay,
+      syncComposerControls,
+      setActionNotice,
+      handleUnpairDevice,
+      toggleMoreMenu,
+      mobileHistory,
+      viewerCtrl,
+      convoActionSheet,
+      handleSendDraft,
+      attachImageFiles,
+      handleCancelConvo,
+    }),
   });
   workspaceRefs = {
     topbar,
@@ -906,7 +495,6 @@ function syncComposerControls() {
     state.streams.delete(state.selectedId);
     streamEntry = null;
   }
-  const streamText = typeof streamEntry === 'string' ? streamEntry : streamEntry?.text ?? '';
   const isStreaming = Boolean(hasSelection && isConversationTurnActive(activeConvo, activeSnap, streamEntry));
   const rawStepPlan = hasSelection ? extractLatestStepPlan(activeSnap?.steps, activeSnap?.latestStepPlan) : null;
   const dismissedPlanSig = state.selectedId && state.stepPlanDismissedByCid ? state.stepPlanDismissedByCid.get(state.selectedId) : '';
@@ -1143,6 +731,8 @@ function renderFilterChips() {
   renderFilterChipsView({
     state,
     refs: ensureWorkspaceShell(),
+    resolvedLayoutMode: getResolvedLayoutMode(),
+    unreadIds: new Set(alertManager.getUnreadIds()),
     onSelectFilter: (id) => {
       state.filter = id;
       renderFilterChips();
@@ -1151,6 +741,7 @@ function renderFilterChips() {
     onSelectGroupBy: (id) => {
       state.sidebarGroupBy = id;
       writeStoredPref(STORAGE_KEYS.sidebarGroupBy, id);
+      syncActiveCustomTheme();
       renderFilterChips();
       renderSidebarList();
     },
@@ -1170,6 +761,27 @@ function renderFilterChips() {
       renderSidebarList();
     },
   });
+}
+
+function handleDismissInboxItem(item) {
+  if (!dismissRemoteInboxItem(item)) return;
+  setActionNotice('已从收件箱移除（仅隐藏展示，不影响本机文件）');
+  renderDecisionInbox();
+  renderFilterChips();
+  if (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals') {
+    renderSidebarList();
+  }
+}
+
+function handleRestoreInboxDismissals(item = null) {
+  const id = typeof item === 'string' ? item : item?.id || '';
+  restoreRemoteInboxDismissals(id);
+  setActionNotice(id ? '已恢复该收件箱条目' : '已恢复全部已隐藏条目');
+  renderDecisionInbox();
+  renderFilterChips();
+  if (getResolvedLayoutMode() === 'mobile' && state.mobileTab === 'approvals') {
+    renderSidebarList();
+  }
 }
 
 function renderDecisionInbox() {
@@ -1225,6 +837,8 @@ function renderDecisionInbox() {
         onRefresh: () => refreshDecisionInbox({ force: true }),
         onJumpToConversation: jumpHandler,
         onOpenReceipt: receiptHandler,
+        onDismissItem: handleDismissInboxItem,
+        onRestoreDismissed: handleRestoreInboxDismissals,
         onClose: () => {
           state.inboxOpen = false;
           renderDecisionInbox();
@@ -1300,6 +914,8 @@ function renderSidebarList() {
       onOpenReceipt: (cid) => {
         if (cid && UUID_RE.test(cid)) viewerCtrl.openReceipt(cid);
       },
+      onDismissItem: handleDismissInboxItem,
+      onRestoreDismissed: handleRestoreInboxDismissals,
     });
     return;
   }
@@ -1307,6 +923,7 @@ function renderSidebarList() {
     state,
     refs,
     resolvedLayoutMode: mode,
+    unreadIds: new Set(alertManager.getUnreadIds()),
     onSelectConversation: (cid, opts) => tapSession.selectConversation(cid, opts),
     onToggleCollapsePinned: () => {
       state.pinnedCollapsed = !state.pinnedCollapsed;
@@ -1402,6 +1019,24 @@ const tapSession = createTapSessionController({
 
 async function boot() {
   applyThemePref(state.themePref, state.palettePref);
+  applyLiquidGlassPref(state.liquidGlassPref);
+  applyLiquidGlassLevel(state.liquidGlassLevel);
+  applyWallpaperPrefs({
+    id: state.wallpaperId,
+    tone: state.wallpaperTone,
+    opacity: state.wallpaperOpacity,
+    customUrl: state.wallpaperCustomUrl,
+  });
+  applyAppearanceTuning({
+    projectGapPx: state.projectGapPx,
+    wallpaperBlurPx: state.wallpaperBlurPx,
+    cardRadiusPx: state.cardRadiusPx,
+    surfaceAlpha: state.surfaceAlpha,
+  });
+  bindLiquidGlassMediaListener(() => {
+    applyLiquidGlassPref(state.liquidGlassPref);
+    if (state.identity && state.moreMenuOpen) renderMoreMenu();
+  });
   bindViewportHeightSync();
   bindNativeAndroidBridge({
     state,
@@ -1418,7 +1053,10 @@ async function boot() {
     onNativeResume: () => {
       tapSession.getWsClient()?.handleNativeResume?.();
       if (state.selectedId && (getResolvedLayoutMode() === 'desktop' || state.mobileView === 'detail')) {
-        if (alertManager.markRead(state.selectedId) && state.identity) renderTopStatus();
+        if (alertManager.markRead(state.selectedId) && state.identity) {
+          renderTopStatus();
+          renderSidebarList();
+        }
       }
       if (state.selectedId && state.wsStatus === 'connected') tapSession.scheduleSelectedSnapshotRefresh();
     },
@@ -1436,19 +1074,19 @@ async function boot() {
     if (typeof navigator.serviceWorker.addEventListener === 'function') {
       navigator.serviceWorker.addEventListener('controllerchange', () => {
         if (!hadController || swReloading) return;
-        if (
-          state.pairingCode ||
-          state.pairingBusy ||
-          state.sendBusy ||
-          (state.draftText && state.draftText.trim()) ||
-          (Array.isArray(state.draftMedia) && state.draftMedia.length > 0)
-        ) {
+        const hasActiveWork = () =>
+          Boolean(
+            state.pairingCode ||
+              state.pairingBusy ||
+              state.sendBusy ||
+              (state.draftText && state.draftText.trim()) ||
+              (Array.isArray(state.draftMedia) && state.draftMedia.length > 0)
+          );
+        if (hasActiveWork()) {
           return;
         }
         swReloading = true;
-        try {
-          window.location.reload();
-        } catch {}
+        setActionNotice('服务已更新，点右上角刷新即可应用最新版');
       });
     }
     navigator.serviceWorker
@@ -1492,7 +1130,6 @@ async function boot() {
     return;
   }
 
-  // If #pair= was provided while already paired, allow pairing new code cleanly
   if (stored && pairParam) {
     state.identity = null;
   }

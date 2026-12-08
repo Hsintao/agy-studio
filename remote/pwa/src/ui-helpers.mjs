@@ -2,6 +2,9 @@
  * AGY Studio Remote PWA — Safe DOM Builders, Formatters & State Selectors
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
+import { isSafeNonTurboPreset, isTurboPreset } from '../../shared/protocol.mjs';
+export { isSafeNonTurboPreset, isTurboPreset };
+
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const DESKTOP_BREAKPOINT_PX = 960;
 export const PANE_WIDTH_BOUNDS = {
@@ -105,6 +108,9 @@ const ICON_SHAPES = {
   camera: [
     ['path', { d: 'M2.25 5.75A1.5 1.5 0 0 1 3.75 4.25h1.5l1-1.5h3.5l1 1.5h1.5a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-8.5a1.5 1.5 0 0 1-1.5-1.5v-6z' }],
     ['circle', { cx: '8', cy: '8.75', r: '2.25' }],
+  ],
+  back: [
+    ['polyline', { points: '10.25 3.25 5.25 8 10.25 12.75', 'stroke-width': '2.1' }],
   ],
 };
 
@@ -407,11 +413,81 @@ export function normalizeStepStatus(status) {
   return { label: s || 'STEP', tone: 'neutral' };
 }
 
-export function isSafeNonTurboPreset(preset) {
-  if (typeof preset === 'boolean' || preset === null || preset === undefined) return false;
-  if (typeof preset === 'string' && !/^\d+$/.test(preset.trim())) return false;
-  const n = Number(preset);
-  return n === 1 || n === 2;
+export function reconcilePreservedOlderSteps(olderSteps, { nextMin = null, activeStepIndices = null } = {}) {
+  if (!Array.isArray(olderSteps) || olderSteps.length === 0) return [];
+  const activeSet = Array.isArray(activeStepIndices)
+    ? new Set(activeStepIndices.map((n) => Number(n)).filter((n) => Number.isInteger(n)))
+    : null;
+  const out = [];
+  for (const s of olderSteps) {
+    if (!s || !Number.isInteger(s.idx)) continue;
+    if (Number.isInteger(nextMin) && s.idx >= nextMin) continue;
+    const norm = normalizeStepStatus(s.status).label;
+    const isActiveLike = norm === 'RUNNING' || norm === 'QUEUED' || norm === 'PENDING';
+    if (isActiveLike && (!activeSet || !activeSet.has(s.idx))) {
+      out.push({ ...s, status: 'DONE' });
+    } else {
+      out.push(s);
+    }
+  }
+  return out;
+}
+
+export function buildTimelineLoadingSkeleton(label = '正在加载会话') {
+  const mkBar = (cls) => el('span', { className: `rc-skel-bar ${cls}` });
+  return el(
+    'div',
+    {
+      className: 'rc-loading-shell',
+      role: 'status',
+      'aria-live': 'polite',
+      'aria-busy': 'true',
+    },
+    el(
+      'div',
+      { className: 'rc-loading-banner' },
+      el('span', { className: 'rc-loading-orbit', 'aria-hidden': 'true' }),
+      el('span', { className: 'rc-loading-label', text: label }),
+      el(
+        'span',
+        { className: 'rc-loading-dots', 'aria-hidden': 'true' },
+        el('span', { className: 'rc-loading-dot' }),
+        el('span', { className: 'rc-loading-dot' }),
+        el('span', { className: 'rc-loading-dot' })
+      )
+    ),
+    el(
+      'div',
+      { className: 'rc-loading-skeleton', 'aria-hidden': 'true' },
+      el(
+        'div',
+        { className: 'rc-skel-row is-user' },
+        el('div', { className: 'rc-skel-bubble' }, mkBar('is-w78'), mkBar('is-w46'))
+      ),
+      el(
+        'div',
+        { className: 'rc-skel-row is-assistant is-delay-1' },
+        el(
+          'div',
+          { className: 'rc-skel-card' },
+          el('div', { className: 'rc-skel-chip' }),
+          mkBar('is-w92'),
+          mkBar('is-w78'),
+          mkBar('is-w54')
+        )
+      ),
+      el(
+        'div',
+        { className: 'rc-skel-row is-user is-delay-2' },
+        el('div', { className: 'rc-skel-bubble is-compact' }, mkBar('is-w64'))
+      ),
+      el(
+        'div',
+        { className: 'rc-skel-row is-assistant is-delay-3' },
+        el('div', { className: 'rc-skel-card' }, mkBar('is-w84'), mkBar('is-w60'))
+      )
+    )
+  );
 }
 
 export function formatPresetBadge(preset) {
@@ -459,7 +535,7 @@ export function shortFingerprint(fp) {
 }
 
 export function requiresTurboAck(preset) {
-  return !isSafeNonTurboPreset(preset);
+  return isTurboPreset(preset);
 }
 
 export function collectPendingApprovals(state) {

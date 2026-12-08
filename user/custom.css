@@ -264,7 +264,7 @@ html[data-ag-pinned-chat-drop="true"] body > div.fixed.pointer-events-none.bg-pr
   position: fixed !important;
   top: 0 !important;
   left: 0 !important;
-  z-index: 9500 !important;
+  z-index: var(--agy-z-popover, 9500) !important;
   height: 33px !important;
   padding: 0 10px !important;
   display: inline-flex !important;

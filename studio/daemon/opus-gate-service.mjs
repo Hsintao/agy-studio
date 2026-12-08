@@ -88,28 +88,26 @@ const MAX_PROPOSAL_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_DIFF_SNIPPET_LINES = 250;
 const MAX_DIFF_SNIPPET_CHARS = 12_000;
 const PLUGIN_NAME = 'maga-opus-gate';
-const PLUGIN_FILES = [
-  'plugin.json',
-  'hooks.json',
-  'rules/AGENTS.md',
-  'skills/opus-gate/SKILL.md',
-  'hooks/gate-check.mjs',
-  'hooks/lib/git-landing.mjs',
-  'hooks/lib/escalation.mjs',
-  'hooks/lib/fleet-nudges.mjs',
-  'hooks/lib/quota-probe.mjs',
-  'hooks/lib/proposal-builder.mjs',
-];
 const REQUIRED_PLUGIN_FILES = [
   'plugin.json',
   'hooks.json',
   'hooks/gate-check.mjs',
   'hooks/lib/git-landing.mjs',
+  'hooks/lib/core.gen.mjs',
   'hooks/lib/escalation.mjs',
   'hooks/lib/fleet-nudges.mjs',
   'hooks/lib/quota-probe.mjs',
   'hooks/lib/proposal-builder.mjs',
+  'hooks/lib/conversation-state.mjs',
+  'hooks/lib/gate-preflight.mjs',
+  'hooks/roles/review-gate.mjs',
+  'hooks/roles/fleet-nudges.mjs',
+  'hooks/roles/escalation.mjs',
+  'hooks/roles/subagent-wait.mjs',
+  'hooks/roles/swarm-model-guard.mjs',
+  'hooks/roles/plan-license.mjs',
 ];
+const OPUS_GATE_PLUGIN_FILES = [...REQUIRED_PLUGIN_FILES, 'rules/AGENTS.md', 'skills/opus-gate/SKILL.md'];
 const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/gate-check.mjs']);
 
 export const OPUS_GATE_ACTIONS = new Set([
@@ -172,6 +170,8 @@ export function sanitizeQuotaState(raw) {
     tierName: typeof src.tierName === 'string' ? src.tierName.trim().slice(0, 64) : '',
     claude: sanitizePool(src.claude, true),
     gemini: sanitizePool(src.gemini, true),
+    codex: sanitizePool(src.codex, true),
+    codexPlanType: typeof src.codexPlanType === 'string' ? src.codexPlanType.trim().slice(0, 32) : '',
   };
 }
 
@@ -274,7 +274,7 @@ export function syncOpusGatePlugin({ remove = false } = {}, opts = {}) {
   return syncManagedPlugin(
     {
       pluginName: PLUGIN_NAME,
-      pluginFiles: PLUGIN_FILES,
+      pluginFiles: OPUS_GATE_PLUGIN_FILES,
       requiredFiles: REQUIRED_PLUGIN_FILES,
       executableFiles: EXECUTABLE_PLUGIN_FILES,
       remove,
@@ -298,37 +298,31 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
   const claudeBudget = checkOpusBudget(quotaState, {
     minWeeklyFloorPct: prefs?.opusGateMinQuotaWeeklyPct ?? 15,
   });
-  const carbonLive = evaluateLivePoolQuota(prefs, quotaState, 'carbon');
+  const primaryLive = evaluateLivePoolQuota(prefs, quotaState, prefs?.opusGateModel);
   let proposal = rawProp;
   if (rawProp) {
-    const primaryLive = evaluateLivePoolQuota(prefs, quotaState, prefs?.opusGateModel);
-    const carbonSelfBlocked =
-      Boolean(rawProp.carbonSelfBlocked) || isCarbonOrOpusSession(payload?.modelName || payload?.currentModel);
-    const useFallback =
-      !carbonSelfBlocked &&
-      Boolean(prefs?.opusGateCarbonFallback) &&
-      primaryLive.reviewerModel === 'opus' &&
-      primaryLive.quotaBlocked &&
-      !carbonLive.quotaBlocked;
-    const live = useFallback ? carbonLive : primaryLive;
-    const hasLivePool = live.fiveHourPct !== null || live.weeklyPct !== null;
-    const pool5hPct =
-      live.fiveHourPct ??
-      (rawProp.quotaPool === live.quotaPool ? rawProp.pool5hPct : null) ??
-      (live.quotaPool === 'gemini' ? rawProp.gemini5hPct : rawProp.claude5hPct) ??
-      null;
-    const poolWeeklyPct =
-      live.weeklyPct ??
-      (rawProp.quotaPool === live.quotaPool ? rawProp.poolWeeklyPct : null) ??
-      (live.quotaPool === 'gemini' ? rawProp.geminiWeeklyPct : rawProp.claudeWeeklyPct) ??
-      null;
-    const quotaBlocked = hasLivePool
-      ? live.quotaBlocked
-      : rawProp.quotaPool === live.quotaPool
-        ? Boolean(rawProp.quotaBlocked)
-        : false;
-    const fallbackAvailable =
-      !carbonSelfBlocked && live.reviewerModel === 'opus' && quotaBlocked && !carbonLive.quotaBlocked;
+    const isCodex = primaryLive.reviewerModel === 'codex';
+    const live = primaryLive;
+    const hasLivePool = !isCodex && (live.fiveHourPct !== null || live.weeklyPct !== null);
+    const pool5hPct = isCodex
+      ? null
+      : live.fiveHourPct ??
+        (rawProp.quotaPool === live.quotaPool ? rawProp.pool5hPct : null) ??
+        rawProp.claude5hPct ??
+        null;
+    const poolWeeklyPct = isCodex
+      ? null
+      : live.weeklyPct ??
+        (rawProp.quotaPool === live.quotaPool ? rawProp.poolWeeklyPct : null) ??
+        rawProp.claudeWeeklyPct ??
+        null;
+    const quotaBlocked = isCodex
+      ? false
+      : hasLivePool
+        ? live.quotaBlocked
+        : rawProp.quotaPool === live.quotaPool
+          ? Boolean(rawProp.quotaBlocked)
+          : false;
     proposal = {
       ...rawProp,
       escalationRung: Number(rawProp.escalationRung || 0),
@@ -336,6 +330,7 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
       errorSig: rawProp.errorSig || rawProp.lastErrorSig || '',
       errorSigCount: Number(rawProp.errorSigCount || rawProp.consecutiveErrors || 0),
       reviewerModel: live.reviewerModel,
+      effectiveModel: live.reviewerModel,
       recommendedModelId: live.recommendedModelId,
       recommendedTier: 'high',
       workerName: live.workerName,
@@ -347,12 +342,13 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
       gemini5hPct: quotaState?.gemini?.fiveHourRemainingPct ?? rawProp.gemini5hPct ?? null,
       geminiWeeklyPct: quotaState?.gemini?.weeklyRemainingPct ?? rawProp.geminiWeeklyPct ?? null,
       quotaBlocked,
-      carbonSelfBlocked,
-      fallbackAvailable: fallbackAvailable || useFallback,
-      fallbackModel: fallbackAvailable || useFallback ? 'carbon' : '',
-      fallbackModelId: fallbackAvailable || useFallback ? carbonLive.recommendedModelId : '',
-      fallbackWorkerName: fallbackAvailable || useFallback ? carbonLive.workerName : '',
-      fallbackFrom: useFallback ? 'opus' : rawProp.fallbackFrom || '',
+      carbonSelfBlocked: false,
+      useFallback: false,
+      fallbackAvailable: false,
+      fallbackModel: null,
+      fallbackModelId: '',
+      fallbackWorkerName: '',
+      fallbackFrom: '',
     };
   }
   return {
@@ -362,8 +358,12 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
     quotaState,
     budgetAdvice: {
       claudeBudget,
-      carbonAvailable: !carbonLive.quotaBlocked,
-      recommendedModelId: !claudeBudget.allowed && !carbonLive.quotaBlocked ? 'gemini-4-carbon-high' : claudeBudget.recommendedModel,
+      carbonAvailable: false,
+      useFallback: false,
+      fallbackModel: null,
+      effectiveModel: primaryLive.reviewerModel,
+      quotaBlocked: primaryLive.reviewerModel === 'opus' ? primaryLive.quotaBlocked : false,
+      recommendedModelId: primaryLive.recommendedModelId,
     },
     proposal,
   };
@@ -438,34 +438,42 @@ const REVIEWER_MODELS = Object.freeze({
     pool: 'claude',
     poolLabel: 'Claude',
   }),
-  carbon: Object.freeze({
-    key: 'carbon',
-    modelId: 'gemini-4-carbon-high',
-    workerName: 'review-carbon',
-    label: 'Gemini 4 Carbon (High)',
-    shortLabel: 'Carbon High',
-    pool: 'gemini',
-    poolLabel: 'Gemini',
+  codex: Object.freeze({
+    key: 'codex',
+    modelId: 'codex-cli',
+    workerName: 'codex_review',
+    label: 'Codex CLI (Read-Only)',
+    shortLabel: 'Codex',
+    pool: 'codex',
+    poolLabel: 'Codex',
   }),
 });
 
 export function normalizeReviewerModel(raw, fallback = 'opus') {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  if (s === 'carbon') return 'carbon';
-  if (s === 'opus') return 'opus';
-  return fallback === 'carbon' ? 'carbon' : 'opus';
+  if (s === 'codex') return 'codex';
+  if (s === 'opus' || s === 'carbon') return 'opus';
+  return fallback === 'codex' ? 'codex' : 'opus';
 }
 
 export function resolveReviewerSpec(rawModel) {
   return REVIEWER_MODELS[normalizeReviewerModel(rawModel, 'opus')];
 }
 
-function isCarbonOrOpusSession(modelName) {
-  return /carbon|opus/i.test(String(modelName || '').trim());
-}
-
 function evaluateLivePoolQuota(prefs, quotaState, reviewerKey) {
   const spec = resolveReviewerSpec(reviewerKey);
+  if (spec.key === 'codex') {
+    return {
+      reviewerModel: spec.key,
+      recommendedModelId: spec.modelId,
+      recommendedTier: 'high',
+      workerName: spec.workerName,
+      quotaPool: spec.pool,
+      fiveHourPct: null,
+      weeklyPct: null,
+      quotaBlocked: false,
+    };
+  }
   const poolObj = quotaState?.[spec.pool] || null;
   const fiveHourPct = poolObj?.fiveHourRemainingPct ?? null;
   const weeklyPct = poolObj?.weeklyRemainingPct ?? null;
@@ -513,29 +521,12 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
 
   const kind = rawKind || prop?.kind || 'review';
   const defaultModel = normalizeReviewerModel(prefs?.opusGateModel, 'opus');
-  const rawOverride = typeof payload?.model === 'string' ? payload.model.trim().toLowerCase() : '';
-  const hasExplicitOverride = rawOverride === 'carbon' || rawOverride === 'opus';
   const claudeBudget = checkOpusBudget(quotaState, {
     minWeeklyFloorPct: prefs?.opusGateMinQuotaWeeklyPct ?? 15,
   });
-  const liveOpus = evaluateLivePoolQuota(prefs, quotaState, 'opus');
-  const liveCarbon = evaluateLivePoolQuota(prefs, quotaState, 'carbon');
-  let selectedModel = normalizeReviewerModel(payload?.model, defaultModel);
-  let fallbackFrom = '';
-  const carbonSelfBlocked =
-    Boolean(prop?.carbonSelfBlocked) || isCarbonOrOpusSession(payload?.modelName || payload?.currentModel);
-  if (
-    !hasExplicitOverride &&
-    !carbonSelfBlocked &&
-    selectedModel === 'opus' &&
-    Boolean(prefs?.opusGateCarbonFallback) &&
-    (liveOpus.quotaBlocked || !claudeBudget.allowed) &&
-    !liveCarbon.quotaBlocked
-  ) {
-    selectedModel = 'carbon';
-    fallbackFrom = 'opus';
-  }
+  const selectedModel = normalizeReviewerModel(payload?.model, defaultModel);
   const spec = resolveReviewerSpec(selectedModel);
+  const liveSelected = evaluateLivePoolQuota(prefs, quotaState, selectedModel);
   const recommendedTier = 'high';
   const recommendedModelId = spec.modelId;
 
@@ -629,7 +620,7 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   const scopeLines = [];
   if (absDir) scopeLines.push(`- Active Worktree: \`${sanitizePathSafe(absDir)}\``);
   scopeLines.push(
-    `- Gate Kind: \`${sanitizeInlineText(kind, 32)}\` (target model: \`${spec.modelId}\`${fallbackFrom ? `, fallback from \`${fallbackFrom}\`` : ''})`
+    `- Gate Kind: \`${sanitizeInlineText(kind, 32)}\` (target model: \`${spec.modelId}\`)`
   );
   if (prop?.reason) scopeLines.push(`- Trigger Reason: ${sanitizeInlineText(prop.reason, 220)}`);
   if (safeHighRisk.length > 0) {
@@ -662,29 +653,79 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   }
   const scopeBlock = scopeLines.join('\n');
 
-  const swarmPrompt = [
-    `[MAGA Review Gate · ${sanitizeInlineText(kind, 32)}] Please load the \`opus-gate\` skill and delegate a compact, read-only ${spec.label} checkpoint review via \`swarm\` using worker \`${spec.workerName}\` with \`model: "${spec.modelId}"\`.`,
-    `- Only use \`fork: "coordinator"\` if \`${sanitizeInlineText(kind, 32)}\` is \`debug\` escalation; otherwise omit \`fork\` to keep context compact.`,
-    `- Instruct \`${spec.workerName}\` to inspect read-only using batched parallel reads/checks within **<= 3 turns**, keep output under **500 words**, verify directly against raw diff & test output (Escape Valve: read at most <= 2 extra files ONLY if claims contradict raw diff), and post \`@coordinator [done]\` with Verdict (\`APPROVE\` / \`REVISE\` / \`HOLD\`) and P0/P1/P2 findings (\`file:line\`).`,
-    '',
-    '### Gate Context',
-    scopeBlock,
-  ].join('\n');
+  const swarmPrompt =
+    spec.key === 'codex'
+      ? [
+          `[MAGA Review Gate · ${sanitizeInlineText(kind, 32)}] Please invoke the read-only \`codex_review\` MCP tool from \`maga-codex\` (NOT \`swarm\`) to perform a ${spec.label} checkpoint review.`,
+          `- Pass concise goal/diff context, keep the review strictly read-only, and verify findings directly against raw diff & test output.`,
+          `- Summarize the returned Verdict (\`APPROVE\` / \`REVISE\` / \`HOLD\`) and P0/P1/P2 findings (\`file:line\`).`,
+          '',
+          '### Gate Context',
+          scopeBlock,
+        ].join('\n')
+      : [
+          `[MAGA Review Gate · ${sanitizeInlineText(kind, 32)}] Please load the \`opus-gate\` skill and delegate a compact, read-only ${spec.label} checkpoint review via \`swarm\` using worker \`${spec.workerName}\` with \`model: "${spec.modelId}"\`.`,
+          `- Only use \`fork: "coordinator"\` if \`${sanitizeInlineText(kind, 32)}\` is \`debug\` escalation; otherwise omit \`fork\` to keep context compact.`,
+          `- Instruct \`${spec.workerName}\` to inspect read-only using batched parallel reads/checks within **<= 3 turns**, keep output under **500 words**, verify directly against raw diff & test output (Escape Valve: read at most <= 2 extra files ONLY if claims contradict raw diff), and post \`@coordinator [done]\` with Verdict (\`APPROVE\` / \`REVISE\` / \`HOLD\`) and P0/P1/P2 findings (\`file:line\`).`,
+          '',
+          '### Gate Context',
+          scopeBlock,
+        ].join('\n');
 
   return {
     ok: true,
     kind,
     reviewerModel: spec.key,
+    effectiveModel: spec.key,
     workerName: spec.workerName,
     quotaPool: spec.pool,
     recommendedTier,
     recommendedModelId,
-    fallbackFrom,
+    quotaBlocked: liveSelected.quotaBlocked,
+    useFallback: false,
+    fallbackModel: null,
+    fallbackFrom: '',
     antiCheat: { available: Boolean(antiCheatDiff), ...antiCheat },
     budgetDecision: claudeBudget,
     quotaState,
     swarmPrompt,
   };
+}
+
+function resolveLineageRootFromStore(lineage, cid) {
+  const safeCid = typeof cid === 'string' && SAFE_CID_RE.test(cid) ? path.basename(cid) : '';
+  if (!safeCid || !lineage || typeof lineage !== 'object') return safeCid;
+  const byTo = lineage.byTo && typeof lineage.byTo === 'object' ? lineage.byTo : null;
+  const byFrom = lineage.byFrom && typeof lineage.byFrom === 'object' ? lineage.byFrom : null;
+  let rootCid = safeCid;
+  let matched = false;
+  if (byTo || byFrom) {
+    const visited = new Set([safeCid]);
+    let cur = safeCid;
+    for (let hop = 0; hop < 32; hop += 1) {
+      const parentEdge = byTo?.[cur];
+      const parentCid =
+        typeof parentEdge?.fromCid === 'string' && SAFE_CID_RE.test(parentEdge.fromCid.trim())
+          ? path.basename(parentEdge.fromCid.trim())
+          : '';
+      if (!parentCid || visited.has(parentCid)) break;
+      matched = true;
+      visited.add(parentCid);
+      cur = parentCid;
+    }
+    rootCid = cur;
+    if (!matched && Array.isArray(byFrom?.[safeCid]) && byFrom[safeCid].length > 0) {
+      matched = true;
+    }
+  }
+  if (!matched && Array.isArray(lineage.edges)) {
+    const match = lineage.edges.find((e) => e && (e.toCid === safeCid || e.fromCid === safeCid));
+    if (match) {
+      const cand = typeof match.rootCid === 'string' ? match.rootCid.trim() : typeof match.fromCid === 'string' ? match.fromCid.trim() : '';
+      if (cand && SAFE_CID_RE.test(cand)) rootCid = path.basename(cand);
+    }
+  }
+  return rootCid;
 }
 
 /**
@@ -715,19 +756,28 @@ export async function buildBoostHandoffBrief(payload = {}, opts = {}) {
   let guardrails = [];
   if (cid && stateDir) {
     const lineage = readJsonOrFallback(path.join(stateDir, 'handoff-lineage.json'), null);
-    const edges = Array.isArray(lineage?.edges) ? lineage.edges : [];
-    const match = edges.find((e) => e && (e.toCid === cid || e.fromCid === cid));
-    const rootCid = typeof match?.rootCid === 'string' && SAFE_CID_RE.test(match.rootCid)
-      ? match.rootCid
-      : typeof match?.fromCid === 'string' && SAFE_CID_RE.test(match.fromCid)
-        ? match.fromCid
-        : cid;
+    const rootCid = resolveLineageRootFromStore(lineage, cid);
     const charter = readJsonOrFallback(path.join(stateDir, 'lineage-charter', `${path.basename(rootCid)}.json`), null);
     if (charter && typeof charter === 'object') {
-      rootGoal = sanitizeInlineText(charter.rootGoal || charter.goal || '', 220);
-      const rawGuardrails = Array.isArray(charter.guardrails) ? charter.guardrails : [];
+      rootGoal = sanitizeInlineText(
+        charter.derivedSummary?.goal ||
+          charter.userGoalOverride ||
+          charter.rootUserGoal ||
+          charter.rootGoal ||
+          charter.goal ||
+          '',
+        220
+      );
+      const rawGuardrails =
+        Array.isArray(charter.derivedSummary?.guardrails) && charter.derivedSummary.guardrails.length > 0
+          ? charter.derivedSummary.guardrails
+          : Array.isArray(charter.guardrails) && charter.guardrails.length > 0
+            ? charter.guardrails
+            : Array.isArray(charter.userGuardrails)
+              ? charter.userGuardrails
+              : [];
       guardrails = rawGuardrails
-        .map((g) => sanitizeInlineText(typeof g === 'string' ? g : g?.text || '', 120))
+        .map((g) => sanitizeInlineText(typeof g === 'string' ? g : g?.rule || g?.text || '', 120))
         .filter(Boolean)
         .slice(0, 3);
     }

@@ -61,7 +61,7 @@ const { createStudioSettingsRuntime } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'studio-settings.mjs')).href
 );
 
-const { renderL1, renderL2Models, renderL2Stream } = await import(
+const { renderL1, renderL2Models, renderL2Stream, renderL3ModelsTheme, renderL3OpusGate } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'studio', 'modules', 'settings', 'views.mjs')).href
 );
 
@@ -198,7 +198,7 @@ test('Lossless migration of legacy studio-prefs.json & custom override tracking 
     );
     const loadedSolo = loadStudioPrefs({ studioPrefsFile: prefsFile });
     assert.equal(loadedSolo.autonomyProfile, 'solo');
-    assert.equal(loadedSolo.opusGateModel, 'carbon');
+    assert.equal(loadedSolo.opusGateModel, 'opus');
     assert.equal('anchorsProposalsEnabled' in loadedSolo, false);
     assert.equal(resolveAutonomyProfileState(loadedSolo).isCustom, false);
 
@@ -320,7 +320,7 @@ test('resolveAutonomyPillViewModel enforces strict priority order, custom dot me
     handoff: { enabled: true, compactionCount: 3 },
   });
   assert.equal(vmProp.state, 'review');
-  assert.equal(vmProp.reviewerModel, 'carbon');
+  assert.equal(vmProp.reviewerModel, 'opus');
   assert.equal(vmProp.dismissTarget, 'review');
 
   // 3b. verify_land beats compact & handoff while losing to review
@@ -482,9 +482,9 @@ test('Unified #agy-autonomy-pill DOM invariants, Popover actions, Wave 2 inboxCo
           model: studioPrefs.get().opusGateModel,
         },
         computePoolState: (m) => ({
-          spec: m === 'carbon' ? { shortLabel: 'Carbon High', poolLabel: 'Gemini' } : { shortLabel: 'Opus High', poolLabel: 'Claude' },
-          fiveHourPct: m === 'carbon' ? 92 : 65,
-          weeklyPct: 80,
+          spec: m === 'codex' ? { shortLabel: 'Codex', poolLabel: 'Codex' } : { shortLabel: 'Opus High', poolLabel: 'Claude' },
+          fiveHourPct: m === 'codex' ? null : 65,
+          weeklyPct: m === 'codex' ? null : 80,
           quotaBlocked: false,
         }),
       }),
@@ -564,9 +564,9 @@ test('Unified #agy-autonomy-pill DOM invariants, Popover actions, Wave 2 inboxCo
       assert.equal(studioPrefs.get().autoCompactMode, 'auto');
       assert.equal(studioPrefs.get().autoCompactHighWaterPct, 80);
 
-      menu.querySelector('[data-agy-auto-model="carbon"]').click();
-      assert.equal(studioPrefs.get().opusGateModel, 'carbon');
-      assert.match(menu.querySelector('.agy-am-quota')?.textContent || '', /5h 92%/);
+      menu.querySelector('[data-agy-auto-model="codex"]').click();
+      assert.equal(studioPrefs.get().opusGateModel, 'codex');
+      assert.equal(menu.getAttribute('data-reviewer-model'), 'codex');
 
       menu.querySelector('[data-agy-auto-action="resume"]').click();
       assert.deepEqual(actionLog[0], ['resume', 'conv-auto-ui-1', 7]);
@@ -697,31 +697,35 @@ test('Studio Settings subtraction refactor: L1 top 3-card Profile selector, coll
 
       // 6. Bilingual ZH rendering check
       document.documentElement.setAttribute('data-ag-ux-lang', 'zh');
-      const zhHtml = renderL1(studioPrefs.get(), { modules: {} }, { families: [], executors: [] }, {
-        studioPrefs,
-        state: { autonomyAdvancedOpen: false },
-        L: (zh) => zh,
-      });
-      assert.match(zhHtml, /自治档位/);
-      assert.match(zhHtml, /高级自治覆盖/);
+      const zhHost = document.createElement('div');
+      zhHost.appendChild(
+        renderL1(studioPrefs.get(), { modules: {} }, { families: [], executors: [] }, {
+          studioPrefs,
+          state: { autonomyAdvancedOpen: false },
+          L: (zh) => zh,
+        })
+      );
+      assert.match(zhHost.textContent, /自治档位/);
+      assert.match(zhHost.textContent, /高级自治覆盖/);
+      assert.match(zhHost.textContent, /模型与协同/);
 
-      // 7. L2 Models & L2 Stream subtraction: no redundant autonomy controls or retired proposals toggle
-      const l2ModelsHtml = renderL2Models(studioPrefs.get(), { families: [], executors: [] }, {
-        studioPrefs,
-        state: { fxStudioTab: 'capsule' },
-        L: (_zh, en) => en,
-        renderCapsulePreviewHtml: () => '',
-      });
-      assert.doesNotMatch(l2ModelsHtml, /data-ms-nav="models-opus-gate"/);
-
-      const l2StreamHtml = renderL2Stream(studioPrefs.get(), { modules: { claudeUxCodeFold: true } }, {
-        studioPrefs,
-        L: (_zh, en) => en,
-      });
-      assert.doesNotMatch(l2StreamHtml, /data-ms-nav="stream-auto-compact"/);
-      assert.doesNotMatch(l2StreamHtml, /anchorsProposalsEnabled/);
-      assert.doesNotMatch(l2StreamHtml, /data-ms-seg-key="anchorsMode"/);
-      assert.doesNotMatch(l2StreamHtml, /data-ms-key="resumeBannerEnabled"/);
+      // 7. L2 Models & L2 Stream IA layout: drills + 2-way REVIEW_MODELS; FX preview moved to models-theme; zero Carbon/retired toggles
+      const l2ModelsHost = document.createElement('div');
+      l2ModelsHost.appendChild(renderL2Models(studioPrefs.get(), { families: [], executors: [] }, { studioPrefs, state: { fxStudioTab: 'capsule' }, L: (_zh, en) => en }));
+      for (const nav of ['models-opus-gate', 'models-codex', 'models-tiers', 'models-hidden', 'models-theme']) {
+        assert.ok(l2ModelsHost.querySelector(`[data-ms-nav="${nav}"]`));
+      }
+      assert.equal(l2ModelsHost.querySelector('.agy-ms-preview-stage'), null);
+      assert.equal(l2ModelsHost.querySelector('[data-ms-seg-key="opusGateModel"][data-ms-seg-val="carbon"]'), null);
+      const l3ThemeHost = Object.assign(document.createElement('div'), {});
+      l3ThemeHost.appendChild(renderL3ModelsTheme(studioPrefs.get(), { state: { fxStudioTab: 'capsule' }, L: (_zh, en) => en, renderCapsulePreview: (_p, d) => Object.assign((d || document).createElement('div'), { className: 'agy-ms-preview-stage' }) }));
+      assert.ok(l3ThemeHost.querySelector('.agy-ms-preview-stage'));
+      const l3GateHost = document.createElement('div');
+      l3GateHost.appendChild(renderL3OpusGate(studioPrefs.get(), { L: (_zh, en) => en }));
+      assert.equal(l3GateHost.querySelector('[data-ms-key="opusGateCarbonFallback"]'), null);
+      const l2StreamHost = renderL2Stream(studioPrefs.get(), { modules: { claudeUxCodeFold: true } }, { studioPrefs, L: (_zh, en) => en });
+      assert.ok(l2StreamHost.querySelector('[data-ms-nav="stream-auto-compact"]'));
+      assert.equal(l2StreamHost.querySelector('[data-ms-key="anchorsProposalsEnabled"], [data-ms-seg-key="anchorsMode"], [data-ms-key="resumeBannerEnabled"]'), null);
     } finally {
       settingsRt.dispose();
       studioPrefs.dispose();
@@ -752,7 +756,7 @@ test('Anti-flicker & click-loss regressions: zero MagaKernel flush loop, persist
     const rpcCalls = [];
     window.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'getOpusGateStatus') {
+      if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
         return {
           ok: true,
           quotaState: {
@@ -762,14 +766,14 @@ test('Anti-flicker & click-loss regressions: zero MagaKernel flush loop, persist
           proposal: null,
         };
       }
-      if (action === 'getAutoCompactStatus') return { ok: true, request: null };
-      if (action === 'getAnchorsStatus') return { ok: true, compactionCount: 0 };
-      if (action === 'getResumeState') return { ok: true, interrupted: false };
+      if (action === 'compact.status.get' || action === 'getAutoCompactStatus') return { ok: true, request: null };
+      if (action === 'anchors.status.get' || action === 'getAnchorsStatus') return { ok: true, compactionCount: 0 };
+      if (action === 'conversation.resumeState.get' || action === 'getResumeState') return { ok: true, interrupted: false };
       return { ok: true };
     };
 
     const studioPrefs = createStudioPrefsRuntime({
-      initialPrefs: { autonomyProfile: 'guarded', opusGateMode: 'off', opusGateModel: 'carbon' },
+      initialPrefs: { autonomyProfile: 'guarded', opusGateMode: 'off', opusGateModel: 'opus' },
     });
     const kernel = createMagaKernel({ minStreamSyncGapMs: 10, fallbackPollMs: 60000 });
     let autonomyPill = null;
@@ -815,7 +819,7 @@ test('Anti-flicker & click-loss regressions: zero MagaKernel flush loop, persist
       pill.querySelector('.agy-auto-main').click();
       const menu = document.getElementById(AUTONOMY_MENU_ID);
       assert.equal(menu.getAttribute('data-open'), 'true');
-      assert.match(menu.querySelector('.agy-am-quota')?.textContent || '', /5h 91%/);
+      assert.match(menu.querySelector('.agy-am-quota')?.textContent || '', /5h 84%/);
 
       // Windows top-bar clamping: availAbove = 320 - 40 - 8 = 272 -> --agy-am-max-h <= 272px
       const maxH = parseFloat(menu.style.getPropertyValue('--agy-am-max-h'));
@@ -842,7 +846,7 @@ test('Anti-flicker & click-loss regressions: zero MagaKernel flush loop, persist
       resetBtn.click();
       assert.equal(studioPrefs.get().opusGateMode, 'semi');
       assert.ok(
-        rpcCalls.some((c) => c.action === 'syncOpusGatePlugin'),
+        rpcCalls.some((c) => c.action === 'opus.plugin.sync' || c.action === 'syncOpusGatePlugin'),
         'reset-profile in popover must sync activated managed plugins'
       );
 
@@ -995,14 +999,17 @@ test('Autonomy profiles render distinct Pure-DOM SVG icons across pill, popover 
       assert.equal(menu.querySelector('.agy-am-status-chip svg')?.getAttribute('data-agy-icon'), 'guarded');
 
       // Settings L1 profile cards also carry matching profile SVG icons
-      const l1Html = renderL1(studioPrefs.get(), { modules: {} }, { families: [], executors: [] }, {
-        studioPrefs,
-        state: { autonomyAdvancedOpen: false },
-        L: (zh) => zh,
-      });
-      assert.match(l1Html, /data-ms-profile="solo"[\s\S]*?data-agy-icon="solo"/);
-      assert.match(l1Html, /data-ms-profile="guarded"[\s\S]*?data-agy-icon="guarded"/);
-      assert.match(l1Html, /data-ms-profile="fleet"[\s\S]*?data-agy-icon="fleet"/);
+      const l1Host = document.createElement('div');
+      l1Host.appendChild(
+        renderL1(studioPrefs.get(), { modules: {} }, { families: [], executors: [] }, {
+          studioPrefs,
+          state: { autonomyAdvancedOpen: false },
+          L: (zh) => zh,
+        })
+      );
+      assert.equal(l1Host.querySelector('[data-ms-profile="solo"] [data-agy-icon="solo"]') !== null, true);
+      assert.equal(l1Host.querySelector('[data-ms-profile="guarded"] [data-agy-icon="guarded"]') !== null, true);
+      assert.equal(l1Host.querySelector('[data-ms-profile="fleet"] [data-agy-icon="fleet"]') !== null, true);
 
       // Dark-mode contextual tone hover/menu-open specificity parity
       assert.match(
@@ -1144,7 +1151,7 @@ test('createVerifyLandSignalRuntime settles on busy->idle, enforces fleetVerifyM
         stateChanges += 1;
       },
       callProject: async (action) => {
-        if (action === 'getConvWorktreeMap') {
+        if (action === 'git.worktreeBindings.get' || action === 'getConvWorktreeMap') {
           return {
             ok: true,
             entries: {
@@ -1152,7 +1159,7 @@ test('createVerifyLandSignalRuntime settles on busy->idle, enforces fleetVerifyM
             },
           };
         }
-        if (action === 'getTopbarVerifyLandStatus') {
+        if (action === 'git.landingStatus.get' || action === 'getTopbarVerifyLandStatus') {
           return statusPayload;
         }
         return { ok: false };
@@ -1233,7 +1240,7 @@ test('createVerifyLandSignalRuntime discards stale in-flight refresh after inval
     const vl = createVerifyLandSignalRuntime({
       studioPrefs,
       callProject: async (action) => {
-        if (action === 'getConvWorktreeMap') {
+        if (action === 'git.worktreeBindings.get' || action === 'getConvWorktreeMap') {
           return {
             ok: true,
             entries: worktreeLinked
@@ -1241,7 +1248,7 @@ test('createVerifyLandSignalRuntime discards stale in-flight refresh after inval
               : {},
           };
         }
-        if (action === 'getTopbarVerifyLandStatus') {
+        if (action === 'git.landingStatus.get' || action === 'getTopbarVerifyLandStatus') {
           statusCalls += 1;
           if (statusCalls === 1) {
             await new Promise((resolve) => {

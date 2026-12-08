@@ -4,7 +4,7 @@
  * ~/.gemini/antigravity/anti-claude/user/{custom.js,custom.css,config.json}.
  */
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -47,7 +47,6 @@ export const TARGET_USER_DIR = path.join(STATE_DIR, 'user');
 export const TARGET_CUSTOM_JS = path.join(TARGET_USER_DIR, 'custom.js');
 export const TARGET_CUSTOM_CSS = path.join(TARGET_USER_DIR, 'custom.css');
 export const TARGET_CONFIG_JSON = path.join(TARGET_USER_DIR, 'config.json');
-export const TARGET_UI_PREFS_JSON = path.join(STATE_DIR, 'ui-prefs.json');
 const STUDIO_PREFS_PATH = path.join(STATE_DIR, 'studio-prefs.json');
 
 export const JS_BEGIN = '/* === BEGIN AGY-STUDIO === */';
@@ -55,7 +54,8 @@ export const JS_END = '/* === END AGY-STUDIO === */';
 export const CSS_BEGIN = '/* === BEGIN AGY-STUDIO-CSS === */';
 export const CSS_END = '/* === END AGY-STUDIO-CSS === */';
 
-const STYLE_FILES = [
+export const STYLE_FILES = [
+  '00-tokens.css',
   'composer-bar-undo.css',
   'sidebar-recents-settings.css',
   'projects-grid-modal.css',
@@ -73,7 +73,6 @@ const STYLE_FILES = [
   'studio-settings.css',
   'anchors-pill.css',
   'step-plan-bar.css',
-  'fork-race.css',
   'sidebar-projects.css',
   'projects-overview.css',
 ];
@@ -160,7 +159,9 @@ export async function compileStudioCoreIife() {
     format: 'iife',
     platform: 'browser',
     target: ['chrome126'],
-    minify: false,
+    minifyWhitespace: true,
+    minifySyntax: true,
+    minifyIdentifiers: false,
     keepNames: false,
     legalComments: 'none',
   });
@@ -245,55 +246,20 @@ export async function buildStudioBundle({ allowPrebuilt = true } = {}) {
 
 const VALID_CJK_SCALES = new Set(['94.5', '95', '100']);
 
-export function syncLiveConfigForStudio({
-  configPath = TARGET_CONFIG_JSON,
-  uiPrefsPath = TARGET_UI_PREFS_JSON,
-} = {}) {
-  let prefs = null;
-  if (existsSync(uiPrefsPath)) {
-    try {
-      const parsed = JSON.parse(readFileSync(uiPrefsPath, 'utf8'));
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        prefs = parsed;
-      }
-    } catch {}
+export function syncLiveConfigForStudio({ configPath = TARGET_CONFIG_JSON } = {}) {
+  if (!existsSync(configPath)) return;
+  const cfg = JSON.parse(readFileSync(configPath, 'utf8'));
+  cfg.modules = cfg.modules && typeof cfg.modules === 'object' ? cfg.modules : {};
+  let dirty = false;
+  if (cfg.modules.claudeUxStepUnfold === undefined) {
+    cfg.modules.claudeUxStepUnfold = DEFAULT_STUDIO_PREFS.uiModules.claudeUxStepUnfold;
+    dirty = true;
   }
-  if (!prefs) {
-    prefs = { schema: 1, updatedAt: 0, modules: {} };
+  if (!VALID_CJK_SCALES.has(String(cfg.cjkFontScale ?? '').trim())) {
+    cfg.cjkFontScale = '95';
+    dirty = true;
   }
-  prefs.modules =
-    prefs.modules && typeof prefs.modules === 'object' && !Array.isArray(prefs.modules) ? prefs.modules : {};
-  const needsMigration = prefs.stepUnfoldDefaultMigrated !== true;
-
-  if (existsSync(configPath)) {
-    const raw = readFileSync(configPath, 'utf8');
-    const cfg = JSON.parse(raw);
-    cfg.modules = cfg.modules && typeof cfg.modules === 'object' ? cfg.modules : {};
-    let dirty = false;
-    if (cfg.modules.claudeUxStepUnfold === undefined || (needsMigration && cfg.modules.claudeUxStepUnfold !== true)) {
-      cfg.modules.claudeUxStepUnfold = true;
-      dirty = true;
-    }
-    const curScale = String(cfg.cjkFontScale ?? '').trim();
-    if (!VALID_CJK_SCALES.has(curScale)) {
-      cfg.cjkFontScale = '95';
-      dirty = true;
-    }
-    if (dirty) {
-      writeFileSync(configPath, JSON.stringify(cfg, null, 2) + '\n', 'utf8');
-    }
-  }
-
-  if (needsMigration) {
-    // One-time migration off legacy deploy-forced `claudeUxStepUnfold: false`;
-    // bumps updatedAt to invalidate stale client localStorage overrides while preserving
-    // subsequent explicit user mode selections (e.g., Compact `false`).
-    prefs.modules.claudeUxStepUnfold = true;
-    prefs.stepUnfoldDefaultMigrated = true;
-    prefs.updatedAt = Math.max(Date.now(), (Number(prefs.updatedAt) || 0) + 1);
-    mkdirSync(path.dirname(uiPrefsPath), { recursive: true });
-    writeFileSync(uiPrefsPath, JSON.stringify(prefs, null, 2) + '\n', 'utf8');
-  }
+  if (dirty) writeFileSync(configPath, JSON.stringify(cfg, null, 2) + '\n', 'utf8');
 }
 
 export function stripStudioBlocksOnly() {
@@ -393,9 +359,7 @@ export async function buildRemotePwa({ outDir = REMOTE_PWA_DIST, allowPrebuilt =
     format: 'iife',
     platform: 'browser',
     target: ['chrome126', 'safari17'],
-    minifyWhitespace: true,
-    minifyIdentifiers: false,
-    minifySyntax: false,
+    minify: true,
     keepNames: false,
     legalComments: 'none',
   });
@@ -413,7 +377,7 @@ export async function buildRemotePwa({ outDir = REMOTE_PWA_DIST, allowPrebuilt =
     entryPoints: [REMOTE_PWA_CSS],
     bundle: true,
     write: false,
-    minifyWhitespace: true,
+    minify: true,
     legalComments: 'none',
   });
   const cssOut = cssBundled.outputFiles?.[0]?.text || '';
@@ -489,6 +453,19 @@ export async function buildRemotePwa({ outDir = REMOTE_PWA_DIST, allowPrebuilt =
     const dst = path.join(outDir, iconFile);
     copyFileSync(src, dst);
     files[iconFile] = readFileSync(dst).byteLength;
+  }
+
+  const wpSrcDir = path.join(REMOTE_PWA_DIR, 'wallpapers');
+  if (existsSync(wpSrcDir)) {
+    const wpOutDir = path.join(outDir, 'wallpapers');
+    mkdirSync(wpOutDir, { recursive: true });
+    for (const name of readdirSync(wpSrcDir)) {
+      if (!/\.(?:jpe?g|webp|png)$/i.test(name)) continue;
+      const src = path.join(wpSrcDir, name);
+      const dst = path.join(wpOutDir, name);
+      copyFileSync(src, dst);
+      files[`wallpapers/${name}`] = readFileSync(dst).byteLength;
+    }
   }
 
   return {

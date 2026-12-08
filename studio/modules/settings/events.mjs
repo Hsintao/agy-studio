@@ -1,6 +1,9 @@
 /**
  * Delegated DOM Click & Change Event Wiring for MAGA Unified Settings Root.
  */
+import { resolveActiveWorkspacePath } from '../../core/env.mjs';
+import { isSameRepoAllowlistPath, normalizeRepoAllowlistPath } from '../../shared/prefs-schema.mjs';
+import { desktopRpc } from '../../shared/rpc-client.mjs';
 import { PREVIEW_SAMPLE_GROUPS, buildDefaultPreviewSelectionMap } from './constants.mjs';
 import { handleRemoteSettingsClick, loadRemoteControlStatusIfNeeded } from './remote-events.mjs';
 import {
@@ -14,36 +17,119 @@ export { loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded, stopUpd
 export function loadAiSuggestionsConfigIfNeeded(state, viewName, onLoaded) {
   if (!state || (viewName !== 'workspace' && viewName !== 'workspace-ai-suggestions')) return;
   if (state.aiSuggestionsCfg || state.aiSuggestionsLoading) return;
-  if (typeof window?.__agProjectCall !== 'function') return;
+  if (!desktopRpc.isAvailable()) return;
   state.aiSuggestionsLoading = true;
-  Promise.resolve(window.__agProjectCall('getProjectSuggestionsConfig', {}, 4000))
+  desktopRpc.project.suggestionsConfig
+    .get()
     .then((res) => {
       state.aiSuggestionsLoading = false;
       if (res && res.ok) {
         state.aiSuggestionsCfg = res;
         onLoaded?.();
       }
-    })
-    .catch(() => {
-      state.aiSuggestionsLoading = false;
     });
 }
 
 export function loadGitWorkflowStatusIfNeeded(state, viewName, onLoaded) {
   if (!state || (viewName !== 'workspace' && viewName !== 'workspace-git-workflow')) return;
   if (state.gitWorkflowStatus || state.gitWorkflowLoading) return;
-  if (typeof window?.__agProjectCall !== 'function') return;
+  if (!desktopRpc.isAvailable()) return;
   state.gitWorkflowLoading = true;
-  Promise.resolve(window.__agProjectCall('getGitWorkflowPolicy', {}, 4000))
+  desktopRpc.git.policy
+    .get()
     .then((res) => {
       state.gitWorkflowLoading = false;
       if (res && res.ok) {
         state.gitWorkflowStatus = res;
         onLoaded?.();
       }
-    })
-    .catch(() => {
-      state.gitWorkflowLoading = false;
+    });
+}
+
+function buildCodexFormDraft(ch) {
+  if (!ch || typeof ch !== 'object') return null;
+  const pid = ch.providerId && ch.providerId !== 'openai' ? ch.providerId : ch.savedRelayProviderId || 'custom_relay';
+  return {
+    authMode: ch.authMode === 'api_key' ? 'api_key' : 'oauth',
+    model: ch.model || 'gpt-6.2-sol',
+    reasoningEffort: ch.reasoningEffort || 'high',
+    providerId: pid,
+    baseUrl: ch.baseUrl || '',
+    apiKey: '',
+  };
+}
+
+function ensureCodexForm(state) {
+  if (!state.codexForm) {
+    const ch = state.codexStatus?.channel;
+    state.codexForm = buildCodexFormDraft(ch) || {
+      authMode: state.codexStatus?.isThirdPartyRelay ? 'api_key' : 'oauth',
+      model: 'gpt-6.2-sol',
+      reasoningEffort: 'high',
+      providerId: 'custom_relay',
+      baseUrl: state.codexStatus?.transport?.baseUrl || '',
+      apiKey: '',
+    };
+  }
+  return state.codexForm;
+}
+
+function captureCodexFormInputs(root, state) {
+  const form = ensureCodexForm(state);
+  const baseInput = root.querySelector('[data-ms-codex-input="baseUrl"]');
+  const keyInput = root.querySelector('[data-ms-codex-input="apiKey"]');
+  if (baseInput) {
+    form.baseUrl = baseInput.value.trim();
+    form.baseUrlCleared = !form.baseUrl;
+  }
+  if (keyInput) {
+    form.apiKey = keyInput.value;
+  }
+  return form;
+}
+
+function emitWindowEvent(name) {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+  const Ctor = typeof window.CustomEvent === 'function' ? window.CustomEvent : typeof CustomEvent === 'function' ? CustomEvent : null;
+  if (Ctor) window.dispatchEvent(new Ctor(name));
+}
+
+function isZhLangDoc() {
+  return /^zh/i.test(String(document.documentElement?.getAttribute?.('data-ag-ux-lang') || ''));
+}
+
+function formatCodexSaveError(errCode, isZh) {
+  const table = {
+    api_key_required: ['请先输入 API Key（尚无已保存的 Key 槽位）', 'Enter an API Key first (no saved key slot found)'],
+    invalid_base_url: ['Base URL 无效（仅支持 https:// 或本机 http://localhost）', 'Invalid Base URL (requires https:// or local http://localhost)'],
+    invalid_api_key: ['API Key 格式无效（不可包含换行或空格）', 'Invalid API Key format (no whitespace or control chars)'],
+    invalid_model: ['模型名称格式无效', 'Invalid model name'],
+    invalid_provider_id: ['Provider ID 格式无效', 'Invalid provider ID'],
+    env_base_url_override: ['检测到环境变量 OPENAI_BASE_URL 覆盖了官方通道，请先取消该环境变量', 'Environment OPENAI_BASE_URL overrides official transport; unset it first'],
+    unsupported_inline_provider_toml: ['config.toml 内联 provider 块格式不受支持，请检查语法', 'Unsupported inline provider block syntax in config.toml'],
+  };
+  const hit = table[errCode];
+  return hit ? (isZh ? hit[0] : hit[1]) : (isZh ? `保存失败：${errCode || 'save_failed'}` : `Save failed: ${errCode || 'save_failed'}`);
+}
+
+export function loadCodexStatusIfNeeded(state, viewName, onLoaded, { force = false } = {}) {
+  if (!state || (viewName !== 'models' && viewName !== 'models-codex')) return;
+  if (!force && (state.codexStatus || state.codexLoading)) return;
+  if (!desktopRpc.isAvailable()) return;
+  state.codexLoading = true;
+  const seq = (state._codexSeq = (state._codexSeq || 0) + 1);
+  desktopRpc.codex
+    .status({ includeQuota: true, forceRefresh: force }, { timeoutMs: 15000 })
+    .then((res) => {
+      if (seq !== state._codexSeq) return;
+      state.codexLoading = false;
+      if (res && res.ok) {
+        state.codexStatus = res;
+        if (!state.codexFormDirty && res.channel) {
+          state.codexForm = buildCodexFormDraft(res.channel);
+        }
+        onLoaded?.();
+      }
     });
 }
 
@@ -55,15 +141,15 @@ function readAiSuggestionsInputs(root) {
 }
 
 function syncAutonomyPluginsIfActivated(prev, after) {
-  if (typeof window?.__agProjectCall !== 'function') return;
+  if (!desktopRpc.isAvailable()) return;
   if (prev?.opusGateMode === 'off' && after?.opusGateMode !== 'off') {
-    window.__agProjectCall('syncOpusGatePlugin', {}, 5000).catch(() => {});
+    desktopRpc.opus.plugin.sync();
   }
   if (prev?.autoCompactMode === 'off' && after?.autoCompactMode !== 'off') {
-    window.__agProjectCall('syncAutoCompactPlugin', {}, 5000).catch(() => {});
+    desktopRpc.compact.plugin.sync();
   }
   if (prev?.anchorsMode === 'off' && after?.anchorsMode !== 'off') {
-    window.__agProjectCall('syncAnchorsPlugin', {}, 5000).catch(() => {});
+    desktopRpc.anchors.plugin.sync();
   }
 }
 
@@ -139,6 +225,49 @@ export function bindSettingsRootEvents(root, {
       return;
     }
 
+    const codexRefreshBtn = target.closest('[data-ms-codex-refresh]');
+    if (codexRefreshBtn) {
+      loadCodexStatusIfNeeded(state, 'models-codex', () => renderActiveHost(true), { force: true });
+      return;
+    }
+
+    const codexModeBtn = target.closest('[data-ms-codex-mode]');
+    if (codexModeBtn) {
+      const nextMode = codexModeBtn.getAttribute('data-ms-codex-mode') === 'api_key' ? 'api_key' : 'oauth';
+      const form = captureCodexFormInputs(root, state);
+      form.authMode = nextMode;
+      state.codexFormDirty = true;
+      state.codexConfigMsg = null;
+      renderActiveHost(true);
+      return;
+    }
+
+    const codexModelBtn = target.closest('[data-ms-codex-model]');
+    if (codexModelBtn) {
+      const nextModel = codexModelBtn.getAttribute('data-ms-codex-model') || '';
+      if (nextModel) {
+        const form = captureCodexFormInputs(root, state);
+        form.model = nextModel;
+        state.codexFormDirty = true;
+        state.codexConfigMsg = null;
+        renderActiveHost(true);
+      }
+      return;
+    }
+
+    const codexEffortBtn = target.closest('[data-ms-codex-effort]');
+    if (codexEffortBtn) {
+      const nextEffort = codexEffortBtn.getAttribute('data-ms-codex-effort') || '';
+      if (nextEffort) {
+        const form = captureCodexFormInputs(root, state);
+        form.reasoningEffort = nextEffort;
+        state.codexFormDirty = true;
+        state.codexConfigMsg = null;
+        renderActiveHost(true);
+      }
+      return;
+    }
+
     const actionBtn = target.closest('[data-ms-action]');
     if (actionBtn) {
       const act = actionBtn.getAttribute('data-ms-action');
@@ -194,8 +323,8 @@ export function bindSettingsRootEvents(root, {
         studioPrefs.patch({ defaultTierByFamily: { 'Gemini 4 Neon': 'high' } });
         flashToast('✓ 已恢复推荐档位', '✓ Tier defaults restored');
       } else if (act === 'sync-opus-plugin') {
-        if (typeof window.__agProjectCall === 'function') {
-          const res = await window.__agProjectCall('syncOpusGatePlugin', {}, 5000).catch(() => null);
+        if (desktopRpc.isAvailable()) {
+          const res = await desktopRpc.opus.plugin.sync();
           if (res?.ok) flashToast('✓ 已同步审查关卡插件', '✓ Review Gate plugin synced');
           else flashToast('同步插件失败', 'Plugin sync failed', 'error');
         }
@@ -205,16 +334,16 @@ export function bindSettingsRootEvents(root, {
           window.__agyOpusGateTrigger('manual');
         }
       } else if (act === 'sync-auto-compact-plugin') {
-        if (typeof window.__agProjectCall === 'function') {
-          const res = await window.__agProjectCall('syncAutoCompactPlugin', {}, 5000).catch(() => null);
+        if (desktopRpc.isAvailable()) {
+          const res = await desktopRpc.compact.plugin.sync();
           if (res?.ok) flashToast('✓ 已同步 Auto-Compact 插件', '✓ Auto-Compact plugin synced');
           else flashToast('同步插件失败', 'Plugin sync failed', 'error');
         }
       } else if (act === 'sync-git-workflow-plugin') {
-        if (typeof window.__agProjectCall === 'function') {
-          const res = await window.__agProjectCall('syncGitWorkflowPlugin', {}, 5000).catch(() => null);
+        if (desktopRpc.isAvailable()) {
+          const res = await desktopRpc.git.plugin.sync();
           if (res?.ok) {
-            const st = await window.__agProjectCall('getGitWorkflowPolicy', {}, 4000).catch(() => null);
+            const st = await desktopRpc.git.policy.get();
             if (st?.ok) state.gitWorkflowStatus = st;
             renderActiveHost(true);
             flashToast('✓ 已同步 Git 工作流插件', '✓ Git Workflow plugin synced');
@@ -223,8 +352,8 @@ export function bindSettingsRootEvents(root, {
           }
         }
       } else if (act === 'prune-git-workflow-stale') {
-        if (typeof window.__agProjectCall === 'function') {
-          const res = await window.__agProjectCall('setGitWorkflowPolicy', { pruneStale: true }, 5000).catch(() => null);
+        if (desktopRpc.isAvailable()) {
+          const res = await desktopRpc.git.policy.set({ pruneStale: true }, { timeoutMs: 5000 });
           if (res?.ok) {
             state.gitWorkflowStatus = res;
             renderActiveHost(true);
@@ -242,9 +371,136 @@ export function bindSettingsRootEvents(root, {
           const ok = await Promise.resolve(fn()).catch(() => false);
           if (!ok) flashToast('当前会话暂不可压缩', 'Cannot compact right now', 'error');
         }
-      } else if (act === 'ai-sugg-save' && typeof window.__agProjectCall === 'function') {
+      } else if (act === 'codex-toggle-current-repo') {
+        const targetRepo = normalizeRepoAllowlistPath(
+          actionBtn.getAttribute('data-ms-repo') || resolveActiveWorkspacePath()
+        );
+        if (!targetRepo || targetRepo === '/' || /^[A-Za-z]:[\\/]?$/.test(targetRepo)) {
+          flashToast('未检测到有效工作区路径', 'No valid workspace repo detected', 'error');
+          return;
+        }
+        const curList = Array.isArray(studioPrefs.get().codexRelayAllowedRepos)
+          ? studioPrefs.get().codexRelayAllowedRepos
+          : [];
+        const exists = curList.some((r) => isSameRepoAllowlistPath(r, targetRepo));
+        const nextList = exists
+          ? curList.filter((r) => !isSameRepoAllowlistPath(r, targetRepo))
+          : [...curList, targetRepo];
+        studioPrefs.patch({ codexRelayAllowedRepos: nextList });
+        flashToast(
+          exists ? '✓ 已从白名单移除当前仓库' : '✓ 已将当前仓库加入白名单',
+          exists ? '✓ Removed current repo from allowlist' : '✓ Added current repo to allowlist'
+        );
+      } else if (act === 'codex-add-repo') {
+        const input = root.querySelector('[data-ms-codex-repo-input]');
+        const targetRepo = normalizeRepoAllowlistPath(input?.value || '');
+        if (!targetRepo || targetRepo === '/' || /^[A-Za-z]:[\\/]?$/.test(targetRepo)) {
+          flashToast('请输入有效的仓库目录路径', 'Enter a valid repository path', 'error');
+          return;
+        }
+        const curList = Array.isArray(studioPrefs.get().codexRelayAllowedRepos)
+          ? studioPrefs.get().codexRelayAllowedRepos
+          : [];
+        if (!curList.some((r) => isSameRepoAllowlistPath(r, targetRepo))) {
+          studioPrefs.patch({ codexRelayAllowedRepos: [...curList, targetRepo] });
+        }
+        if (input) input.value = '';
+        flashToast('✓ 已添加到白名单', '✓ Added to allowlist');
+      } else if (act === 'codex-fill-saved-relay') {
+        const form = captureCodexFormInputs(root, state);
+        const savedUrl = String(state.codexStatus?.channel?.savedRelayBaseUrl || '').trim();
+        if (savedUrl) {
+          form.baseUrl = savedUrl;
+          form.baseUrlCleared = false;
+          if (state.codexStatus?.channel?.savedRelayProviderId) {
+            form.providerId = state.codexStatus.channel.savedRelayProviderId;
+          }
+          state.codexFormDirty = true;
+          state.codexConfigMsg = null;
+          renderActiveHost(true);
+        }
+      } else if (act === 'codex-save-config' && desktopRpc.isAvailable()) {
+        const isZh = isZhLangDoc();
+        const form = captureCodexFormInputs(root, state);
+        const payload = {
+          authMode: form.authMode,
+          model: form.model,
+          reasoningEffort: form.reasoningEffort,
+          ...(form.authMode === 'api_key'
+            ? {
+                ...(form.providerId ? { providerId: form.providerId } : {}),
+                baseUrl: form.baseUrl,
+                ...(form.apiKey ? { apiKey: form.apiKey } : {}),
+              }
+            : {}),
+        };
+        state.codexConfigSaving = true;
+        renderActiveHost(true);
+        const res = await desktopRpc.codex.config.save(payload, { timeoutMs: 10000 });
+        state.codexConfigSaving = false;
+        const keyInput = root.querySelector('[data-ms-codex-input="apiKey"]');
+        if (keyInput) keyInput.value = '';
+        form.apiKey = '';
+        if (res?.ok) {
+          state.codexFormDirty = false;
+          if (res.status) {
+            state.codexStatus = res.status;
+            if (res.status.channel) state.codexForm = buildCodexFormDraft(res.status.channel);
+          }
+          state.codexConfigMsg = {
+            tone: 'ok',
+            text: res.needsOauthLogin
+              ? (isZh ? '已切换官方 OAuth 模式，请点击「官方 OAuth 登录」完成授权' : 'Switched to Official OAuth; click Official OAuth Login to authorize')
+              : (isZh ? '✓ 渠道配置已保存' : '✓ Channel config saved'),
+          };
+          renderActiveHost(true);
+          flashToast('✓ 渠道配置已保存', '✓ Channel config saved');
+          loadCodexStatusIfNeeded(state, 'models-codex', () => renderActiveHost(true), { force: true });
+          emitWindowEvent('agy:codex-status-updated');
+        } else {
+          state.codexConfigMsg = { tone: 'err', text: formatCodexSaveError(res?.error, isZh) };
+          renderActiveHost(true);
+          flashToast('保存渠道配置失败', 'Failed to save channel config', 'error');
+        }
+      } else if (act === 'codex-oauth-login' && desktopRpc.isAvailable()) {
+        const isZh = isZhLangDoc();
+        state.codexLoginBusy = true;
+        state.codexConfigMsg = { tone: 'muted', text: isZh ? '正在启动官方 OAuth 登录…' : 'Starting Official OAuth login…' };
+        renderActiveHost(true);
+        const res = await desktopRpc.codex.login.start({}, { timeoutMs: 10000 });
+        state.codexLoginBusy = false;
+        if (res?.ok) {
+          if (res.authUrl) state.codexLoginUrl = res.authUrl;
+          state.codexConfigMsg = {
+            tone: 'ok',
+            text: res.alreadyRunning
+              ? (isZh ? 'OAuth 登录正在进行，请在浏览器完成授权后点击刷新' : 'OAuth login already running; finish in browser then click Refresh')
+              : (isZh ? '已启动官方 OAuth 登录，请在浏览器完成授权后点击上方「刷新」' : 'Official OAuth login started; complete sign-in in browser then click Refresh'),
+          };
+          renderActiveHost(true);
+          flashToast('✓ 已启动官方 OAuth 登录', '✓ Official OAuth login started');
+          if (res.completed) {
+            loadCodexStatusIfNeeded(state, 'models-codex', () => renderActiveHost(true), { force: true });
+            emitWindowEvent('agy:codex-status-updated');
+          }
+        } else {
+          state.codexConfigMsg = {
+            tone: 'err',
+            text:
+              res?.error === 'binary_missing'
+                ? (isZh ? '未检测到 codex CLI，请先安装后再登录' : 'codex CLI not found; install it before signing in')
+                : (isZh ? `启动登录失败：${res?.error || 'login_failed'}` : `Login failed: ${res?.error || 'login_failed'}`),
+          };
+          renderActiveHost(true);
+          flashToast('启动 OAuth 登录失败', 'OAuth login failed', 'error');
+        }
+      } else if (act === 'codex-open-login-url' && desktopRpc.isAvailable()) {
+        if (state.codexLoginUrl && /^https:\/\//i.test(state.codexLoginUrl)) {
+          await desktopRpc.host.url.open({ url: state.codexLoginUrl });
+        }
+      } else if (act === 'ai-sugg-save' && desktopRpc.isAvailable()) {
         const { apiKey, model, baseUrl } = readAiSuggestionsInputs(root);
-        const res = await window.__agProjectCall('saveProjectSuggestionsConfig', { apiKey, model, baseUrl }, 5000).catch(() => null);
+        const res = await desktopRpc.project.suggestionsConfig.save({ apiKey, model, baseUrl });
         if (res?.ok) {
           state.aiSuggestionsCfg = res;
           state.aiSuggestionsTestStatus = null;
@@ -253,8 +509,8 @@ export function bindSettingsRootEvents(root, {
         } else {
           flashToast('保存配置失败', 'Failed to save config', 'error');
         }
-      } else if (act === 'ai-sugg-clear-key' && typeof window.__agProjectCall === 'function') {
-        const res = await window.__agProjectCall('saveProjectSuggestionsConfig', { clearApiKey: true }, 5000).catch(() => null);
+      } else if (act === 'ai-sugg-clear-key' && desktopRpc.isAvailable()) {
+        const res = await desktopRpc.project.suggestionsConfig.save({ clearApiKey: true });
         if (res?.ok) {
           state.aiSuggestionsCfg = res;
           state.aiSuggestionsTestStatus = null;
@@ -263,7 +519,7 @@ export function bindSettingsRootEvents(root, {
         } else {
           flashToast('清除失败', 'Failed to clear key', 'error');
         }
-      } else if (act === 'ai-sugg-test' && typeof window.__agProjectCall === 'function') {
+      } else if (act === 'ai-sugg-test' && desktopRpc.isAvailable()) {
         const { apiKey, model, baseUrl } = readAiSuggestionsInputs(root);
         const isZh = document.documentElement?.getAttribute?.('data-ag-ux-lang') === 'zh';
         state.aiSuggestionsTestStatus = {
@@ -272,7 +528,7 @@ export function bindSettingsRootEvents(root, {
           message: isZh ? '正在测试连接…' : 'Testing connection…',
         };
         renderActiveHost(true);
-        const res = await window.__agProjectCall('testProjectSuggestionsConfig', { apiKey, model, baseUrl }, 15000).catch(() => null);
+        const res = await desktopRpc.project.suggestionsConfig.test({ apiKey, model, baseUrl });
         if (res?.ok) {
           state.aiSuggestionsTestStatus = {
             busy: false,
@@ -296,15 +552,28 @@ export function bindSettingsRootEvents(root, {
       return;
     }
 
+    const rmCodexRepoBtn = target.closest('[data-ms-codex-remove-repo]');
+    if (rmCodexRepoBtn) {
+      const targetRepo = rmCodexRepoBtn.getAttribute('data-ms-codex-remove-repo') || '';
+      const curList = Array.isArray(studioPrefs.get().codexRelayAllowedRepos)
+        ? studioPrefs.get().codexRelayAllowedRepos
+        : [];
+      studioPrefs.patch({
+        codexRelayAllowedRepos: curList.filter((r) => !isSameRepoAllowlistPath(r, targetRepo)),
+      });
+      flashToast('✓ 已从白名单移除', '✓ Removed from allowlist');
+      return;
+    }
+
     const wfProjBtn = target.closest('[data-ms-wf-proj-dir][data-ms-wf-proj-mode], [data-ms-wf-proj-dir][data-ms-wf-proj-remote-kill]');
-    if (wfProjBtn && typeof window.__agProjectCall === 'function') {
+    if (wfProjBtn && desktopRpc.isAvailable()) {
       const dirPath = wfProjBtn.getAttribute('data-ms-wf-proj-dir') || '';
       if (!dirPath) return;
       const remoteKill = wfProjBtn.getAttribute('data-ms-wf-proj-remote-kill');
       const patch = remoteKill
         ? { dirPath, gatesPatch: { remoteKill } }
         : { dirPath, mode: wfProjBtn.getAttribute('data-ms-wf-proj-mode') || 'default' };
-      const res = await window.__agProjectCall('setGitWorkflowPolicy', patch, 5000).catch(() => null);
+      const res = await desktopRpc.git.policy.set(patch, { timeoutMs: 5000 });
       if (res?.ok) {
         state.gitWorkflowStatus = res;
         renderActiveHost(true);
@@ -325,11 +594,11 @@ export function bindSettingsRootEvents(root, {
     }
 
     const aiPresetBtn = target.closest('[data-ms-ai-model-preset]');
-    if (aiPresetBtn && typeof window.__agProjectCall === 'function') {
+    if (aiPresetBtn && desktopRpc.isAvailable()) {
       const presetModel = aiPresetBtn.getAttribute('data-ms-ai-model-preset') || '';
       const modelInput = root.querySelector('[data-ms-ai-input="model"]');
       if (modelInput && presetModel) modelInput.value = presetModel;
-      const res = await window.__agProjectCall('saveProjectSuggestionsConfig', { model: presetModel }, 5000).catch(() => null);
+      const res = await desktopRpc.project.suggestionsConfig.save({ model: presetModel });
       if (res?.ok) {
         state.aiSuggestionsCfg = res;
         state.aiSuggestionsTestStatus = null;
@@ -360,15 +629,15 @@ export function bindSettingsRootEvents(root, {
         curTr[key] = nextVal;
         studioPrefs.patch({ autoCompactTriggers: curTr });
         flashToast('✓ 已保存', '✓ Saved');
-      } else if (kind === 'ai-sugg' && typeof window.__agProjectCall === 'function') {
-        const res = await window.__agProjectCall('saveProjectSuggestionsConfig', { [key]: nextVal }, 5000).catch(() => null);
+      } else if (kind === 'ai-sugg' && desktopRpc.isAvailable()) {
+        const res = await desktopRpc.project.suggestionsConfig.save({ [key]: nextVal });
         if (res?.ok) {
           state.aiSuggestionsCfg = res;
           renderActiveHost(true);
           flashToast('✓ 已保存', '✓ Saved');
         }
-      } else if (kind === 'wf-global' && typeof window.__agProjectCall === 'function') {
-        const res = await window.__agProjectCall('setGitWorkflowPolicy', { [key]: nextVal }, 5000).catch(() => null);
+      } else if (kind === 'wf-global' && desktopRpc.isAvailable()) {
+        const res = await desktopRpc.git.policy.set({ [key]: nextVal }, { timeoutMs: 5000 });
         if (res?.ok) {
           state.gitWorkflowStatus = res;
           renderActiveHost(true);
@@ -387,8 +656,8 @@ export function bindSettingsRootEvents(root, {
       const kind = segBtn.getAttribute('data-ms-seg-kind');
       const key = segBtn.getAttribute('data-ms-seg-key');
       const val = segBtn.getAttribute('data-ms-seg-val');
-      if (kind === 'wf-global' && typeof window.__agProjectCall === 'function') {
-        const res = await window.__agProjectCall('setGitWorkflowPolicy', { [key]: val }, 5000).catch(() => null);
+      if (kind === 'wf-global' && desktopRpc.isAvailable()) {
+        const res = await desktopRpc.git.policy.set({ [key]: val }, { timeoutMs: 5000 });
         if (res?.ok) {
           state.gitWorkflowStatus = res;
           renderActiveHost(true);
@@ -404,14 +673,14 @@ export function bindSettingsRootEvents(root, {
         const prevAcMode = studioPrefs.get().autoCompactMode;
         const prevAnchorsMode = studioPrefs.get().anchorsMode;
         studioPrefs.patch({ [key]: val });
-        if (key === 'opusGateMode' && prevMode === 'off' && val !== 'off' && typeof window.__agProjectCall === 'function') {
-          window.__agProjectCall('syncOpusGatePlugin', {}, 5000).catch(() => {});
+        if (key === 'opusGateMode' && prevMode === 'off' && val !== 'off' && desktopRpc.isAvailable()) {
+          desktopRpc.opus.plugin.sync();
         }
-        if (key === 'autoCompactMode' && prevAcMode === 'off' && val !== 'off' && typeof window.__agProjectCall === 'function') {
-          window.__agProjectCall('syncAutoCompactPlugin', {}, 5000).catch(() => {});
+        if (key === 'autoCompactMode' && prevAcMode === 'off' && val !== 'off' && desktopRpc.isAvailable()) {
+          desktopRpc.compact.plugin.sync();
         }
-        if (key === 'anchorsMode' && prevAnchorsMode === 'off' && val !== 'off' && typeof window.__agProjectCall === 'function') {
-          window.__agProjectCall('syncAnchorsPlugin', {}, 5000).catch(() => {});
+        if (key === 'anchorsMode' && prevAnchorsMode === 'off' && val !== 'off' && desktopRpc.isAvailable()) {
+          desktopRpc.anchors.plugin.sync();
         }
         flashToast('✓ 已保存', '✓ Saved');
       } else if (kind === 'studio-num') {
@@ -454,6 +723,27 @@ export function bindSettingsRootEvents(root, {
         hiddenModels: Array.from(set),
       });
       flashToast('✓ 已保存', '✓ Saved');
+    }
+  });
+
+  root.addEventListener('input', (e) => {
+    const target = e.target;
+    if (!target?.matches?.('[data-ms-codex-input]')) return;
+    const key = target.getAttribute('data-ms-codex-input');
+    const form = ensureCodexForm(state);
+    if (key === 'baseUrl') {
+      form.baseUrl = target.value.trim();
+      form.baseUrlCleared = !form.baseUrl;
+    } else if (key === 'apiKey') {
+      form.apiKey = target.value;
+    }
+    state.codexFormDirty = true;
+  });
+
+  root.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target?.matches?.('[data-ms-codex-repo-input]')) {
+      e.preventDefault();
+      root.querySelector('[data-ms-action="codex-add-repo"]')?.click();
     }
   });
 

@@ -11,9 +11,12 @@ export const MANAGED_PLUGINS_DEFAULT = Object.freeze([
   'maga-fleet',
 ]);
 
-export const MANAGED_PLUGINS_OPTIONAL = Object.freeze([
-  'maga-fast-io',
-]);
+export const MANAGED_PLUGIN_OPT_INS = Object.freeze({
+  'maga-fast-io': '--with-rules / -WithRules',
+  'maga-codex': 'codexPluginEnabled',
+});
+
+export const MANAGED_PLUGINS_OPTIONAL = Object.freeze(Object.keys(MANAGED_PLUGIN_OPT_INS));
 
 export const INSTALL_MANIFEST = Object.freeze({
   schema: 1,
@@ -136,7 +139,7 @@ export function buildInstallPlan({
     },
     plugins: {
       default: [...MANAGED_PLUGINS_DEFAULT],
-      optionalEnabled: withRules && !noRules ? [...MANAGED_PLUGINS_OPTIONAL] : [],
+      optionalEnabled: withRules && !noRules ? ['maga-fast-io'] : [],
     },
     touches,
     neverTouches: INSTALL_MANIFEST.neverTouches.map((item) => ({ ...item })),

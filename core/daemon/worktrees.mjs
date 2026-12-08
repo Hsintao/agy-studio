@@ -1,6 +1,6 @@
 /**
  * Hardened Git Worktree Discovery, Per-Conversation Pinning & Lifecycle Service.
- * Delegates pure Git worktree operations to `../../studio/plugin/maga-git-workflow/lib/worktree-core.mjs`
+ * Delegates pure Git worktree operations to `../shared/git-paths.mjs`
  * while managing daemon authorization, caches, stats gating, and per-conversation bindings.
  */
 import fs from 'node:fs';
@@ -24,17 +24,17 @@ import {
 import {
   ACTIVE_CID_TTL_MS,
   ALLOWED_WORKTREE_TYPES,
-  SAFE_CID_RE,
+  WORKTREE_CID_RE as SAFE_CID_RE,
   SAFE_SLUG_RE,
   createRepoWorktreeCore,
   execGitAsyncWithRaw,
   getProtectedBranchesForRepo,
+  findGitRootsNoSpawn,
   getRealPathPreserveCase,
   normalizeRealPath,
   parseWorktreeListPorcelainZ,
   removeRepoWorktreeCore,
-} from '../../studio/plugin/maga-git-workflow/lib/worktree-core.mjs';
-import { findGitRootsNoSpawn } from '../../studio/plugin/maga-git-workflow/lib/repo-profile.mjs';
+} from '../shared/git-paths.mjs';
 
 export const CONV_WORKTREES_DIR = path.join(STATE_DIR, 'conv-worktrees');
 export const PINS_FILE_NAME = 'pins.json';

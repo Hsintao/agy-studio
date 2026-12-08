@@ -12,6 +12,7 @@ import {
   syncFleetPlugin,
 } from '../studio/daemon/fleet-service.mjs';
 import { buildBoostHandoffBrief, getOpusGateStatus } from '../studio/daemon/opus-gate-service.mjs';
+import { loadReviewGateConfig } from '../studio/plugin/maga-opus-gate/hooks/lib/git-landing.mjs';
 import { evaluateHookEvent } from '../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
 import {
   extractCmdFamily,
@@ -22,6 +23,8 @@ import {
 import {
   buildPlanDelegationOverwrite,
   checkSubagentClusterGuard,
+  checkSubagentRunCommandWaitGuard,
+  ensureFleetNudgeState,
   evaluateFleetPreInvocationNudge,
 } from '../studio/plugin/maga-opus-gate/hooks/lib/fleet-nudges.mjs';
 import { execFileSync } from 'node:child_process';
@@ -140,7 +143,11 @@ test('L0 Static: maga-fleet agent frontmatter, tool allowlist, max_depth=1, rule
     assert.ok(fm.description.length > 10, `${file}: descriptive description required`);
     assert.equal(fm.subagent, true, `${file}: subagent must be true`);
     assert.equal(fm.mainAgent, false, `${file}: mainAgent must be false`);
-    assert.ok(['flash', 'pro', 'flash_lite'].includes(fm.model), `${file}: disallowed model '${fm.model}' (never inherit)`);
+    if (file === 'verifier.md') {
+      assert.equal(fm.model, 'inherit', 'verifier.md must declare model: inherit');
+    } else {
+      assert.ok(['flash', 'pro', 'flash_lite'].includes(fm.model), `${file}: disallowed model '${fm.model}' (never inherit)`);
+    }
     assert.ok(Array.isArray(fm.tools) && fm.tools.length > 0, `${file}: non-empty tools allowlist required`);
     if (file === 'scout.md') {
       assert.equal(fm.tools.includes('search_web'), true, 'scout.md must include search_web for external research');
@@ -149,6 +156,7 @@ test('L0 Static: maga-fleet agent frontmatter, tool allowlist, max_depth=1, rule
       assert.equal(fm.model, 'pro');
       assert.equal(fm.commandExecutionPolicy, 'auto');
       assert.match(raw, /Harness-Only Editable Scope/i);
+      assert.match(raw, /Bounded Wait & Heartbeat Discipline/i);
     }
     for (const tool of fm.tools) {
       assert.equal(HOST_ALLOWED_AGENT_TOOLS.has(tool), true, `${file}: unknown/unmapped host tool '${tool}'`);
@@ -161,6 +169,12 @@ test('L0 Static: maga-fleet agent frontmatter, tool allowlist, max_depth=1, rule
   const rulesText = fs.readFileSync(rulesPath, 'utf8');
   assert.ok(rulesStat.size > 0 && rulesStat.size <= 1000, `maga-fleet rules/AGENTS.md must be <=1000B, got ${rulesStat.size}`);
   assert.match(rulesText, /subagent or swarm worker.*do NOT spawn/i);
+  assert.match(rulesText, /opus-gate[^\n]*skill/i);
+  assert.match(rulesText, /user `\/swarm`/);
+  assert.match(rulesText, /gemini-4-neon-high/);
+  assert.match(rulesText, /gemini-4-carbon-high/);
+  assert.match(rulesText, /verifier.*inherit/i);
+  assert.match(rulesText, /workspace:"share"/);
 
   for (const helperRel of ['escalation.mjs', 'fleet-nudges.mjs']) {
     const src = fs.readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'lib', helperRel), 'utf8');
@@ -173,7 +187,7 @@ test('L0 Static: maga-fleet agent frontmatter, tool allowlist, max_depth=1, rule
   const gateLines = fs
     .readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'gate-check.mjs'), 'utf8')
     .split('\n').length;
-  assert.ok(gateLines < 1500, `gate-check.mjs must be <1500 lines (got ${gateLines})`);
+  assert.ok(gateLines <= 250, `gate-check.mjs must be <=250 lines (got ${gateLines})`);
 
   const pillLines = fs.readFileSync(path.join(REPO, 'studio', 'modules', 'autonomy-pill.mjs'), 'utf8').split('\n').length;
   assert.ok(pillLines < 2000, `autonomy-pill.mjs must be <2000 lines (got ${pillLines})`);
@@ -754,10 +768,10 @@ test('PreToolUse(run_command) Subagent Cluster Guard asks on destructive/job-con
       "ssh host 'docker container rm c1'",
       "ssh host 'kubectl delete pod p1'",
       "ssh host 'docker restart levi-npu'",
-      "ssh host 'scancel 123456'",
+      "ssh host 'shutdown now'",
       "timeout 120 ssh h 'pkill -f train'",
       "timeout -s KILL -k 5 60s ssh h 'rm -rf /mnt/shared/x'",
-      "setsid -f stdbuf -oL nice -n 10 ssh h 'scancel 123'",
+      "setsid -f stdbuf -oL nice -n 10 ssh h 'killall worker'",
       "ssh h 'pgrep python | xargs kill -9'",
       "ssh h \"pgrep python | xargs -I {} sh -c 'kill -9 {}'\"",
       "ssh ascend64-0 <<'EOF'\nexport X=1\npkill -f train\nEOF",
@@ -796,7 +810,7 @@ test('PreToolUse(run_command) Subagent Cluster Guard asks on destructive/job-con
       "ssh -o ConnectTimeout=15 ascend64-0 'export CUDA_VISIBLE_DEVICES=-1; ls -la /tmp'",
       "ssh -o ConnectTimeout=15 ascend64-0 'docker exec -i levi-npu python scripts/train/smoke.py --cpu'",
       'ssh h "grep -n kill log"',
-      'srun --kill-on-bad-exit python train.py',
+      'task-launch -- python worker.py',
       "ssh h 'rm -rf /tmp/verify_anyres_8bvit'",
       "ssh h 'kill -0 12345'",
       "timeout 120 ssh h 'docker exec c python smoke.py'",
@@ -836,7 +850,33 @@ test('PreToolUse(run_command) Subagent Cluster Guard asks on destructive/job-con
   }
 });
 
-test('Unwrapped SSH/Docker/srun command families preserve remote read-only patrols and detect cross-signature episode & edit-run-fail loops', () => {
+test('Repo review policy extends fleet licensing, launcher grouping and remote hazard checks', (t) => {
+  const dirs = makeTempDirs('fleet-repo-policy-');
+  t.after(dirs.cleanup);
+  execFileSync('git', ['init', '-q', dirs.root]);
+  fs.mkdirSync(path.join(dirs.root, '.agents'));
+  fs.writeFileSync(path.join(dirs.root, '.agents', 'review-gate.json'), JSON.stringify({
+    longRunningPatterns: ['\\btask-launch\\b', '[invalid'],
+    hazardBins: ['job-admin'],
+  }));
+  const repoPolicy = loadReviewGateConfig(dirs.root);
+  const plan = 'Use task-launch to check the package.';
+  assert.equal(buildPlanDelegationOverwrite(plan), null);
+  assert.match(buildPlanDelegationOverwrite(plan, 0, repoPolicy).plan, /Execution license/);
+  assert.equal(extractCmdFamily('task-launch --pool workers -- python worker.py', 0, repoPolicy), 'launcher:python:worker.py');
+  fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'off' }));
+  const evaluate = (command, isSubagent) => evaluateHookEvent({
+    hookEventName: 'PreToolUse', conversationId: 'conv_repo_policy', cwd: dirs.root, isSubagent,
+    toolCall: isSubagent ? { name: 'run_command', args: { CommandLine: command } }
+      : { name: 'exit_plan_mode', args: { plan: command } },
+  }, makeHookOpts(dirs));
+  assert.match(evaluate(plan, false).overwrite.plan, /Execution license/);
+  assert.equal(evaluate("ssh host 'job-admin cancel 123'", true).decision, 'ask');
+  assert.equal(evaluate("ssh host 'job-admin cancel 123; sleep 130'", true).decision, 'deny');
+  assert.equal(evaluate("ssh host 'job-status 123'", true).decision, 'allow');
+});
+
+test('Unwrapped SSH/Docker command families preserve remote read-only patrols and detect cross-signature episode & edit-run-fail loops', () => {
   assert.equal(
     extractCmdFamily('ssh -o ConnectTimeout=15 ascend64-0 "export CUDA_VISIBLE_DEVICES=-1; docker exec -w /tmp -i levi-npu bash -c \'.venv-npu/bin/python smoke.py\'"'),
     'ssh:docker:python:smoke.py'
@@ -847,7 +887,6 @@ test('Unwrapped SSH/Docker/srun command families preserve remote read-only patro
   );
   assert.equal(extractCmdFamily("ssh -o ConnectTimeout=15 ascend64-0 'export CUDA_VISIBLE_DEVICES=-1; ls -la /tmp'"), 'ssh:ls');
   assert.equal(extractCmdFamily("ssh ascend64-0 'npu-smi info'"), 'ssh:npu-smi');
-  assert.equal(extractCmdFamily('srun -p gpu -N 1 --gres=gpu:1 python train.py'), 'srun:python:train.py');
   assert.equal(extractCmdFamily("timeout -k 5 120 ssh h 'docker exec c python smoke.py'"), 'ssh:docker:python:smoke.py');
   assert.equal(extractCmdFamily('stdbuf -oL nice -n 5 python train.py'), 'python:train.py');
   assert.equal(isBenignReadOnlyCommand("ssh ascend64-0 'export CUDA_VISIBLE_DEVICES=-1; npu-smi info'"), true);
@@ -925,7 +964,7 @@ test('Unwrapped SSH/Docker/srun command families preserve remote read-only patro
   }
 });
 
-test('PreInvocation single-channel nudges handle cache_read_tokens+input_tokens (200k/300k), planner 6-step read spin, Rung-1 mutex & PostToolUse stepIdx dedup', () => {
+test('PreInvocation single-channel nudges handle cache_read_tokens+input_tokens (200k/300k), mode-aware 6/8 read spin, stable tail epoch, Rung-1 mutex & PostToolUse stepIdx dedup', () => {
   const dirs = makeTempDirs('fleet-nudges-');
   const transcriptPath = path.join(dirs.root, 'transcript.jsonl');
   const appendJsonl = (obj) => fs.appendFileSync(transcriptPath, `${JSON.stringify(obj)}\n`, 'utf8');
@@ -934,16 +973,111 @@ test('PreInvocation single-channel nudges handle cache_read_tokens+input_tokens 
   try {
     fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'semi', opusGateCheckpoints: { debug: true } }));
 
-    // 1. Planner 6 consecutive read_file steps after USER_INPUT -> Plan Exploration nudge once per epoch
+    // 1. User boundary requires >=8 explore steps (quiet at 6-7), fires Exploration copy once at 8; enter_plan_mode triggers Plan Exploration at 6
     const cidPlan = 'conv_nudge_plan_1';
     appendJsonl({ step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'Investigate main branch config' });
-    for (let s = 1; s <= 6; s += 1) {
+    for (let s = 1; s <= 7; s += 1) {
       appendJsonl({ step_index: s * 2 - 1, type: 'PLANNER_RESPONSE', status: 'DONE', input_tokens: 5000, cache_read_tokens: 20000, tool_calls: [{ name: 'read_file', args: { Path: `/repo/f${s}.py` } }] });
       appendJsonl({ step_index: s * 2, type: 'GENERIC', status: 'DONE', content: 'ok' });
+      if (s === 6 || s === 7) {
+        assert.deepEqual(
+          evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidPlan, transcriptPath }, opts),
+          {},
+          `USER_INPUT boundary must not nag prematurely at ${s} explore steps`
+        );
+      }
     }
-    const planNudge = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidPlan, transcriptPath }, opts);
-    assert.match(planNudge.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Plan Exploration\].*scout/);
+    appendJsonl({ step_index: 15, type: 'PLANNER_RESPONSE', status: 'DONE', input_tokens: 5000, cache_read_tokens: 20000, tool_calls: [{ name: 'read_file', args: { Path: '/repo/f8.py' } }] });
+    appendJsonl({ step_index: 16, type: 'GENERIC', status: 'DONE', content: 'ok' });
+    const userNudge = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidPlan, transcriptPath }, opts);
+    const userNudgeMsg = userNudge.injectSteps?.[0]?.systemMessage?.systemMessage || '';
+    assert.match(userNudgeMsg, /\[MAGA Fleet · Exploration\] 8 consecutive inline read\/search\/command steps without delegation\./);
+    assert.match(userNudgeMsg, /`scout`.*`runner`/);
+    assert.doesNotMatch(userNudgeMsg, /exit_plan_mode/);
     assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidPlan, transcriptPath }, opts), {}, 'same epoch fires only once');
+
+    // enter_plan_mode boundary triggers Plan Exploration at 6 steps once per epoch
+    const tpEnterPlan = path.join(dirs.root, 'enter-plan-transcript.jsonl');
+    const appendEnterPlan = (obj) => fs.appendFileSync(tpEnterPlan, `${JSON.stringify(obj)}\n`, 'utf8');
+    appendEnterPlan({ step_index: 0, type: 'USER_INPUT', status: 'DONE', content: 'Plan feature' });
+    appendEnterPlan({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'enter_plan_mode', args: {} }] });
+    for (let s = 1; s <= 6; s += 1) {
+      appendEnterPlan({ step_index: s * 2, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'read_file', args: { Path: `/repo/p${s}.mjs` } }] });
+      appendEnterPlan({ step_index: s * 2 + 1, type: 'GENERIC', status: 'DONE', content: 'ok' });
+    }
+    const enterPlanNudge = evaluateHookEvent(
+      { hookEventName: 'PreInvocation', conversationId: 'conv_enter_plan_6', transcriptPath: tpEnterPlan },
+      makeHookOpts(dirs, { transcriptPath: tpEnterPlan })
+    );
+    const enterPlanMsg = enterPlanNudge.injectSteps?.[0]?.systemMessage?.systemMessage || '';
+    assert.match(enterPlanMsg, /\[MAGA Fleet · Plan Exploration\] 6 consecutive inline read\/search steps/);
+    assert.match(enterPlanMsg, /exit_plan_mode/);
+    assert.deepEqual(
+      evaluateHookEvent(
+        { hookEventName: 'PreInvocation', conversationId: 'conv_enter_plan_6', transcriptPath: tpEnterPlan },
+        makeHookOpts(dirs, { transcriptPath: tpEnterPlan })
+      ),
+      {},
+      'enter_plan_mode epoch fires only once'
+    );
+
+    // Bug A regression: missing step_index across a growing >512KB sliding transcript tail must NOT re-trigger
+    const tpTail = path.join(dirs.root, 'sliding-tail-transcript.jsonl');
+    const padBlob = 'x'.repeat(2048);
+    const tailChunks = [];
+    for (let i = 0; i < 270; i += 1) {
+      tailChunks.push(JSON.stringify({ type: 'GENERIC', status: 'DONE', content: `old-${i}-${padBlob}` }));
+    }
+    tailChunks.push(JSON.stringify({ type: 'USER_INPUT', created_at: '2026-12-07T03:00:00Z', content: 'Investigate sliding tail' }));
+    for (let s = 1; s <= 8; s += 1) {
+      tailChunks.push(JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: `2026-12-07T03:00:0${s}Z`, tool_calls: [{ name: 'read_file', args: { Path: `/repo/t${s}.mjs` } }] }));
+      tailChunks.push(JSON.stringify({ type: 'GENERIC', content: `ok-${s}` }));
+    }
+    fs.writeFileSync(tpTail, `${tailChunks.join('\n')}\n`, 'utf8');
+    const cidTail = 'conv_sliding_tail_no_step_idx';
+    const optsTail = makeHookOpts(dirs, { transcriptPath: tpTail });
+    const tailFirst = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidTail, transcriptPath: tpTail }, optsTail);
+    assert.match(tailFirst.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Exploration\] 8 consecutive/);
+    const savedTailConv = JSON.parse(fs.readFileSync(path.join(dirs.pluginDataDir, `${cidTail}.json`), 'utf8'));
+    assert.equal(typeof savedTailConv.fleetNudges?.plannerScoutEpoch, 'string');
+    assert.equal(ensureFleetNudgeState({ fleetNudges: { plannerScoutEpoch: savedTailConv.fleetNudges.plannerScoutEpoch } }).plannerScoutEpoch, savedTailConv.fleetNudges.plannerScoutEpoch);
+
+    // Grow file so tail-512KB slice shifts array index `i` of the SAME USER_INPUT row
+    for (let s = 9; s <= 14; s += 1) {
+      fs.appendFileSync(
+        tpTail,
+        [
+          JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: `2026-12-07T03:01:0${s - 9}Z`, tool_calls: [{ name: 'read_file', args: { Path: `/repo/t${s}.mjs` } }] }),
+          JSON.stringify({ type: 'GENERIC', content: `extra-${s}-${padBlob}` }),
+        ].join('\n') + '\n',
+        'utf8'
+      );
+    }
+    assert.deepEqual(
+      evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidTail, transcriptPath: tpTail }, optsTail),
+      {},
+      'sliding 512KB tail without step_index must keep deterministic epoch key and not re-trigger'
+    );
+
+    // New USER_INPUT without step_index starts a fresh epoch, and boundaryKind='start' requires >=8 steps
+    fs.appendFileSync(tpTail, `${JSON.stringify({ type: 'USER_INPUT', created_at: '2026-12-07T03:05:00Z', content: 'Investigate sliding tail' })}\n`, 'utf8');
+    for (let s = 1; s <= 8; s += 1) {
+      fs.appendFileSync(tpTail, `${JSON.stringify({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: `/repo/n${s}.mjs` } }] })}\n`, 'utf8');
+    }
+    assert.match(
+      evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidTail, transcriptPath: tpTail }, optsTail).injectSteps?.[0]?.systemMessage?.systemMessage || '',
+      /\[MAGA Fleet · Exploration\] 8 consecutive/
+    );
+
+    const tpStart = path.join(dirs.root, 'start-only-transcript.jsonl');
+    for (let s = 1; s <= 7; s += 1) {
+      fs.appendFileSync(tpStart, `${JSON.stringify({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: `/repo/s${s}.mjs` } }] })}\n`, 'utf8');
+    }
+    assert.equal(evaluateFleetPreInvocationNudge({}, tpStart), null, 'start boundary stays quiet at 7 explore steps');
+    fs.appendFileSync(tpStart, `${JSON.stringify({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: '/repo/s8.mjs' } }] })}\n`, 'utf8');
+    const convStart = {};
+    assert.match(evaluateFleetPreInvocationNudge(convStart, tpStart)?.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Exploration\] 8 consecutive/);
+    assert.equal(evaluateFleetPreInvocationNudge(convStart, tpStart), null);
 
     // 2. Context 200k / 300k bands + Rung-1 mutual exclusion
     const tpCtx = path.join(dirs.root, 'ctx-transcript.jsonl');
@@ -1077,6 +1211,164 @@ test('PreInvocation single-channel nudges handle cache_read_tokens+input_tokens 
     assert.equal(convTimeout.escalation.familyEpisodes['ssh:docker:python:smoke.py']?.count, 5);
     assert.equal(convTimeout.consecutiveErrors, 0);
     assert.deepEqual(convTimeout.escalation.errorCounts, {});
+  } finally {
+    dirs.cleanup();
+  }
+});
+
+test('PreToolUse(run_command) Subagent Bounded Wait Guard blocks >120s sleep/polling loops while allowing builds & daemon waits', () => {
+  const dirs = makeTempDirs('fleet-wait-guard-');
+  const opts = makeHookOpts(dirs);
+
+  try {
+    assert.equal(checkSubagentRunCommandWaitGuard('read_file', { Path: '/tmp/a', NotificationTimeoutSeconds: 600 }), null);
+    assert.equal(
+      checkSubagentRunCommandWaitGuard('run_command', {
+        CommandLine: 'while true; do sleep 30; done',
+        NotificationTimeoutSeconds: 600,
+        IsDaemon: true,
+      }),
+      null
+    );
+    assert.equal(
+      checkSubagentRunCommandWaitGuard('run_command', {
+        CommandLine: 'sleep 200',
+        IsDaemon: 'true',
+      }),
+      null
+    );
+
+    // Long NotificationTimeoutSeconds WITHOUT sleep/polling loop (e.g., verifier builds/tests) MUST NOT be blocked
+    for (const allowedTimeout of [180, 300, 600]) {
+      assert.equal(
+        checkSubagentRunCommandWaitGuard('run_command', {
+          CommandLine: 'npm run build && node --test',
+          NotificationTimeoutSeconds: allowedTimeout,
+        }),
+        null,
+        `bare NotificationTimeoutSeconds=${allowedTimeout} without sleep loop must allow`
+      );
+    }
+
+    const deniedCommands = [
+      'ssh gpu "for i in $(seq 1 36); do grep \'step=10/\' train.log && break; sleep 20; done"',
+      'ssh gpu "for i in \\$(seq 1 36); do echo done; sleep 20; done"',
+      'for i in {1..20}; do sleep 10; done',
+      'for i in {1..20..2}; do sleep 15; done',
+      'for i in $(seq 0 2 24); do sleep 10; done',
+      'for i in 1 2 3 4 5 6 7; do sleep 20; done',
+      'for ((i=0; i<20; i++)); do sleep 10; done',
+      'while true; do sleep 15; done',
+      'while :; do grep -q ok app.log && break; sleep 5; done',
+      'while [ 1 ]; do sleep 5; done',
+      'until false; do sleep 5; done',
+      'sleep 180',
+      'sleep 3m',
+      'sleep 1h',
+      "ssh h <<'EOF'\nfor i in $(seq 1 30); do sleep 10; done\nEOF",
+    ];
+    for (const cmd of deniedCommands) {
+      const res = checkSubagentRunCommandWaitGuard('run_command', {
+        CommandLine: cmd,
+        NotificationTimeoutSeconds: 90,
+      });
+      assert.equal(res?.decision, 'deny', `expected deny for subagent wait cmd: ${cmd}`);
+      assert.match(res.reason, /Bounded Wait Guard.*long sleep\/polling loop \(>120s\)/);
+    }
+
+    const allowedArgsList = [
+      { CommandLine: 'for i in 1 2 3; do echo tick; sleep 10; done', NotificationTimeoutSeconds: 90 },
+      { CommandLine: 'for i in {1..6}; do sleep 20; done', NotificationTimeoutSeconds: 120 },
+      { CommandLine: 'for i in $(seq 1 4); do tail -n 5 train.log; sleep 15; done', NotificationTimeoutSeconds: 90 },
+      { CommandLine: 'for x in $ITEMS; do sleep 10; done', NotificationTimeoutSeconds: 90 },
+      { CommandLine: 'sleep 120', NotificationTimeoutSeconds: 120 },
+      { CommandLine: 'python train.py --sleep 300', NotificationTimeoutSeconds: 90 },
+      { CommandLine: 'grep "sleep 200" log.txt', NotificationTimeoutSeconds: 60 },
+      { CommandLine: 'echo "sleep 200"', NotificationTimeoutSeconds: 60 },
+      { CommandLine: "echo 'for i in {1..20}; do sleep 10; done'", NotificationTimeoutSeconds: 60 },
+      { CommandLine: "cat <<'EOF'\nsleep 300\nEOF", NotificationTimeoutSeconds: 60 },
+      { CommandLine: 'ssh gpu \'grep "sleep 200" train.log\'', NotificationTimeoutSeconds: 60 },
+    ];
+    for (const allowedArgs of allowedArgsList) {
+      assert.equal(
+        checkSubagentRunCommandWaitGuard('run_command', allowedArgs),
+        null,
+        `unexpected wait guard deny for: ${allowedArgs.CommandLine}`
+      );
+    }
+
+    for (const gateMode of ['off', 'semi']) {
+      fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: gateMode, opusGateModel: 'opus' }), 'utf8');
+
+      assert.deepEqual(
+        evaluateHookEvent(
+          {
+            hookEventName: 'PreToolUse',
+            conversationId: `conv_verifier_${gateMode}`,
+            isSubagent: true,
+            toolCall: { name: 'run_command', args: { CommandLine: 'npm run build && node --test', NotificationTimeoutSeconds: 300 } },
+          },
+          opts
+        ),
+        { decision: 'allow' },
+        `verifier build with NTS=300 must remain allowed in mode=${gateMode}`
+      );
+
+      const denySshLoop = evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: `conv_child_wait_${gateMode}`,
+          parentConversationId: 'conv_parent_wait_0',
+          toolCall: {
+            name: 'run_command',
+            args: {
+              CommandLine: 'ssh gpu "for i in $(seq 1 36); do grep \'step=10/\' train.log && break; sleep 20; done"',
+              NotificationTimeoutSeconds: 90,
+            },
+          },
+        },
+        opts
+      );
+      assert.equal(denySshLoop.decision, 'deny');
+      assert.match(denySshLoop.reason, /long sleep\/polling loop/);
+
+      for (const safeArgs of [
+        { CommandLine: 'for i in 1 2 3; do echo tick; sleep 10; done', NotificationTimeoutSeconds: 90 },
+        { CommandLine: 'while true; do sleep 30; done', NotificationTimeoutSeconds: 600, IsDaemon: true },
+        { CommandLine: 'python train.py --sleep 300', NotificationTimeoutSeconds: 90 },
+        { CommandLine: 'grep "sleep 200" log.txt', NotificationTimeoutSeconds: 60 },
+      ]) {
+        assert.deepEqual(
+          evaluateHookEvent(
+            {
+              hookEventName: 'PreToolUse',
+              conversationId: `conv_child_wait_${gateMode}`,
+              isSubagent: true,
+              toolCall: { name: 'run_command', args: safeArgs },
+            },
+            opts
+          ),
+          { decision: 'allow' },
+          `expected allow in mode=${gateMode} for ${safeArgs.CommandLine}`
+        );
+      }
+    }
+
+    assert.deepEqual(
+      evaluateHookEvent(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: 'conv_parent_wait_0',
+          toolCall: {
+            name: 'run_command',
+            args: { CommandLine: 'for i in {1..20}; do sleep 10; done', NotificationTimeoutSeconds: 600 },
+          },
+        },
+        opts
+      ),
+      { decision: 'allow' },
+      'parent conversation must not be blocked by subagent Bounded Wait Guard'
+    );
   } finally {
     dirs.cleanup();
   }

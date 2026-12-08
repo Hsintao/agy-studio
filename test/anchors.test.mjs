@@ -11,14 +11,21 @@ const REPO_ROOT = path.resolve(TEST_DIR, '..');
 const realpathNative = fs.realpathSync.native || fs.realpathSync;
 
 const {
+  CHARTER_ID_PREFIXES: GUARD_CHARTER_ID_PREFIXES,
   evaluateActionLoopPostToolUse,
   evaluateLocksPreToolUse,
   evaluatePreInvocationCharterSync,
   evaluateStopBoundary,
+  inspectZombieStandingCron,
   redactSensitiveText,
+  resolveAnchorPaths,
   scanTranscriptTailForCheckpoints,
+  sha1Short,
 } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'studio', 'plugin', 'maga-anchors', 'hooks', 'anchor-guard.mjs')).href
+);
+const { CHARTER_ID_PREFIXES: DISTILL_CHARTER_ID_PREFIXES } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'charter-distill.mjs')).href
 );
 const { updateLineageCharter } = await import(
   pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'lineage-charter.mjs')).href
@@ -221,6 +228,12 @@ test('Pillar 1 & 3B (Pillar 2 Retired): UTF-8 checkpoint cursor, G>=3 nudge, Han
     const synced = syncAnchorsPlugin({}, { stateDir, pluginsDir });
     assert.equal(synced.ok, true);
     assert.equal(synced.installed, true);
+    assert.ok(synced.files.includes('hooks/lib/anchor-paths.mjs'), 'syncAnchorsPlugin copies hooks/lib/anchor-paths.mjs');
+    assert.equal(
+      fs.existsSync(path.join(pluginsDir, 'maga-anchors', 'hooks', 'lib', 'anchor-paths.mjs')),
+      true,
+      'synced hooks/lib/core.gen.mjs must exist on disk'
+    );
     assert.equal(fs.existsSync(path.join(stateDir, 'anchor-proposals')), false, 'syncAnchorsPlugin prunes retired anchor-proposals dir');
 
     // UTF-8 partial trailing line safety on CHECKPOINT scan
@@ -691,13 +704,13 @@ test('Unified Autonomy popover Handoff UI: 1-click launch, double-submit lock, r
     dom.window.__ag_last_metrics = { cascadeId: 'conv-ui-handoff-1', metrics: { compactionCount: 4 } };
     dom.window.__agProjectCall = (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'getAnchorsStatus') {
+      if (action === 'anchors.status.get' || action === 'getAnchorsStatus') {
         return new Promise((resolve) => {
           pendingStatusResolve = () =>
             resolve({ ok: true, compactionCount: 4, proposals: [], repoRoot: '/tmp/maga' });
         });
       }
-      if (action === 'createMilestoneHandoff') {
+      if (action === 'anchors.handoff.create' || action === 'createMilestoneHandoff') {
         return Promise.resolve({
           ok: true,
           mode: 'prompt_ready',
@@ -798,7 +811,7 @@ test('Unified Autonomy popover Handoff UI: 1-click launch, double-submit lock, r
       await new Promise((r) => setTimeout(r, 25));
       const createRpcCount = rpcCalls
         .slice(rpcCountBefore)
-        .filter((c) => c.action === 'createMilestoneHandoff').length;
+        .filter((c) => c.action === 'anchors.handoff.create' || c.action === 'createMilestoneHandoff').length;
       assert.equal(createRpcCount, 1, 'module-scope lock prevents duplicate launches');
       assert.equal(launchCalls.length - launchCountBefore, 1, 'module-scope lock allows only one launch call');
       assert.notEqual(menu.getAttribute('data-open'), 'true');
@@ -940,15 +953,28 @@ test('Must 3: Settings anchorsMode kill switch renders in Advanced Overrides, di
   );
   const { JSDOM } = await import('jsdom');
 
-  const htmlOff = renderAutonomyProfileSection(
-    { autonomyProfile: 'guarded', autoCompactMode: 'semi', opusGateMode: 'semi', anchorsMode: 'off', resumeBannerEnabled: true },
-    { state: { autonomyAdvancedOpen: true }, L: (_zh, en) => en }
+  const viewDom = new JSDOM('<!doctype html><html><body></body></html>');
+  const viewDoc = viewDom.window.document;
+  const renderToHtml = (node) => {
+    if (typeof node === 'string') return node;
+    const box = viewDoc.createElement('div');
+    if (node) box.appendChild(node);
+    return box.innerHTML;
+  };
+
+  const htmlOff = renderToHtml(
+    renderAutonomyProfileSection(
+      { autonomyProfile: 'guarded', autoCompactMode: 'semi', opusGateMode: 'semi', anchorsMode: 'off', resumeBannerEnabled: true },
+      { state: { autonomyAdvancedOpen: true }, L: (_zh, en) => en, doc: viewDoc }
+    )
   );
   assert.match(htmlOff, /data-ms-seg-key="anchorsMode"[^>]*data-ms-seg-val="off"[^>]*aria-checked="true"/);
 
-  const htmlSemi = renderAutonomyProfileSection(
-    { autonomyProfile: 'guarded', autoCompactMode: 'semi', opusGateMode: 'semi', anchorsMode: 'semi', resumeBannerEnabled: true },
-    { state: { autonomyAdvancedOpen: true }, L: (_zh, en) => en }
+  const htmlSemi = renderToHtml(
+    renderAutonomyProfileSection(
+      { autonomyProfile: 'guarded', autoCompactMode: 'semi', opusGateMode: 'semi', anchorsMode: 'semi', resumeBannerEnabled: true },
+      { state: { autonomyAdvancedOpen: true }, L: (_zh, en) => en, doc: viewDoc }
+    )
   );
   assert.match(htmlSemi, /data-ms-seg-key="anchorsMode"[^>]*data-ms-seg-val="semi"[^>]*aria-checked="true"/);
 
@@ -1342,7 +1368,7 @@ test('anchors-service resolves primary repos, nested subdirs, and linked worktre
   const wtDir = path.join(wtParent, 'feat-wt');
   const nestedInRepo = path.join(repo, 'src', 'deep');
   const nestedInWt = path.join(wtDir, 'pkg', 'sub');
-  const nonGitDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-anc-nogit-')));
+  const nonGitDir = path.join(stateDir, 'unavailable-project');
   try {
     fs.mkdirSync(nestedInRepo, { recursive: true });
     execFileSync('git', ['-C', repo, 'worktree', 'add', '-b', 'feat/fs-root', wtDir], { stdio: 'ignore' });
@@ -1363,7 +1389,6 @@ test('anchors-service resolves primary repos, nested subdirs, and linked worktre
     fs.rmSync(repo, { recursive: true, force: true });
     fs.rmSync(stateDir, { recursive: true, force: true });
     fs.rmSync(wtParent, { recursive: true, force: true });
-    fs.rmSync(nonGitDir, { recursive: true, force: true });
   }
 });
 
@@ -1378,7 +1403,26 @@ test('PreInvocation charter sync: injects once per charter revision on lineage h
     path.join(REPO_ROOT, 'studio', 'plugin', 'maga-anchors', 'hooks', 'anchor-guard.mjs'),
     'utf8'
   );
-  assert.equal(/from\s+['"]\.\.?\//.test(guardSrc), false, 'anchor-guard.mjs must have zero external relative imports');
+  assert.equal(/from\s+['"]\.\.\//.test(guardSrc), false, 'anchor-guard.mjs must have zero external ../ relative imports');
+  for (const m of guardSrc.matchAll(/^\s*(?:import|export)\s+(?:[^'"`;]*?\s+from\s+)?['"]([^'"]+)['"]/gm)) {
+    const spec = m[1];
+    assert.ok(
+      spec.startsWith('node:') || spec.startsWith('./lib/'),
+      `anchor-guard.mjs must stay standalone (node: or ./lib/* only): unexpected import '${spec}'`
+    );
+  }
+  const guardLines = guardSrc.split('\n').length;
+  assert.ok(guardLines < 1650, `anchor-guard.mjs must stay < 1650 lines (got ${guardLines})`);
+
+  const helperSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'studio', 'plugin', 'maga-anchors', 'hooks', 'lib', 'core.gen.mjs'),
+    'utf8'
+  );
+  assert.equal(/from\s+['"]\.\.?\//.test(helperSrc), false, 'hooks/lib/core.gen.mjs must have zero relative imports');
+  for (const m of helperSrc.matchAll(/^\s*(?:import|export)\s+(?:[^'"`;]*?\s+from\s+)?['"]([^'"]+)['"]/gm)) {
+    const spec = m[1];
+    assert.ok(spec.startsWith('node:'), `hooks/lib/core.gen.mjs must use Node built-ins only: unexpected import '${spec}'`);
+  }
 
   clearPendingHandoffNonces();
   const stateDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-preinv-state-')));
@@ -1445,5 +1489,664 @@ test('PreInvocation charter sync: injects once per charter revision on lineage h
   } finally {
     clearPendingHandoffNonces();
     fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('PreInvocation parity & anchors-service conv-worktrees: distilled milestones/guardrails/tombstones, legacy inv dismissal, repoRoot lookup & persist', () => {
+  assert.deepEqual(GUARD_CHARTER_ID_PREFIXES, DISTILL_CHARTER_ID_PREFIXES);
+
+  const repo = createTempGitRepo();
+  const stateDir = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-anc-parity-')));
+  const wtParent = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-anc-wt-parity-')));
+  const wtDir = path.join(wtParent, 'feat-parity');
+  const brainDir = path.join(stateDir, 'brain');
+  const conversationsDir = path.join(stateDir, 'conversations');
+  const opts = { stateDir, brainDir, conversationsDir };
+
+  try {
+    execFileSync('git', ['-C', repo, 'worktree', 'add', '-b', 'feat/parity', wtDir], { stdio: 'ignore' });
+    const cid = 'conv-parity-1';
+    fs.mkdirSync(path.join(stateDir, 'conv-worktrees'), { recursive: true });
+    fs.writeFileSync(
+      path.join(stateDir, 'conv-worktrees', `${cid}.json`),
+      JSON.stringify({ schema: 1, cid, worktreePath: wtDir, repoRoot: repo }),
+      'utf8'
+    );
+    fs.mkdirSync(path.join(brainDir, cid, '.system_generated', 'logs'), { recursive: true });
+    fs.writeFileSync(
+      path.join(brainDir, cid, '.system_generated', 'logs', 'transcript_full.jsonl'),
+      [
+        { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '<USER_REQUEST>Goal with conv-worktree persistence</USER_REQUEST>' },
+        { step_index: 2, source: 'SYSTEM', type: 'CHECKPOINT', content: '## Task Overview\nKeep parity' },
+      ]
+        .map((s) => JSON.stringify(s))
+        .join('\n') + '\n',
+      'utf8'
+    );
+    fs.mkdirSync(path.join(stateDir, 'anchors-data'), { recursive: true });
+    fs.writeFileSync(path.join(stateDir, 'anchors-data', `${cid}.json`), JSON.stringify({ transcriptCheckpoints: 1 }), 'utf8');
+
+    // getAnchorsStatus resolves repoRoot from conv-worktrees without mainRoot and persists charter watermarks by default
+    const st = getAnchorsStatus({ cascadeId: cid }, opts);
+    assert.equal(st.repoRoot, repo);
+    const charterPath = path.join(stateDir, 'lineage-charter', `${cid}.json`);
+    assert.equal(fs.existsSync(charterPath), true, 'getAnchorsStatus persists charter file by default');
+
+    // Write distilled v3 derivedSummary + 10 milestones + stable IDs + dismissed legacy inv & dtomb
+    const grdKeep = 'Keep pure DOM rendering';
+    const grdDismissLegacy = 'Legacy invariant dismissed via inv prefix';
+    const grdDismissStable = 'Tweaked guardrail dismissed via inherited id';
+    const tombKeep = 'Avoid sync git on main loop';
+    const tombDismiss = 'Dismissed dead end with extra   spaces';
+    const msDistilled = Array.from({ length: 10 }, (_, idx) => ({
+      id: `dms:H${idx}:m${idx}`,
+      stage: `H${idx}`,
+      text: `Distilled step ${idx}`,
+      status: idx < 9 ? 'done' : 'active',
+      hopIndex: idx,
+      source: 'distilled',
+    }));
+
+    fs.writeFileSync(
+      charterPath,
+      JSON.stringify(
+        {
+          schema: 1,
+          rootCid: cid,
+          revision: 3,
+          rootUserGoal: 'Raw root goal',
+          milestones: [
+            { id: 'dms:H9:m9', stage: 'H9', text: 'Distilled step 9', status: 'done', hopIndex: 9, source: 'distilled', updatedAtMs: 100 },
+            { id: 'ms:u:custom', text: 'User custom final step', status: 'pending', hopIndex: 9, source: 'user', updatedAtMs: 200 },
+          ],
+          dismissedIds: [
+            'dms:H0:m0',
+            `inv:${sha1Short(grdDismissLegacy)}`,
+            'dgrd:stable-inherited-id',
+            `dtomb:${sha1Short('Dismissed dead end with extra spaces')}`,
+          ],
+          derivedSummary: {
+            distillVersion: 3,
+            goal: 'Distilled overarching project goal',
+            milestones: msDistilled,
+            guardrails: [grdKeep, grdDismissLegacy, grdDismissStable],
+            guardrailIds: {
+              [grdKeep]: `dgrd:${sha1Short(grdKeep)}`,
+              [grdDismissLegacy]: `dgrd:${sha1Short(grdDismissLegacy)}`,
+              [grdDismissStable]: 'dgrd:stable-inherited-id',
+            },
+            tombstones: [tombKeep, tombDismiss],
+            tombstoneIds: {
+              [tombKeep]: `dtomb:${sha1Short(tombKeep)}`,
+              [tombDismiss]: `dtomb:${sha1Short('Dismissed dead end with extra spaces')}`,
+            },
+            activeInvariants: ['Should NOT show when guardrails array exists'],
+          },
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+
+    const inj = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cid }, opts);
+    const msg = inj?.injectSteps?.[0]?.systemMessage?.systemMessage || '';
+    assert.match(msg, /Goal: Distilled overarching project goal/);
+    assert.match(msg, /\[✓\] \[H9\] Distilled step 9/, 'reflects user-toggled status from charter.milestones on distilled milestone');
+    assert.match(msg, /User custom final step/, 'keeps >8 recent milestones so active tip & user items are not cut off');
+    assert.doesNotMatch(msg, /Distilled step 0/, 'respects dismissed distilled milestone');
+    assert.match(msg, /Keep pure DOM rendering/);
+    assert.doesNotMatch(msg, /Legacy invariant dismissed/, 'legacy inv: dismissal suppresses matching guardrail');
+    assert.doesNotMatch(msg, /Tweaked guardrail dismissed/, 'guardrailIds stable ID dismissal suppresses tweaked guardrail');
+    assert.doesNotMatch(msg, /Should NOT show/, 'does not mix activeInvariants when guardrails array exists');
+    assert.match(msg, /Avoid sync git on main loop/);
+    assert.doesNotMatch(msg, /Dismissed dead end/, 'cleaned tombstone hash dismissal suppresses tombstone');
+  } finally {
+    try {
+      execFileSync('git', ['-C', repo, 'worktree', 'remove', '--force', wtDir], { stdio: 'ignore' });
+    } catch {}
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(stateDir, { recursive: true, force: true });
+    fs.rmSync(wtParent, { recursive: true, force: true });
+  }
+});
+
+test('A1: Zombie standing cron self-revocation, archived soft notice, human single-turn exempt, daemon/timer exemptions & hermetic paths', () => {
+  const hooksCfg = JSON.parse(
+    fs.readFileSync(path.join(REPO_ROOT, 'studio', 'plugin', 'maga-anchors', 'hooks.json'), 'utf8')
+  );
+  const preMatcher = hooksCfg['maga-anchors'].PreToolUse[0].matcher;
+  const postMatcher = hooksCfg['maga-anchors'].PostToolUse[0].matcher;
+  for (const t of ['schedule', 'invoke_subagent', 'send_message', 'swarm', 'call_mcp_tool']) {
+    assert.match(preMatcher, new RegExp(`\\b${t}\\b`), `PreToolUse matcher includes ${t}`);
+  }
+  assert.doesNotMatch(preMatcher, /\bmanage_task\b/, 'PreToolUse matcher must NOT include manage_task');
+  assert.match(postMatcher, /\bschedule\b/, 'PostToolUse matcher includes schedule');
+  assert.match(postMatcher, /\bmanage_task\b/, 'PostToolUse matcher includes manage_task');
+
+  const root = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-zombie-cron-')));
+  const stateDir = path.join(root, 'anti-claude');
+  const brainDir = path.join(root, 'brain');
+  const conversationsDir = path.join(root, 'conversations');
+  const annotationsDir = path.join(root, 'annotations');
+  const pluginDataDir = path.join(stateDir, 'anchors-data');
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(annotationsDir, { recursive: true });
+  fs.mkdirSync(pluginDataDir, { recursive: true });
+
+  const resolvedFromAg = resolveAnchorPaths({ antigravityDir: root });
+  assert.equal(resolvedFromAg.annotationsDir, annotationsDir);
+  assert.equal(resolvedFromAg.stateDir, stateDir);
+  assert.equal(resolvedFromAg.brainDir, brainDir);
+  const winStylePaths = resolveAnchorPaths({ antigravityDir: path.join(root, '用户目录', 'antigravity') });
+  assert.equal(winStylePaths.annotationsDir, path.join(root, '用户目录', 'antigravity', 'annotations'));
+
+  const baseOpts = { stateDir, brainDir, conversationsDir, annotationsDir, pluginDataDir, now: 1_700_000_000_000 };
+  const writeTx = (cid, rows, fileName = 'transcript_full.jsonl') => {
+    const dir = path.join(brainDir, cid, '.system_generated', 'logs');
+    fs.mkdirSync(dir, { recursive: true });
+    const p = path.join(dir, fileName);
+    fs.writeFileSync(p, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`, 'utf8');
+    return p;
+  };
+  const writeState = (cid, data) => {
+    fs.writeFileSync(path.join(pluginDataDir, `${cid}.json`), JSON.stringify(data, null, 2), 'utf8');
+  };
+  const readState = (cid) => JSON.parse(fs.readFileSync(path.join(pluginDataDir, `${cid}.json`), 'utf8'));
+  const writePbtxt = (cid, body) => {
+    fs.writeFileSync(path.join(annotationsDir, `${cid}.pbtxt`), body, 'utf8');
+  };
+
+  try {
+    // 1. O(1) fast path: neither retiredParentSchedules nor archived:true -> inactive even without transcript
+    assert.deepEqual(
+      inspectZombieStandingCron('cid-fresh-01', {}, resolveAnchorPaths(baseOpts), {}, baseOpts),
+      { active: false }
+    );
+
+    // 2. PostToolUse(schedule) tracking + bounding to 32 + manage_task(kill)
+    const cidTrack = 'cid-track-32';
+    for (let i = 1; i <= 36; i += 1) {
+      evaluateActionLoopPostToolUse(
+        {
+          hookEventName: 'PostToolUse',
+          conversationId: cidTrack,
+          toolCall: { name: 'schedule', args: { CronExpression: '*/5 * * * *', IsDaemon: i % 2 === 0 } },
+          toolResult: {
+            output: `Created At: 2026-12-06\nTool is running as a background task with task id: ${cidTrack}/task-${i}`,
+          },
+        },
+        { ...baseOpts, now: 1000 + i }
+      );
+    }
+    const trackState = readState(cidTrack);
+    const trackedKeys = Object.keys(trackState.knownCronTaskIds || {});
+    assert.equal(trackedKeys.length, 32, 'knownCronTaskIds bounded to latest 32 entries');
+    assert.equal(trackState.knownCronTaskIds[`${cidTrack}/task-1`], undefined);
+    assert.deepEqual(trackState.knownCronTaskIds[`${cidTrack}/task-36`], {
+      cron: true,
+      daemon: true,
+      recordedAt: 1036,
+      createdAt: 1036,
+      fromScan: false,
+    });
+    assert.deepEqual(trackState.knownCronTaskIds[`${cidTrack}/task-35`], {
+      cron: true,
+      daemon: false,
+      recordedAt: 1035,
+      createdAt: 1035,
+      fromScan: false,
+    });
+    evaluateActionLoopPostToolUse(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidTrack,
+        toolCall: { name: 'manage_task', args: { Action: 'kill', TaskId: `${cidTrack}/task-35` } },
+        toolResult: { output: 'Task cancelled.' },
+      },
+      { ...baseOpts, now: 2000 }
+    );
+    assert.equal(readState(cidTrack).killedCronTaskIds[`${cidTrack}/task-35`], 2000);
+
+    // 3. retired_deny: PreInvocation merges with charter (and works at rev=0), PreToolUse blocks all matched tools,
+    //    USER_EXPLICIT allows single turn WITHOUT deleting retiredParentSchedules, next cron tick catches again,
+    //    and Stop warns until manage_task(kill) runs!
+    const cidRet = 'cid-retired-cron';
+    const txRet = writeTx(cidRet, [
+      { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-06T01:00:00Z', content: 'Monitor build' },
+      {
+        step_index: 2,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-06T01:00:05Z',
+        tool_calls: [{ name: 'schedule', args: { CronExpression: '"*/5 * * * *"', Prompt: '"check"' } }],
+      },
+      {
+        step_index: 3,
+        source: 'MODEL',
+        type: 'GENERIC',
+        created_at: '2026-12-06T01:00:06Z',
+        content: `Tool is running as a background task with task id: ${cidRet}/task-3`,
+      },
+      {
+        step_index: 4,
+        source: 'SYSTEM',
+        type: 'SYSTEM_MESSAGE',
+        created_at: '2026-12-06T01:05:00Z',
+        content: `The following is a <SYSTEM_MESSAGE>\n<SYSTEM_MESSAGE>\n[Message] sender=${cidRet}/task-3 content=tick 1\n</SYSTEM_MESSAGE>`,
+      },
+    ]);
+    writeState(cidRet, { retiredParentSchedules: { toCid: 'cid-successor-99', retiredAt: Date.parse('2026-12-06T01:02:00Z') } });
+
+    // PreInvocation works even with no charter (rev=0)
+    const preNoCharter = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidRet, transcriptPath: txRet }, baseOpts);
+    assert.equal(preNoCharter.injectSteps?.length, 1);
+    assert.match(preNoCharter.injectSteps[0].systemMessage.systemMessage, /cid-successor-99/);
+    assert.match(preNoCharter.injectSteps[0].systemMessage.systemMessage, /task-3/);
+
+    // PreInvocation merges (appends) alongside charter sync without overwriting charter injectSteps
+    fs.mkdirSync(path.join(stateDir, 'lineage-charter'), { recursive: true });
+    fs.writeFileSync(
+      path.join(stateDir, 'lineage-charter', `${cidRet}.json`),
+      JSON.stringify({ schema: 1, rootCid: cidRet, revision: 2, userGoalOverride: 'Charter Goal Keep' }),
+      'utf8'
+    );
+    const preMerged = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidRet, transcriptPath: txRet }, baseOpts);
+    assert.equal(preMerged.injectSteps?.length, 2, 'charter step and zombie cron step both preserved');
+    assert.match(preMerged.injectSteps[0].systemMessage.systemMessage, /Charter Goal Keep/);
+    assert.match(preMerged.injectSteps[1].systemMessage.systemMessage, /manage_task/);
+
+    // PreToolUse blocks mutating, shell, and delegating tools while allowing manage_task
+    for (const [tName, tArgs] of [
+      ['run_command', { CommandLine: 'ls -la' }],
+      ['edit_file', { Path: path.join(root, 'foo.txt') }],
+      ['schedule', { DurationSeconds: 60, Prompt: 'wait' }],
+      ['invoke_subagent', { TypeName: 'self', Role: 'scout', Prompt: 'hi' }],
+      ['send_message', { Recipient: 'peer', Message: 'hi' }],
+      ['swarm', { action: 'status' }],
+      ['call_mcp_tool', { ServerName: 's', ToolName: 't', Arguments: {} }],
+    ]) {
+      const denied = evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidRet, cwd: root, transcriptPath: txRet, toolCall: { name: tName, args: tArgs } },
+        baseOpts
+      );
+      assert.equal(denied.decision, 'deny', `retired_deny must block ${tName}`);
+      assert.match(denied.reason, /task-3/);
+    }
+    assert.equal(readState(cidRet).zombieCronDenyCount, 7);
+    assert.deepEqual(
+      evaluateLocksPreToolUse(
+        {
+          hookEventName: 'PreToolUse',
+          conversationId: cidRet,
+          cwd: root,
+          transcriptPath: txRet,
+          toolCall: { name: 'manage_task', args: { Action: 'kill', TaskId: `${cidRet}/task-3` } },
+        },
+        baseOpts
+      ),
+      { decision: 'allow' }
+    );
+
+    // Stop emits warning if model stopped without manage_task(kill)
+    const stopWarn = evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cidRet, transcriptPath: txRet }, baseOpts);
+    assert.equal(stopWarn.systemMessage, '');
+    assert.match(stopWarn.metadata?.user_markdown || '', /task-3/);
+
+    // Human replies once -> single turn allowed WITHOUT deleting retiredParentSchedules!
+    const rowsAfterHuman = [
+      ...fs.readFileSync(txRet, 'utf8').trim().split('\n').map((l) => JSON.parse(l)),
+      { step_index: 5, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-12-06T01:06:00Z', content: 'Check one log quickly' },
+    ];
+    writeTx(cidRet, rowsAfterHuman);
+    assert.deepEqual(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidRet, cwd: root, transcriptPath: txRet, toolCall: { name: 'run_command', args: { CommandLine: 'git status' } } },
+        baseOpts
+      ),
+      { decision: 'allow' }
+    );
+    assert.equal(readState(cidRet).retiredParentSchedules?.toCid, 'cid-successor-99', 'must NOT delete retiredParentSchedules on human reply');
+    assert.deepEqual(evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidRet, transcriptPath: txRet }, baseOpts), {});
+
+    // Next cron tick arrives after human turn -> caught again!
+    const rowsNextTick = [
+      ...rowsAfterHuman,
+      {
+        step_index: 6,
+        source: 'SYSTEM',
+        type: 'SYSTEM_MESSAGE',
+        created_at: '2026-12-06T01:10:00Z',
+        content: `<SYSTEM_MESSAGE>\n[Message] sender=${cidRet}/task-3 content=tick 2\n</SYSTEM_MESSAGE>`,
+      },
+    ];
+    writeTx(cidRet, rowsNextTick);
+    assert.equal(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidRet, cwd: root, transcriptPath: txRet, toolCall: { name: 'run_command', args: { CommandLine: 'echo hi' } } },
+        baseOpts
+      ).decision,
+      'deny'
+    );
+
+    // Model runs manage_task(kill) in this turn -> Stop does NOT emit unkilled warning
+    writeTx(cidRet, [
+      ...rowsNextTick,
+      {
+        step_index: 7,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-06T01:10:05Z',
+        tool_calls: [{ name: 'manage_task', args: { Action: 'kill', TaskId: `${cidRet}/task-3` } }],
+      },
+    ]);
+    assert.deepEqual(evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cidRet, transcriptPath: txRet }, baseOpts), {});
+
+    // 4. archived_soft (archived:true only, no retiredParentSchedules): NEVER denies, emits once per tick in Stop
+    const cidArch = 'cid-archived-soft';
+    writePbtxt(cidArch, 'title:"Old"  archived:true  pinned:false\n');
+    const archRows = [
+      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'schedule', args: { CronExpression: '*/10 * * * *' } }] },
+      { step_index: 2, source: 'MODEL', type: 'GENERIC', content: `Task id: ${cidArch}/task-2` },
+      { step_index: 3, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\n[Message] sender=${cidArch}/task-2 content=ping\n</SYSTEM_MESSAGE>` },
+    ];
+    const txArch = writeTx(cidArch, archRows);
+    assert.deepEqual(evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidArch, transcriptPath: txArch }, baseOpts), {});
+    assert.deepEqual(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidArch, cwd: root, transcriptPath: txArch, toolCall: { name: 'run_command', args: { CommandLine: 'npm test' } } },
+        baseOpts
+      ),
+      { decision: 'allow' }
+    );
+    const soft1 = evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cidArch, transcriptPath: txArch }, baseOpts);
+    assert.equal(soft1.systemMessage, '');
+    assert.match(soft1.metadata?.user_markdown || '', /task-2/);
+    assert.deepEqual(
+      evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cidArch, transcriptPath: txArch }, baseOpts),
+      {},
+      'archived_soft emits only once per cron tick'
+    );
+    // New tick step triggers soft notice once again
+    writeTx(cidArch, [
+      ...archRows,
+      { step_index: 4, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\n[Message] sender=${cidArch}/task-2 content=ping 2\n</SYSTEM_MESSAGE>` },
+    ]);
+    const soft2 = evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cidArch, transcriptPath: txArch }, baseOpts);
+    assert.match(soft2.metadata?.user_markdown || '', /task-2/);
+
+    // 5. Daemon cron exempt ONLY on archived_soft; on retiredParentSchedules (explicit schedule handover), CronExpression+IsDaemon is intercepted!
+    // (Matches real b2ea9195/b45f07a6/647cabbd multi-turn monitoring crons which pass IsDaemon:true). DurationSeconds/bg run_command/unknown/child remain exempt.
+    const cidArchDaemon = 'cid-arch-daemon';
+    writePbtxt(cidArchDaemon, 'archived: true\n');
+    const txArchDaemon = writeTx(cidArchDaemon, [
+      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'schedule', args: { CronExpression: '*/3 * * * *', IsDaemon: true } }] },
+      { step_index: 2, source: 'MODEL', type: 'GENERIC', content: `task id: ${cidArchDaemon}/task-2` },
+      { step_index: 3, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\nsender=${cidArchDaemon}/task-2\n</SYSTEM_MESSAGE>` },
+    ]);
+    assert.deepEqual(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidArchDaemon, cwd: root, transcriptPath: txArchDaemon, toolCall: { name: 'run_command', args: { CommandLine: 'npm test' } } },
+        baseOpts
+      ),
+      { decision: 'allow' }
+    );
+    assert.deepEqual(evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cidArchDaemon, transcriptPath: txArchDaemon }, baseOpts), {});
+
+    const cidRetDaemon = 'cid-ret-daemon';
+    writeState(cidRetDaemon, { retiredParentSchedules: { toCid: 'cid-next', retiredAt: 100 } });
+    const txRetDaemon = writeTx(cidRetDaemon, [
+      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'schedule', args: { CronExpression: '*/3 * * * *', IsDaemon: 'true' } }] },
+      { step_index: 2, source: 'MODEL', type: 'GENERIC', content: `task id: ${cidRetDaemon}/task-2` },
+      { step_index: 3, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\nsender=${cidRetDaemon}/task-2\n</SYSTEM_MESSAGE>` },
+    ]);
+    const retDaemonPre = evaluateLocksPreToolUse(
+      { hookEventName: 'PreToolUse', conversationId: cidRetDaemon, cwd: root, transcriptPath: txRetDaemon, toolCall: { name: 'run_command', args: { CommandLine: 'npm test' } } },
+      baseOpts
+    );
+    assert.equal(retDaemonPre.decision, 'deny');
+    assert.match(retDaemonPre.reason, /task-2/);
+    assert.equal(readState(cidRetDaemon).zombieCronDenyCount, 1);
+    const retDaemonInv = evaluatePreInvocationCharterSync({ hookEventName: 'PreInvocation', conversationId: cidRetDaemon, transcriptPath: txRetDaemon }, baseOpts);
+    assert.match(retDaemonInv?.injectSteps?.[0]?.systemMessage?.systemMessage || '', /manage_task/);
+    const retDaemonStop = evaluateStopBoundary({ hookEventName: 'Stop', conversationId: cidRetDaemon, transcriptPath: txRetDaemon }, baseOpts);
+    assert.match(retDaemonStop?.metadata?.user_markdown || '', /task-2/);
+
+    const cidDuration = 'cid-ret-duration';
+    writeState(cidDuration, { retiredParentSchedules: { toCid: 'cid-next', retiredAt: 100 } });
+    const txDuration = writeTx(cidDuration, [
+      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'schedule', args: { DurationSeconds: 120, Prompt: 'once' } }] },
+      { step_index: 2, source: 'MODEL', type: 'GENERIC', content: `task id: ${cidDuration}/task-2` },
+      { step_index: 3, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\nsender=${cidDuration}/task-2\n</SYSTEM_MESSAGE>` },
+    ]);
+    assert.deepEqual(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidDuration, cwd: root, transcriptPath: txDuration, toolCall: { name: 'run_command', args: { CommandLine: 'npm test' } } },
+        baseOpts
+      ),
+      { decision: 'allow' }
+    );
+
+    const cidBgCmd = 'cid-ret-bgcmd';
+    writeState(cidBgCmd, { retiredParentSchedules: { toCid: 'cid-next', retiredAt: 100 } });
+    const txBgCmd = writeTx(cidBgCmd, [
+      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'python train.py', WaitMsBeforeAsync: 5000 } }] },
+      { step_index: 2, source: 'MODEL', type: 'GENERIC', content: `Tool is running as a background task with task id: ${cidBgCmd}/task-2` },
+      { step_index: 3, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\nsender=${cidBgCmd}/task-2\n</SYSTEM_MESSAGE>` },
+    ]);
+    assert.deepEqual(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidBgCmd, cwd: root, transcriptPath: txBgCmd, toolCall: { name: 'run_command', args: { CommandLine: 'cat train.log' } } },
+        baseOpts
+      ),
+      { decision: 'allow' }
+    );
+
+    // Unknown taskId: fail-open on archived_soft, fall back to legacyScheduleHandover on retired_deny,
+    // cache negative scan per tick in `lastUnknownCronTick`, and detect `Task Description: Cron:` GENERIC rows.
+    const cidUnknown = 'cid-ret-unknown';
+    writeState(cidUnknown, { retiredParentSchedules: { toCid: 'cid-next', retiredAt: 100 } });
+    const txUnknown = writeTx(cidUnknown, [
+      { step_index: 99, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\nsender=system other=1 sender=${cidUnknown}/task-99\n</SYSTEM_MESSAGE>` },
+    ]);
+    assert.deepEqual(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidUnknown, cwd: root, transcriptPath: txUnknown, toolCall: { name: 'run_command', args: { CommandLine: 'git status' } } },
+        baseOpts
+      ),
+      { decision: 'allow' }
+    );
+    assert.equal(readState(cidUnknown).lastUnknownCronTick, `${cidUnknown}/task-99:s99:0`);
+    const unknownEditDeny = evaluateLocksPreToolUse(
+      { hookEventName: 'PreToolUse', conversationId: cidUnknown, cwd: root, transcriptPath: txUnknown, toolCall: { name: 'edit_file', args: { Path: path.join(root, 'a.txt') } } },
+      baseOpts
+    );
+    assert.equal(unknownEditDeny.decision, 'deny');
+    assert.match(unknownEditDeny.reason, /cid-next/);
+
+    // Post-retirement cron created AFTER retiredAt (via PostToolUse OR transcript created_at) is exempt across ticks,
+    // while a pre-retirement scanned cron without created_at (fromScan:true, createdAt:0) stays denied on Tick 2+.
+    const cidPostRet = 'cid-post-ret-new-cron';
+    writeState(cidPostRet, { retiredParentSchedules: { toCid: 'cid-next', retiredAt: 5_000 } });
+    evaluateActionLoopPostToolUse(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: cidPostRet,
+        toolCall: { name: 'schedule', args: { CronExpression: '*/5 * * * *' } },
+        toolResult: { output: `task id: ${cidPostRet}/task-10` },
+      },
+      { ...baseOpts, now: 6_000 }
+    );
+    const txPostRet = writeTx(cidPostRet, [
+      { step_index: 10, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', created_at: '1970-01-01T00:00:07.000Z', content: `<SYSTEM_MESSAGE>\nsender=${cidPostRet}/task-10\n</SYSTEM_MESSAGE>` },
+    ]);
+    assert.deepEqual(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidPostRet, cwd: root, transcriptPath: txPostRet, toolCall: { name: 'edit_file', args: { Path: path.join(root, 'a.txt') } } },
+        { ...baseOpts, now: 8_000 }
+      ),
+      { decision: 'allow' },
+      'post-retirement cron created after retiredAt is exempt'
+    );
+
+    const cidPreRetNoTs = 'cid-pre-ret-nots';
+    writeState(cidPreRetNoTs, { retiredParentSchedules: { toCid: 'cid-next', retiredAt: 5_000 } });
+    const txPreRetNoTs = writeTx(cidPreRetNoTs, [
+      { step_index: 1, source: 'MODEL', type: 'GENERIC', content: `Task id: ${cidPreRetNoTs}/task-4\nTask Description: Cron: */5 * * * *` },
+      { step_index: 2, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\nsender=system sender=${cidPreRetNoTs}/task-4\n</SYSTEM_MESSAGE>` },
+    ]);
+    assert.equal(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidPreRetNoTs, cwd: root, transcriptPath: txPreRetNoTs, toolCall: { name: 'edit_file', args: { Path: path.join(root, 'a.txt') } } },
+        { ...baseOpts, now: 9_000 }
+      ).decision,
+      'deny',
+      'Tick 1 scanned cron via Task Description: Cron: + matchAll sender is denied'
+    );
+    assert.equal(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidPreRetNoTs, cwd: root, transcriptPath: txPreRetNoTs, toolCall: { name: 'edit_file', args: { Path: path.join(root, 'a.txt') } } },
+        { ...baseOpts, now: 10_000 }
+      ).decision,
+      'deny',
+      'Tick 2 cached fromScan cron without created_at stays denied (recordedAt not conflated with createdAt)'
+    );
+
+    // Child/subagent conversation is always exempt (I10)
+    assert.deepEqual(
+      evaluateLocksPreToolUse(
+        { hookEventName: 'PreToolUse', conversationId: cidRet, isSubagent: true, parentConversationId: 'parent-1', cwd: root, transcriptPath: txRet, toolCall: { name: 'run_command', args: { CommandLine: 'echo ok' } } },
+        baseOpts
+      ),
+      { decision: 'allow' }
+    );
+
+    // 6. Chunked >256KB transcript scan decodes multi-byte UTF-8 safely beyond 64KB tail
+    const cidBig = 'cid-chunk-utf8';
+    writeState(cidBig, { retiredParentSchedules: { toCid: 'cid-next', retiredAt: 100 } });
+    const padStr = '中文边界测试'.repeat(6000);
+    const bigLines = [
+      JSON.stringify({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'schedule', args: { CronExpression: '*/5 * * * *' } }] }),
+      JSON.stringify({ step_index: 2, source: 'MODEL', type: 'GENERIC', content: `task id: ${cidBig}/task-2` }),
+      JSON.stringify({ step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', content: padStr }),
+      JSON.stringify({ step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', content: padStr }),
+      JSON.stringify({ step_index: 5, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\nsender=${cidBig}/task-2\n</SYSTEM_MESSAGE>` }),
+    ];
+    const txBig = path.join(brainDir, cidBig, '.system_generated', 'logs', 'transcript_full.jsonl');
+    fs.mkdirSync(path.dirname(txBig), { recursive: true });
+    fs.writeFileSync(txBig, `${bigLines.join('\n')}\n`, 'utf8');
+    const bigDenied = evaluateLocksPreToolUse(
+      { hookEventName: 'PreToolUse', conversationId: cidBig, cwd: root, transcriptPath: txBig, toolCall: { name: 'run_command', args: { CommandLine: 'echo x' } } },
+      baseOpts
+    );
+    assert.equal(bigDenied.decision, 'deny');
+    assert.match(bigDenied.reason, /task-2/);
+
+    // 7. Compact `transcript.jsonl` is preferred over bulky `transcript_full.jsonl` when thinking pushes SYSTEM_MESSAGE beyond tail window
+    const cidPreferCompact = 'cid-prefer-compact';
+    writeState(cidPreferCompact, {
+      retiredParentSchedules: { toCid: 'cid-next', retiredAt: 100 },
+      knownCronTaskIds: { [`${cidPreferCompact}/task-7`]: { cron: true, daemon: false, recordedAt: 100 } },
+    });
+    const compactPath = writeTx(
+      cidPreferCompact,
+      [
+        { step_index: 1, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\nsender=${cidPreferCompact}/task-7\n</SYSTEM_MESSAGE>` },
+        { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'tick reply' },
+      ],
+      'transcript.jsonl'
+    );
+    const fullOverflowPad = '思维链超长填充'.repeat(55000);
+    writeTx(
+      cidPreferCompact,
+      [
+        { step_index: 1, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: `<SYSTEM_MESSAGE>\nsender=${cidPreferCompact}/task-7\n</SYSTEM_MESSAGE>` },
+        { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', thinking: fullOverflowPad, content: 'tick reply' },
+      ],
+      'transcript_full.jsonl'
+    );
+    const compactPrefDeny = evaluateLocksPreToolUse(
+      { hookEventName: 'PreToolUse', conversationId: cidPreferCompact, cwd: root, toolCall: { name: 'run_command', args: { CommandLine: 'echo x' } } },
+      baseOpts
+    );
+    assert.equal(compactPrefDeny.decision, 'deny');
+    assert.match(compactPrefDeny.reason, /task-7/);
+    assert.ok(fs.existsSync(compactPath));
+
+    // 8. PLUGIN_DATA split-brain bridge: daemon writes retiredParentSchedules to stateDir/anchors-data while hook runs with separate pluginDataDir
+    const splitPluginDir = path.join(root, 'native-plugin-data', 'maga-anchors');
+    fs.mkdirSync(splitPluginDir, { recursive: true });
+    const cidSplit = 'cid-plugin-data-split';
+    writeState(cidSplit, { retiredParentSchedules: { toCid: 'cid-successor-split', retiredAt: 100 } });
+    const splitDeny = evaluateLocksPreToolUse(
+      { hookEventName: 'PreToolUse', conversationId: cidSplit, cwd: root, toolCall: { name: 'run_command', args: { CommandLine: 'echo mutating' } } },
+      { ...baseOpts, pluginDataDir: splitPluginDir }
+    );
+    assert.equal(splitDeny.decision, 'deny');
+    assert.match(splitDeny.reason, /cid-successor-split/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('resolveAnchorPaths isolates explicit antigravityDir from ambient ANTI_CLAUDE_* env overrides', () => {
+  const root = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'maga-anchor-paths-env-')));
+  const customDir = path.join(root, 'custom-ag');
+  const explicitState = path.join(root, 'explicit-state');
+  const envRoot = path.join(root, 'env-ag');
+  const envState = path.join(root, 'env-state');
+  const envBrain = path.join(root, 'env-brain');
+  const envConversations = path.join(root, 'env-conversations');
+  const envAnnotations = path.join(root, 'env-annotations');
+
+  const envKeys = [
+    'ANTI_CLAUDE_ANTIGRAVITY_DIR',
+    'ANTI_CLAUDE_STATE_DIR',
+    'ANTI_CLAUDE_BRAIN_DIR',
+    'ANTI_CLAUDE_CONVERSATIONS_DIR',
+    'ANTI_CLAUDE_ANNOTATIONS_DIR',
+  ];
+  const savedEnv = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
+
+  try {
+    process.env.ANTI_CLAUDE_ANTIGRAVITY_DIR = envRoot;
+    process.env.ANTI_CLAUDE_STATE_DIR = envState;
+    process.env.ANTI_CLAUDE_BRAIN_DIR = envBrain;
+    process.env.ANTI_CLAUDE_CONVERSATIONS_DIR = envConversations;
+    process.env.ANTI_CLAUDE_ANNOTATIONS_DIR = envAnnotations;
+
+    // (a) Explicit antigravityDir must not be hijacked by ambient ANTI_CLAUDE_* env vars
+    const fromCustom = resolveAnchorPaths({ antigravityDir: customDir });
+    assert.equal(fromCustom.antigravityDir, customDir);
+    assert.equal(fromCustom.stateDir, path.join(customDir, 'anti-claude'));
+    assert.equal(fromCustom.conversationsDir, path.join(customDir, 'conversations'));
+    assert.equal(fromCustom.brainDir, path.join(customDir, 'brain'));
+    assert.equal(fromCustom.annotationsDir, path.join(customDir, 'annotations'));
+
+    // (b) Without antigravityDir, all process.env.ANTI_CLAUDE_* overrides remain honored
+    const fromEnv = resolveAnchorPaths({});
+    assert.equal(fromEnv.antigravityDir, envRoot);
+    assert.equal(fromEnv.stateDir, envState);
+    assert.equal(fromEnv.brainDir, envBrain);
+    assert.equal(fromEnv.conversationsDir, envConversations);
+    assert.equal(fromEnv.annotationsDir, envAnnotations);
+
+    const fromEmptyAg = resolveAnchorPaths({ antigravityDir: '' });
+    assert.equal(fromEmptyAg.stateDir, envState);
+    assert.equal(fromEmptyAg.brainDir, envBrain);
+
+    // (c) Explicit stateDir alongside explicit antigravityDir wins for stateDir without leaking env to siblings
+    const withExplicitState = resolveAnchorPaths({ antigravityDir: customDir, stateDir: explicitState });
+    assert.equal(withExplicitState.antigravityDir, customDir);
+    assert.equal(withExplicitState.stateDir, explicitState);
+    assert.equal(withExplicitState.conversationsDir, path.join(customDir, 'conversations'));
+    assert.equal(withExplicitState.brainDir, path.join(customDir, 'brain'));
+    assert.equal(withExplicitState.annotationsDir, path.join(customDir, 'annotations'));
+  } finally {
+    for (const k of envKeys) {
+      if (savedEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = savedEnv[k];
+    }
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

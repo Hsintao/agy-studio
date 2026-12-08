@@ -1,25 +1,178 @@
 /**
  * Lean, fileStamp-cached SQLite metrics reader for side-panel subagent conversations.
- * Extracts model/effort, context ratio, generation tok/s, TTFT/Hold, and running state.
+ * Extracts model/effort, context ratio, generation tok/s, TTFT/Hold, and liveness-verified 4-state telemetry.
  */
 import { DatabaseSync } from 'node:sqlite';
-import { statSync } from 'node:fs';
+import { copyFileSync, existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fileStamp } from '../../vendor/agy-capsule/sqlite_cache.mjs';
+import { inspectConversationBgState } from './bg-task-status.mjs';
 import { parsePbMap } from './lib/proto-wire.mjs';
 
 const HOME = os.homedir();
-const CONVERSATIONS_DIR = path.join(HOME, '.gemini', 'antigravity', 'conversations');
+const ANTIGRAVITY_DIR = path.join(HOME, '.gemini', 'antigravity');
+const CONVERSATIONS_DIR = path.join(ANTIGRAVITY_DIR, 'conversations');
+const BRAIN_DIR = path.join(ANTIGRAVITY_DIR, 'brain');
+const SUMMARIES_DB_PATH = path.join(ANTIGRAVITY_DIR, 'conversation_summaries.db');
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PAREN_TIER_RE = /^(.*?)\s*\((?:thinking[\s,/-]+)?(off|minimal|low|medium|high|xhigh|extra|max)(?:\s+thinking)?\)$/i;
 const TIER_LABEL = {
   off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium',
   high: 'High', xhigh: 'XHigh', extra: 'Extra', max: 'Max',
 };
+const DEFAULT_STALL_THRESHOLD_MS = 180_000;
+const MAX_EFFECTIVE_STALL_MS = 300_000;
+const ORPHAN_QUIET_MS = 15_000;
+const ACTIVE_CACHE_TTL_MS = 1000;
 
 const cache = new Map();
+
+export function resetSubagentMetricsCache() {
+  cache.clear();
+}
+
+let uncTmpSeq = 0;
+
+function isUncPath(p) {
+  return typeof p === 'string' && p.startsWith('\\\\');
+}
+
+function openReadOnlyDb(dbPath, hasActiveWal) {
+  let location = dbPath;
+  if (!hasActiveWal) {
+    location = pathToFileURL(dbPath);
+    location.searchParams.set('immutable', '1');
+  }
+  const db = new DatabaseSync(location, { readOnly: true, timeout: 150 });
+  if (hasActiveWal) db.exec('PRAGMA busy_timeout = 150');
+  return db;
+}
+
+function withReadOnlySqlite(dbPath, fn) {
+  if (isUncPath(dbPath)) {
+    uncTmpSeq = (uncTmpSeq + 1) % 100000;
+    const tmpBase = path.join(os.tmpdir(), `ac-sub-unc-${process.pid}-${Date.now()}-${uncTmpSeq}.db`);
+    let tmpDb = null;
+    try {
+      copyFileSync(dbPath, tmpBase);
+      if (existsSync(`${dbPath}-wal`)) {
+        try { copyFileSync(`${dbPath}-wal`, `${tmpBase}-wal`); } catch {}
+      }
+      tmpDb = new DatabaseSync(tmpBase, { readOnly: true, timeout: 150 });
+      return fn(tmpDb);
+    } finally {
+      try { tmpDb?.close(); } catch {}
+      for (const sfx of ['', '-wal', '-shm']) {
+        try { rmSync(`${tmpBase}${sfx}`, { force: true }); } catch {}
+      }
+    }
+  }
+  const walSt = statSync(`${dbPath}-wal`, { throwIfNoEntry: false });
+  const shmSt = statSync(`${dbPath}-shm`, { throwIfNoEntry: false });
+  const hasActiveWal = Boolean((walSt && walSt.size > 0) || (shmSt && shmSt.size > 0));
+  const run = (activeWal) => {
+    const db = openReadOnlyDb(dbPath, activeWal);
+    try {
+      return fn(db);
+    } finally {
+      db.close();
+    }
+  };
+  if (hasActiveWal) return run(true);
+  try {
+    return run(false);
+  } catch {
+    return run(true);
+  }
+}
+
+export function readConversationSummaryLiveness(cascadeId, summariesDbPath = SUMMARIES_DB_PATH) {
+  if (!cascadeId || !summariesDbPath || !UUID_RE.test(cascadeId)) return null;
+  const st = statSync(summariesDbPath, { throwIfNoEntry: false });
+  if (!st || !st.isFile()) return null;
+  try {
+    return withReadOnlySqlite(summariesDbPath, (db) => {
+      const hasTable = Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_summaries'").get()
+      );
+      if (!hasTable) return null;
+      const cols = new Set(db.prepare('PRAGMA table_info(conversation_summaries)').all().map((c) => c.name));
+      if (!cols.has('conversation_id')) return null;
+
+      const selectCols = [
+        cols.has('status') ? 'status' : "'' AS status",
+        cols.has('not_fully_idle') ? 'not_fully_idle' : '0 AS not_fully_idle',
+        cols.has('killed') ? 'killed' : '0 AS killed',
+      ].join(', ');
+
+      const row = db
+        .prepare(`SELECT ${selectCols} FROM conversation_summaries WHERE conversation_id = ?`)
+        .get(cascadeId);
+      if (!row) return null;
+
+      const killed = Boolean(Number(row.killed || 0));
+      const notFullyIdle = Boolean(Number(row.not_fully_idle || 0));
+      const statusStr = String(row.status || '');
+      const isRunningStatus = !killed && /RUNNING|BUSY|CANCELING/i.test(statusStr);
+      return { killed, notFullyIdle, isRunningStatus };
+    });
+  } catch {
+    return null;
+  }
+}
+
+export function inspectTaskLogActivity(cascadeId, brainDir = BRAIN_DIR, targetStepIndices = null) {
+  const empty = { latestMtimeMs: 0, earliestBirthMs: 0, logCount: 0, byStep: new Map(), stampSig: '0:0:0' };
+  if (!cascadeId || !brainDir || !UUID_RE.test(cascadeId)) return empty;
+  const tasksDir = path.join(brainDir, cascadeId, '.system_generated', 'tasks');
+  try {
+    if (!existsSync(tasksDir)) return empty;
+    const byStep = new Map();
+    const targets = Array.isArray(targetStepIndices)
+      ? targetStepIndices.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0)
+      : [];
+    for (const idx of targets) {
+      const st = statSync(path.join(tasksDir, `task-${idx}.log`), { throwIfNoEntry: false });
+      if (!st || !st.isFile()) continue;
+      const mtimeMs = Math.floor(st.mtimeMs || 0);
+      const birthMs = Math.floor(st.birthtimeMs || st.ctimeMs || st.mtimeMs || 0);
+      byStep.set(idx, { birthMs, mtimeMs });
+    }
+    const names = readdirSync(tasksDir);
+    let latestMtimeMs = 0;
+    let earliestBirthMs = 0;
+    let logCount = 0;
+    for (const name of names) {
+      if (!name.startsWith('task-') || !name.endsWith('.log')) continue;
+      const st = statSync(path.join(tasksDir, name), { throwIfNoEntry: false });
+      if (!st || !st.isFile()) continue;
+      logCount += 1;
+      const mtime = Math.floor(st.mtimeMs || 0);
+      const birth = Math.floor(st.birthtimeMs || st.ctimeMs || st.mtimeMs || 0);
+      if (mtime > latestMtimeMs) latestMtimeMs = mtime;
+      if (birth > 0 && (earliestBirthMs === 0 || birth < earliestBirthMs)) {
+        earliestBirthMs = birth;
+      }
+      const m = /^task-(\d+)\.log$/.exec(name);
+      if (m) {
+        const idx = Number(m[1]);
+        if (!byStep.has(idx)) byStep.set(idx, { birthMs: birth, mtimeMs: mtime });
+      }
+    }
+    const targetSig = targets
+      .map((idx) => {
+        const entry = byStep.get(idx);
+        return entry ? `${idx}:${entry.birthMs}:${entry.mtimeMs}` : `${idx}:none`;
+      })
+      .join(',');
+    const stampSig = `${logCount}:${latestMtimeMs}:${earliestBirthMs}|${targetSig}`;
+    return { latestMtimeMs, earliestBirthMs, logCount, byStep, stampSig };
+  } catch {
+    return empty;
+  }
+}
 
 function asBytes(v) {
   return v instanceof Uint8Array
@@ -55,17 +208,7 @@ function inferDefaultLimit(modelName) {
 }
 
 function readDbSnapshot(dbPath) {
-  const walSt = statSync(`${dbPath}-wal`, { throwIfNoEntry: false });
-  const shmSt = statSync(`${dbPath}-shm`, { throwIfNoEntry: false });
-  const hasActiveWal = Boolean((walSt && walSt.size > 0) || (shmSt && shmSt.size > 0));
-  let location = dbPath;
-  if (!hasActiveWal) {
-    location = pathToFileURL(dbPath);
-    location.searchParams.set('immutable', '1');
-  }
-  const db = new DatabaseSync(location, { readOnly: true, timeout: 150 });
-  try {
-    if (hasActiveWal) db.exec('PRAGMA busy_timeout = 150');
+  return withReadOnlySqlite(dbPath, (db) => {
     const hasGen = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gen_metadata'").get());
     const hasSteps = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='steps'").get());
 
@@ -153,32 +296,145 @@ function readDbSnapshot(dbPath) {
       calls,
       running,
     };
-  } finally {
-    db.close();
-  }
+  });
 }
 
-export function collectSubagentMetrics(payload = {}) {
+export function collectSubagentMetrics(payload = {}, opts = {}) {
   const cascadeId = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
   if (!UUID_RE.test(cascadeId)) {
     return { ok: false, error: 'invalid_cascade_id' };
   }
-  const dbPath = path.join(CONVERSATIONS_DIR, `${cascadeId}.db`);
+  const conversationsDir = opts.conversationsDir || CONVERSATIONS_DIR;
+  const brainDir = 'brainDir' in opts ? opts.brainDir : BRAIN_DIR;
+  const summariesDbPath = 'summariesDbPath' in opts ? opts.summariesDbPath : SUMMARIES_DB_PATH;
+  const nowMs = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+  const stallThresholdMs =
+    Number(opts.stallThresholdMs) > 0 ? Number(opts.stallThresholdMs) : DEFAULT_STALL_THRESHOLD_MS;
+
+  const dbPath = path.join(conversationsDir, `${cascadeId}.db`);
   const dbStamp = fileStamp(dbPath);
   if (!dbStamp || dbStamp.size === 0n) {
-    return { ok: true, cascadeId, hasData: false };
+    return {
+      ok: true,
+      cascadeId,
+      hasData: false,
+      running: false,
+      llmRunning: false,
+      state: 'done',
+      activeBgCount: 0,
+      silentMs: 0,
+      bgTasks: [],
+    };
   }
   const walStamp = fileStamp(`${dbPath}-wal`);
-  const key = `${dbStamp.key}|${walStamp && walStamp.size > 0n ? walStamp.key : 'no-wal'}`;
-  const cached = cache.get(cascadeId);
-  if (cached && cached.key === key) {
+  const sumStamp = summariesDbPath ? fileStamp(summariesDbPath) : null;
+  const sumWalStamp = summariesDbPath ? fileStamp(`${summariesDbPath}-wal`) : null;
+  const bgState = inspectConversationBgState(cascadeId, { conversationsDir });
+  const rawBgTasks = !bgState?.degraded && Array.isArray(bgState?.tasks)
+    ? bgState.tasks.filter((t) => t && t.isDaemon !== true && t.kind !== 'timer')
+    : [];
+  const targetStepIndices = rawBgTasks.map((t) => t.stepIdx);
+  const logActivity = inspectTaskLogActivity(cascadeId, brainDir, targetStepIndices);
+
+  const stampKey = [
+    dbStamp.key,
+    walStamp && walStamp.size > 0n ? walStamp.key : 'no-wal',
+    sumStamp ? sumStamp.key : 'no-sum',
+    sumWalStamp && sumWalStamp.size > 0n ? sumWalStamp.key : 'no-sum-wal',
+    logActivity.stampSig,
+    stallThresholdMs,
+  ].join('|');
+
+  const cacheKey = `${conversationsDir}|${brainDir || ''}|${summariesDbPath || ''}|${cascadeId}`;
+  const cached = cache.get(cacheKey);
+  const activeExpired =
+    cached?.value?.activeBgCount > 0 && Math.abs(nowMs - cached.cachedAtNow) >= ACTIVE_CACHE_TTL_MS;
+  if (cached && cached.key === stampKey && !activeExpired) {
     return cached.value;
   }
+
   try {
     const snap = readDbSnapshot(dbPath);
-    const value = { ok: true, cascadeId, ...snap };
-    cache.delete(cascadeId);
-    cache.set(cascadeId, { key, value });
+    const summary = readConversationSummaryLiveness(cascadeId, summariesDbPath);
+
+    const llmRunning = Boolean(snap.running && !summary?.killed);
+    const dbMtimeMs = Math.floor(dbStamp.mtimeMs || 0);
+    const walMtimeMs = walStamp && walStamp.size > 0n ? Math.floor(walStamp.mtimeMs || 0) : 0;
+    const lastDbOrWalMtimeMs = Math.max(dbMtimeMs, walMtimeMs);
+    const isOrphaned = Boolean(
+      !llmRunning &&
+      rawBgTasks.length > 0 &&
+      summary &&
+      (summary.killed || (!summary.notFullyIdle && !summary.isRunningStatus && (nowMs - lastDbOrWalMtimeMs) > ORPHAN_QUIET_MS))
+    );
+
+    let liveBgTasks = [];
+    if (!summary?.killed && !isOrphaned && rawBgTasks.length > 0) {
+      liveBgTasks = rawBgTasks.map((task) => {
+        const stepLog = logActivity.byStep.get(task.stepIdx) || null;
+        const singleFallbackBirth = !stepLog && rawBgTasks.length === 1 && logActivity.logCount === 1
+          ? logActivity.earliestBirthMs
+          : 0;
+        const startedAtMs = Number(task.startedAtMs || 0)
+          || stepLog?.birthMs
+          || singleFallbackBirth
+          || dbMtimeMs
+          || nowMs;
+        const taskLogMtimeMs = stepLog
+          ? stepLog.mtimeMs
+          : (logActivity.byStep.size === 0 ? logActivity.latestMtimeMs : (rawBgTasks.length === 1 && logActivity.logCount === 1 ? logActivity.latestMtimeMs : 0));
+        const lastActivityMs = Math.max(
+          lastDbOrWalMtimeMs,
+          Number(task.updatedAtMs || 0),
+          taskLogMtimeMs || 0,
+        );
+        const silentMs = Math.max(0, nowMs - lastActivityMs);
+        const elapsedMs = Math.max(0, nowMs - startedAtMs);
+        const timeoutMs = Number(task.notificationTimeoutSec || 0) * 1000;
+        const effectiveStaleMs = Math.min(Math.max(stallThresholdMs, timeoutMs), MAX_EFFECTIVE_STALL_MS);
+        const isStale = silentMs >= effectiveStaleMs;
+        return {
+          stepIdx: task.stepIdx,
+          kind: task.kind,
+          toolName: task.toolName,
+          detail: task.detail,
+          notificationTimeoutSec: task.notificationTimeoutSec || 0,
+          startedAtMs,
+          lastActivityMs,
+          elapsedMs,
+          silentMs,
+          effectiveStaleMs,
+          isStale,
+        };
+      });
+    }
+
+    const state = llmRunning
+      ? 'running'
+      : liveBgTasks.some((t) => t.isStale)
+        ? 'stale'
+        : liveBgTasks.length > 0
+          ? 'bg-running'
+          : 'done';
+    const running = state === 'running' || state === 'bg-running';
+    const maxSilentMs = liveBgTasks.length > 0 ? Math.max(...liveBgTasks.map((t) => t.silentMs)) : 0;
+    const hasData = Boolean(snap.hasData || state !== 'done');
+
+    const value = {
+      ok: true,
+      cascadeId,
+      ...snap,
+      hasData,
+      running,
+      llmRunning,
+      state,
+      activeBgCount: liveBgTasks.length,
+      silentMs: maxSilentMs,
+      serverNowMs: nowMs,
+      bgTasks: liveBgTasks,
+    };
+    cache.delete(cacheKey);
+    cache.set(cacheKey, { key: stampKey, cachedAtNow: nowMs, value });
     if (cache.size > 24) cache.delete(cache.keys().next().value);
     return value;
   } catch (err) {

@@ -12,6 +12,7 @@
  *   or aborting on unavailable model controls), binds each confirmed CID immediately, and aborts the
  *   remaining queue on any non-`created` status to prevent cross-contender CID theft.
  */
+import { desktopRpc } from '../../../../studio/shared/rpc-client.mjs';
 
 const RACE_EFFORT_NORM = {
   low: 'Low',
@@ -812,8 +813,8 @@ export function createHandoffLaunchHelper(deps) {
           const bindFn =
             typeof bindContenderCid === 'function'
               ? bindContenderCid
-              : typeof window !== 'undefined' && typeof window.__agProjectCall === 'function'
-                ? (payload) => window.__agProjectCall('bindRaceContenderCid', payload, 8000)
+              : desktopRpc.isAvailable()
+                ? (payload) => desktopRpc.call('bindRaceContenderCid', payload, { timeoutMs: 8000 })
                 : null;
           if (bindFn) {
             const bRes = await bindFn({ raceId, contenderId, cid: newCid });

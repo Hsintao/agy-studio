@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -402,7 +402,7 @@ test('buildStudioBundle compiles clean JS and complete CSS bundle', async () => 
   assert.doesNotThrow(() => new Function('ctx', jsBlock));
 
   // Verify esbuild output retains MagaKernel self-trigger draining, data-maga-own filter & hidden guard
-  assert.match(jsBlock, /finally\s*\{\s*docObs\?\.takeRecords\?\.\(\);\s*\}/);
+  assert.match(jsBlock, /finally\s*\{\s*docObs\?\.takeRecords\?\.\(\);?\s*\}/);
   assert.match(jsBlock, /OWN_ATTR\s*=\s*["']data-maga-own["']/);
   assert.match(jsBlock, /document\.hidden/);
   assert.match(jsBlock, /createMagaKernel/);
@@ -486,8 +486,17 @@ test('footer-capsules.css hides subagent sidebar without nested :has() and defin
   assert.ok(css.includes('.agy-sub-spd-sep'));
   assert.ok(css.includes('.agy-sub-spd-ttft'));
   assert.ok(css.includes('[data-agy-sub-state="ended"]'));
-  assert.equal(css.includes('#agy-main-subagent-pill'), false);
-  assert.equal(css.includes('#agy-subagent-menu'), false);
+  assert.ok(css.includes('#agy-main-subagent-pill'), 'main subagent capsule styles restored');
+  assert.ok(css.includes('#agy-subagent-menu'), 'floating subagent selector menu styles restored');
+  assert.equal(
+    css.includes('[data-testid="autoscroll-viewport"] > div > div[style*="min-height"]'),
+    false,
+    'must not crush native ykd contentRef min-height scroll-floor stabilizer'
+  );
+  assert.ok(
+    css.includes('[data-testid="subagent-node"][data-agy-sub-node-state="bg-running"]'),
+    'subagent node highlight must match both div and button nodes'
+  );
 });
 
 test('footer-unified maintains pure CSS context spans and caches layout signature in WeakMap', async () => {
@@ -534,7 +543,7 @@ test('footer-unified maintains pure CSS context spans and caches layout signatur
   });
 });
 
-test('subagent-footer never mounts main pill, cleans stale legacy DOM, and emits tier-agnostic side-panel pills', async () => {
+test('subagent-footer mounts smart main pill for active/unread children, auto-retires when done, and emits tier-agnostic side-panel pills', async () => {
   const env = makeMockDomEnv({ pathname: '/c/conv-a', width: 520 });
   await withGlobals(env, async () => {
     const convView = env.createEl('div');
@@ -549,13 +558,6 @@ test('subagent-footer never mounts main pill, cleans stale legacy DOM, and emits
     mainBox.append(mainFooter);
     convView.append(mainBox);
 
-    // Pre-existing legacy main-footer pill & floating menu from an older hot-reload must be removed
-    const stalePill = env.createEl('button');
-    stalePill.id = 'agy-main-subagent-pill';
-    mainLeft.append(stalePill);
-    const staleMenu = env.createEl('div');
-    staleMenu.id = 'agy-subagent-menu';
-
     const subComp = env.createEl('div');
     subComp.setAttribute('data-testid', 'subagent-tab-composer');
     const subFooter = env.createEl('div');
@@ -565,21 +567,37 @@ test('subagent-footer never mounts main pill, cleans stale legacy DOM, and emits
     subLeft.append(env.createEl('button'));
     subFooter.append(subLeft);
     subComp.append(subFooter);
-    env.doc.body.append(convView, subComp, staleMenu);
+    env.doc.body.append(convView, subComp);
 
     env.win.__ag_last_metrics = {
       cascadeId: 'conv-a',
       stats: {
         children: [
-          { id: 'sub-1', agentName: 'Explorer', running: true },
-          { id: 'sub-2', agentName: 'Reviewer', running: false, killed: true },
+          { id: 'sub-1', role: 'Codebase Scout', agentName: 'scout', running: true, calls: 2, outTok: 200 },
+          { id: 'sub-2', role: 'Old Reviewer', agentName: 'worker', running: false, killed: true, calls: 1, outTok: 50 },
         ],
       },
     };
     const rt = createSubagentFooterRuntime({ motionThemes, shortenModelName, shortenEffortBadge });
     rt.sync();
-    assert.equal(env.doc.getElementById('agy-main-subagent-pill'), null, 'Main pill must not mount and stale pill must be removed');
-    assert.equal(env.doc.getElementById('agy-subagent-menu'), null, 'Stale subagent menu must be removed');
+    const mainPill = env.doc.getElementById('agy-main-subagent-pill');
+    assert.ok(mainPill, 'Main pill mounts when an active subagent exists');
+    assert.equal(mainPill.getAttribute('data-agy-sub-state'), 'running');
+    assert.match(mainPill.querySelector('.agy-sub-name')?.textContent || '', /Codebase Scout/, 'Main pill displays human role name');
+    assert.equal(mainPill.getAttribute('data-has-count'), '0', 'Killed history child does not inflate active badge count');
+
+    // When all children become aged-out completed with no open side panel, main pill auto-exits cleanly
+    env.win.__ag_last_metrics = {
+      cascadeId: 'conv-a',
+      stats: {
+        children: [
+          { id: 'sub-1', role: 'Codebase Scout', agentName: 'scout', running: false, killed: false, calls: 2, outTok: 200, lastModifiedMs: Date.now() - 20 * 60_000 },
+          { id: 'sub-2', role: 'Old Reviewer', agentName: 'worker', running: false, killed: true, calls: 1, outTok: 50 },
+        ],
+      },
+    };
+    rt.sync();
+    assert.equal(env.doc.getElementById('agy-main-subagent-pill'), null, 'Main pill exits cleanly when all subagents are retired');
 
     // Side-panel 3 capsules emit tier-agnostic spans without data-agy-icon-only
     env.loc.search = '?tab=subagent_convo__sub-1';
@@ -605,15 +623,15 @@ test('subagent-footer never mounts main pill, cleans stale legacy DOM, and emits
     assert.equal(mPill.getAttribute('data-agy-icon-only'), null);
     assert.equal(cPill.getAttribute('data-agy-icon-only'), null);
     assert.equal(sPill.getAttribute('data-agy-icon-only'), null);
-    assert.ok(mPill.innerHTML.includes('agy-sub-mname-full'));
-    assert.ok(mPill.innerHTML.includes('agy-sub-mname-short'));
-    assert.ok(mPill.innerHTML.includes('>Sonnet High<'));
-    assert.ok(cPill.innerHTML.includes('agy-sub-ctx-full'));
-    assert.ok(cPill.innerHTML.includes('agy-sub-ctx-pct'));
-    assert.ok(sPill.innerHTML.includes('agy-sub-spd-full'));
-    assert.ok(sPill.innerHTML.includes('agy-sub-spd-tight'));
-    assert.ok(sPill.innerHTML.includes('agy-sub-spd-sep'));
-    assert.ok(sPill.innerHTML.includes('agy-sub-spd-ttft'));
+    assert.ok(mPill.querySelector('.agy-sub-mname-full'));
+    assert.ok(mPill.querySelector('.agy-sub-mname-short'));
+    assert.equal(mPill.querySelector('.agy-sub-effort')?.textContent, 'Sonnet High');
+    assert.ok(cPill.querySelector('.agy-sub-ctx-full'));
+    assert.ok(cPill.querySelector('.agy-sub-ctx-pct'));
+    assert.ok(sPill.querySelector('.agy-sub-spd-full'));
+    assert.ok(sPill.querySelector('.agy-sub-spd-tight'));
+    assert.ok(sPill.querySelector('.agy-sub-spd-sep'));
+    assert.ok(sPill.querySelector('.agy-sub-spd-ttft'));
     rt.dispose();
   });
 });
@@ -1002,7 +1020,7 @@ test('subagent-footer choreographs Overview <-> Aux transitions and pre-arms 50/
       assert.equal(dragEndCalls, 0);
 
       // Scenario A: Open subagent via openSubagent() while Overview is open -> staggered 2-phase handoff
-      assert.equal(env.doc.getElementById('agy-main-subagent-pill'), null);
+      assert.ok(env.doc.getElementById('agy-main-subagent-pill'), 'active subagent mounts main pill');
       rt.openSubagent('sub-1', 'Explorer');
 
       assert.equal(env.doc.documentElement.getAttribute('data-agy-panel-handoff'), 'ov-to-aux-closing');
@@ -1436,18 +1454,14 @@ test('sanitizeStudioPrefs, loadStudioPrefs & saveStudioPrefs validate enums, def
 
 test('buildStudioBundle includes unified MAGA settings runtime & non-nested CSS', async () => {
   const { jsBlock, cssBlock } = await buildStudioBundle();
-  assert.ok(jsBlock.includes('createStudioPrefsRuntime'));
-  assert.ok(jsBlock.includes('createStudioSettingsRuntime'));
+  assert.ok(jsBlock.includes('createStudioPrefsRuntime') && jsBlock.includes('createStudioSettingsRuntime'));
+  assert.ok(jsBlock.includes('models-codex') && jsBlock.includes('models-theme') && jsBlock.includes('stream-auto-compact') && jsBlock.includes('Models & Agents'));
   assert.ok(cssBlock.includes('/* --- studio/styles/studio-settings.css --- */'));
 });
 
 test('studio-settings drawer clears Windows topbar using --agy-drawer-top without affecting macOS 48px', async () => {
   const settingsCss = readFileSync(path.join(REPO, 'studio', 'styles', 'studio-settings.css'), 'utf8');
-  assert.match(
-    settingsCss,
-    /#agy-maga-settings-drawer\s*\{[\s\S]*?top:\s*var\(--agy-drawer-top,\s*calc\(var\(--ag-win-top-bar,\s*0px\)\s*\+\s*48px\)\);/,
-    'drawer top must defer to dynamic --agy-drawer-top / --ag-win-top-bar'
-  );
+  assert.match(settingsCss, /#agy-maga-settings-drawer\s*\{[\s\S]*?top:\s*var\(--agy-drawer-top,\s*calc\(var\(--ag-win-top-bar,\s*0px\)\s*\+\s*48px\)\);/);
   const { createStudioSettingsRuntime } = await import(
     pathToFileURL(path.join(REPO, 'studio', 'modules', 'studio-settings.mjs')).href
   );
@@ -1634,6 +1648,10 @@ test('subagent-footer, resume-banner and footer-unified recognize data-ag-ux-lan
       env.doc.body.append(mainBox, subComp);
 
       env.loc.search = '?tab=subagent_convo__c1';
+      env.win.__ag_last_metrics = {
+        cascadeId: 'conv-zh',
+        stats: { children: [{ id: 'c1', role: 'Explorer', agentName: 'scout', running: true, calls: 1, outTok: 100 }] },
+      };
       env.win.__agProjectCall = async () => ({
         ok: true,
         hasData: true,
@@ -1651,12 +1669,14 @@ test('subagent-footer, resume-banner and footer-unified recognize data-ag-ux-lan
       });
       subRt.sync();
       await new Promise((r) => setTimeout(r, 15));
-      assert.equal(env.doc.getElementById('agy-main-subagent-pill'), null, 'main subagent pill remains removed');
+      const mainSubPill = env.doc.getElementById('agy-main-subagent-pill');
+      assert.ok(mainSubPill, 'main subagent pill mounts for running child');
+      assert.match(mainSubPill.title, /子代理/, 'main subagent pill tooltip switches to Chinese');
       const cPill = subLeft.querySelector('[data-agy-sub-pill="ctx"]');
       const sPill = subLeft.querySelector('[data-agy-sub-pill="speed"]');
       assert.ok(cPill && sPill, 'side-panel subagent pills mount');
       assert.match(cPill.title, /子代理上下文/, 'side-panel ctx tooltip switches to Chinese');
-      assert.match(sPill.innerHTML, /生成中…/, 'side-panel speed label switches to Chinese');
+      assert.match(sPill.querySelector('.agy-sub-spd-full')?.textContent || '', /生成中…/, 'side-panel speed label switches to Chinese');
       subRt.dispose();
 
       // Footer-unified Chinese Compacting check
@@ -2278,15 +2298,15 @@ test('Projects Cockpit renders left Hero, interactive Git dirty/commit drawers, 
     };
     w.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'listContexts') {
+      if (action === 'project.context.list' || action === 'listContexts') {
         const contexts = {};
         for (const p of payload.paths || []) contexts[p] = { ...sampleCtx, dirPath: p };
         return { ok: true, contexts, projectMtimes: {} };
       }
-      if (action === 'readContext') {
+      if (action === 'project.context.read' || action === 'readContext') {
         return { ...sampleCtx, dirPath: payload.dirPath };
       }
-      if (action === 'readProjectWorkspaceStatus') {
+      if (action === 'project.workspace.read' || action === 'readProjectWorkspaceStatus') {
         return {
           ok: true,
           dirPath: payload.dirPath,
@@ -2303,7 +2323,7 @@ test('Projects Cockpit renders left Hero, interactive Git dirty/commit drawers, 
           fetchedAt: Date.now(),
         };
       }
-      if (action === 'readGitCommitDetail') {
+      if (action === 'git.commit.read' || action === 'readGitCommitDetail') {
         return {
           ok: true,
           fullHash: 'abc1234567890abcdef1234567890',
@@ -2316,8 +2336,8 @@ test('Projects Cockpit renders left Hero, interactive Git dirty/commit drawers, 
           totalFiles: 1,
         };
       }
-      if (action === 'openExternalUrl') return { ok: true, url: payload.url };
-      if (action === 'revealFile') return { ok: true };
+      if (action === 'host.url.open' || action === 'openExternalUrl') return { ok: true, url: payload.url };
+      if (action === 'host.file.reveal' || action === 'revealFile') return { ok: true };
       return { ok: false };
     };
 
@@ -2425,7 +2445,7 @@ test('Projects Cockpit renders left Hero, interactive Git dirty/commit drawers, 
     assert.ok(remoteBtn, 'renders clickable remote repo chip for remote project');
     remoteBtn.click();
     assert.ok(
-      rpcCalls.some((c) => c.action === 'openExternalUrl' && c.payload?.url === 'https://github.com/LiWithDream/MAGA'),
+      rpcCalls.some((c) => (c.action === 'host.url.open' || c.action === 'openExternalUrl') && c.payload?.url === 'https://github.com/LiWithDream/MAGA'),
       'clicking remote chip invokes openExternalUrl'
     );
 
@@ -2613,7 +2633,7 @@ test('Stage 6: createProjectUsageRuntime renders detail usage card, hero badge, 
     const rpcCalls = [];
     w.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'getUsageStats' && payload?.projectGroups) {
+      if ((action === 'studio.usage.get' || action === 'getUsageStats') && payload?.projectGroups) {
         return {
           ok: true,
           generatedAt: Date.now(),
@@ -2624,7 +2644,7 @@ test('Stage 6: createProjectUsageRuntime renders detail usage card, hero badge, 
           },
         };
       }
-      if (action === 'getUsageStats' && Array.isArray(payload?.conversationIds)) {
+      if ((action === 'studio.usage.get' || action === 'getUsageStats') && Array.isArray(payload?.conversationIds)) {
         return {
           ok: true,
           generatedAt: Date.now(),
@@ -3050,10 +3070,15 @@ test('footer-capsules.css positions conversation scrollbar left of Overview, bou
   );
   assert.ok(css.includes('top: 6px !important;') && css.includes('bottom: 8px !important;'), 'track vertical insets set');
   assert.ok(css.includes('overflow: hidden !important;') && css.includes('align-items: flex-start !important;'), 'track clips and top-aligns thumb');
+  assert.equal(
+    css.includes('[data-testid="autoscroll-viewport"] > div > div[style*="min-height"]'),
+    false,
+    'preserves native ykd contentRef min-height scroll-floor stabilizer'
+  );
   assert.match(
     css,
-    /\[data-testid="autoscroll-viewport"\]\s*>\s*div\s*>\s*div\[style\*="min-height"\],\s*\n\[data-testid="autoscroll-viewport"\]\s+\[style\*="75cqh"\]\s*\{[\s\S]*?min-height:\s*0\s*!important;/,
-    'clears both cZc shrink-holder pixel min-height and 75cqh bottom blank-space min-height'
+    /\[data-testid="autoscroll-viewport"\]\s+\[style\*="75cqh"\]\s*\{[\s\S]*?min-height:\s*0\s*!important;/,
+    'clears 75cqh bottom blank-space min-height'
   );
 });
 
@@ -3263,7 +3288,7 @@ test('project-usage.mjs re-renders detail card & hero badge on zh <-> en UI lang
 
   try {
     w.__agProjectCall = async (action) => {
-      if (action === 'getUsageStats') {
+      if (action === 'studio.usage.get' || action === 'getUsageStats') {
         return {
           ok: true,
           generatedAt: Date.now(),
@@ -4917,7 +4942,9 @@ test('OWN_FOOTER_PILL_IDS stays aligned with CSS exclusions and allows auto-comp
     });
     try {
       subRt.sync();
-      assert.equal(env.doc.getElementById('agy-main-subagent-pill'), null, 'main subagent pill must stay removed');
+      const subPill = env.doc.getElementById('agy-main-subagent-pill');
+      assert.ok(subPill, 'main subagent pill mounts for active child');
+      assert.equal(subPill.getAttribute('data-agy-sub-state'), 'running');
       assert.ok(env.doc.getElementById('agy-autonomy-pill'), 'autonomy pill must remain mounted');
     } finally {
       subRt.dispose();
@@ -4925,60 +4952,53 @@ test('OWN_FOOTER_PILL_IDS stays aligned with CSS exclusions and allows auto-comp
   });
 });
 
-test('syncLiveConfigForStudio preserves valid user cjkFontScale, defaults missing/invalid to 95, and migrates stepUnfold once without clobbering user choices', () => {
+test('syncLiveConfigForStudio preserves valid user cjkFontScale, defaults missing/invalid to 95, and honors user claudeUxStepUnfold while migratePrefsToV3 owns stepUnfoldDefaultMigrated', async () => {
+  const { migratePrefsToV3 } = await import('../studio/shared/prefs-schema.mjs');
   const dir = mkdtempSync(path.join(tmpdir(), 'agy-cjk-sync-'));
   try {
     const cfgPath = path.join(dir, 'config.json');
     const uiPrefsPath = path.join(dir, 'ui-prefs.json');
     for (const scale of ['94.5', '95', '100']) {
       writeFileSync(cfgPath, JSON.stringify({ cjkFontScale: scale, modules: { claudeUxStepUnfold: true } }), 'utf8');
-      writeFileSync(uiPrefsPath, JSON.stringify({ modules: { claudeUxStepUnfold: false } }), 'utf8');
-      syncLiveConfigForStudio({ configPath: cfgPath, uiPrefsPath });
-      const savedCfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
-      const savedUi = JSON.parse(readFileSync(uiPrefsPath, 'utf8'));
-      assert.equal(savedCfg.cjkFontScale, scale, `must preserve cjkFontScale=${scale}`);
-      assert.equal(savedCfg.modules.claudeUxStepUnfold, true, 'must not clobber claudeUxStepUnfold back to false');
-      assert.equal(savedUi.modules.claudeUxStepUnfold, true, 'one-time migration restores inline briefs default');
-      assert.equal(savedUi.stepUnfoldDefaultMigrated, true);
+      syncLiveConfigForStudio({ configPath: cfgPath });
+      const savedTrue = JSON.parse(readFileSync(cfgPath, 'utf8'));
+      assert.equal(savedTrue.cjkFontScale, scale, `must preserve cjkFontScale=${scale}`);
+      assert.equal(savedTrue.modules.claudeUxStepUnfold, true);
 
-      // Subsequent deploy preserves explicit Compact mode (`false`) once migrated
-      writeFileSync(uiPrefsPath, JSON.stringify({ stepUnfoldDefaultMigrated: true, modules: { claudeUxStepUnfold: false } }), 'utf8');
-      syncLiveConfigForStudio({ configPath: cfgPath, uiPrefsPath });
-      assert.equal(JSON.parse(readFileSync(uiPrefsPath, 'utf8')).modules.claudeUxStepUnfold, false);
+      // Honors explicit Compact mode (`false`) without clobbering or creating ui-prefs.json
+      writeFileSync(cfgPath, JSON.stringify({ cjkFontScale: scale, modules: { claudeUxStepUnfold: false } }), 'utf8');
+      syncLiveConfigForStudio({ configPath: cfgPath });
+      const savedFalse = JSON.parse(readFileSync(cfgPath, 'utf8'));
+      assert.equal(savedFalse.cjkFontScale, scale, `must preserve cjkFontScale=${scale}`);
+      assert.equal(savedFalse.modules.claudeUxStepUnfold, false, 'must honor explicit claudeUxStepUnfold=false');
+      assert.equal(existsSync(uiPrefsPath), false, 'must not create legacy ui-prefs.json');
     }
 
     writeFileSync(cfgPath, JSON.stringify({ cjkFontScale: '80', modules: {} }), 'utf8');
-    syncLiveConfigForStudio({ configPath: cfgPath, uiPrefsPath });
+    syncLiveConfigForStudio({ configPath: cfgPath });
+    const afterInvalid = JSON.parse(readFileSync(cfgPath, 'utf8'));
+    assert.equal(afterInvalid.cjkFontScale, '95');
+    assert.equal(afterInvalid.modules.claudeUxStepUnfold, true);
+
+    writeFileSync(cfgPath, JSON.stringify({ modules: {} }), 'utf8');
+    syncLiveConfigForStudio({ configPath: cfgPath });
     const afterMissing = JSON.parse(readFileSync(cfgPath, 'utf8'));
     assert.equal(afterMissing.cjkFontScale, '95');
     assert.equal(afterMissing.modules.claudeUxStepUnfold, true);
 
-    writeFileSync(cfgPath, JSON.stringify({ modules: {} }), 'utf8');
-    syncLiveConfigForStudio({ configPath: cfgPath, uiPrefsPath });
-    assert.equal(JSON.parse(readFileSync(cfgPath, 'utf8')).cjkFontScale, '95');
+    // One-time stepUnfoldDefaultMigrated transition now lives inside migratePrefsToV3
+    const firstMig = migratePrefsToV3({
+      studioPrefs: { schema: 2 },
+      uiPrefs: { updatedAt: 100, modules: { claudeUxStepUnfold: false } },
+    });
+    assert.equal(firstMig.prefs.uiModules.claudeUxStepUnfold, true, 'one-time v3 migration restores inline briefs default');
+    assert.ok(firstMig.report.includes('step_unfold_default_applied'));
 
-    // Missing ui-prefs.json + legacy config.json `false`: creates migrated ui-prefs.json with bumped updatedAt & updates config.json once
-    const freshCfgPath = path.join(dir, 'fresh-config.json');
-    const missingUiPrefsPath = path.join(dir, 'nested', 'ui-prefs.json');
-    writeFileSync(freshCfgPath, JSON.stringify({ cjkFontScale: '95', modules: { claudeUxStepUnfold: false } }), 'utf8');
-    syncLiveConfigForStudio({ configPath: freshCfgPath, uiPrefsPath: missingUiPrefsPath });
-    const migratedFreshCfg = JSON.parse(readFileSync(freshCfgPath, 'utf8'));
-    const createdUiPrefs = JSON.parse(readFileSync(missingUiPrefsPath, 'utf8'));
-    assert.equal(migratedFreshCfg.modules.claudeUxStepUnfold, true);
-    assert.equal(createdUiPrefs.stepUnfoldDefaultMigrated, true);
-    assert.equal(createdUiPrefs.modules.claudeUxStepUnfold, true);
-    assert.ok(Number(createdUiPrefs.updatedAt) > 0, 'bumps ui-prefs updatedAt to override stale localStorage');
-
-    // Subsequent deploy with explicit Compact (`false`) preserves user choice in both files
-    writeFileSync(freshCfgPath, JSON.stringify({ cjkFontScale: '95', modules: { claudeUxStepUnfold: false } }), 'utf8');
-    writeFileSync(
-      missingUiPrefsPath,
-      JSON.stringify({ schema: 1, updatedAt: createdUiPrefs.updatedAt, stepUnfoldDefaultMigrated: true, modules: { claudeUxStepUnfold: false } }),
-      'utf8'
-    );
-    syncLiveConfigForStudio({ configPath: freshCfgPath, uiPrefsPath: missingUiPrefsPath });
-    assert.equal(JSON.parse(readFileSync(freshCfgPath, 'utf8')).modules.claudeUxStepUnfold, false);
-    assert.equal(JSON.parse(readFileSync(missingUiPrefsPath, 'utf8')).modules.claudeUxStepUnfold, false);
+    const explicitMig = migratePrefsToV3({
+      studioPrefs: { schema: 2 },
+      uiPrefs: { updatedAt: 200, stepUnfoldDefaultMigrated: true, modules: { claudeUxStepUnfold: false } },
+    });
+    assert.equal(explicitMig.prefs.uiModules.claudeUxStepUnfold, false, 'preserves explicit Compact mode when already migrated');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -4993,7 +5013,11 @@ test('studio/shared/prefs-schema.mjs is the single source of truth across build,
 
   const rt = createStudioPrefsRuntime({});
   try {
-    const rtKeys = Object.keys(rt.get()).filter((k) => k !== 'schema' && k !== 'updatedAt').sort();
+    const rtState = rt.get();
+    assert.equal(rtState.schemaVersion, 3);
+    const rtKeys = Object.keys(rtState)
+      .filter((k) => k !== 'schema' && k !== 'schemaVersion' && k !== 'updatedAt')
+      .sort();
     assert.deepEqual(rtKeys, Object.keys(schemaDefaults).sort());
   } finally {
     rt.dispose();
@@ -5009,7 +5033,7 @@ test('studio/shared/prefs-schema.mjs is the single source of truth across build,
 test('usage-card-core scopes model breakdown to active Day/Week/Month bucket and supports bar/KPI linkage', async () => {
   const {
     computeModelView,
-    buildUsageBodyHtml,
+    buildUsageBody,
     resolveUsageInteraction,
   } = await import('../studio/modules/usage-card-core.mjs');
   const { createOverviewUsageRuntime } = await import('../studio/modules/overview-usage.mjs');
@@ -5135,7 +5159,7 @@ test('usage-card-core scopes model breakdown to active Day/Week/Month bucket and
 
   try {
     w.__agProjectCall = async (action) => {
-      if (action === 'getUsageStats') {
+      if (action === 'studio.usage.get' || action === 'getUsageStats') {
         return {
           ok: true,
           generatedAt: Date.now(),
@@ -5227,11 +5251,11 @@ test('usage-card-core scopes model breakdown to active Day/Week/Month bucket and
     assert.equal(segEn.getAttribute('data-lang'), 'en');
     assert.deepEqual([...segEn.querySelectorAll('button')].map((b) => b.textContent), ['D', 'W', 'M']);
 
-    // Verify buildUsageBodyHtml static output for English historical slot
-    const enHtml = buildUsageBodyHtml({ data: sampleData, today, period: 'month', shift: 0, selectedBarIdx: 10, colorForModel }).bodyHtml;
-    assert.match(enHtml, /2026-10/);
-    assert.match(enHtml, />This month</);
-    assert.match(enHtml, />Selected 8\.0k · 8 req</);
+    // Verify buildUsageBody Pure-DOM output for English historical slot
+    const enBody = buildUsageBody({ data: sampleData, today, period: 'month', shift: 0, selectedBarIdx: 10, colorForModel, doc: d }).bodyEl;
+    assert.match(enBody.querySelector('.agy-usage-breakdown-title')?.textContent || '', /2026-10/);
+    assert.equal(enBody.querySelector('[data-agy-usage-action="reset-current"]')?.textContent, 'This month');
+    assert.equal(enBody.querySelector('.agy-usage-foot > span')?.textContent, 'Selected 8.0k · 8 req');
 
     // Pure opacity focus on chart bars (no boxy full-height gray column background)
     const usageCss = readFileSync(path.join(REPO, 'studio', 'styles', 'overview-usage.css'), 'utf8');
@@ -5769,17 +5793,17 @@ test('Conversation-switch SWR isolation: core runtime metrics cache, subagent fo
       if (payload?.cascadeId === 'swr-A' && delayA) {
         return new Promise((resolve) => resolveDelayedA.push(resolve));
       }
-      if (action === 'getResumeState') {
+      if (action === 'conversation.resumeState.get' || action === 'getResumeState') {
         return Promise.resolve(payload.cascadeId === 'swr-A' ? { ok: true, interrupted: true, reason: 'canceled', lastIdx: 4 } : { ok: true, interrupted: false });
       }
-      if (action === 'getOpusGateStatus') {
+      if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
         return Promise.resolve(
           payload.cascadeId === 'swr-A'
             ? { ok: true, proposal: { kind: 'risk', reason: 'Diff check', diffHash: 'h1', ts: 10 }, quotaState: null }
             : { ok: true, proposal: null, quotaState: null }
         );
       }
-      if (action === 'getAutoCompactStatus') {
+      if (action === 'compact.status.get' || action === 'getAutoCompactStatus') {
         return Promise.resolve(
           payload.cascadeId === 'swr-A'
             ? { ok: true, request: { id: 'ac-1', ctxPct: 86, kind: 'threshold' } }
@@ -5823,4 +5847,703 @@ test('Conversation-switch SWR isolation: core runtime metrics cache, subagent fo
     revRt.dispose();
     acRt.dispose();
   });
+});
+
+test('Pillar 2 Daemon: bg-task-status tasks[] & subagent-metrics liveness-verified 4-state model + orphan/log/300s-cap/cache-expiry', async () => {
+  const { inspectConversationBgState, resetBackgroundTaskStatusCache } = await import(
+    pathToFileURL(path.join(REPO, 'studio', 'daemon', 'bg-task-status.mjs')).href
+  );
+  const {
+    collectSubagentMetrics,
+    inspectTaskLogActivity,
+    readConversationSummaryLiveness,
+    resetSubagentMetricsCache,
+  } = await import(pathToFileURL(path.join(REPO, 'studio', 'daemon', 'subagent-metrics.mjs')).href);
+
+  const encVarint = (n) => {
+    let v = Math.max(0, Math.floor(n));
+    const out = [];
+    while (v >= 0x80) {
+      out.push((v & 0x7f) | 0x80);
+      v = Math.floor(v / 128);
+    }
+    out.push(v & 0x7f);
+    return Buffer.from(out);
+  };
+  const encBytes = (fieldNo, buf) => {
+    const payload = Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf || ''), 'utf8');
+    return Buffer.concat([encVarint(fieldNo * 8 + 2), encVarint(payload.length), payload]);
+  };
+  const encToolMeta = (toolName, argsObj) =>
+    encBytes(4, Buffer.concat([encBytes(2, toolName), ...(argsObj ? [encBytes(3, JSON.stringify(argsObj))] : [])]));
+
+  const root = mkdtempSync(path.join(tmpdir(), 'agy-sub-metrics-p2-'));
+  const conversationsDir = path.join(root, 'conversations');
+  const brainDir = path.join(root, 'brain');
+  const summariesDbPath = path.join(root, 'conversation_summaries.db');
+  mkdirSync(conversationsDir, { recursive: true });
+  mkdirSync(brainDir, { recursive: true });
+
+  const cid = 'aaaaaaaa-1111-4111-8111-111111111111';
+  const dbPath = path.join(conversationsDir, `${cid}.db`);
+  const tasksDir = path.join(brainDir, cid, '.system_generated', 'tasks');
+  mkdirSync(tasksDir, { recursive: true });
+
+  const writeConvoDb = (steps) => {
+    const db = new DatabaseSync(dbPath);
+    db.exec('CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB)');
+    db.exec('DELETE FROM steps');
+    const stmt = db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)');
+    for (const s of steps) stmt.run(s.idx, s.stepType, s.status, s.metadata || null, null);
+    db.close();
+  };
+
+  const writeSummaryRow = ({ status, notFullyIdle, killed }) => {
+    const db = new DatabaseSync(summariesDbPath);
+    db.exec(
+      'CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle INTEGER, killed INTEGER)'
+    );
+    db.exec('DELETE FROM conversation_summaries');
+    db.prepare(
+      'INSERT INTO conversation_summaries (conversation_id, status, not_fully_idle, killed) VALUES (?, ?, ?, ?)'
+    ).run(cid, status, notFullyIdle ? 1 : 0, killed ? 1 : 0);
+    db.close();
+  };
+
+  try {
+    resetBackgroundTaskStatusCache();
+    resetSubagentMetricsCache();
+    const baseNow = 1_760_000_000_000;
+
+    // 1. State 'running' even before gen_metadata exists (early step status=2)
+    writeConvoDb([
+      {
+        idx: 1,
+        stepType: 132,
+        status: 2,
+        metadata: encToolMeta('run_command', { CommandLine: 'npm test', NotificationTimeoutSeconds: 600 }),
+      },
+      {
+        idx: 0,
+        stepType: 132,
+        status: 2,
+        metadata: encToolMeta('run_command', { CommandLine: 'npm run dev', IsDaemon: true }),
+      },
+    ]);
+    writeSummaryRow({ status: 'CASCADE_RUN_STATUS_RUNNING', notFullyIdle: true, killed: false });
+    utimesSync(dbPath, new Date(baseNow - 20_000), new Date(baseNow - 20_000));
+
+    const bgCheck = inspectConversationBgState(cid, { conversationsDir });
+    assert.equal(bgCheck.stepIdx, 1);
+    assert.equal(bgCheck.tasks.length, 2);
+
+    const logFile = path.join(tasksDir, 'task-1.log');
+    writeFileSync(logFile, 'running...\n', 'utf8');
+    utimesSync(logFile, new Date(baseNow - 5_000), new Date(baseNow - 5_000));
+    const logAct = inspectTaskLogActivity(cid, brainDir);
+    assert.equal(logAct.logCount, 1);
+    assert.equal(logAct.latestMtimeMs, baseNow - 5_000);
+
+    const mRunning = collectSubagentMetrics(
+      { cascadeId: cid },
+      { conversationsDir, brainDir, summariesDbPath, now: baseNow }
+    );
+    assert.equal(mRunning.ok, true);
+    assert.equal(mRunning.hasData, true, 'hasData true on early active steps even without gen_metadata');
+    assert.equal(mRunning.llmRunning, true);
+    assert.equal(mRunning.running, true);
+    assert.equal(mRunning.state, 'running');
+    assert.equal(mRunning.activeBgCount, 1, 'daemon command filtered out from activeBgCount');
+    assert.equal(mRunning.bgTasks[0].effectiveStaleMs, 300_000, '600s timeout capped at 300s');
+
+    // 2. State 'bg-running': latest step DONE (3), earlier run_command RUNNING (2), summary not_fully_idle=1
+    writeConvoDb([
+      { idx: 2, stepType: 15, status: 3, metadata: null },
+      {
+        idx: 1,
+        stepType: 132,
+        status: 2,
+        metadata: encToolMeta('run_command', { CommandLine: 'pytest -q', NotificationTimeoutSeconds: 600 }),
+      },
+      {
+        idx: 0,
+        stepType: 132,
+        status: 2,
+        metadata: encToolMeta('schedule', { DurationSeconds: 60 }),
+      },
+    ]);
+    utimesSync(dbPath, new Date(baseNow - 25_000), new Date(baseNow - 25_000));
+    utimesSync(logFile, new Date(baseNow - 10_000), new Date(baseNow - 10_000));
+
+    const mBg = collectSubagentMetrics(
+      { cascadeId: cid },
+      { conversationsDir, brainDir, summariesDbPath, now: baseNow }
+    );
+    assert.equal(mBg.llmRunning, false);
+    assert.equal(mBg.running, true);
+    assert.equal(mBg.state, 'bg-running');
+    assert.equal(mBg.activeBgCount, 1, 'timer filtered out from activeBgCount');
+    assert.equal(mBg.silentMs, 10_000);
+    assert.equal(mBg.bgTasks[0].isStale, false);
+
+    // 3. Cache expires after 1000ms when activeBgCount > 0 -> transitions cleanly to 'stale' at +305s
+    const mStale = collectSubagentMetrics(
+      { cascadeId: cid },
+      { conversationsDir, brainDir, summariesDbPath, now: baseNow + 305_000 }
+    );
+    assert.equal(mStale.state, 'stale');
+    assert.equal(mStale.running, false);
+    assert.equal(mStale.llmRunning, false);
+    assert.equal(mStale.activeBgCount, 1);
+    assert.equal(mStale.bgTasks[0].isStale, true);
+    assert.equal(mStale.silentMs, 315_000);
+
+    // 4. Orphan detection: summary idle & notFullyIdle=0 & db mtime quiet > 15s -> done + empty liveBgTasks
+    writeSummaryRow({ status: 'CASCADE_RUN_STATUS_IDLE', notFullyIdle: false, killed: false });
+    const liveness = readConversationSummaryLiveness(cid, summariesDbPath);
+    assert.equal(liveness.notFullyIdle, false);
+    assert.equal(liveness.isRunningStatus, false);
+    const mOrphaned = collectSubagentMetrics(
+      { cascadeId: cid },
+      { conversationsDir, brainDir, summariesDbPath, now: baseNow + 305_000 }
+    );
+    assert.equal(mOrphaned.state, 'done');
+    assert.equal(mOrphaned.running, false);
+    assert.equal(mOrphaned.activeBgCount, 0);
+    assert.deepEqual(mOrphaned.bgTasks, []);
+
+    // 5. Killed summary clears llmRunning even if latest step status=2
+    writeConvoDb([{ idx: 1, stepType: 132, status: 2, metadata: encToolMeta('run_command', { CommandLine: 'sleep 99' }) }]);
+    writeSummaryRow({ status: 'CASCADE_RUN_STATUS_RUNNING', notFullyIdle: true, killed: true });
+    const mKilled = collectSubagentMetrics(
+      { cascadeId: cid },
+      { conversationsDir, brainDir, summariesDbPath, now: baseNow + 307_000 }
+    );
+    assert.equal(mKilled.llmRunning, false);
+    assert.equal(mKilled.state, 'done');
+    assert.equal(mKilled.activeBgCount, 0);
+  } finally {
+    resetBackgroundTaskStatusCache();
+    resetSubagentMetricsCache();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Pillar 2 UI: renderSubTaskPill, speed pill llmRunning isolation, parent subagent-node highlight/restore & CSS rules', async () => {
+  const { fmtElapsed, renderSubSpeedPill, renderSubTaskPill } = await import(
+    pathToFileURL(path.join(REPO, 'studio', 'modules', 'subagent', 'pills.mjs')).href
+  );
+  const { JSDOM } = await import('jsdom');
+
+  assert.equal(fmtElapsed(45_000), '0:45');
+  assert.equal(fmtElapsed(3665_000), '1:01:05');
+
+  const dom = new JSDOM(
+    `<!doctype html><html><body>
+      <div data-testid="subagent-tab-composer">
+        <div class="agy-composer-footer">
+          <div id="sub-left"><button type="button">+</button><button id="native-chip" type="button">Sub</button></div>
+        </div>
+      </div>
+      <button id="node-bg" data-testid="subagent-node" title="Original BG Title" type="button"></button>
+      <button id="node-stale" data-testid="subagent-node" type="button"></button>
+    </body></html>`,
+    { url: 'http://127.0.0.1/c/parent-1?tab=subagent_convo__sub-bg', pretendToBeVisual: true }
+  );
+
+  const keys = ['window', 'document', 'location', 'CustomEvent', 'Event', 'Node', 'Element', 'HTMLElement', 'requestAnimationFrame', 'cancelAnimationFrame'];
+  const prev = new Map(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  for (const k of keys) {
+    const v = dom.window[k];
+    if (v !== undefined) Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });
+  }
+
+  const origNow = Date.now;
+  let fakeNow = 1_760_000_000_000;
+  Date.now = () => fakeNow;
+
+  try {
+    const doc = dom.window.document;
+    // 1. Pill unit assertions
+    const taskEl = doc.createElement('span');
+    renderSubTaskPill(taskEl, { activeBgCount: 0, state: 'done', bgTasks: [] });
+    assert.equal(taskEl.hidden, true);
+
+    renderSubTaskPill(taskEl, {
+      activeBgCount: 1,
+      state: 'bg-running',
+      silentMs: 12_000,
+      bgTasks: [{ detail: 'npm test', elapsedMs: 45_000, silentMs: 12_000, isStale: false }],
+    });
+    assert.equal(taskEl.hidden, false);
+    assert.equal(taskEl.getAttribute('data-agy-task-state'), 'running');
+    assert.equal(taskEl.querySelector('.agy-sub-task-cnt'), null);
+    assert.equal(taskEl.querySelector('.agy-sub-task-time')?.textContent, '0:45');
+    assert.match(taskEl.title, /npm test.*Elapsed 0:45.*Silent 0:12/);
+
+    renderSubTaskPill(taskEl, {
+      activeBgCount: 2,
+      state: 'stale',
+      silentMs: 240_000,
+      bgTasks: [{ detail: 'pytest -q', elapsedMs: 310_000, silentMs: 240_000, isStale: true }],
+    });
+    assert.equal(taskEl.getAttribute('data-agy-task-state'), 'stale');
+    assert.equal(taskEl.querySelector('.agy-sub-task-cnt')?.textContent, '2');
+    assert.equal(taskEl.querySelector('.agy-sub-task-time')?.textContent, '5:10');
+    assert.equal(taskEl.querySelector('.agy-sub-task-ico')?.textContent, '⚠');
+
+    // Speed pill does not pulse as Generating when only background command runs (llmRunning=false)
+    const spdEl = doc.createElement('span');
+    renderSubSpeedPill(spdEl, { tps: 45, ttft: 1.1, running: true, llmRunning: false });
+    assert.equal(spdEl.getAttribute('data-agy-motion'), 'idle');
+
+    // 2. Runtime side-panel footer + parent-side subagent-node highlight, transition to done & dispose cleanup
+    const subLeft = doc.getElementById('sub-left');
+    const nativeChip = doc.getElementById('native-chip');
+    const parentNodeBg = doc.getElementById('node-bg');
+    const parentNodeStale = doc.getElementById('node-stale');
+    parentNodeBg.__reactFiber$test = { memoizedProps: { conversationId: 'sub-bg' } };
+    parentNodeStale.__reactFiber$test = { memoizedProps: { cascadeId: 'sub-stale' } };
+
+    let subBgState = 'bg-running';
+    dom.window.__agProjectCall = async (_act, payload) => {
+      if (payload.cascadeId === 'sub-bg') {
+        return {
+          ok: true,
+          hasData: true,
+          modelName: 'Gemini 4 Flash',
+          running: subBgState === 'bg-running',
+          llmRunning: false,
+          state: subBgState,
+          activeBgCount: subBgState === 'bg-running' ? 1 : 0,
+          silentMs: subBgState === 'bg-running' ? 8000 : 0,
+          bgTasks:
+            subBgState === 'bg-running'
+              ? [{ detail: 'cargo test', elapsedMs: 65_000, silentMs: 8000, isStale: false }]
+              : [],
+        };
+      }
+      if (payload.cascadeId === 'sub-stale') {
+        return {
+          ok: true,
+          hasData: true,
+          modelName: 'Gemini 4 Flash',
+          running: false,
+          llmRunning: false,
+          state: 'stale',
+          activeBgCount: 1,
+          silentMs: 240_000,
+          bgTasks: [{ detail: 'pytest -q', elapsedMs: 300_000, silentMs: 240_000, isStale: true }],
+        };
+      }
+      return { ok: false };
+    };
+
+    const rt = createSubagentFooterRuntime({ motionThemes, shortenModelName, shortenEffortBadge });
+    rt.sync();
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.equal(nativeChip.getAttribute('data-agy-sub-state'), 'bg-running');
+    const mountedTaskPill = subLeft.querySelector('[data-agy-sub-pill="task"]');
+    assert.ok(mountedTaskPill && mountedTaskPill.hidden === false);
+    assert.equal(mountedTaskPill.getAttribute('data-maga-own'), '1');
+
+    assert.equal(parentNodeBg.getAttribute('data-agy-sub-node-state'), 'bg-running');
+    assert.equal(parentNodeBg.getAttribute('data-agy-orig-title'), 'Original BG Title');
+    assert.match(parentNodeBg.getAttribute('title'), /running \(1:05\) · cargo test/);
+
+    assert.equal(parentNodeStale.getAttribute('data-agy-sub-node-state'), 'stale');
+    assert.equal(parentNodeStale.getAttribute('data-agy-orig-title'), '');
+    assert.match(parentNodeStale.getAttribute('title'), /silent 4m · pytest -q/);
+
+    // Transition sub-bg to 'done' after 2000ms TTL -> removes state & restores Original BG Title
+    subBgState = 'done';
+    fakeNow += 2500;
+    rt.sync();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(parentNodeBg.hasAttribute('data-agy-sub-node-state'), false);
+    assert.equal(parentNodeBg.getAttribute('title'), 'Original BG Title');
+    assert.equal(parentNodeBg.hasAttribute('data-agy-orig-title'), false);
+    assert.equal(mountedTaskPill.hidden, true);
+
+    // Dispose restores remaining stale node cleanly
+    rt.dispose();
+    assert.equal(parentNodeStale.hasAttribute('data-agy-sub-node-state'), false);
+    assert.equal(parentNodeStale.hasAttribute('title'), false);
+    assert.equal(parentNodeStale.hasAttribute('data-agy-orig-title'), false);
+  } finally {
+    Date.now = origNow;
+    for (const k of keys) {
+      const desc = prev.get(k);
+      if (desc) Object.defineProperty(globalThis, k, desc);
+      else delete globalThis[k];
+    }
+    dom.window.close();
+  }
+
+  const css = readFileSync(FOOTER_CSS_PATH, 'utf8');
+  assert.equal(css.includes(':has('), false);
+  assert.ok(css.includes('--agy-sub-bg: #d97706;'));
+  assert.ok(css.includes('--agy-sub-stale: #dc2626;'));
+  assert.ok(css.includes('.agy-sub-pill.agy-sub-task'));
+  assert.ok(css.includes('[data-testid="subagent-node"][data-agy-sub-node-state="bg-running"]'));
+  assert.ok(css.includes('[data-testid="subagent-node"][data-agy-sub-node-state="stale"]'));
+});
+
+test('Pillar 2 step-stream: running tool group exemption, data-maga-user-collapsed lock & subagent-tab-composer running orbit', async () => {
+  const { createStepStreamModule } = await import(
+    pathToFileURL(path.join(REPO, 'user', 'src', 'modules', 'step-stream.mjs')).href
+  );
+  const { JSDOM } = await import('jsdom');
+  const dom = new JSDOM(
+    `<!doctype html><html><body>
+      <div id="main-pane">
+        <div id="antigravity.agentSidePanelInputBox"></div>
+        <div data-testid="agent-response">
+          <div>
+            <button id="tg-run" type="button" data-testid="tool-group-collapsible" aria-expanded="true">Running tool</button>
+            <div id="tg-run-panel"><div>stdout</div></div>
+          </div>
+          <div>
+            <button id="tg-run-user" type="button" data-testid="tool-group-collapsible" aria-expanded="true">Running user tool</button>
+            <div id="tg-run-user-panel"><div>stdout</div></div>
+          </div>
+          <div>
+            <button id="tg-wait" type="button" data-testid="tool-group-collapsible" aria-expanded="true">Waiting approval</button>
+            <div id="tg-wait-panel"><button data-testid="accept-btn" type="button">Allow</button></div>
+          </div>
+        </div>
+      </div>
+      <div id="sub-pane" data-testid="subagent-tab-conversation">
+        <div data-testid="agent-response">
+          <div data-step-rows="true">
+            <div data-step-index="1">
+              <button id="sub-running-step" type="button" data-testid="tool-group-collapsible" aria-expanded="false">
+                <span>Running pytest</span><svg></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div id="sub-composer-shell">
+          <div data-testid="subagent-tab-composer"></div>
+          <button id="sub-cancel-btn" data-testid="input-cancel-button" type="button">Stop</button>
+        </div>
+      </div>
+    </body></html>`,
+    { url: 'http://127.0.0.1/c/main-1', pretendToBeVisual: true }
+  );
+
+  const keys = ['window', 'document', 'location', 'CustomEvent', 'Event', 'Node', 'Element'];
+  const prev = new Map(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  for (const k of keys) {
+    Object.defineProperty(globalThis, k, { value: dom.window[k], configurable: true, writable: true });
+  }
+
+  let mod = null;
+  try {
+    const doc = dom.window.document;
+    const tgRun = doc.getElementById('tg-run');
+    const tgRunUser = doc.getElementById('tg-run-user');
+    const tgWait = doc.getElementById('tg-wait');
+    const subStep = doc.getElementById('sub-running-step');
+
+    const toggleExpand = (btn) => {
+      const next = btn.getAttribute('aria-expanded') === 'true' ? 'false' : 'true';
+      btn.setAttribute('aria-expanded', next);
+    };
+    tgRun.addEventListener('click', () => toggleExpand(tgRun));
+    tgRunUser.addEventListener('click', () => toggleExpand(tgRunUser));
+    tgWait.addEventListener('click', () => toggleExpand(tgWait));
+
+    const stepsHolder = { steps: [{ status: 2 }] };
+    tgRun.__reactFiber$test = { memoizedProps: stepsHolder };
+    tgRunUser.__reactFiber$test = { memoizedProps: { steps: [{ status: 2 }] } };
+
+    mod = createStepStreamModule({
+      FEAT: { stepUnfold: true, collapseAnim: false, runningTimer: true, codeFold: false },
+      L: (_zh, en) => en,
+      frame: (fn) => setTimeout(fn, 0),
+      isTrustedClick: (e) => Boolean(e && e.__testTrusted),
+      state: { disposed: false },
+      setLeafText: (el, txt) => {
+        if (el.textContent !== txt) el.textContent = txt;
+      },
+      syncAttrTargetSet: (attr, nextSet) => {
+        doc.querySelectorAll(`[${attr}]`).forEach((el) => {
+          if (!nextSet.has(el)) el.removeAttribute(attr);
+        });
+        for (const el of nextSet) el.setAttribute(attr, '1');
+      },
+    });
+
+    // 1. Active running tool group (status=2) stays expanded
+    mod.sync();
+    assert.equal(tgRun.getAttribute('aria-expanded'), 'true', 'active status=2 tool group must not auto-collapse');
+    assert.equal(tgRunUser.getAttribute('aria-expanded'), 'true');
+
+    // 1b. User-collapsed status=2 tool group must stay collapsed across sync() and reconcileToolGroupButtons()
+    const userCollapseRunning = new dom.window.Event('click', { bubbles: true });
+    userCollapseRunning.__testTrusted = true;
+    tgRunUser.dispatchEvent(userCollapseRunning);
+    assert.equal(tgRunUser.getAttribute('aria-expanded'), 'false');
+    assert.equal(tgRunUser.getAttribute('data-maga-user-collapsed'), '1');
+    mod.sync();
+    mod.reconcileToolGroupButtons(doc);
+    assert.equal(tgRunUser.getAttribute('aria-expanded'), 'false', 'user-collapsed status=2 card must stay collapsed');
+
+    // 2. Subagent side-panel composer pane renders orbit dots & timer on running step
+    assert.equal(subStep.getAttribute('data-maga-running'), '1');
+    assert.ok(subStep.querySelector('.ag-orbit-dots'), 'subagent pane running step mounts orbit dots');
+    assert.ok(subStep.querySelector('.ag-elapsed-timer'), 'subagent pane running step mounts elapsed timer');
+
+    // 3. Once status=2 transitions to status=3 (DONE), normal one-time auto-collapse triggers
+    stepsHolder.steps = [{ status: 3 }];
+    mod.sync();
+    assert.equal(tgRun.getAttribute('aria-expanded'), 'false', 'completed tool group auto-collapses after leaving status=2');
+
+    // 4. Manual collapse records data-maga-user-collapsed="1" and prevents reconcileToolGroupButtons from reopening even for waiting step
+    const trustedClick = new dom.window.Event('click', { bubbles: true });
+    trustedClick.__testTrusted = true;
+    tgWait.dispatchEvent(trustedClick);
+    assert.equal(tgWait.getAttribute('data-maga-user-collapsed'), '1');
+    assert.equal(tgWait.getAttribute('aria-expanded'), 'false');
+    mod.reconcileToolGroupButtons(doc);
+    assert.equal(tgWait.getAttribute('aria-expanded'), 'false', 'manual collapse must never be reopened');
+
+    // Clicking again to expand removes data-maga-user-collapsed
+    const expandClick = new dom.window.Event('click', { bubbles: true });
+    expandClick.__testTrusted = true;
+    tgWait.dispatchEvent(expandClick);
+    assert.equal(tgWait.hasAttribute('data-maga-user-collapsed'), false);
+
+    mod.dispose();
+    mod = null;
+    assert.equal(doc.querySelector('[data-maga-user-collapsed]'), null);
+  } finally {
+    try {
+      mod?.dispose();
+    } catch {}
+    for (const k of keys) {
+      const desc = prev.get(k);
+      if (desc) Object.defineProperty(globalThis, k, desc);
+      else delete globalThis[k];
+    }
+    dom.window.close();
+  }
+});
+
+test('overview-digest: zero-DOM defaults (empty/snoozed/disabled), Pure-DOM card after usage card, actions & settings toggle', async () => {
+  const { CARD_ID, createOverviewDigestRuntime } = await import(
+    pathToFileURL(path.join(REPO, 'studio', 'modules', 'overview-digest.mjs')).href
+  );
+  const { renderL2Workspace } = await import(
+    pathToFileURL(path.join(REPO, 'studio', 'modules', 'settings', 'views.mjs')).href
+  );
+  const { DEFAULT_STUDIO_PREFS } = await import(
+    pathToFileURL(path.join(REPO, 'studio', 'shared', 'prefs-schema.mjs')).href
+  );
+  const { JSDOM } = await import('jsdom');
+
+  assert.equal(CARD_ID, 'agy-ov-digest-card');
+  assert.equal(OWN_HOST_IDS.has('agy-ov-digest-card'), true);
+
+  const digestSrc = readFileSync(path.join(REPO, 'studio', 'modules', 'overview-digest.mjs'), 'utf8');
+  assert.equal(/\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/.test(digestSrc), false);
+  const usageCss = readFileSync(path.join(REPO, 'studio', 'styles', 'overview-usage.css'), 'utf8');
+  assert.equal(usageCss.includes(':has('), false);
+  assert.equal(/backdrop-filter/i.test(usageCss), false);
+  assert.match(usageCss, /#ag-claude-ov-sections #agy-ov-digest-card/);
+
+  const wsDom = new JSDOM('<!doctype html><html><body></body></html>');
+  const wsDoc = wsDom.window.document;
+  try {
+    const wsEnHost = wsDoc.createElement('div');
+    wsEnHost.appendChild(renderL2Workspace({ ...DEFAULT_STUDIO_PREFS, maintenanceDigestEnabled: true }, { modules: {} }, { state: {}, L: (_z, e) => e, doc: wsDoc }));
+    assert.ok(wsEnHost.querySelector('[data-ms-key="maintenanceDigestEnabled"]'));
+    assert.match(wsEnHost.textContent || '', /Overview Maintenance Digest/);
+
+    const wsZhHost = wsDoc.createElement('div');
+    wsZhHost.appendChild(renderL2Workspace({ ...DEFAULT_STUDIO_PREFS, maintenanceDigestEnabled: false }, { modules: {} }, { state: {}, L: (z) => z, doc: wsDoc }));
+    assert.match(wsZhHost.textContent || '', /Overview 智能维护简报/);
+  } finally {
+    wsDom.window.close();
+  }
+
+  const dom = new JSDOM(
+    `<!doctype html><html><body>
+      <div class="agy-composer-footer"><div id="composer-keep">keep</div></div>
+      <div data-testid="overview-panel">
+        <div id="ag-claude-ov-sections">
+          <section id="agy-ov-usage-card"></section>
+          <section data-ov-card="quota"></section>
+        </div>
+      </div>
+    </body></html>`,
+    { url: 'http://127.0.0.1/c/chat-digest-1' }
+  );
+  const keys = ['window', 'document', 'location', 'localStorage', 'CustomEvent'];
+  const prev = new Map(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  for (const k of keys) Object.defineProperty(globalThis, k, { value: dom.window[k], configurable: true, writable: true });
+
+  const makePrefs = (enabled = true) => {
+    let val = enabled;
+    const subs = new Set();
+    return {
+      get: () => ({ maintenanceDigestEnabled: val }),
+      subscribe: (fn) => { subs.add(fn); return () => subs.delete(fn); },
+      setEnabled: (next) => { val = next; for (const fn of subs) fn({ maintenanceDigestEnabled: val }); },
+    };
+  };
+
+  try {
+    const doc = dom.window.document;
+    const sections = doc.getElementById('ag-claude-ov-sections');
+    const composerHtmlBefore = doc.querySelector('.agy-composer-footer').innerHTML;
+
+    // 1. Disabled -> 0 DOM and no RPC call
+    let rpcCalls = [];
+    dom.window.__agProjectCall = async (act, payload) => {
+      rpcCalls.push({ act, payload });
+      return { ok: true, enabled: true, snoozed: false, actionableCount: 0 };
+    };
+    const disabledPrefs = makePrefs(false);
+    const rtDisabled = createOverviewDigestRuntime({ studioPrefs: disabledPrefs });
+    rtDisabled.sync();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(doc.getElementById(CARD_ID), null);
+    assert.equal(rpcCalls.length, 0);
+    rtDisabled.dispose();
+
+    // 2. Empty (actionableCount: 0) and Snoozed (snoozed: true) -> 0 DOM
+    for (const payload of [
+      { ok: true, enabled: true, snoozed: false, actionableCount: 0, staleChats: [], orphanWorktrees: [], releaseRadar: [], guardFriction: { zombieCronDenies: 0, recentBursts: 0 }, learnRadar: [] },
+      { ok: true, enabled: true, snoozed: true, snoozedUntilMs: Date.now() + 86_400_000, actionableCount: 2, staleChats: [{ cid: 'c1' }], orphanWorktrees: [], releaseRadar: [], guardFriction: {}, learnRadar: [] },
+    ]) {
+      dom.window.__agProjectCall = async () => payload;
+      const rtEmpty = createOverviewDigestRuntime({ studioPrefs: makePrefs(true) });
+      rtEmpty.sync();
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(doc.getElementById(CARD_ID), null);
+      rtEmpty.dispose();
+    }
+
+    // 3. Actionable digest -> Pure-DOM card mounted right after #agy-ov-usage-card + actions
+    rpcCalls = [];
+    let archiveResult = { ok: false, reason: 'needs_window' };
+    let digestState = {
+      ok: true,
+      enabled: true,
+      snoozed: false,
+      generatedAtMs: 1000,
+      actionableCount: 4,
+      staleChats: [{ cid: 'stale-1', title: 'Old branch chat', reason: 'merged', branch: 'feat/x', ageDays: 12 }],
+      orphanWorktrees: [{ repoRoot: '/repo', worktreePath: '/repo-wt/old', branch: 'feat/x' }],
+      releaseRadar: [{ repoRoot: '/repo', projectName: 'App', unreleasedCount: 3, commitsSinceTag: 3, latestTag: 'v1.0.0', openPrs: [{ number: 12, title: 'PR' }] }],
+      guardFriction: { zombieCronDenies: 1, recentBursts: [{ ruleId: 'force_ask', count: 3, tool: 'run_command' }] },
+      learnRadar: [{ repoRoot: '/repo', projectName: 'App', projectId: 'proj-1', correctionPairCount: 2, structuralRotCount: 1 }],
+    };
+    const launched = [];
+    dom.window.__agClaudeUxBridge = {
+      launchMilestoneHandoffChat: async (args) => {
+        launched.push(args);
+        return { ok: true, newConversationId: 'conv-learn-1' };
+      },
+    };
+    dom.window.__agProjectCall = async (act, payload) => {
+      rpcCalls.push({ act, payload });
+      if (act === 'maintenance.digest.get' || act === 'getMaintenanceDigest') return digestState;
+      if (act === 'maintenance.conversations.archive' || act === 'archiveStaleConversations') return archiveResult;
+      if (act === 'project.learnPack.build' || act === 'buildLearnPack') return { ok: true, empty: false, packId: 'pk-1', prompt: '[agy-learn-pack:v1] Distill', nextWatermarkMs: 2000, targetHashes: { a: '1' } };
+      if (act === 'project.learnSession.record' || act === 'recordLearnPackSession') return { ok: true };
+      if (act === 'maintenance.digest.snooze' || act === 'snoozeMaintenanceDigest') return { ok: true, snoozedUntilMs: Date.now() + 7 * 86_400_000 };
+      return { ok: false };
+    };
+
+    const prefs = makePrefs(true);
+    const rt = createOverviewDigestRuntime({ studioPrefs: prefs });
+    rt.sync();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const card = doc.getElementById(CARD_ID);
+    assert.ok(card, 'mounts #agy-ov-digest-card when actionableCount > 0');
+    assert.equal(card.getAttribute('data-maga-own'), '1');
+    assert.equal(doc.getElementById('agy-ov-usage-card').nextElementSibling, card, 'anchors immediately after #agy-ov-usage-card');
+    assert.equal(card.querySelector('.agy-digest-count')?.textContent, '4');
+    assert.equal(doc.querySelector('.agy-composer-footer').innerHTML, composerHtmlBefore, 'zero composer DOM touched');
+
+    // Archive: needs_window (headless without uxBridge.archiveConversation) -> friendly inline status
+    card.querySelector('[data-agy-digest-action="archive"]').click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.match(card.querySelector('.agy-digest-status')?.textContent || '', /Open an active window to archive/);
+
+    // Archive: Desktop renderer path (dryRun vet via daemon + uxBridge.archiveConversation + refreshMaintenanceDigest)
+    const rendererArchived = [];
+    dom.window.__agClaudeUxBridge.archiveConversation = async (cid, archived) => {
+      rendererArchived.push({ cid, archived });
+      return true;
+    };
+    const origProjectCall = dom.window.__agProjectCall;
+    dom.window.__agProjectCall = async (act, payload) => {
+      if ((act === 'maintenance.conversations.archive' || act === 'archiveStaleConversations') && payload?.dryRun === true) {
+        rpcCalls.push({ act, payload });
+        return { ok: true, dryRun: true, candidates: ['stale-1'], archived: [], skipped: [] };
+      }
+      if (act === 'maintenance.digest.refresh' || act === 'refreshMaintenanceDigest') {
+        rpcCalls.push({ act, payload });
+        digestState = { ...digestState, generatedAtMs: 2000, actionableCount: 2, staleChats: [] };
+        return digestState;
+      }
+      return origProjectCall(act, payload);
+    };
+    card.querySelector('[data-agy-digest-action="archive"]').click();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(rendererArchived, [{ cid: 'stale-1', archived: true }]);
+    assert.ok(rpcCalls.some((c) => (c.act === 'maintenance.conversations.archive' || c.act === 'archiveStaleConversations') && c.payload?.dryRun === true));
+    assert.ok(rpcCalls.some((c) => c.act === 'maintenance.digest.refresh' || c.act === 'refreshMaintenanceDigest'));
+    assert.match(card.querySelector('.agy-digest-status')?.textContent || '', /Archived 1 chats/);
+    assert.equal(card.querySelector('[data-agy-digest-action="archive"]'), null);
+
+    // Distill Rules -> calls buildLearnPack, launches chat & records session
+    card.querySelector('[data-agy-digest-action="distill"]').click();
+    await new Promise((r) => setTimeout(r, 25));
+    const buildCall = rpcCalls.find((c) => c.act === 'project.learnPack.build' || c.act === 'buildLearnPack');
+    assert.ok(buildCall, 'calls buildLearnPack');
+    assert.equal(buildCall.payload.projectId, 'proj-1');
+    assert.equal(buildCall.payload.dirPath, '/repo');
+    assert.equal(launched.length, 1);
+    assert.equal(launched[0].matchToken, '[agy-learn-pack:v1]');
+    assert.ok(rpcCalls.some((c) => (c.act === 'project.learnSession.record' || c.act === 'recordLearnPackSession') && c.payload.cid === 'conv-learn-1'));
+
+    // Collapse & expand toggle
+    card.querySelector('[data-agy-digest-action="toggle"]').click();
+    assert.equal(card.querySelector('.agy-digest-body'), null);
+    card.querySelector('[data-agy-digest-action="toggle"]').click();
+    assert.ok(card.querySelector('.agy-digest-body'));
+
+    // Snooze 7d -> calls snoozeMaintenanceDigest({ days: 7 }) and removes card immediately
+    card.querySelector('[data-agy-digest-action="snooze"]').click();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.ok(rpcCalls.some((c) => (c.act === 'maintenance.digest.snooze' || c.act === 'snoozeMaintenanceDigest') && c.payload?.days === 7));
+    assert.equal(doc.getElementById(CARD_ID), null);
+
+    // Turning pref off removes card immediately even if re-anchored
+    digestState = { ...digestState, snoozed: false, actionableCount: 2, orphanWorktrees: [{ repoRoot: '/repo', worktreePath: '/wt', branch: 'b' }] };
+    const rt2 = createOverviewDigestRuntime({ studioPrefs: prefs });
+    rt2.sync();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(doc.getElementById(CARD_ID));
+    prefs.setEnabled(false);
+    assert.equal(doc.getElementById(CARD_ID), null);
+    assert.equal(sections.querySelector(`#${CARD_ID}`), null);
+
+    rt.dispose();
+    rt2.dispose();
+  } finally {
+    for (const k of keys) {
+      const desc = prev.get(k);
+      if (desc) Object.defineProperty(globalThis, k, desc);
+      else delete globalThis[k];
+    }
+    dom.window.close();
+  }
 });

@@ -12,13 +12,14 @@ AGY Studio synchronizes managed user-space plugins idempotently into `~/.gemini/
 | `maga-git-workflow` | Default | `SessionStart`, `PreToolUse` | Skill `git-workflow`, Skill `project-governance` | Zero-pollution tiered branch protection, parallel worktree management & per-conversation attribution across all Antigravity Git repositories. |
 | `maga-anchors` | Default | `PreToolUse`, `PostToolUse`, `PreInvocation`, `Stop` | Skill `anchors` | Compaction generation tracker, verbatim user-correction & CoT comprehension proposals, and zero-LLM .agents/locks.json PreToolUse guard. |
 | `maga-fleet` | Default | None | Skill `maga-delegate`, Agent `runner`, Agent `scout`, Agent `verifier`, Agent `worker` | AGY Studio background parallel & clean-context subagent delegation (scout, runner, worker, verifier). |
-| `maga-fast-io` | Optional (`--with-rules`) | None | None | Optional workspace execution, batch-read, and phase-gated progress rhythm rules. |
+| `maga-fast-io` | Optional (`--with-rules / -WithRules`) | None | None | Optional workspace execution, batch-read, and phase-gated progress rhythm rules. |
+| `maga-codex` | Optional (`codexPluginEnabled`) | None | Skill `codex-exec`, Skill `codex-review` | Optional read-only cross-family backend code review via local OpenAI Codex CLI with relay repo allowlist and orphan-proof process cleanup. |
 <!-- END GENERATED:PLUGINS -->
 
 ---
 
 ## Managing & Disabling Plugins
 
-- **Default vs. Optional**: The 5 default plugins install automatically during `install` and `deploy`. `maga-fast-io` is opt-in via `--with-rules` / `-WithRules` (or `npm run sync-rules`).
+- **Default vs. Optional**: The 5 default plugins install automatically during `install` and `deploy`. Enable `maga-fast-io` with `--with-rules` / `-WithRules` and `maga-codex` with `codexPluginEnabled` in Settings.
 - **Temporary pause**: Run `npm run studio:off` to pause UI attachment while keeping CLI/hook files intact, or toggle individual gates inside **AGY Studio Settings**.
 - **Clean removal**: `node studio/cli.mjs rollback` strips injected bundles and removes Studio-managed plugins without deleting user conversations or personal settings.

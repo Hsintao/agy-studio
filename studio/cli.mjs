@@ -6,12 +6,12 @@
  *   node studio/cli.mjs install         Build & install daemon from this repo + deploy studio + sync plugins
  *   node studio/cli.mjs plan            Print install surface & boundary manifest without modifying files
  *   node studio/cli.mjs deploy          Rebuild & hot-deploy studio JS/CSS bundle into live user/ directory
- *   node studio/cli.mjs sync-rules      (Deprecated) Install optional `maga-fast-io` plugin & strip legacy AGENTS.md block
  *   node studio/cli.mjs doctor          Verify daemon, plist, CDP, usage stats, bundle markers & config
  *   node studio/cli.mjs rollback        Strip studio blocks, remove managed plugins & restore stock defaults
  *   node studio/cli.mjs off | on        Pause or resume AGY Studio UI injection without uninstalling
  *   node studio/cli.mjs safe-mode       Inspect or clear host-drift read-only safe mode (status|off|on)
  *   node studio/cli.mjs learn           Distill cross-session pivots & mid-chat corrections into a Learn Pack
+ *   node studio/cli.mjs maintain        Inspect daily/weekly maintenance digest or safely archive stale/merged chats
  *   node studio/cli.mjs remote <subcmd> Manage AGY Studio Remote gateway & paired devices (on|off|status|pair|devices|revoke)
  */
 import { execFileSync } from 'node:child_process';
@@ -72,6 +72,8 @@ import {
   verifyAnchorsHookNodeRuntime,
 } from './daemon/anchors-service.mjs';
 import { isFleetPluginInstalled, syncFleetPlugin } from './daemon/fleet-service.mjs';
+import { isCodexPluginInstalled, probeLocalCodexStatus, syncCodexPlugin } from './daemon/codex-service.mjs';
+import { loadStudioPrefs } from '../core/daemon/prefs-bundle.mjs';
 import { collectWinProxyDiagnostics, inspectWinCoreDaemon } from '../core/daemon/win-service.mjs';
 import { evaluateDeployGuard, readDeployMeta } from './deploy-meta.mjs';
 import { readDaemonControlState, setPausedState, setSafeModeState } from './daemon/host-tripwire.mjs';
@@ -274,6 +276,18 @@ export async function runDoctor() {
   const fastIoPluginInstalled = isFastIoPluginInstalled();
   const fastIoLegacyRulePresent = hasLegacyFastIoAgentsMdRule(AGENTS_MD);
   const hasFastIo = fastIoPluginInstalled || fastIoLegacyRulePresent;
+  const studioPrefs = loadStudioPrefs({ migrate: false });
+  let codexStatus = probeLocalCodexStatus({ studioPrefs });
+  if (codexStatus.codexAvailable || codexStatus.isThirdPartyRelay) {
+    try {
+      codexStatus = await probeLocalCodexStatus({
+        studioPrefs,
+        includeQuota: true,
+        timeoutMs: codexStatus.isThirdPartyRelay ? 500 : 10000,
+      });
+    } catch {}
+  }
+  const codexPluginInstalled = codexStatus.pluginInstalled;
   const usage = await collectUsageStatsAsync({ force: true });
   const deployMeta = readDeployMeta();
   const remoteControl = collectRemoteControlDiagnostics();
@@ -364,6 +378,36 @@ export async function runDoctor() {
     anchorsPluginInstalled: isAnchorsPluginInstalled(),
     anchorsHookNode: verifyAnchorsHookNodeRuntime(),
     fleetPluginInstalled: isFleetPluginInstalled(),
+    codexPluginInstalled,
+    codexPlugin: {
+      installed: codexPluginInstalled,
+      enabled: Boolean(studioPrefs?.codexPluginEnabled),
+      execEnabled: Boolean(codexStatus.execEnabled ?? studioPrefs?.codexExecEnabled),
+      codexAvailable: Boolean(codexStatus.codexAvailable),
+      ...(codexStatus.codexVersion ? { codexVersion: codexStatus.codexVersion } : {}),
+      ...(codexStatus.provider ? { provider: codexStatus.provider } : {}),
+      isThirdPartyRelay: Boolean(codexStatus.isThirdPartyRelay),
+      telemetry: {
+        totalRuns: Number(codexStatus.telemetry?.totalRuns || 0),
+        reviewRuns: Number(codexStatus.telemetry?.reviewRuns || 0),
+        execRuns: Number(codexStatus.telemetry?.execRuns || 0),
+        last7dEstimatedUsd: Number(codexStatus.telemetry?.last7dEstimatedUsd || 0),
+        ...(codexStatus.telemetry?.lastRunAt ? { lastRunAt: codexStatus.telemetry.lastRunAt } : {}),
+      },
+      officialQuota: codexStatus.officialQuota
+        ? {
+            available: Boolean(codexStatus.officialQuota.available),
+            ...(codexStatus.officialQuota.reason ? { reason: codexStatus.officialQuota.reason } : {}),
+            ...(codexStatus.officialQuota.planType ? { planType: codexStatus.officialQuota.planType } : {}),
+            ...(codexStatus.officialQuota.primary
+              ? { primaryRemainingPct: codexStatus.officialQuota.primary.remainingPct }
+              : {}),
+            ...(codexStatus.officialQuota.secondary
+              ? { secondaryRemainingPct: codexStatus.officialQuota.secondary.remainingPct }
+              : {}),
+          }
+        : { available: false, reason: codexStatus.codexAvailable ? 'unavailable' : 'codex_unavailable' },
+    },
     ...(inspectLegacyLocalAnchorsFile(REPO_ROOT)
       ? {
           legacyLocalAnchorsFile: inspectLegacyLocalAnchorsFile(REPO_ROOT),
@@ -467,10 +511,16 @@ if (isMainModule) {
       const gitWorkflowPluginRes = syncGitWorkflowPlugin();
       const anchorsPluginRes = syncAnchorsPlugin();
       const fleetPluginRes = syncFleetPlugin();
-      console.log(JSON.stringify({ ok: true, command: 'install', deploy: deployRes, rules: rulesRes, fastIoPlugin: rulesRes, autoRelaunchEnabled: readAutoRelaunchEnabled(), opusGatePlugin: pluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes, fleetPlugin: fleetPluginRes }, null, 2));
+      const studioPrefs = loadStudioPrefs({ migrate: false });
+      const codexPluginRes =
+        studioPrefs.codexPluginEnabled === true
+          ? syncCodexPlugin()
+          : { ok: true, skipped: true, reason: 'opt_in_disabled', installed: isCodexPluginInstalled() };
+      console.log(JSON.stringify({ ok: true, command: 'install', deploy: deployRes, rules: rulesRes, fastIoPlugin: rulesRes, autoRelaunchEnabled: readAutoRelaunchEnabled(), opusGatePlugin: pluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes, fleetPlugin: fleetPluginRes, codexPlugin: codexPluginRes }, null, 2));
     } else if (cmd === 'deploy') {
       const res = await deployStudio({ allowNonMain: allowNonMainDeploy });
       const shouldSyncPlugins = Boolean(res?.ok && !allowNonMainDeploy && !res?.deployedFrom?.preview);
+      const studioPrefs = loadStudioPrefs({ migrate: false });
       const fastIoPluginRes = shouldSyncPlugins
         ? reconcileFastIoRules({ mode: 'auto', agentsMdPath: AGENTS_MD })
         : { ok: true, skipped: true, reason: 'preview_deploy' };
@@ -489,16 +539,12 @@ if (isMainModule) {
       const fleetPluginRes = shouldSyncPlugins
         ? syncFleetPlugin()
         : { ok: true, skipped: true, reason: 'preview_deploy' };
-      console.log(JSON.stringify({ ...res, fastIoPlugin: fastIoPluginRes, opusGatePlugin: opusGatePluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes, fleetPlugin: fleetPluginRes }, null, 2));
-    } else if (cmd === 'sync-rules') {
-      console.error('[AGY Studio] Note: sync-rules now installs the optional managed plugin "maga-fast-io" instead of editing ~/.gemini/AGENTS.md (prefer "install --with-rules").');
-      const rulesRes = reconcileFastIoRules({ mode: skipRulesSync ? 'disable' : 'enable', agentsMdPath: AGENTS_MD });
-      const pluginRes = syncOpusGatePlugin();
-      const compactPluginRes = syncAutoCompactPlugin();
-      const gitWorkflowPluginRes = syncGitWorkflowPlugin();
-      const anchorsPluginRes = syncAnchorsPlugin();
-      const fleetPluginRes = syncFleetPlugin();
-      console.log(JSON.stringify({ ...rulesRes, fastIoPlugin: rulesRes, opusGatePlugin: pluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes, fleetPlugin: fleetPluginRes }, null, 2));
+      const codexPluginRes = shouldSyncPlugins
+        ? studioPrefs.codexPluginEnabled === true
+          ? syncCodexPlugin()
+          : { ok: true, skipped: true, reason: 'opt_in_disabled', installed: isCodexPluginInstalled() }
+        : { ok: true, skipped: true, reason: 'preview_deploy' };
+      console.log(JSON.stringify({ ...res, fastIoPlugin: fastIoPluginRes, opusGatePlugin: opusGatePluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes, fleetPlugin: fleetPluginRes, codexPlugin: codexPluginRes }, null, 2));
     } else if (cmd === 'doctor') {
       const report = await runDoctor();
       console.log(JSON.stringify(report, null, 2));
@@ -514,7 +560,8 @@ if (isMainModule) {
       const gitWorkflowPluginRes = syncGitWorkflowPlugin({ remove: true });
       const anchorsPluginRes = syncAnchorsPlugin({ remove: true });
       const fleetPluginRes = syncFleetPlugin({ remove: true });
-      console.log(JSON.stringify({ ...rollbackRes, rules: rulesRes, fastIoPlugin: rulesRes, opusGatePlugin: pluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes, fleetPlugin: fleetPluginRes }, null, 2));
+      const codexPluginRes = syncCodexPlugin({ remove: true });
+      console.log(JSON.stringify({ ...rollbackRes, rules: rulesRes, fastIoPlugin: rulesRes, opusGatePlugin: pluginRes, autoCompactPlugin: compactPluginRes, gitWorkflowPlugin: gitWorkflowPluginRes, anchorsPlugin: anchorsPluginRes, fleetPlugin: fleetPluginRes, codexPlugin: codexPluginRes }, null, 2));
     } else if (cmd === 'off') {
       const res = setPausedState(true);
       console.log(
@@ -608,11 +655,92 @@ if (isMainModule) {
         console.log(`[AGY Studio] Archive: ${res.archivePath}\n`);
         console.log(res.prompt);
       }
+    } else if (cmd === 'maintain') {
+      const {
+        archiveStaleConversations,
+        computeActionableCount,
+        getMaintenanceDigest,
+        runMaintenanceTick,
+      } = await import('./daemon/maintenance-service.mjs');
+      const dirFlag = getArgValue(cliArgs, '--dir');
+      const refresh = cliArgs.includes('--refresh');
+      const archiveMerged = cliArgs.includes('--archive-merged');
+      const apply = cliArgs.includes('--apply');
+      const dryRunFlag = cliArgs.includes('--dry-run');
+      const asJson = cliArgs.includes('--json');
+      const scoped = Boolean(dirFlag);
+      const maintOpts = {
+        ...(scoped ? { authorizedDirs: [path.resolve(dirFlag)], scopeStaleToRepos: true, persist: false } : {}),
+      };
+      let tickResult = null;
+      let digest = null;
+      if (scoped) {
+        // Scoped `--dir` runs never read unrelated global snapshots and never overwrite global maintenance-snapshot.json
+        tickResult = await runMaintenanceTick({ ...maintOpts, force: true });
+        digest = tickResult;
+      } else {
+        if (refresh) {
+          tickResult = await runMaintenanceTick({ ...maintOpts, force: true });
+        }
+        digest = getMaintenanceDigest(maintOpts);
+        if (archiveMerged && !refresh && !digest.generatedAtMs) {
+          tickResult = await runMaintenanceTick(maintOpts);
+          digest = getMaintenanceDigest(maintOpts);
+        }
+      }
+      let archiveResult = null;
+      const effectiveDryRun = archiveMerged ? (dryRunFlag || !apply) : !apply;
+      if (archiveMerged) {
+        const mergedCids = (digest.staleChats || [])
+          .filter((c) => c.reason === 'merged')
+          .map((c) => c.cid);
+        archiveResult = await archiveStaleConversations(
+          { cids: mergedCids, dryRun: effectiveDryRun },
+          maintOpts
+        );
+        if (archiveResult?.archived?.length > 0) {
+          if (scoped) {
+            const archivedSet = new Set(archiveResult.archived);
+            const remainingStale = (digest.staleChats || []).filter((c) => !archivedSet.has(c?.cid));
+            digest = {
+              ...digest,
+              staleChats: remainingStale,
+              actionableCount: computeActionableCount({ ...digest, staleChats: remainingStale }),
+            };
+          } else {
+            digest = getMaintenanceDigest(maintOpts);
+          }
+        }
+      }
+      const out = {
+        ...digest,
+        dryRun: effectiveDryRun,
+        ...(tickResult?.skipped ? { skipped: tickResult.skipped } : {}),
+        ...(archiveResult ? { archive: archiveResult } : {}),
+      };
+      if (asJson) {
+        console.log(JSON.stringify(out, null, 2));
+      } else {
+        console.log(
+          `[AGY Studio] Maintenance Digest | enabled=${digest.enabled} snoozed=${digest.snoozed} actionable=${digest.actionableCount}`
+        );
+        console.log(
+          `  staleChats=${digest.staleChats.length} orphanWorktrees=${digest.orphanWorktrees.length} releaseRadar=${digest.releaseRadar.length} bursts=${digest.guardFriction.recentBursts.length} learnRadar=${digest.learnRadar.length}`
+        );
+        if (archiveResult) {
+          console.log(
+            `  archive (${archiveResult.dryRun ? 'dry-run' : 'apply'}): candidates=${archiveResult.candidates?.length || 0} archived=${archiveResult.archived?.length || 0} skipped=${archiveResult.skipped?.length || 0}${archiveResult.reason ? ` (${archiveResult.reason})` : ''}`
+          );
+        }
+      }
+      if (archiveResult && !archiveResult.dryRun && archiveResult.ok === false) {
+        process.exit(1);
+      }
     } else if (cmd === 'remote') {
       const res = await handleRemoteCommand(cliArgs);
       console.log(JSON.stringify(res, null, 2));
     } else {
-      console.error(`Unknown command: ${cmd}\nUse: install | plan | deploy | sync-rules | doctor | rollback | off | on | safe-mode | learn | remote`);
+      console.error(`Unknown command: ${cmd}\nUse: install | plan | deploy | doctor | rollback | off | on | safe-mode | learn | maintain | remote`);
       process.exit(1);
     }
   } catch (err) {

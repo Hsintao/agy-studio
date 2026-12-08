@@ -3,6 +3,8 @@
  * Hero Header in left column, Interactive Git drawer & commits, Quick Actions strip,
  * Remote Repo links, Clean Markdown preview & Recents filter header.
  */
+import { desktopRpc } from '../../../../studio/shared/rpc-client.mjs';
+
 export function createProjectWorkspaceUi(ctx) {
   const { L, FILE_MANAGER_ZH, FILE_MANAGER_EN, rtState, escapeHtml, pState, pHooks, ICONS, renderRunningGlyphHtml, formatRunningStatusTooltip, formatRunningPillText, formatRunningBreakdownTooltip } = ctx;
   const {
@@ -54,16 +56,16 @@ export function createProjectWorkspaceUi(ctx) {
   function openExternalOrWindow(rawUrl) {
     const url = String(rawUrl || '').trim();
     if (!url || !/^https?:\/\//i.test(url)) return;
-    if (typeof window.__agProjectCall === 'function') {
-      Promise.resolve(window.__agProjectCall('openExternalUrl', { url }, 4000))
+    if (desktopRpc.isAvailable()) {
+      desktopRpc.host.url
+        .open({ url }, { timeoutMs: 4000 })
         .then((res) => {
           if (!res || !res.ok) {
             try {
               window.open(url, '_blank', 'noopener,noreferrer');
             } catch {}
           }
-        })
-        .catch(() => {});
+        });
       return;
     }
     try {
@@ -118,7 +120,7 @@ export function createProjectWorkspaceUi(ctx) {
   }
 
   function fetchProjectWorkspaceStatus(dirPath, opts = {}) {
-    if (!dirPath || typeof window.__agProjectCall !== 'function') return Promise.resolve(null);
+    if (!dirPath || !desktopRpc.isAvailable()) return Promise.resolve(null);
     const force = Boolean(opts && opts.force);
     const worktreePath =
       opts && typeof opts.worktreePath === 'string'
@@ -131,8 +133,8 @@ export function createProjectWorkspaceUi(ctx) {
     if (pState.projectsWorkspaceBusyDirs.has(statusKey)) return Promise.resolve(existing || null);
     pState.projectsWorkspaceBusyDirs.add(statusKey);
     const prevSig = JSON.stringify(existing || null);
-    return window
-      .__agProjectCall('readProjectWorkspaceStatus', { dirPath, worktreePath, force }, 6000)
+    return desktopRpc.project.workspace
+      .read({ dirPath, worktreePath, force })
       .then((res) => {
         pState.projectsWorkspaceBusyDirs.delete(statusKey);
         if (rtState.disposed || !res || !res.ok) return res || null;
@@ -170,21 +172,18 @@ export function createProjectWorkspaceUi(ctx) {
           pHooks.syncConvProjectTopbar?.();
         }
         return res;
-      })
-      .catch(() => {
-        pState.projectsWorkspaceBusyDirs.delete(statusKey);
-        return null;
       });
   }
 
   function fetchCommitDetail(dirPath, hash) {
-    if (!dirPath || !hash || typeof window.__agProjectCall !== 'function') return;
+    if (!dirPath || !hash || !desktopRpc.isAvailable()) return;
     const key = `${dirPath}:${hash}`;
     const cached = pState.pdCommitDetailMap[key];
     if (cached && (cached.ok || Date.now() - (cached.ts || 0) <= 5000)) return;
     if (pState.pdCommitBusyKey === key) return;
     pState.pdCommitBusyKey = key;
-    Promise.resolve(window.__agProjectCall('readGitCommitDetail', { dirPath, hash }, 5000))
+    desktopRpc.git.commit
+      .read({ dirPath, hash })
       .then((res) => {
         if (pState.pdCommitBusyKey === key) pState.pdCommitBusyKey = '';
         if (rtState.disposed) return;
@@ -197,9 +196,6 @@ export function createProjectWorkspaceUi(ctx) {
         if (rtState.projectsViewOpen && pState.pdExpandedCommitHash === hash) {
           pHooks.renderProjectsView?.();
         }
-      })
-      .catch(() => {
-        if (pState.pdCommitBusyKey === key) pState.pdCommitBusyKey = '';
       });
   }
 
@@ -207,11 +203,10 @@ export function createProjectWorkspaceUi(ctx) {
     el.querySelectorAll('[data-ag-pd-open-finder]').forEach((b) => {
       b.addEventListener('click', (e) => {
         e.stopPropagation();
-        if (project.dirPath && typeof window.__agProjectCall === 'function') {
-          window.__agProjectCall(
-            'revealFile',
+        if (project.dirPath && desktopRpc.isAvailable()) {
+          desktopRpc.host.file.reveal(
             { dirPath: project.dirPath, targetPath: project.dirPath, openFolder: true },
-            5000
+            { timeoutMs: 5000 }
           );
         }
       });
@@ -294,9 +289,9 @@ export function createProjectWorkspaceUi(ctx) {
         e.stopPropagation();
         const rel = b.getAttribute('data-ag-pd-reveal-rel') || '';
         const activeDir = (project.dirPath && pState.pdActiveWorktreeByProj?.[project.dirPath]) || project.dirPath;
-        if (!rel || !activeDir || typeof window.__agProjectCall !== 'function') return;
+        if (!rel || !activeDir || !desktopRpc.isAvailable()) return;
         const targetPath = `${String(activeDir).replace(/[\\/]+$/, '')}/${rel.replace(/^\/+/, '')}`;
-        window.__agProjectCall('revealFile', { dirPath: project.dirPath, targetPath }, 5000);
+        desktopRpc.host.file.reveal({ dirPath: project.dirPath, targetPath }, { timeoutMs: 5000 });
       });
     });
 
@@ -631,12 +626,8 @@ export function createProjectWorkspaceUi(ctx) {
       ? `<span class="ag-pd-repo-branch" title="${escapeHtml(git.branch)}">${escapeHtml(git.branch)}</span>`
       : '';
 
-    const raceBtnHtml = git
-      ? `<button type="button" class="ag-pd-race-btn" data-ag-pd-fork-race="true" title="${escapeHtml(L('分叉 2-3 个独立工作树并发起多模型赛马对比', 'Fork 2-3 isolated worktrees for side-by-side model race'))}">${escapeHtml(L('分叉赛马', 'Fork & Race'))}</button>`
-      : '';
-
     const rightPills = git
-      ? `<div class="ag-pd-repo-pills">${branchPillHtml}${dirtyPillHtml}${raceBtnHtml}${extBtnHtml}</div>`
+      ? `<div class="ag-pd-repo-pills">${branchPillHtml}${dirtyPillHtml}${extBtnHtml}</div>`
       : isLoading
         ? `<div class="ag-pd-repo-pills"><span class="ag-pd-repo-status ag-pd-repo-loading">${L('读取中…', 'Loading…')}</span>${extBtnHtml}</div>`
         : extBtnHtml

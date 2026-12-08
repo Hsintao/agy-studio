@@ -42,8 +42,6 @@ const {
   formatReceiptMarkdown,
   sanitizeReceiptForRemote,
 } = await import('../studio/daemon/receipt-service.mjs');
-const { prepareForkAndRace, pruneRace } = await import('../studio/daemon/race-service.mjs');
-const { FORK_RACE_MODAL_ID, createForkRaceRuntime } = await import('../studio/modules/fork-race.mjs');
 
 function makeTempWorkspace(prefix = 'agy-pw-') {
   const root = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -147,18 +145,29 @@ test('v3.1 buildOpusScalpelBrief preserves claim-cited diff hunks ahead of earli
   assert.match(brief.markdown, /criticalGuard/);
 });
 
-test('opusGateCarbonFallback pref parity, Settings toggle, opt-in Carbon fallback, and proposal fallbackAvailable metadata', async () => {
+test('2-way Opus/Codex pref parity, legacy carbon normalization, Settings L3 gate UI, and zero Opus auto-substitution', async () => {
   assert.equal(DEFAULT_STUDIO_PREFS.opusGateCarbonFallback, false);
   assert.equal(GATE_DEFAULT_PREFS.opusGateCarbonFallback, DEFAULT_STUDIO_PREFS.opusGateCarbonFallback);
-  assert.equal(sanitizeStudioPrefs({ opusGateCarbonFallback: true }).opusGateCarbonFallback, true);
-  assert.equal(sanitizeStudioPrefs({ opusGateCarbonFallback: 'yes' }).opusGateCarbonFallback, false);
+  assert.equal(sanitizeStudioPrefs({ opusGateModel: 'carbon', opusGateCarbonFallback: true }).opusGateModel, 'opus');
+  assert.equal(sanitizeStudioPrefs({ opusGateModel: 'carbon', opusGateCarbonFallback: true }).opusGateCarbonFallback, false);
+  assert.equal(sanitizeStudioPrefs({ opusGateModel: 'codex' }).opusGateModel, 'codex');
 
-  const settingsHtml = renderL3OpusGate(
-    { ...DEFAULT_STUDIO_PREFS, opusGateCarbonFallback: true },
-    { L: (zh, en) => `${zh}|${en}` }
+  const settingsDom = new JSDOM('<!doctype html><html><body></body></html>');
+  const settingsDoc = settingsDom.window.document;
+  const settingsHost = settingsDoc.createElement('div');
+  settingsHost.appendChild(
+    renderL3OpusGate(
+      { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'carbon', opusGateCarbonFallback: true },
+      { L: (zh, en) => `${zh}|${en}`, doc: settingsDoc }
+    )
   );
-  assert.match(settingsHtml, /data-ms-key="opusGateCarbonFallback"/);
-  assert.match(settingsHtml, /aria-checked="true"/);
+  assert.equal(settingsHost.querySelector('[data-ms-key="opusGateCarbonFallback"]'), null);
+  const segModels = [...settingsHost.querySelectorAll('[data-ms-seg-key="opusGateModel"]')].map((b) =>
+    b.getAttribute('data-ms-seg-val')
+  );
+  assert.deepEqual(segModels, ['opus', 'codex']);
+  assert.equal(settingsHost.querySelector('[data-ms-seg-key="opusGateModel"][data-ms-seg-val="opus"]')?.getAttribute('aria-checked'), 'true');
+  settingsDom.window.close();
 
   const dirs = makeTempWorkspace('agy-pw-gate-');
   try {
@@ -191,25 +200,29 @@ test('opusGateCarbonFallback pref parity, Settings toggle, opt-in Carbon fallbac
       { proposalsDir: dirs.proposalsDir }
     );
 
-    // 1. Default (opusGateCarbonFallback: false): preserves quotaBlocked=true on Claude while advertising fallbackAvailable
+    // 1. Legacy 'carbon' + opusGateCarbonFallback:true still keeps Opus quotaBlocked=true with zero auto-substitution
     const statusDefault = getOpusGateStatus(
       { cascadeId: cidDefault },
       {
-        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus', opusGateCarbonFallback: false },
+        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'carbon', opusGateCarbonFallback: true },
         pluginsDir: dirs.pluginsDir,
         quotaStateFile: dirs.quotaStateFile,
         proposalsDir: dirs.proposalsDir,
         now: 125_000,
       }
     );
+    assert.equal(statusDefault.proposal?.reviewerModel, 'opus');
     assert.equal(statusDefault.proposal?.quotaBlocked, true);
     assert.equal(statusDefault.proposal?.quotaPool, 'claude');
-    assert.equal(statusDefault.proposal?.fallbackAvailable, true);
-    assert.equal(statusDefault.proposal?.fallbackModel, 'carbon');
-    assert.equal(statusDefault.budgetAdvice?.claudeBudget?.allowed, false);
-    assert.equal(statusDefault.budgetAdvice?.carbonAvailable, true);
+    assert.equal(statusDefault.proposal?.useFallback, false);
+    assert.equal(statusDefault.proposal?.fallbackAvailable, false);
+    assert.equal(statusDefault.proposal?.fallbackModel, null);
+    assert.equal(statusDefault.budgetAdvice?.carbonAvailable, false);
+    assert.equal(statusDefault.budgetAdvice?.useFallback, false);
+    assert.equal(statusDefault.budgetAdvice?.effectiveModel, 'opus');
+    assert.equal(statusDefault.budgetAdvice?.quotaBlocked, true);
 
-    // 2. Opt-in (opusGateCarbonFallback: true): Stop hook + preflight + status + handoff auto-route to Carbon
+    // 2. Under opusGateMode: 'auto' and low Claude quota: Stop hook & preflight NEVER substitute Carbon or Codex
     fs.writeFileSync(
       dirs.studioPrefsFile,
       JSON.stringify({
@@ -232,57 +245,57 @@ test('opusGateCarbonFallback pref parity, Settings toggle, opt-in Carbon fallbac
       now: 125_000,
     };
 
-    const preCarbon = evaluatePreflight(
+    const preBlocked = evaluatePreflight(
       { kind: 'risk', model: 'Gemini 4 Neon (High)', reason: 'Check lock ordering', cid: 'conv_pw_pre_1' },
       hookOpts
     );
-    assert.equal(preCarbon.action, 'run_swarm');
-    assert.equal(preCarbon.reviewerModel, 'carbon');
-    assert.equal(preCarbon.recommendedModelId, 'gemini-4-carbon-high');
-    assert.equal(preCarbon.fallbackFrom, 'opus');
+    assert.equal(preBlocked.action, 'propose');
+    assert.equal(preBlocked.downgradedReason, 'quota_blocked');
+    assert.equal(preBlocked.reviewerModel, 'opus');
+    assert.equal(preBlocked.recommendedModelId, 'claude-opus-5-5-high');
+    assert.equal(preBlocked.quotaBlocked, true);
+    assert.equal(preBlocked.useFallback, false);
+    assert.equal(preBlocked.fallbackAvailable, false);
+    assert.equal(preBlocked.fallbackModel, null);
 
-    // Never auto-review when active session is already Carbon (neither hook, preflight, nor daemon status/brief)
-    const preSelfCarbon = evaluatePreflight(
-      { kind: 'risk', model: 'Gemini 4 Carbon (High)', reason: 'Check lock ordering', cid: 'conv_pw_pre_2' },
+    // Explicit Codex selection runs via codex_review independently of Claude quota floor
+    fs.writeFileSync(
+      dirs.studioPrefsFile,
+      JSON.stringify({
+        ...DEFAULT_STUDIO_PREFS,
+        opusGateMode: 'auto',
+        opusGateModel: 'codex',
+        opusGateMinQuota5hPct: 20,
+        opusGateMinQuotaWeeklyPct: 15,
+      })
+    );
+    const preCodex = evaluatePreflight(
+      { kind: 'risk', model: 'Gemini 4 Neon (High)', reason: 'Check lock ordering', cid: 'conv_pw_pre_codex' },
       hookOpts
     );
-    assert.equal(preSelfCarbon.action, 'propose');
-    assert.equal(preSelfCarbon.reviewerModel, 'opus');
-    assert.equal(preSelfCarbon.quotaBlocked, true);
-    assert.equal(preSelfCarbon.fallbackAvailable, false);
-    const statusSelfCarbon = getOpusGateStatus(
-      { cascadeId: 'conv_pw_pre_2', modelName: 'Gemini 4 Carbon (High)' },
-      {
-        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus', opusGateCarbonFallback: true },
-        pluginsDir: dirs.pluginsDir,
-        quotaStateFile: dirs.quotaStateFile,
-        proposalsDir: dirs.proposalsDir,
-        now: 125_000,
-      }
-    );
-    assert.equal(statusSelfCarbon.proposal?.reviewerModel, 'opus');
-    assert.equal(statusSelfCarbon.proposal?.carbonSelfBlocked, true);
-    assert.equal(statusSelfCarbon.proposal?.fallbackAvailable, false);
-    const briefSelfCarbon = await buildOpusHandoffBrief(
-      { cascadeId: 'conv_pw_pre_2', dirPath: repoDir, kind: 'risk' },
-      {
-        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'opus', opusGateCarbonFallback: true },
-        quotaStateFile: dirs.quotaStateFile,
-        proposalsDir: dirs.proposalsDir,
-        allowAnyDir: true,
-        now: 125_000,
-      }
-    );
-    assert.equal(briefSelfCarbon.reviewerModel, 'opus');
-    assert.equal(briefSelfCarbon.fallbackFrom, '');
+    assert.equal(preCodex.action, 'run_swarm');
+    assert.equal(preCodex.reviewerModel, 'codex');
+    assert.equal(preCodex.dispatchTool, 'codex_review');
 
+    // Restore Opus auto config to confirm Stop hook publishes non-blocking proposal without auto-substituting
+    fs.writeFileSync(
+      dirs.studioPrefsFile,
+      JSON.stringify({
+        ...DEFAULT_STUDIO_PREFS,
+        opusGateMode: 'auto',
+        opusGateModel: 'opus',
+        opusGateCarbonFallback: true,
+        opusGateMinQuota5hPct: 20,
+        opusGateMinQuotaWeeklyPct: 15,
+      })
+    );
     evaluateHookEvent(
       {
         hookEventName: 'PostToolUse',
         conversationId: 'conv_pw_stop_1',
         cwd: repoDir,
         modelName: 'Gemini 4 Neon (High)',
-        toolCall: { name: 'edit_file', args: { Path: path.join(repoDir, 'studio', 'daemon', 'race-service.mjs') } },
+        toolCall: { name: 'edit_file', args: { Path: path.join(repoDir, 'studio', 'daemon', 'receipt-service.mjs') } },
       },
       hookOpts
     );
@@ -290,14 +303,25 @@ test('opusGateCarbonFallback pref parity, Settings toggle, opt-in Carbon fallbac
       { hookEventName: 'Stop', conversationId: 'conv_pw_stop_1', modelName: 'Gemini 4 Neon (High)', terminationReason: 'NO_TOOL_CALL' },
       {
         ...hookOpts,
-        gitSummary: { changedFiles: 2, changedLines: 90, gitHighRisk: ['studio/daemon/race-service.mjs'], diffHash: 'd1' },
+        gitSummary: { changedFiles: 2, changedLines: 90, gitHighRisk: ['studio/daemon/receipt-service.mjs'], diffHash: 'd1' },
       }
     );
-    assert.equal(stopRes.decision, 'continue');
-    assert.match(stopRes.reason, /gemini-4-carbon-high/);
-    assert.match(stopRes.reason, /Quota Fallback: Opus -> Carbon High/);
+    assert.deepEqual(stopRes, {});
+    const stopProp = getOpusGateStatus(
+      { cascadeId: 'conv_pw_stop_1' },
+      {
+        studioPrefs: { ...DEFAULT_STUDIO_PREFS, opusGateMode: 'auto', opusGateModel: 'opus' },
+        pluginsDir: dirs.pluginsDir,
+        quotaStateFile: dirs.quotaStateFile,
+        proposalsDir: dirs.proposalsDir,
+        now: 125_000,
+      }
+    );
+    assert.equal(stopProp.proposal?.reviewerModel, 'opus');
+    assert.equal(stopProp.proposal?.quotaBlocked, true);
+    assert.equal(stopProp.proposal?.fallbackModel, null);
 
-    // 3. buildOpusHandoffBrief embeds Anti-Cheat alerts, Escape Valve & routes to Carbon under fallback
+    // 3. buildOpusHandoffBrief embeds Anti-Cheat alerts, Escape Valve & stays on Opus without substitution
     const brief = await buildOpusHandoffBrief(
       { cascadeId: cidDefault, dirPath: repoDir, kind: 'stop' },
       {
@@ -309,8 +333,12 @@ test('opusGateCarbonFallback pref parity, Settings toggle, opt-in Carbon fallbac
       }
     );
     assert.equal(brief.ok, true);
-    assert.equal(brief.reviewerModel, 'carbon');
-    assert.equal(brief.fallbackFrom, 'opus');
+    assert.equal(brief.reviewerModel, 'opus');
+    assert.equal(brief.recommendedModelId, 'claude-opus-5-5-high');
+    assert.equal(brief.quotaBlocked, true);
+    assert.equal(brief.useFallback, false);
+    assert.equal(brief.fallbackModel, null);
+    assert.equal(brief.fallbackFrom, '');
     assert.equal(brief.antiCheat?.available, true);
     assert.equal(brief.antiCheat?.passed, false);
     assert.ok(brief.antiCheat?.violations?.some((v) => v.code === 'test_skipped_or_only'));
@@ -321,7 +349,7 @@ test('opusGateCarbonFallback pref parity, Settings toggle, opt-in Carbon fallbac
   }
 });
 
-test('JSDOM Autonomy Menu offers 1-click Review with Carbon High primary CTA when Opus is blocked and Carbon healthy', async () => {
+test('JSDOM Autonomy Menu exposes 2-way Opus High | Codex selector and shows Opus quota-blocked status without substitution', async () => {
   const cid = 'conv_fb_ui_1';
   await withDom(
     `<!doctype html><html data-ag-ux-lang="zh-CN"><body>
@@ -346,7 +374,7 @@ test('JSDOM Autonomy Menu offers 1-click Review with Carbon High primary CTA whe
       };
       dom.window.__agProjectCall = async (action, payload) => {
         rpcCalls.push({ action, payload });
-        if (action === 'getOpusGateStatus') {
+        if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
           return {
             ok: true,
             pluginInstalled: true,
@@ -361,16 +389,16 @@ test('JSDOM Autonomy Menu offers 1-click Review with Carbon High primary CTA whe
               reviewerModel: 'opus',
               quotaPool: 'claude',
               quotaBlocked: true,
-              fallbackAvailable: true,
-              fallbackModel: 'carbon',
+              fallbackAvailable: false,
+              fallbackModel: null,
               ts: Date.now(),
             },
           };
         }
-        if (action === 'buildOpusHandoffBrief') {
+        if (action === 'opus.handoff.build' || action === 'buildOpusHandoffBrief') {
           return { ok: true, swarmPrompt: `[MAGA Review Gate] model=${payload.model}` };
         }
-        if (action === 'dismissOpusGateProposal') return { ok: true };
+        if (action === 'opus.proposal.dismiss' || action === 'dismissOpusGateProposal') return { ok: true };
         return { ok: false };
       };
 
@@ -386,17 +414,46 @@ test('JSDOM Autonomy Menu offers 1-click Review with Carbon High primary CTA whe
         assert.ok(pill, 'expected #agy-autonomy-pill to mount');
         pill.querySelector('.agy-auto-main').click();
         const menu = dom.window.document.getElementById('agy-autonomy-menu');
-        const carbonCta = menu.querySelector('button[data-agy-auto-action="review-carbon"]');
-        const opusFallbackCta = menu.querySelector('button[data-agy-auto-action="review"]');
-        assert.ok(carbonCta, 'expected primary Carbon fallback CTA');
-        assert.ok(opusFallbackCta, 'expected secondary Use Opus button');
-        assert.match(carbonCta.textContent || '', /改用 Carbon High 审查/);
-        assert.match(menu.textContent || '', /0 Claude 消耗/);
+        const modelBtns = [...menu.querySelectorAll('button[data-agy-auto-model]')].map((b) =>
+          b.getAttribute('data-agy-auto-model')
+        );
+        assert.deepEqual(modelBtns, ['opus', 'codex']);
+        assert.equal(menu.querySelector('button[data-agy-auto-action="review-carbon"]'), null);
+        assert.equal(menu.querySelector('button[data-agy-auto-action="manual-review-carbon"]'), null);
 
-        carbonCta.click();
+        const reviewCard = menu.querySelector('.agy-am-card.is-review');
+        assert.ok(reviewCard?.classList.contains('is-danger'), 'expected danger tone when Opus quota is blocked');
+        assert.equal(reviewCard?.querySelector('.agy-am-card-badge')?.textContent, 'Opus High');
+        assert.match(menu.querySelector('.agy-am-warn-note')?.textContent || '', /Claude 配额低于熔断水位，已暂停自动拉起/);
+
+        const opusCta = menu.querySelector('button[data-agy-auto-action="review"]');
+        assert.ok(opusCta, 'expected manual Opus High CTA without model substitution');
+        assert.match(opusCta.textContent || '', /发起 Opus High 审查/);
+
+        // Switch manually to Codex in the 2-way toggle while proposal is open, then switch back to Opus High
+        menu.querySelector('button[data-agy-auto-model="codex"]').click();
+        assert.equal(studioPrefs.get().opusGateModel, 'codex');
+        assert.match(menu.querySelector('button[data-agy-auto-action="review"]')?.textContent || '', /发起 Codex 审查/);
+        assert.equal(menu.querySelector('.agy-am-card.is-review')?.classList.contains('is-danger'), false);
+        menu.querySelector('button[data-agy-auto-model="opus"]').click();
+        assert.equal(studioPrefs.get().opusGateModel, 'opus');
+
+        menu.querySelector('button[data-agy-auto-action="review"]').click();
         await new Promise((r) => setTimeout(r, 30));
         assert.equal(submitted, 1);
-        assert.ok(rpcCalls.some((c) => c.action === 'buildOpusHandoffBrief' && c.payload.model === 'carbon'));
+        assert.ok(rpcCalls.some((c) => (c.action === 'opus.handoff.build' || c.action === 'buildOpusHandoffBrief') && c.payload.model === 'opus'));
+
+        // Switch to Codex on manual-review footer action after proposal dismissal -> clean codex dispatch
+        rpcCalls.length = 0;
+        submitted = 0;
+        pill.querySelector('.agy-auto-main').click();
+        menu.querySelector('button[data-agy-auto-model="codex"]').click();
+        const manualCodexBtn = menu.querySelector('button[data-agy-auto-action="manual-review"]');
+        assert.ok(manualCodexBtn && !manualCodexBtn.hidden);
+        manualCodexBtn.click();
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(submitted, 1);
+        assert.ok(rpcCalls.some((c) => (c.action === 'opus.handoff.build' || c.action === 'buildOpusHandoffBrief') && c.payload.model === 'codex'));
       } finally {
         autonomy.dispose();
         reviewRt.dispose();
@@ -492,119 +549,12 @@ test('Receipt Service + JSDOM Receipt Drawer surface antiCheat alerts, remote re
   }
 });
 
-test('v3.1 pruneRace refuses active pendingLand and Fork & Race auto-prechecks mergeLoserTests only on fresh green crossTestResult', async () => {
-  const dirs = makeTempWorkspace('agy-pw-race-');
-  try {
-    const repoDir = path.join(dirs.root, 'repo');
-    initGitRepo(repoDir);
-    const prep = await prepareForkAndRace(
-      {
-        repoRoot: repoDir,
-        prompt: 'Implement v3.1 safety checks',
-        contenders: [
-          { id: 'a', label: 'Neon', modelHint: 'Gemini 4 Neon (High)' },
-          { id: 'b', label: 'Carbon', modelHint: 'Gemini 4 Carbon (High)' },
-        ],
-      },
-      { allowUnregistered: true, stateDir: dirs.stateDir }
-    );
-    assert.equal(prep.ok, true);
-    const raceId = prep.race.raceId;
-
-    // Simulate active pendingLand lease
-    const racesPath = path.join(dirs.stateDir, 'races.json');
-    const racesDoc = JSON.parse(fs.readFileSync(racesPath, 'utf8'));
-    racesDoc.races[0].pendingLand = {
-      token: 'tok_active',
-      winnerId: 'a',
-      startedAt: Date.now(),
-    };
-    fs.writeFileSync(racesPath, JSON.stringify(racesDoc, null, 2));
-
-    const pruneBlocked = await pruneRace(
-      { raceId, force: true },
-      { allowUnregistered: true, stateDir: dirs.stateDir, now: Date.now() }
-    );
-    assert.equal(pruneBlocked.ok, false);
-    assert.equal(pruneBlocked.error, 'race_landing_in_progress');
-
-    // UI JSDOM auto-precheck test
-    await withDom('<!doctype html><html data-ag-ux-lang="zh-CN"><body></body></html>', 'http://localhost/', async (dom) => {
-      const mockStatus = {
-        ok: true,
-        race: {
-          raceId: 'race_auto_precheck',
-          slug: 'auto-precheck',
-          repoRoot: repoDir,
-          baseBranch: 'main',
-          prompt: 'Verify',
-          status: 'active',
-          crossTestResult: {
-            ok: true,
-            contenderIds: ['a', 'b'],
-            contenderHeadShas: { a: '1'.repeat(40), b: '2'.repeat(40) },
-            matrix: [
-              { implId: 'a', testOwnerId: 'a', status: 'passed', passed: true, passCount: 2, failCount: 0 },
-              { implId: 'a', testOwnerId: 'b', status: 'passed', passed: true, passCount: 2, failCount: 0 },
-              { implId: 'b', testOwnerId: 'a', status: 'failed', passed: false, passCount: 1, failCount: 1 },
-              { implId: 'b', testOwnerId: 'b', status: 'passed', passed: true, passCount: 2, failCount: 0 },
-            ],
-            unionCandidateTests: [
-              { fromContenderId: 'a', relPath: 'test/a.test.mjs' },
-              { fromContenderId: 'b', relPath: 'test/b.test.mjs' },
-            ],
-          },
-        },
-        contenders: [
-          { id: 'a', label: 'A', modelHint: 'Neon', branch: 'race/a', ahead: 1, worktreeExists: true, headSha: '1'.repeat(40), headShortSha: '1111111', verificationState: 'passed', cost: { self: {} }, landEligibility: { canLand: true, recommendedMode: 'merge' } },
-          { id: 'b', label: 'B', modelHint: 'Carbon', branch: 'race/b', ahead: 1, worktreeExists: true, headSha: '2'.repeat(40), headShortSha: '2222222', verificationState: 'passed', cost: { self: {} }, landEligibility: { canLand: true, recommendedMode: 'merge' } },
-        ],
-        summary: { totalContenders: 2, recommendedWinnerId: 'a' },
-      };
-
-      const modal = createForkRaceRuntime({
-        rpcCall: async (action) => (action === 'listRaces' ? { ok: true, races: [mockStatus.race] } : action === 'getRaceStatus' ? mockStatus : { ok: false }),
-      });
-      try {
-        modal.open({ raceId: 'race_auto_precheck', repoRoot: repoDir });
-        await new Promise((r) => setTimeout(r, 25));
-        const host = dom.window.document.getElementById(FORK_RACE_MODAL_ID);
-        // Contender A has 0 failed cells & matching SHAs -> mergeLoserTests auto-checked!
-        const selA = host.querySelector('[data-agy-race-select-winner="a"]');
-        assert.ok(selA, 'expected winner button for a');
-        selA.click();
-        let chk = host.querySelector('[data-agy-race-merge-loser-tests="1"]');
-        assert.ok(chk, 'expected mergeLoserTests checkbox');
-        assert.equal(Boolean(chk.checked), true, 'expected green winner a to auto-precheck mergeLoserTests');
-
-        // Contender B has a failed cross-test cell -> mergeLoserTests stays false!
-        const selB = host.querySelector('[data-agy-race-select-winner="b"]');
-        assert.ok(selB, 'expected winner button for b');
-        selB.click();
-        chk = host.querySelector('[data-agy-race-merge-loser-tests="1"]');
-        assert.equal(Boolean(chk?.checked), false, 'expected failing winner b NOT to auto-precheck mergeLoserTests');
-
-        // Re-select green A, then simulate live refresh where contender A became dirty -> mergeLoserTests auto-clears!
-        selA.click();
-        assert.equal(Boolean(host.querySelector('[data-agy-race-merge-loser-tests="1"]')?.checked), true);
-        mockStatus.contenders[0].dirtyCount = 1;
-        const refBtn = Array.from(host.querySelectorAll('button')).find((b) => (b.textContent || '').includes('Refresh') || (b.textContent || '').includes('刷新'));
-        refBtn?.click();
-        await new Promise((r) => setTimeout(r, 25));
-        assert.equal(Boolean(host.querySelector('[data-agy-race-merge-loser-tests="1"]')?.checked), false, 'expected dirty contender to clear auto-precheck on status refresh');
-      } finally {
-        modal.dispose();
-      }
-    });
-  } finally {
-    dirs.cleanup();
-  }
-});
-
 test('tracked opus-gate skill has valid frontmatter and contracts', () => {
   const gateSkillPath = path.join(REPO_ROOT, 'studio', 'plugin', 'maga-opus-gate', 'skills', 'opus-gate', 'SKILL.md');
   const gText = fs.readFileSync(gateSkillPath, 'utf8');
-  assert.match(gText, /checkOpusBudget\(\)/);
+  assert.match(gText, /never auto-substitute Opus with Carbon or Codex/);
+  assert.match(gText, /codex_review/);
+  assert.match(gText, /review-opus/);
   assert.match(gText, /claim-anchored `git diff -U3`/);
   assert.match(gText, /stat\.size > 0/);
 });

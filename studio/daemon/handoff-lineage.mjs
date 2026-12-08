@@ -7,9 +7,10 @@
  * - Provides deterministic chain-incrementing fallback titles (`Foo` -> `Foo · 续` -> `Foo · 续2`)
  *   and non-blocking Gemini Flash async title refinement (strictly zero CoT, bounded 5s timeout).
  */
+import { redactSensitiveText } from '../../core/shared/redact.mjs';
 import path from 'node:path';
 import { readJsonOrFallback, writeAtomicUtf8 } from '../../core/daemon/env.mjs';
-import { redactSensitiveText, resolveAnchorPaths } from '../plugin/maga-anchors/hooks/anchor-guard.mjs';
+import { resolveAnchorPaths } from '../../core/shared/anchor-paths.mjs';
 import { extractLosslessHandoffTranscript } from './handoff-transcript.mjs';
 import {
   DEFAULT_GEMINI_BASE_URL,

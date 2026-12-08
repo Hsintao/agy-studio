@@ -21,6 +21,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { copyPathRecursiveSync, isDirectEntryExecution } from '../core/daemon/env.mjs';
 import { createTarGzArchive } from './tar-gz.mjs';
+import { buildHookCore } from './build-hooks.mjs';
 import {
   PREBUILT_STUDIO_ENTRY,
   REMOTE_PWA_DIST,
@@ -209,7 +210,10 @@ export async function packRelease({
     }
   }
 
-  // 1. Pre-compile runtime & remote PWA bundles in memory / temp staging so end users do NOT need `npm install` or `esbuild`,
+  // Hook bundles are tracked so both source and prebuilt installs can sync them without a build.
+  await buildHookCore({ check: true });
+
+  // Pre-compile runtime & remote PWA bundles in memory / temp staging so end users do NOT need `npm install` or `esbuild`,
   //    and concurrent tests / pack runs never mutate tracked or gitignored repo outputs.
   const userBundle = await buildUserCustomJs({ writeToRepo: false, allowPrebuilt: false });
   const studioIife = await compileStudioCoreIife();

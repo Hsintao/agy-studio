@@ -3,12 +3,13 @@
  * - Single-observer MagaKernel citizen (zero standalone MutationObserver, zero standalone Row-1 pill).
  * - Polls daemon `getOpusGateStatus` on route/turn-settle transitions to supply active review status,
  *   pending checkpoint proposals, and live per-pool quota state to `#agy-autonomy-pill`.
- * - Supports Carbon High (`gemini-4-carbon-high`) & Opus High (`claude-opus-5-5-high`) with
+ * - Supports Opus High (`claude-opus-5-5-high`) & Codex CLI (`codex-cli`) with
  *   on-demand invocation via `window.__agyOpusGateTrigger` delegating to the unified autonomy menu.
  * - Intentionally retained under this filename/kernel ID as a headless state controller;
  *   legacy Row-1 pill DOM cleanup is owned centrally by `cleanupLegacyRow1Pills` in `autonomy-pill.mjs`.
  */
 import { getActiveRouteCid, isComposerRunning, isConversationBusy, isZhUi, L } from '../core/env.mjs';
+import { desktopRpc } from '../shared/rpc-client.mjs';
 import { dispatchNativeBoostSlash, hasNativeBoostSlashCommand } from './boost-escalate-card.mjs';
 
 export const REVIEWER_META = Object.freeze({
@@ -19,20 +20,20 @@ export const REVIEWER_META = Object.freeze({
     pool: 'claude',
     poolLabel: 'Claude',
   }),
-  carbon: Object.freeze({
-    key: 'carbon',
-    modelId: 'gemini-4-carbon-high',
-    shortLabel: 'Carbon High',
-    pool: 'gemini',
-    poolLabel: 'Gemini',
+  codex: Object.freeze({
+    key: 'codex',
+    modelId: 'codex-cli',
+    shortLabel: 'Codex',
+    pool: 'codex',
+    poolLabel: 'Codex',
   }),
 });
 
 export function normalizeReviewerModel(raw, fallback = 'opus') {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  if (s === 'carbon') return 'carbon';
-  if (s === 'opus') return 'opus';
-  return fallback === 'carbon' ? 'carbon' : 'opus';
+  if (s === 'codex') return 'codex';
+  if (s === 'opus' || s === 'carbon') return 'opus';
+  return fallback === 'codex' ? 'codex' : 'opus';
 }
 
 export function createOpusGatePillRuntime({
@@ -99,7 +100,7 @@ export function createOpusGatePillRuntime({
     const arSig = ar ? `${ar.id}|${ar.model}|${ar.calls}|${ar.outTok}|${ar.linkedOpen ? 1 : 0}` : '';
     const propSig = prop ? `${prop.key}|${prop.kind}|${prop.recommendBoost ? 1 : 0}|${prop.quotaBlocked ? 1 : 0}|${prop.quotaText}|${prop.model}` : '';
     const qSig = qs
-      ? `${qs.claude?.fiveHourRemainingPct ?? ''}/${qs.claude?.weeklyRemainingPct ?? ''}|${qs.gemini?.fiveHourRemainingPct ?? ''}/${qs.gemini?.weeklyRemainingPct ?? ''}`
+      ? `${qs.claude?.fiveHourRemainingPct ?? ''}/${qs.claude?.weeklyRemainingPct ?? ''}`
       : '';
     return `${sig.enabled ? 1 : 0}|${sig.mode}|${sig.cid}|${sig.defaultModel}|${sig.boostAvailable ? 1 : 0}|${arSig}|${propSig}|${qSig}|${isZhUi() ? 'zh' : 'en'}`;
   }
@@ -272,16 +273,16 @@ export function createOpusGatePillRuntime({
     for (let i = raw.length - 1; i >= 0; i--) {
       const ch = raw[i];
       if (!ch || !ch.id || ch.running !== true || ch.killed) continue;
-      const rawName = String(ch.agentName || ch.title || '').trim();
-      if (!/(?:^|[\s@_-])(?:opus|carbon|review)(?:[\s_-]|$)/i.test(rawName)) continue;
+      const rawName = String(ch.agentName || ch.role || ch.title || '').trim();
+      if (!/(?:^|[\s@_-])(?:opus|codex|review)(?:[\s_-]|$)/i.test(rawName)) continue;
       const hint = `${rawName} ${ch.modelName || ''} ${ch.model || ''}`;
       let model = getDefaultReviewerModel();
-      if (/carbon|gemini/i.test(hint)) model = 'carbon';
+      if (/codex/i.test(hint)) model = 'codex';
       else if (/opus|claude/i.test(hint)) model = 'opus';
       const calls = Number(ch.calls || 0);
       const outTok = Number(ch.outTok || 0);
       const linkedOpen = Boolean(typeof isSubagentOpen === 'function' && isSubagentOpen(ch.id));
-      const tipParts = [rawName || (model === 'carbon' ? 'review-carbon' : 'review-opus')];
+      const tipParts = [rawName || (model === 'codex' ? 'codex_review' : 'review-opus')];
       if (calls > 0) tipParts.push(L(`${calls} 次调用`, `${calls} calls`));
       if (outTok > 0) {
         const tokText = fmtCompactTok(outTok);
@@ -351,6 +352,9 @@ export function createOpusGatePillRuntime({
   ) {
     const key = normalizeReviewerModel(modelKey, 'opus');
     const spec = REVIEWER_META[key];
+    if (key === 'codex') {
+      return { spec, fiveHourPct: null, weeklyPct: null, quotaBlocked: false, quotaText: 'Codex CLI' };
+    }
     const prefs = studioPrefs?.get?.() || {};
     const min5h = Number(prefs.opusGateMinQuota5hPct ?? 20);
     const minWeekly = Number(prefs.opusGateMinQuotaWeeklyPct ?? 15);
@@ -358,13 +362,9 @@ export function createOpusGatePillRuntime({
     const live5h = livePool?.fiveHourRemainingPct ?? null;
     const liveWeekly = livePool?.weeklyRemainingPct ?? null;
     const fallback5h =
-      spec.pool === 'gemini'
-        ? (prop?.quotaPool === 'gemini' ? prop?.pool5hPct : null) ?? prop?.gemini5hPct ?? null
-        : (prop?.quotaPool === 'claude' || !prop?.quotaPool ? prop?.pool5hPct : null) ?? prop?.claude5hPct ?? null;
+      (prop?.quotaPool === 'claude' || !prop?.quotaPool ? prop?.pool5hPct : null) ?? prop?.claude5hPct ?? null;
     const fallbackWeekly =
-      spec.pool === 'gemini'
-        ? (prop?.quotaPool === 'gemini' ? prop?.poolWeeklyPct : null) ?? prop?.geminiWeeklyPct ?? null
-        : (prop?.quotaPool === 'claude' || !prop?.quotaPool ? prop?.poolWeeklyPct : null) ?? prop?.claudeWeeklyPct ?? null;
+      (prop?.quotaPool === 'claude' || !prop?.quotaPool ? prop?.poolWeeklyPct : null) ?? prop?.claudeWeeklyPct ?? null;
     const hasLivePool = live5h !== null || liveWeekly !== null;
     const fiveHourPct = live5h ?? fallback5h;
     const weeklyPct = liveWeekly ?? fallbackWeekly;
@@ -409,21 +409,16 @@ export function createOpusGatePillRuntime({
     if (curEntry?.data) {
       setBoundedStatus(cacheKey, { ...curEntry, data: { ...curEntry.data, proposal: null } });
     }
-    if (typeof window.__agProjectCall === 'function') {
+    if (desktopRpc.isAvailable()) {
       const diffHash = typeof prop?.diffHash === 'string' ? prop.diffHash : '';
       const ts = Number(prop?.ts || prop?.createdAt || 0);
-      Promise.resolve(
-        window.__agProjectCall(
-          'dismissOpusGateProposal',
-          {
-            cascadeId: cid,
-            diffHash,
-            ts,
-            strictCas: Boolean(diffHash || ts > 0),
-          },
-          3000
-        )
-      )
+      desktopRpc.opus.proposal
+        .dismiss({
+          cascadeId: cid,
+          diffHash,
+          ts,
+          strictCas: Boolean(diffHash || ts > 0),
+        })
         .then((res) => {
           if (disposed) return;
           if (!res || !res.ok) {
@@ -445,19 +440,6 @@ export function createOpusGatePillRuntime({
             fetchStatus(cid, { force: true });
           }
           dispatchDecisionStateChanged('dismiss-review', cid);
-        })
-        .catch(() => {
-          if (disposed) return;
-          if (key && !hadDismissed) {
-            dismissedSet.delete(key);
-            persistDismissed();
-          }
-          const latestEntry = statusByKey.get(cacheKey);
-          if (latestEntry?.data && !latestEntry.data.proposal && prevProposal) {
-            setBoundedStatus(cacheKey, { ...latestEntry, data: { ...latestEntry.data, proposal: prevProposal } });
-          }
-          emitChange(true);
-          fetchStatus(cid, { force: true });
         });
     } else {
       dispatchDecisionStateChanged('dismiss-review', cid);
@@ -470,11 +452,14 @@ export function createOpusGatePillRuntime({
     const cid = getActiveRouteCid();
     const curProp = getCachedEntry(cid)?.data?.proposal || null;
     const box = getMainBox();
-    if (!box || typeof window.__agProjectCall !== 'function') return false;
+    if (!box || !desktopRpc.isAvailable()) return false;
     const model = normalizeReviewerModel(modelOverride, getDefaultReviewerModel());
-    const res = await window
-      .__agProjectCall('buildOpusHandoffBrief', { cascadeId: cid, dirPath: resolveActiveDirPath(), kind: kind || curProp?.kind || 'review', model }, 6000)
-      .catch(() => null);
+    const res = await desktopRpc.opus.handoff.build({
+      cascadeId: cid,
+      dirPath: resolveActiveDirPath(),
+      kind: kind || curProp?.kind || 'review',
+      model,
+    });
     if (disposed || !res?.ok || !res.swarmPrompt) return false;
     const ok = submitPromptIntoBox(box, res.swarmPrompt);
     if (ok && cid) {
@@ -485,34 +470,24 @@ export function createOpusGatePillRuntime({
   }
 
   async function fetchBoostBrief(cid = getActiveRouteCid(), { force = false } = {}) {
-    if (disposed || !cid || typeof window.__agProjectCall !== 'function') return null;
+    if (disposed || !cid || !desktopRpc.isAvailable()) return null;
     const curProp = getCachedEntry(cid)?.data?.proposal || null;
     const cacheKey = `${cid}:${curProp?.diffHash || curProp?.ts || 0}`;
     if (!force && boostBriefCache.key === cacheKey && (boostBriefCache.loading || boostBriefCache.brief)) {
       return boostBriefCache;
     }
     boostBriefCache = { key: cacheKey, cid, brief: '', loading: true, error: '', ts: Date.now() };
-    try {
-      const res = await window.__agProjectCall(
-        'buildBoostHandoffBrief',
-        {
-          cascadeId: cid,
-          dirPath: resolveActiveDirPath(),
-          errorSig: curProp?.errorSig || curProp?.lastErrorSig || '',
-          errorSigCount: curProp?.errorSigCount || curProp?.consecutiveErrors || 0,
-        },
-        5000
-      );
-      if (disposed || boostBriefCache.key !== cacheKey) return null;
-      if (res?.ok && res.brief) {
-        boostBriefCache = { key: cacheKey, cid, brief: res.brief, loading: false, error: '', ts: Date.now() };
-      } else {
-        boostBriefCache = { key: cacheKey, cid, brief: '', loading: false, error: '', ts: Date.now() };
-      }
-    } catch {
-      if (!disposed && boostBriefCache.key === cacheKey) {
-        boostBriefCache = { key: cacheKey, cid, brief: '', loading: false, error: '', ts: Date.now() };
-      }
+    const res = await desktopRpc.opus.boostHandoff.build({
+      cascadeId: cid,
+      dirPath: resolveActiveDirPath(),
+      errorSig: curProp?.errorSig || curProp?.lastErrorSig || '',
+      errorSigCount: curProp?.errorSigCount || curProp?.consecutiveErrors || 0,
+    });
+    if (disposed || boostBriefCache.key !== cacheKey) return null;
+    if (res?.ok && res.brief) {
+      boostBriefCache = { key: cacheKey, cid, brief: res.brief, loading: false, error: '', ts: Date.now() };
+    } else {
+      boostBriefCache = { key: cacheKey, cid, brief: '', loading: false, error: '', ts: Date.now() };
     }
     if (!disposed) emitChange(true);
     return boostBriefCache;
@@ -528,10 +503,11 @@ export function createOpusGatePillRuntime({
       const cacheKey = `${cid}:${curProp?.diffHash || curProp?.ts || 0}`;
       if (boostBriefCache.key === cacheKey && boostBriefCache.brief) {
         brief = boostBriefCache.brief;
-      } else if (typeof window.__agProjectCall === 'function') {
-        const res = await window
-          .__agProjectCall('buildBoostHandoffBrief', { cascadeId: cid, dirPath: resolveActiveDirPath() }, 5000)
-          .catch(() => null);
+      } else if (desktopRpc.isAvailable()) {
+        const res = await desktopRpc.opus.boostHandoff.build({
+          cascadeId: cid,
+          dirPath: resolveActiveDirPath(),
+        });
         if (disposed) return false;
         if (res?.ok && res.brief) brief = res.brief;
       }
@@ -572,7 +548,7 @@ export function createOpusGatePillRuntime({
   }
 
   function fetchStatus(cid = '', { force = false } = {}) {
-    if (disposed || typeof window.__agProjectCall !== 'function') return;
+    if (disposed || !desktopRpc.isAvailable()) return;
     const normCid = typeof cid === 'string' ? cid : '';
     const cacheKey = normCid || '__global__';
     const prev = statusByKey.get(cacheKey) || null;
@@ -590,7 +566,8 @@ export function createOpusGatePillRuntime({
       inFlight: true,
       data: prev?.data || null,
     });
-    Promise.resolve(window.__agProjectCall('getOpusGateStatus', { cascadeId: normCid }, 3000))
+    desktopRpc.opus.status
+      .get({ cascadeId: normCid })
       .then((res) => {
         const cur = statusByKey.get(cacheKey);
         if (disposed || !cur || cur.reqGen !== myGen) return;
@@ -706,7 +683,7 @@ export function createOpusGatePillRuntime({
         clearTimeout(settleTimer);
         settleTimer = 0;
       }
-      // Fetch status even when mode is 'off' or on Home '/' so live dual-pool quota stays warm
+      // Fetch status even when mode is 'off' or on Home '/' so live quota stays warm
       if (cid && !busy) fetchStatus(cid, { force: true });
       else if (!lastQuotaState) fetchStatus('', { force: false });
     } else if (prevBusy === true && !busy && cid) {

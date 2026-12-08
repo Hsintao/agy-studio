@@ -8,12 +8,45 @@
  *           consecutive failure-signature escalation to `opus-gate` `debug`.
  * (Heuristic transcript correction-proposal extraction was retired in AGY Studio v2.0.)
  */
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { StringDecoder } from 'node:string_decoder';
+import { fileURLToPath } from 'node:url';
+import {
+  CASE_INSENSITIVE_FS,
+  CHARTER_ID_PREFIXES,
+  CONSENT_TTL_MS,
+  findFastUpwardLocks,
+  getSafeCid,
+  hasValidLockedFileConsent,
+  isAnchorsEnabled,
+  isInsideDirPath,
+  isReadOnlyShellInspection,
+  isSafeBoundedRegex,
+  isZhUiConfigured,
+  loadConvAnchorState,
+  matchesShellScope,
+  normalizeLocksSchema,
+  normalizeRelCompare,
+  readCompactionGenerationCount,
+  readJsonSafe,
+  redactSensitiveText,
+  renameWithWinRetry,
+  resolveAnchorPaths,
+  resolveProjectShellLocksMode,
+  sha1Short,
+  writeAtomicJson,
+} from './lib/anchor-paths.mjs';
+
+export {
+  CHARTER_ID_PREFIXES,
+  readCompactionGenerationCount,
+  redactSensitiveText,
+  renameWithWinRetry,
+  resolveAnchorPaths,
+  sha1Short,
+};
 
 let DatabaseSync = null;
 try {
@@ -21,7 +54,6 @@ try {
   ({ DatabaseSync } = req('node:sqlite'));
 } catch {}
 
-const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
 const FILE_EDIT_TOOLS = new Set([
   'edit_file',
   'write_file',
@@ -30,427 +62,11 @@ const FILE_EDIT_TOOLS = new Set([
   'multi_replace_file_content',
 ]);
 const MAX_TAIL_READ_BYTES = 512 * 1024;
+const MAX_ZOMBIE_TAIL_BYTES = 256 * 1024;
+const MAX_CRON_SCAN_BYTES = 8 * 1024 * 1024;
+const MAX_KNOWN_CRON_TASKS = 32;
 const ACTION_LOOP_THRESHOLD = 3;
-const CONSENT_TTL_MS = 30 * 60 * 1000;
-const CASE_INSENSITIVE_FS = process.platform === 'darwin' || process.platform === 'win32';
 const realpathNative = fs.realpathSync.native || fs.realpathSync;
-
-export function sha1Short(text) {
-  return crypto.createHash('sha1').update(String(text || '')).digest('hex').slice(0, 16);
-}
-
-export function redactSensitiveText(raw) {
-  let s = String(raw || '');
-  if (!s) return '';
-  s = s.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, '[REDACTED_KEY]');
-  s = s.replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{28,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{16,})\b/g, '[REDACTED_TOKEN]');
-  s = s.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, '$1[REDACTED_TOKEN]');
-  s = s.replace(/((?:password|passwd|pwd|secret|token|api[_-]?key)\s*[:=]\s*)(?:['"][^'"]{3,}['"]|\S{4,})/gi, '$1[REDACTED]');
-  s = s.replace(/(https?:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1[REDACTED]@');
-  return s;
-}
-
-function readJsonSafe(filePath, fallback = null) {
-  try {
-    if (!filePath || !fs.existsSync(filePath)) return fallback;
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return fallback;
-  }
-}
-
-const ANCHOR_RETRY_SLEEP_BUF =
-  typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
-
-export function renameWithWinRetry(
-  src,
-  dst,
-  { platform = process.platform, maxAttempts = 6, backoffMs = 20, renameFn = fs.renameSync, sleepFn = null } = {}
-) {
-  if (platform !== 'win32') {
-    renameFn(src, dst);
-    return;
-  }
-  const attempts = Math.max(1, Number(maxAttempts) || 1);
-  for (let i = 0; i < attempts; i += 1) {
-    try {
-      renameFn(src, dst);
-      return;
-    } catch (err) {
-      const code = err?.code;
-      const retryable = code === 'EPERM' || code === 'EBUSY' || code === 'EACCES';
-      if (!retryable || i === attempts - 1) throw err;
-      const delayMs = Math.min(200, Math.round(backoffMs * Math.pow(1.5, i)));
-      if (typeof sleepFn === 'function') {
-        sleepFn(delayMs);
-      } else if (ANCHOR_RETRY_SLEEP_BUF) {
-        try {
-          Atomics.wait(ANCHOR_RETRY_SLEEP_BUF, 0, 0, delayMs);
-        } catch {}
-      }
-    }
-  }
-}
-
-function writeAtomicText(filePath, text) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
-  try {
-    fs.writeFileSync(tmp, text, 'utf8');
-    renameWithWinRetry(tmp, filePath);
-  } catch (err) {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {}
-    throw err;
-  }
-}
-
-function writeAtomicJson(filePath, obj) {
-  writeAtomicText(filePath, `${JSON.stringify(obj, null, 2)}\n`);
-}
-
-function getSafeCid(raw) {
-  const s = typeof raw === 'string' ? raw.trim() : '';
-  return SAFE_CID_RE.test(s) ? path.basename(s) : '';
-}
-
-export function resolveAnchorPaths(opts = {}) {
-  const stateDir =
-    opts.stateDir ||
-    process.env.ANTI_CLAUDE_STATE_DIR ||
-    path.join(os.homedir(), '.gemini', 'antigravity', 'anti-claude');
-  const conversationsDir =
-    opts.conversationsDir ||
-    process.env.ANTI_CLAUDE_CONVERSATIONS_DIR ||
-    path.join(os.homedir(), '.gemini', 'antigravity', 'conversations');
-  const brainDir =
-    opts.brainDir ||
-    process.env.ANTI_CLAUDE_BRAIN_DIR ||
-    path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
-  return {
-    stateDir,
-    conversationsDir,
-    brainDir,
-    prefsFile: opts.studioPrefsFile || path.join(stateDir, 'studio-prefs.json'),
-    userConfigFile: opts.userConfigFile || path.join(stateDir, 'user', 'config.json'),
-    proposalsDir: opts.proposalsDir || path.join(stateDir, 'anchor-proposals'),
-    pendingWritesDir: opts.pendingWritesDir || path.join(stateDir, 'anchor-pending-writes'),
-    pluginDataDir: opts.pluginDataDir || process.env.PLUGIN_DATA || path.join(stateDir, 'anchors-data'),
-    opusProposalsDir: opts.opusProposalsDir || path.join(stateDir, 'opus-gate-proposals'),
-  };
-}
-
-function isZhUiConfigured(paths, opts = {}) {
-  if (opts.lang === 'zh') return true;
-  if (opts.lang === 'en') return false;
-  const cfg = readJsonSafe(paths.userConfigFile, null);
-  return Boolean(cfg?.modules?.i18n === true);
-}
-
-function isAnchorsEnabled(prefsFile) {
-  const raw = readJsonSafe(prefsFile, null);
-  return raw?.anchorsMode !== 'off';
-}
-
-function isSafeBoundedRegex(pattern) {
-  if (typeof pattern !== 'string' || !pattern || pattern.length > 384) return false;
-  // Reject nested repeating groups that risk catastrophic backtracking
-  if (/\([^)]*[+*][^)]*\)[+*?]/.test(pattern)) return false;
-  return true;
-}
-
-function findFastUpwardLocks(startDir) {
-  if (!startDir || typeof startDir !== 'string') return null;
-  let cur = path.resolve(startDir);
-  for (let depth = 0; depth < 16; depth += 1) {
-    const locksCandidate = path.join(cur, '.agents', 'locks.json');
-    if (fs.existsSync(locksCandidate)) {
-      const parsed = readJsonSafe(locksCandidate, null);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return { locks: parsed, locksRoot: cur };
-      }
-    }
-    const gitEntry = path.join(cur, '.git');
-    if (fs.existsSync(gitEntry)) {
-      // Linked worktree `.git` is a file pointing to `<commonDir>/worktrees/<slug>`; check mainRoot too!
-      try {
-        const st = fs.statSync(gitEntry);
-        if (st.isFile()) {
-          const gitPtr = fs.readFileSync(gitEntry, 'utf8').trim();
-          const m = gitPtr.match(/^gitdir:\s*(.+)$/i);
-          if (m) {
-            const wtGitDir = path.resolve(cur, m[1].trim());
-            const commonCandidate = path.resolve(wtGitDir, '..', '..');
-            if (path.basename(commonCandidate) === '.git') {
-              const mainRoot = path.dirname(commonCandidate);
-              const mainLocks = path.join(mainRoot, '.agents', 'locks.json');
-              if (fs.existsSync(mainLocks)) {
-                const parsed = readJsonSafe(mainLocks, null);
-                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                  return { locks: parsed, locksRoot: mainRoot, topLevel: cur, mainRoot };
-                }
-              }
-            }
-          }
-        }
-      } catch {}
-      break;
-    }
-    const parent = path.dirname(cur);
-    if (parent === cur) break;
-    cur = parent;
-  }
-  return null;
-}
-
-function normalizeLocksSchema(locks) {
-  if (!locks || typeof locks !== 'object') {
-    return { lockedFiles: [], paramLocks: [], bannedPatterns: [] };
-  }
-  const lockedFiles = [
-    ...(Array.isArray(locks.lockedFiles) ? locks.lockedFiles : []),
-    ...(Array.isArray(locks.locked_files) ? locks.locked_files : []),
-  ];
-  const paramLocks = [
-    ...(Array.isArray(locks.paramLocks) ? locks.paramLocks : []),
-    ...(Array.isArray(locks.param_locks) ? locks.param_locks : []),
-  ];
-  const rawBanned = [
-    ...(Array.isArray(locks.bannedPatterns) ? locks.bannedPatterns : []),
-    ...(Array.isArray(locks.tombstone_rules) ? locks.tombstone_rules : []),
-  ];
-  const bannedPatterns = rawBanned.map((b) => {
-    const scope = typeof b?.scope === 'string' ? b.scope.trim() : '';
-    const defaultApplies = scope && /sanitization/i.test(scope) ? ['file'] : ['shell'];
-    const appliesTo = Array.isArray(b?.appliesTo)
-      ? b.appliesTo.map((x) => String(x || '').toLowerCase())
-      : Array.isArray(b?.applies_to)
-        ? b.applies_to.map((x) => String(x || '').toLowerCase())
-        : defaultApplies;
-    const rawExclude = Array.isArray(b?.excludeFiles)
-      ? b.excludeFiles
-      : Array.isArray(b?.exclude_files)
-        ? b.exclude_files
-        : [];
-    const excludeFiles = rawExclude
-      .map((x) => {
-        const norm = String(x || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
-        return CASE_INSENSITIVE_FS ? norm.toLowerCase() : norm;
-      })
-      .filter(Boolean);
-    return {
-      id: b?.id || '',
-      scope,
-      appliesTo,
-      excludeFiles,
-      pattern: b?.pattern || '',
-      flags: b?.flags || '',
-      quote: b?.quote || b?.message || '',
-      source: b?.source || b?.provenance || '',
-      reopenIf: b?.reopenIf || b?.reopen_if || '',
-    };
-  });
-  return { lockedFiles, paramLocks, bannedPatterns };
-}
-
-function resolveExistingPrefixRealpath(targetPath) {
-  let cur = path.resolve(targetPath);
-  const tail = [];
-  while (!fs.existsSync(cur)) {
-    const parent = path.dirname(cur);
-    if (parent === cur) break;
-    tail.unshift(path.basename(cur));
-    cur = parent;
-  }
-  let realBase = cur;
-  try {
-    realBase = realpathNative(cur);
-  } catch {}
-  return tail.length > 0 ? path.join(realBase, ...tail) : realBase;
-}
-
-function normalizeRelCompare(absTarget, rootDir) {
-  const realT = resolveExistingPrefixRealpath(absTarget);
-  const realR = resolveExistingPrefixRealpath(rootDir);
-  const rel = path.relative(realR, realT).replace(/\\/g, '/');
-  return CASE_INSENSITIVE_FS ? rel.toLowerCase() : rel;
-}
-
-function isInsideDirPath(absTarget, baseDir) {
-  if (!absTarget || !baseDir) return false;
-  const realT = resolveExistingPrefixRealpath(absTarget);
-  const realB = resolveExistingPrefixRealpath(baseDir);
-  const a = CASE_INSENSITIVE_FS ? realT.toLowerCase() : realT;
-  const b = CASE_INSENSITIVE_FS ? realB.toLowerCase() : realB;
-  const rel = path.relative(b, a);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-}
-
-function resolveProjectShellLocksMode(startDir, stateDir) {
-  if (!startDir || !stateDir) return 'hook';
-  const policy = readJsonSafe(path.join(stateDir, 'git-workflow-policy.json'), null);
-  const projects = policy?.projects && typeof policy.projects === 'object' ? policy.projects : null;
-  if (!projects) return 'hook';
-
-  let cur = path.resolve(startDir);
-  while (!fs.existsSync(cur)) {
-    const parent = path.dirname(cur);
-    if (parent === cur) return 'hook';
-    cur = parent;
-  }
-  let mainRoot = '';
-  let commonDir = '';
-  for (let depth = 0; depth < 16; depth += 1) {
-    const dotGit = path.join(cur, '.git');
-    if (fs.existsSync(dotGit)) {
-      try {
-        const st = fs.statSync(dotGit);
-        if (st.isDirectory()) {
-          mainRoot = realpathNative(cur);
-          commonDir = realpathNative(dotGit);
-        } else if (st.isFile()) {
-          const m = fs.readFileSync(dotGit, 'utf8').match(/^gitdir:\s*(.+)$/im);
-          if (m) {
-            const wtGit = path.resolve(cur, m[1].trim());
-            let cDir = path.resolve(wtGit, '..', '..');
-            try {
-              const rel = fs.readFileSync(path.join(wtGit, 'commondir'), 'utf8').trim();
-              if (rel) cDir = path.resolve(wtGit, rel);
-            } catch {}
-            commonDir = realpathNative(cDir);
-            mainRoot = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : realpathNative(cur);
-          }
-        }
-      } catch {}
-      break;
-    }
-    const parent = path.dirname(cur);
-    if (parent === cur) break;
-    cur = parent;
-  }
-  if (!mainRoot && !commonDir) return 'hook';
-
-  const normKey = (p) => {
-    const s = String(p || '').replace(/\\/g, '/');
-    return CASE_INSENSITIVE_FS ? s.toLowerCase() : s.replace(/^[A-Z]:(?=\/)/, (m) => m.toLowerCase());
-  };
-  const commonKey = normKey(commonDir);
-  const rootKey = normKey(mainRoot);
-  let matched = projects[commonKey] || projects[rootKey] || null;
-  if (!matched) {
-    for (const [k, entry] of Object.entries(projects)) {
-      if (!entry || typeof entry !== 'object') continue;
-      const ck = normKey(k);
-      const disp = entry.displayRoot ? normKey(resolveExistingPrefixRealpath(entry.displayRoot)) : '';
-      if (ck === commonKey || ck === rootKey || (disp && disp === rootKey)) {
-        matched = entry;
-        break;
-      }
-    }
-  }
-  if (!matched) {
-    let bestLen = -1;
-    for (const [k, entry] of Object.entries(projects)) {
-      if (!entry || typeof entry !== 'object') continue;
-      const ck = normKey(k);
-      if (commonKey && ck && commonKey.startsWith(`${ck}/modules/`)) {
-        if (ck.length > bestLen) {
-          matched = entry;
-          bestLen = ck.length;
-        }
-        continue;
-      }
-      const entryRoot = entry.displayRoot
-        ? normKey(resolveExistingPrefixRealpath(entry.displayRoot))
-        : ck.endsWith('/.git')
-          ? ck.slice(0, -'/.git'.length)
-          : ck;
-      if (rootKey && entryRoot && entryRoot.length > 1 && rootKey !== entryRoot && rootKey.startsWith(`${entryRoot}/`)) {
-        if (entryRoot.length > bestLen) {
-          matched = entry;
-          bestLen = entryRoot.length;
-        }
-      }
-    }
-  }
-  if (!matched || typeof matched !== 'object') {
-    const researchRoot = path.join(os.homedir(), 'Research');
-    if (mainRoot && isInsideDirPath(mainRoot, researchRoot)) return 'launcher';
-    return 'hook';
-  }
-  const explicitShellLocks =
-    matched.gates && typeof matched.gates === 'object' && typeof matched.gates.shellLocks === 'string'
-      ? matched.gates.shellLocks.trim()
-      : '';
-  if (explicitShellLocks === 'hook' || explicitShellLocks === 'launcher') {
-    return explicitShellLocks;
-  }
-  if (matched.mode === 'observe') return 'launcher';
-  if (matched.mode === 'protect-main' || matched.mode === 'worktree-only') return 'hook';
-  if (typeof matched.profile === 'string' && matched.profile.trim() === 'research-cluster') return 'launcher';
-  return 'hook';
-}
-
-function matchesShellScope(scope, cmd) {
-  const s = String(scope || '').trim().toLowerCase();
-  if (!s || s === 'global' || s === 'all' || s === 'cluster' || s === 'shell' || s === 'any') return true;
-  const cmdLower = String(cmd || '').toLowerCase();
-  const tokens = s.split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
-  if (tokens.length === 0) return true;
-  return tokens.some((tok) => cmdLower.includes(tok));
-}
-
-function hasValidLockedFileConsent(state, lockKey, now) {
-  const map = state?.approvedLocks && typeof state.approvedLocks === 'object' ? state.approvedLocks : null;
-  if (!map) return false;
-  const ts = Number(map[lockKey] || 0);
-  return ts > 0 && now - ts < CONSENT_TTL_MS;
-}
-
-const READONLY_INSPECTION_BINS = new Set([
-  'ls',
-  'cat',
-  'head',
-  'tail',
-  'wc',
-  'grep',
-  'egrep',
-  'fgrep',
-  'rg',
-  'diff',
-  'stat',
-  'du',
-  'pwd',
-  'which',
-  'jq',
-]);
-
-function isReadOnlyShellInspection(rawCmd) {
-  const cmd = String(rawCmd || '').trim();
-  if (!cmd) return true;
-  // Reject output redirects, subshells, backgrounding, or remote execution during DISCUSS_PENDING
-  if (/[>`]|(?:\$\()|&\s*$/.test(cmd)) return false;
-  const parts = cmd
-    .split(/&&|\|\||;|\|/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (parts.length === 0) return true;
-  for (const seg of parts) {
-    const tokens = seg.split(/\s+/).filter(Boolean);
-    if (tokens.length === 0) continue;
-    const bin = path.basename(tokens[0]).toLowerCase();
-    if (bin === 'git') {
-      const sub = tokens.find((t, idx) => idx > 0 && !t.startsWith('-')) || '';
-      if (!/^(?:status|diff|log|show|ls-files|rev-parse|branch|worktree)$/.test(sub)) return false;
-      if (sub === 'branch' && tokens.some((t) => /^-[dDmMcC]/.test(t))) return false;
-      if (sub === 'worktree' && !tokens.includes('list')) return false;
-      continue;
-    }
-    if (!READONLY_INSPECTION_BINS.has(bin)) return false;
-  }
-  return true;
-}
 
 const DELEGATED_MUTATION_TOOLS = new Set([
   'invoke_subagent',
@@ -511,6 +127,537 @@ function countConversationUserTurnsFast(cid, payload, paths) {
   }
 }
 
+function parseTranscriptArgString(raw) {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+      try {
+        const unquoted = JSON.parse(trimmed);
+        if (typeof unquoted === 'string') return unquoted;
+      } catch {}
+      return trimmed.slice(1, -1);
+    }
+    return trimmed;
+  }
+  if (raw === null || raw === undefined) return '';
+  return String(raw);
+}
+
+function parseTranscriptArgBool(raw) {
+  if (typeof raw === 'boolean') return raw;
+  const s = parseTranscriptArgString(raw).trim().toLowerCase();
+  return s === 'true' || s === '1';
+}
+
+function canonicalTaskIdKeys(cid, taskId) {
+  const raw = String(taskId || '').trim();
+  if (!raw) return [];
+  const shortId = raw.includes('/') ? raw.split('/').pop() : raw;
+  const fullId = cid && /^task-\d+$/i.test(shortId) ? `${cid}/${shortId}` : raw;
+  return Array.from(new Set([raw, fullId, shortId].filter(Boolean)));
+}
+
+function extractTaskIdFromOutput(outText, toolResult, cid, { allowBareTaskId = true } = {}) {
+  if (toolResult && typeof toolResult === 'object') {
+    const direct = toolResult.taskId || toolResult.TaskId || toolResult.task_id || toolResult.id;
+    if (typeof direct === 'string' && direct.trim()) return direct.trim();
+  }
+  const text = String(outText || '');
+  if (!text) return '';
+  const trimmed = text.trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      const obj = JSON.parse(trimmed);
+      const val = obj?.taskId || obj?.TaskId || obj?.task_id || obj?.id;
+      if (typeof val === 'string' && val.trim()) return val.trim();
+    } catch {}
+  }
+  const explicitMatch =
+    text.match(/\btask\s*id\s*[:=]\s*["']?([A-Za-z0-9_-]{4,128}\/task-\d+|task-\d+)["']?/i) ||
+    text.match(/\bTaskId\s*[:=]\s*["']?([A-Za-z0-9_-]{4,128}\/task-\d+|task-\d+)["']?/i);
+  if (explicitMatch?.[1]) return explicitMatch[1];
+  if (cid) {
+    const escCid = cid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const cidMatch = text.match(new RegExp(`(?:^|[^A-Za-z0-9_-])(${escCid}\\/task-\\d+)\\b`, 'i'));
+    if (cidMatch?.[1]) return cidMatch[1];
+  }
+  const anyScoped = text.match(/\b([A-Za-z0-9_-]{4,128}\/task-\d+)\b/i);
+  if (anyScoped?.[1]) return anyScoped[1];
+  if (allowBareTaskId) {
+    const bare = text.match(/\b(task-\d+)\b/i);
+    if (bare?.[1]) return bare[1];
+  }
+  return '';
+}
+
+function pruneBoundedTimestampMap(obj, maxEntries = MAX_KNOWN_CRON_TASKS) {
+  if (!obj || typeof obj !== 'object') return {};
+  const entries = Object.entries(obj);
+  if (entries.length <= maxEntries) return obj;
+  entries.sort((a, b) => {
+    const ta = typeof a[1] === 'number' ? a[1] : Number(a[1]?.recordedAt || 0);
+    const tb = typeof b[1] === 'number' ? b[1] : Number(b[1]?.recordedAt || 0);
+    return ta - tb;
+  });
+  return Object.fromEntries(entries.slice(-maxEntries));
+}
+
+function recordKnownCronTask(state, taskId, info) {
+  const tid = String(taskId || '').trim();
+  if (!tid || !state || typeof state !== 'object') return false;
+  if (!state.knownCronTaskIds || typeof state.knownCronTaskIds !== 'object') state.knownCronTaskIds = {};
+  const recordedAt = Number(info?.recordedAt) || Date.now();
+  const createdAt = Number(info?.createdAt) > 0 ? Number(info.createdAt) : 0;
+  state.knownCronTaskIds[tid] = {
+    cron: Boolean(info?.cron),
+    daemon: Boolean(info?.daemon),
+    recordedAt,
+    createdAt,
+    fromScan: Boolean(info?.fromScan),
+  };
+  state.knownCronTaskIds = pruneBoundedTimestampMap(state.knownCronTaskIds, MAX_KNOWN_CRON_TASKS);
+  return true;
+}
+
+function isConversationArchivedPbtxt(cid, paths) {
+  if (!cid || !paths?.annotationsDir) return false;
+  const pbPath = path.join(paths.annotationsDir, `${cid}.pbtxt`);
+  if (!fs.existsSync(pbPath)) return false;
+  let fd = null;
+  try {
+    const st = fs.statSync(pbPath);
+    if (!st.isFile() || st.size <= 0) return false;
+    const len = Math.min(st.size, 64 * 1024);
+    const buf = Buffer.allocUnsafe(len);
+    fd = fs.openSync(pbPath, 'r');
+    const n = fs.readSync(fd, buf, 0, len, 0);
+    if (n <= 0) return false;
+    return /\barchived\s*:\s*true\b/i.test(buf.subarray(0, n).toString('utf8'));
+  } catch {
+    return false;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+function resolveTranscriptCandidates(cid, payload, paths) {
+  const out = [];
+  const seen = new Set();
+  const pushIfExists = (p) => {
+    if (!p || typeof p !== 'string') return;
+    const trimmed = p.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    try {
+      if (fs.existsSync(trimmed) && fs.statSync(trimmed).isFile()) out.push(trimmed);
+    } catch {}
+  };
+  const explicit = typeof payload?.transcriptPath === 'string' ? payload.transcriptPath.trim() : '';
+  if (explicit) {
+    const dir = path.dirname(explicit);
+    // Prefer compact `transcript.jsonl` over `transcript_full.jsonl` so bulky thinking blobs
+    // do not crowd out recent SYSTEM_MESSAGE cron wakeups inside the bounded tail window.
+    if (path.basename(explicit) === 'transcript_full.jsonl') {
+      pushIfExists(path.join(dir, 'transcript.jsonl'));
+      pushIfExists(explicit);
+    } else {
+      pushIfExists(explicit);
+      pushIfExists(path.join(dir, 'transcript.jsonl'));
+      pushIfExists(path.join(dir, 'transcript_full.jsonl'));
+    }
+  }
+  if (cid && paths?.brainDir) {
+    const logsDir = path.join(paths.brainDir, cid, '.system_generated', 'logs');
+    pushIfExists(path.join(logsDir, 'transcript.jsonl'));
+    pushIfExists(path.join(logsDir, 'transcript_full.jsonl'));
+  }
+  return out;
+}
+
+function readTranscriptTailLines(filePath, maxBytes = MAX_ZOMBIE_TAIL_BYTES) {
+  if (!filePath || !fs.existsSync(filePath)) return [];
+  let fd = null;
+  try {
+    const st = fs.statSync(filePath);
+    if (!st.isFile() || st.size <= 0) return [];
+    const readLen = Math.min(st.size, maxBytes);
+    const startOffset = st.size - readLen;
+    const buf = Buffer.allocUnsafe(readLen);
+    fd = fs.openSync(filePath, 'r');
+    const n = fs.readSync(fd, buf, 0, readLen, startOffset);
+    if (n <= 0) return [];
+    let slice = buf.subarray(0, n);
+    if (startOffset > 0) {
+      const firstNl = slice.indexOf(0x0a);
+      if (firstNl === -1) return [];
+      slice = slice.subarray(firstNl + 1);
+    }
+    return slice.toString('utf8').split(/\r?\n/).filter(Boolean);
+  } catch {
+    return [];
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+function extractSenderTaskId(parsed, cid) {
+  const content = String(parsed?.content || '');
+  for (const m of content.matchAll(/\bsender=([^\s\]<>"]+)/gi)) {
+    const candidate = m?.[1] || '';
+    const tm = candidate.match(/^(?:([A-Za-z0-9_-]{4,128})\/)?(task-\d+)$/i);
+    if (!tm) continue;
+    if (tm[1] && tm[1] !== cid) continue;
+    return tm[1] ? `${tm[1]}/${tm[2]}` : tm[2];
+  }
+  const fallback = typeof parsed?.sender === 'string' ? parsed.sender.trim() : '';
+  const fm = fallback.match(/^(?:([A-Za-z0-9_-]{4,128})\/)?(task-\d+)$/i);
+  if (!fm || (fm[1] && fm[1] !== cid)) return '';
+  return fm[1] ? `${fm[1]}/${fm[2]}` : fm[2];
+}
+
+function isHumanNewerThanEvent(userEv, sysEv) {
+  if (!userEv || !sysEv) return false;
+  if (userEv.ts > 0 && sysEv.ts > 0 && userEv.ts !== sysEv.ts) return userEv.ts > sysEv.ts;
+  if (userEv.stepIdx >= 0 && sysEv.stepIdx >= 0 && userEv.stepIdx !== sysEv.stepIdx) {
+    return userEv.stepIdx > sysEv.stepIdx;
+  }
+  return userEv.lineIdx > sysEv.lineIdx;
+}
+
+function findManageTaskKillAfter(parsedRows, afterIdx, cid, taskId) {
+  const targetKeys = new Set(canonicalTaskIdKeys(cid, taskId).map((k) => k.toLowerCase()));
+  for (let i = afterIdx + 1; i < parsedRows.length; i += 1) {
+    const row = parsedRows[i];
+    if (!row || row.type !== 'PLANNER_RESPONSE') continue;
+    const tcs = Array.isArray(row.tool_calls) ? row.tool_calls : Array.isArray(row.toolCalls) ? row.toolCalls : [];
+    for (const tc of tcs) {
+      if (String(tc?.name || '').trim().toLowerCase() !== 'manage_task') continue;
+      const a = tc?.args && typeof tc.args === 'object' ? tc.args : {};
+      const act = parseTranscriptArgString(a.Action ?? a.action ?? '').trim().toLowerCase();
+      const tid = parseTranscriptArgString(a.TaskId ?? a.taskId ?? a.task_id ?? '').trim().toLowerCase();
+      if (act === 'kill' && tid && targetKeys.has(tid)) return true;
+    }
+  }
+  return false;
+}
+
+function scanTranscriptForTaskCronMeta(filePaths, cid, taskId, maxBytesTotal = MAX_CRON_SCAN_BYTES) {
+  const targetKeys = new Set(canonicalTaskIdKeys(cid, taskId).map((k) => k.toLowerCase()));
+  const numMatch = String(taskId || '').match(/task-(\d+)$/i);
+  const targetTaskNum = numMatch ? parseInt(numMatch[1], 10) : null;
+  let remainingBudget = maxBytesTotal;
+
+  for (const filePath of filePaths) {
+    if (remainingBudget <= 0) break;
+    let fd = null;
+    try {
+      const st = fs.statSync(filePath);
+      if (!st.isFile() || st.size <= 0) continue;
+      const scanSize = Math.min(st.size, remainingBudget);
+      const startOffset = st.size - scanSize;
+      remainingBudget -= scanSize;
+
+      fd = fs.openSync(filePath, 'r');
+      const chunkSize = 256 * 1024;
+      let pos = startOffset;
+      let carry = '';
+      let skippedPrefix = startOffset > 0;
+      let pendingTools = [];
+      let toolCursor = 0;
+      const scheduleCalls = [];
+      let sawGenericTask = false;
+      let sawBgRunCmd = false;
+
+      const processLine = (line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return null;
+        if (!trimmed.includes('"PLANNER_RESPONSE"') && !trimmed.includes('"GENERIC"')) return null;
+        let row = null;
+        try {
+          row = JSON.parse(trimmed);
+        } catch {
+          return null;
+        }
+        if (!row || typeof row !== 'object') return null;
+
+        if (row.type === 'PLANNER_RESPONSE') {
+          const rowTs = row.created_at ? Date.parse(row.created_at) || 0 : 0;
+          const tcs = Array.isArray(row.tool_calls) ? row.tool_calls : Array.isArray(row.toolCalls) ? row.toolCalls : [];
+          pendingTools = tcs.map((tc) => {
+            const name = String(tc?.name || '').trim().toLowerCase();
+            const a = tc?.args && typeof tc.args === 'object' ? tc.args : {};
+            if (name === 'schedule') {
+              const cronExpr = parseTranscriptArgString(a.CronExpression ?? a.cronExpression ?? '').trim();
+              const isDaemon = parseTranscriptArgBool(a.IsDaemon ?? a.isDaemon ?? false);
+              const entry = {
+                name: 'schedule',
+                cron: Boolean(cronExpr),
+                daemon: isDaemon,
+                ts: rowTs,
+                stepIdx: Number.isInteger(row.step_index) ? row.step_index : -1,
+              };
+              scheduleCalls.push(entry);
+              return entry;
+            }
+            if (name === 'run_command' && (a.WaitMsBeforeAsync !== undefined || a.IsDaemon !== undefined)) {
+              sawBgRunCmd = true;
+            }
+            return { name, cron: false, daemon: false, ts: rowTs, stepIdx: Number.isInteger(row.step_index) ? row.step_index : -1 };
+          });
+          toolCursor = 0;
+          return null;
+        }
+
+        if (row.type === 'GENERIC') {
+          const meta = toolCursor < pendingTools.length ? pendingTools[toolCursor++] : null;
+          const rowTs = row.created_at ? Date.parse(row.created_at) || 0 : 0;
+          const contentStr = String(row.content || '');
+          const foundTid = extractTaskIdFromOutput(contentStr, null, cid, { allowBareTaskId: false });
+          if (foundTid) {
+            sawGenericTask = true;
+            if (targetKeys.has(foundTid.toLowerCase())) {
+              if (meta) {
+                return { cron: meta.name === 'schedule' && meta.cron, daemon: meta.daemon, createdAt: meta.ts || rowTs };
+              }
+              if (/Task Description:\s*Cron:/i.test(contentStr)) {
+                return { cron: true, daemon: /\bIsDaemon:\s*true\b/i.test(contentStr), createdAt: rowTs };
+              }
+            }
+          } else if (
+            meta &&
+            (meta.name === 'schedule' || meta.name === 'run_command') &&
+            targetTaskNum !== null &&
+            Number.isInteger(row.step_index) &&
+            row.step_index === targetTaskNum
+          ) {
+            return { cron: meta.name === 'schedule' && meta.cron, daemon: meta.daemon, createdAt: meta.ts || rowTs };
+          }
+        }
+        return null;
+      };
+
+      const endOffset = startOffset + scanSize;
+      const decoder = new StringDecoder('utf8');
+      while (pos < endOffset) {
+        const toRead = Math.min(chunkSize, endOffset - pos);
+        const buf = Buffer.allocUnsafe(toRead);
+        const n = fs.readSync(fd, buf, 0, toRead, pos);
+        if (n <= 0) break;
+        pos += n;
+        const text = carry + decoder.write(buf.subarray(0, n));
+        const parts = text.split(/\r?\n/);
+        carry = parts.pop() || '';
+        for (const part of parts) {
+          if (skippedPrefix) {
+            skippedPrefix = false;
+            continue;
+          }
+          const matched = processLine(part);
+          if (matched) return matched;
+        }
+      }
+      carry += decoder.end();
+      if (carry && !skippedPrefix) {
+        const matched = processLine(carry);
+        if (matched) return matched;
+      }
+
+      if (!sawGenericTask) {
+        if (targetTaskNum !== null) {
+          const byStep = scheduleCalls.find((sc) => sc.stepIdx === targetTaskNum - 1 || sc.stepIdx === targetTaskNum);
+          if (byStep) return { cron: byStep.cron, daemon: byStep.daemon, createdAt: byStep.ts || 0 };
+        }
+        if (scheduleCalls.length === 1 && !sawBgRunCmd) {
+          return { cron: scheduleCalls[0].cron, daemon: scheduleCalls[0].daemon, createdAt: scheduleCalls[0].ts || 0 };
+        }
+      }
+    } catch {
+      continue;
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {}
+      }
+    }
+  }
+  return null;
+}
+
+export function inspectZombieStandingCron(cid, payload, paths, state, opts = {}) {
+  const safeCid = getSafeCid(cid);
+  if (!safeCid) return { active: false };
+  if (payload && typeof payload === 'object') {
+    if (payload.isSubagent === true) return { active: false, reason: 'child_conversation' };
+    const rawParent = String(payload.parentConversationId || payload.parent_conversation_id || '').trim();
+    if (rawParent && rawParent !== safeCid) return { active: false, reason: 'child_conversation' };
+  }
+
+  const toCid = String(state?.retiredParentSchedules?.toCid || '').trim();
+  const hasRetired = Boolean(toCid);
+  const isArchived = isConversationArchivedPbtxt(safeCid, paths);
+  if (!hasRetired && !isArchived) return { active: false };
+
+  if (isChildConversation(safeCid, payload, opts)) {
+    return { active: false, reason: 'child_conversation' };
+  }
+
+  const candidates = resolveTranscriptCandidates(safeCid, payload, paths);
+  const tailLines = candidates.length > 0 ? readTranscriptTailLines(candidates[0], MAX_ZOMBIE_TAIL_BYTES) : [];
+  const parsedRows = [];
+  let latestUser = null;
+  let latestSystemTick = null;
+  let latestSystemRowIdx = -1;
+
+  for (let i = 0; i < tailLines.length; i += 1) {
+    let row = null;
+    try {
+      row = JSON.parse(tailLines[i]);
+    } catch {
+      parsedRows.push(null);
+      continue;
+    }
+    parsedRows.push(row);
+    if (!row || typeof row !== 'object') continue;
+    const stepIdx = Number.isInteger(row.step_index) ? row.step_index : -1;
+    const parsedTs = row.created_at ? Date.parse(row.created_at) : 0;
+    const ts = Number.isFinite(parsedTs) ? parsedTs : 0;
+
+    if ((row.source === 'USER_EXPLICIT' || row.source === 'USER') && row.type === 'USER_INPUT') {
+      const content = String(row.content || '').trim();
+      if (!/^The following is a <SYSTEM_MESSAGE>/i.test(content)) {
+        latestUser = { ts, stepIdx, lineIdx: i };
+      }
+      continue;
+    }
+    if (row.type === 'SYSTEM_MESSAGE' && (!row.source || row.source === 'SYSTEM')) {
+      const taskId = extractSenderTaskId(row, safeCid);
+      if (taskId) {
+        latestSystemTick = { taskId, ts, stepIdx, lineIdx: i };
+        latestSystemRowIdx = parsedRows.length - 1;
+      }
+    }
+  }
+
+  if (!latestSystemTick) {
+    const retiredAt = Number(state?.retiredParentSchedules?.retiredAt || 0);
+    const humanRecent = Boolean(latestUser && retiredAt > 0 && latestUser.ts > retiredAt + 500);
+    if (humanRecent) return { active: false, humanActiveThisTurn: true, reason: 'human_active' };
+    return { active: false, reason: 'no_cron_tick', legacyScheduleHandover: hasRetired };
+  }
+
+  if (isHumanNewerThanEvent(latestUser, latestSystemTick)) {
+    return { active: false, humanActiveThisTurn: true, reason: 'human_active' };
+  }
+
+  const tickStepKey = `${latestSystemTick.stepIdx >= 0 ? `s${latestSystemTick.stepIdx}` : `l${latestSystemTick.lineIdx}`}:${latestSystemTick.ts}`;
+  const unknownTickKey = `${latestSystemTick.taskId}:${tickStepKey}`;
+  const keys = canonicalTaskIdKeys(safeCid, latestSystemTick.taskId);
+  let taskMeta = null;
+  for (const k of keys) {
+    const hit = state?.knownCronTaskIds?.[k];
+    if (hit && typeof hit === 'object') {
+      taskMeta = hit;
+      break;
+    }
+  }
+
+  let stateDirty = false;
+  if (!taskMeta) {
+    if (state?.lastUnknownCronTick === unknownTickKey) {
+      return { active: false, reason: 'unknown_task', legacyScheduleHandover: hasRetired, stateDirty: false };
+    }
+    const scanned = scanTranscriptForTaskCronMeta(candidates, safeCid, latestSystemTick.taskId, MAX_CRON_SCAN_BYTES);
+    if (!scanned) {
+      if (state && typeof state === 'object') {
+        state.lastUnknownCronTick = unknownTickKey;
+        stateDirty = true;
+      }
+      return { active: false, reason: 'unknown_task', legacyScheduleHandover: hasRetired, stateDirty };
+    }
+    const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+    recordKnownCronTask(state, latestSystemTick.taskId, {
+      cron: scanned.cron,
+      daemon: scanned.daemon,
+      recordedAt: now,
+      createdAt: scanned.createdAt || 0,
+      fromScan: true,
+    });
+    taskMeta = {
+      cron: scanned.cron,
+      daemon: scanned.daemon,
+      createdAt: scanned.createdAt || 0,
+      fromScan: true,
+    };
+    stateDirty = true;
+  }
+
+  const retiredAt = Number(state?.retiredParentSchedules?.retiredAt || 0);
+  const taskCreatedAt = Number(taskMeta.createdAt || (taskMeta.fromScan ? 0 : taskMeta.recordedAt) || 0);
+  if (hasRetired && retiredAt > 0 && taskCreatedAt > retiredAt + 500) {
+    return { active: false, reason: 'created_after_retirement', stateDirty };
+  }
+
+  // Exempt IsDaemon=true ONLY on archived_soft (intentional standalone archived automations);
+  // on retired_deny (explicit milestone handoff schedule retirement), intercept any CronExpression task.
+  if (taskMeta.daemon === true && !hasRetired) {
+    return { active: false, reason: 'daemon_cron', stateDirty };
+  }
+  if (taskMeta.cron !== true) {
+    return { active: false, reason: 'non_standing_cron', stateDirty };
+  }
+
+  let killedInCurrentTick = findManageTaskKillAfter(parsedRows, latestSystemRowIdx, safeCid, latestSystemTick.taskId);
+  if (!killedInCurrentTick && state?.killedCronTaskIds && latestSystemTick.ts > 0) {
+    for (const k of keys) {
+      const killedAt = Number(state.killedCronTaskIds[k] || 0);
+      if (killedAt > 0 && killedAt >= latestSystemTick.ts) {
+        killedInCurrentTick = true;
+        break;
+      }
+    }
+  }
+
+  return {
+    active: true,
+    mode: hasRetired ? 'retired_deny' : 'archived_soft',
+    taskId: latestSystemTick.taskId,
+    toCid,
+    tickStepKey,
+    killedInCurrentTick,
+    stateDirty,
+  };
+}
+
+function buildZombieCronPreInvocationDirective(zombie) {
+  return (
+    `[AGY Studio Zombie Cron Guard · Schedule Handover] This handed-off conversation (successor: conversation://${zombie.toCid}) ` +
+    `was woken by retired standing cron \`${zombie.taskId}\`. ` +
+    `You MUST immediately call \`manage_task({ Action: "kill", TaskId: "${zombie.taskId}" })\` and end your turn without running any other tools or work.`
+  );
+}
+
+function appendUserMarkdownNotice(out, notice) {
+  if (!notice) return out;
+  const prev = out?.metadata?.user_markdown || '';
+  return {
+    ...(out && typeof out === 'object' ? out : {}),
+    systemMessage: '',
+    metadata: {
+      ...(out?.metadata && typeof out.metadata === 'object' ? out.metadata : {}),
+      user_markdown: prev ? `${prev}\n\n${notice}` : notice,
+    },
+  };
+}
+
 export function evaluateLocksPreToolUse(payload, opts = {}) {
   const paths = resolveAnchorPaths(opts);
   if (!isAnchorsEnabled(paths.prefsFile)) return { decision: 'allow' };
@@ -522,18 +669,30 @@ export function evaluateLocksPreToolUse(payload, opts = {}) {
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
 
   if (cid) {
-    const { stateFile, state: handoffConvState } = loadConvAnchorState(paths.pluginDataDir, cid);
+    const { stateFile, state: handoffConvState } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
 
-    // 0a. Parent Schedule Handover Guard: stop orphaned parent timers from colliding, while auto-clearing if user speaks again in old chat
-    if (handoffConvState?.retiredParentSchedules?.toCid) {
-      const retiredAt = Number(handoffConvState.retiredParentSchedules.retiredAt || 0);
-      const turnInfo = countConversationUserTurnsFast(cid, payload, paths);
-      if (turnInfo.found && retiredAt > 0 && turnInfo.latestUserTs > retiredAt + 500) {
-        delete handoffConvState.retiredParentSchedules;
+    // 0a. Zombie Standing Cron & Parent Schedule Handover Guard (single-turn human reply exempt without deleting state)
+    if (toolName !== 'manage_task') {
+      const zombie = inspectZombieStandingCron(cid, payload, paths, handoffConvState, opts);
+      if (zombie.active && zombie.mode === 'retired_deny' && !zombie.killedInCurrentTick) {
+        handoffConvState.zombieCronDenyCount = (Number(handoffConvState.zombieCronDenyCount) || 0) + 1;
         try {
           writeAtomicJson(stateFile, handoffConvState);
         } catch {}
-      } else {
+        return {
+          decision: 'deny',
+          reason:
+            `[AGY Studio Schedule Handover] This parent conversation was handed off to conversation://${zombie.toCid} ` +
+            `and woken by standing cron \`${zombie.taskId}\`. Do NOT execute tools here; immediately call ` +
+            `\`manage_task({ Action: "kill", TaskId: "${zombie.taskId}" })\` and end your turn.`,
+        };
+      }
+      if (zombie.stateDirty) {
+        try {
+          writeAtomicJson(stateFile, handoffConvState);
+        } catch {}
+      }
+      if (zombie.legacyScheduleHandover) {
         const targetToCid = String(handoffConvState.retiredParentSchedules.toCid);
         const isRoCmd =
           toolName === 'run_command' && isReadOnlyShellInspection(String(args.CommandLine || args.command || ''));
@@ -604,7 +763,7 @@ export function evaluateLocksPreToolUse(payload, opts = {}) {
 
     const locks = normalizeLocksSchema(rawLocks);
     const lockedFiles = locks.lockedFiles;
-    const convState = cid ? loadConvAnchorState(paths.pluginDataDir, cid).state : null;
+    const convState = cid ? loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir).state : null;
     for (const entry of lockedFiles) {
       const lockRelRaw = typeof entry?.path === 'string' ? entry.path.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') : '';
       if (!lockRelRaw) continue;
@@ -697,24 +856,6 @@ export function evaluateLocksPreToolUse(payload, opts = {}) {
   return { decision: 'allow' };
 }
 
-function loadConvAnchorState(pluginDataDir, cid) {
-  const defaultState = {
-    byteOffset: 0,
-    transcriptCheckpoints: 0,
-    lastNudgedCompactionGen: 0,
-    loopSig: '',
-    loopCount: 0,
-    escalatedLoopSigs: [],
-  };
-  if (!cid) return { stateFile: '', state: defaultState };
-  const stateFile = path.join(pluginDataDir, `${cid}.json`);
-  const existing = readJsonSafe(stateFile, null);
-  return {
-    stateFile,
-    state: existing && typeof existing === 'object' ? { ...defaultState, ...existing } : defaultState,
-  };
-}
-
 export function evaluateActionLoopPostToolUse(payload, opts = {}) {
   const paths = resolveAnchorPaths(opts);
   if (!isAnchorsEnabled(paths.prefsFile)) return {};
@@ -729,13 +870,44 @@ export function evaluateActionLoopPostToolUse(payload, opts = {}) {
   const exitCode = exitMatch ? parseInt(exitMatch[1], 10) : payload?.toolResult?.isError ? 1 : 0;
   const failed = exitCode !== 0 || Boolean(payload?.toolResult?.isError);
 
-  const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid);
+  const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
+  const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   if (!failed) {
     let dirty = false;
     if (state.loopCount > 0) {
       state.loopSig = '';
       state.loopCount = 0;
       dirty = true;
+    }
+    if (toolName === 'schedule') {
+      const cronExpr = parseTranscriptArgString(args.CronExpression ?? args.cronExpression ?? '').trim();
+      const isDaemon = parseTranscriptArgBool(args.IsDaemon ?? args.isDaemon ?? false);
+      const taskId = extractTaskIdFromOutput(outText, payload?.toolResult, cid, { allowBareTaskId: true });
+      if (taskId && recordKnownCronTask(state, taskId, { cron: Boolean(cronExpr), daemon: isDaemon, recordedAt: now, createdAt: now })) {
+        dirty = true;
+      }
+    } else if (toolName === 'run_command') {
+      const isBgTaskOut =
+        /\bTool is running as a background task with task id:/i.test(outText) ||
+        Boolean(payload?.toolResult && typeof payload.toolResult === 'object' && (payload.toolResult.taskId || payload.toolResult.TaskId));
+      if (isBgTaskOut) {
+        const taskId = extractTaskIdFromOutput(outText, payload?.toolResult, cid, { allowBareTaskId: true });
+        const isDaemon = parseTranscriptArgBool(args.IsDaemon ?? args.isDaemon ?? false);
+        if (taskId && recordKnownCronTask(state, taskId, { cron: false, daemon: isDaemon, recordedAt: now, createdAt: now })) {
+          dirty = true;
+        }
+      }
+    } else if (toolName === 'manage_task') {
+      const action = parseTranscriptArgString(args.Action ?? args.action ?? '').trim().toLowerCase();
+      const targetTid = parseTranscriptArgString(args.TaskId ?? args.taskId ?? args.task_id ?? '').trim();
+      if (action === 'kill' && targetTid) {
+        if (!state.killedCronTaskIds || typeof state.killedCronTaskIds !== 'object') state.killedCronTaskIds = {};
+        for (const k of canonicalTaskIdKeys(cid, targetTid)) {
+          state.killedCronTaskIds[k] = now;
+        }
+        state.killedCronTaskIds = pruneBoundedTimestampMap(state.killedCronTaskIds, MAX_KNOWN_CRON_TASKS);
+        dirty = true;
+      }
     }
     // 30-min deduplicated consent: if user approved a lockedFile edit and it succeeded,
     // cache consent for this `(cid, lockedFile)` so rapid follow-up edits do not re-prompt.
@@ -748,7 +920,6 @@ export function evaluateActionLoopPostToolUse(payload, opts = {}) {
         if (loaded) {
           const validRoots = [loaded.topLevel, loaded.mainRoot, loaded.locksRoot].filter(Boolean);
           const { lockedFiles } = normalizeLocksSchema(loaded.locks);
-          const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
           for (const entry of lockedFiles) {
             const lockRelRaw =
               typeof entry?.path === 'string' ? entry.path.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') : '';
@@ -887,33 +1058,6 @@ export function scanTranscriptTailForCheckpoints(transcriptFullPath, { byteOffse
   return { nextByteOffset, checkpointCount };
 }
 
-export function readCompactionGenerationCount(cid, opts = {}) {
-  const safeCid = getSafeCid(cid);
-  if (!safeCid || !DatabaseSync) return 0;
-  const { conversationsDir } = resolveAnchorPaths(opts);
-  const dbPath = path.join(conversationsDir, `${safeCid}.db`);
-  if (!fs.existsSync(dbPath)) return 0;
-  let db = null;
-  try {
-    db = new DatabaseSync(dbPath, { readOnly: true, timeout: 40 });
-    try {
-      const row = db
-        .prepare('SELECT COUNT(*) AS cnt FROM steps WHERE step_type = 23 AND status > 0 AND status <= 3')
-        .get();
-      return Number(row?.cnt || 0);
-    } catch {
-      const row = db.prepare('SELECT COUNT(*) AS cnt FROM steps WHERE step_type = 23').get();
-      return Number(row?.cnt || 0);
-    }
-  } catch {
-    return 0;
-  } finally {
-    try {
-      db?.close();
-    } catch {}
-  }
-}
-
 function parseProtoFields(buf) {
   const out = new Map();
   if (!buf) return out;
@@ -1023,28 +1167,51 @@ function buildIncrementalCharterSyncMessage(charter) {
   if (charter.lastUserEditSummary) {
     lines.push(`Recent Edit: ${cleanLine(charter.lastUserEditSummary, 180)}`);
   }
-  const goal = cleanLine(charter.userGoalOverride || charter.rootUserGoal || '', 260);
+  const ds = charter.derivedSummary && typeof charter.derivedSummary === 'object' ? charter.derivedSummary : null;
+  const goal = cleanLine(charter.userGoalOverride || ds?.goal || charter.rootUserGoal || '', 260);
   if (goal) lines.push(`Goal: ${goal}`);
   if (charter.phaseOverride) {
     lines.push(`Phase: ${cleanLine(charter.phaseOverride, 40)}`);
   }
 
   const msGlyph = { done: '✓', active: '▶', pending: '○' };
-  const msItems = (Array.isArray(charter.milestones) ? charter.milestones : [])
-    .filter((m) => m && m.id && !dismissed.has(m.id) && m.text)
-    .slice(-8);
-  if (msItems.length > 0) {
+  const storedList = Array.isArray(charter.milestones) ? charter.milestones : [];
+  const storedById = new Map();
+  const userCustomMs = [];
+  for (const m of storedList) {
+    if (!m || !m.id || dismissed.has(m.id)) continue;
+    storedById.set(m.id, m);
+    if (m.source === 'user') userCustomMs.push(m);
+  }
+  const baseMs =
+    Array.isArray(ds?.milestones) && ds.milestones.length > 0 ? ds.milestones : storedList;
+  const msItems = [];
+  const seenMsIds = new Set();
+  for (const m of baseMs) {
+    if (!m || !m.id || dismissed.has(m.id) || seenMsIds.has(m.id) || !m.text) continue;
+    seenMsIds.add(m.id);
+    const override = storedById.get(m.id);
+    msItems.push(override ? { ...m, status: override.status || m.status } : m);
+  }
+  for (const u of userCustomMs) {
+    if (seenMsIds.has(u.id) || !u.text) continue;
+    seenMsIds.add(u.id);
+    msItems.push(u);
+  }
+  const recentMs = msItems.slice(-12);
+  if (recentMs.length > 0) {
     lines.push('Execution Path:');
-    for (const m of msItems) {
-      lines.push(`- [${msGlyph[m.status] || '○'}] ${cleanLine(m.text, 120)}`);
+    for (const m of recentMs) {
+      const stagePrefix = m.stage ? `[${cleanLine(m.stage, 16)}] ` : '';
+      lines.push(`- [${msGlyph[m.status] || '○'}] ${stagePrefix}${cleanLine(m.text, 120)}`);
     }
   }
 
   const guardItems = [];
   const seenGuard = new Set();
-  const pushGuard = (id, text) => {
+  const pushGuard = (id, text, altId = '') => {
     const clean = cleanLine(text, 160);
-    if (!id || !clean || dismissed.has(id)) return;
+    if (!id || !clean || dismissed.has(id) || (altId && dismissed.has(altId))) return;
     const key = clean.toLowerCase();
     if (seenGuard.has(key)) return;
     seenGuard.add(key);
@@ -1053,11 +1220,27 @@ function buildIncrementalCharterSyncMessage(charter) {
   for (const g of Array.isArray(charter.userGuardrails) ? charter.userGuardrails : []) {
     pushGuard(g?.id, g?.rule);
   }
-  for (const inv of Array.isArray(charter.derivedSummary?.activeInvariants) ? charter.derivedSummary.activeInvariants : []) {
-    pushGuard(`inv:${sha1Short(inv)}`, inv);
-  }
-  for (const g of Array.isArray(charter.guardrails) ? charter.guardrails : []) {
-    pushGuard(`grd:${g?.hopCid}#${g?.stepIdx}`, g?.rule);
+  const guardrailIds = ds?.guardrailIds && typeof ds.guardrailIds === 'object' ? ds.guardrailIds : null;
+  if (Array.isArray(ds?.guardrails)) {
+    for (const raw of ds.guardrails) {
+      const clean = cleanLine(raw, 140);
+      if (!clean) continue;
+      const stableId =
+        guardrailIds?.[clean] ||
+        guardrailIds?.[raw] ||
+        `${CHARTER_ID_PREFIXES.distilledGuardrail}${sha1Short(clean)}`;
+      const legacyInvId = `${CHARTER_ID_PREFIXES.legacyInvariant}${sha1Short(raw)}`;
+      pushGuard(stableId, clean, legacyInvId);
+    }
+  } else {
+    for (const inv of Array.isArray(ds?.activeInvariants) ? ds.activeInvariants : []) {
+      const clean = cleanLine(inv, 160);
+      if (!clean) continue;
+      pushGuard(`${CHARTER_ID_PREFIXES.legacyInvariant}${sha1Short(inv)}`, clean);
+    }
+    for (const g of Array.isArray(charter.guardrails) ? charter.guardrails : []) {
+      pushGuard(`${CHARTER_ID_PREFIXES.autoGuardrail}${g?.hopCid}#${g?.stepIdx}`, g?.rule);
+    }
   }
   if (guardItems.length > 0) {
     lines.push('Active Guardrails:');
@@ -1077,11 +1260,26 @@ function buildIncrementalCharterSyncMessage(charter) {
   for (const t of Array.isArray(charter.userTombstones) ? charter.userTombstones : []) {
     pushTomb(t?.id, t?.text);
   }
-  for (const t of Array.isArray(charter.derivedSummary?.tombstones) ? charter.derivedSummary.tombstones : []) {
-    pushTomb(`dtomb:${sha1Short(t)}`, t);
+  const tombstoneIds = ds?.tombstoneIds && typeof ds.tombstoneIds === 'object' ? ds.tombstoneIds : null;
+  const dsTombstones = Array.isArray(ds?.tombstones) ? ds.tombstones : [];
+  for (const raw of dsTombstones) {
+    const clean = cleanLine(raw, 140);
+    if (!clean) continue;
+    const stableId =
+      tombstoneIds?.[clean] ||
+      tombstoneIds?.[raw] ||
+      `${CHARTER_ID_PREFIXES.distilledTombstone}${sha1Short(clean)}`;
+    pushTomb(stableId, clean);
   }
-  for (const d of Array.isArray(charter.decisions) ? charter.decisions : []) {
-    if (d?.supersededBy) pushTomb(`sup:${d.hopCid}#${d.stepIdx}`, `${d.userVerdict} (superseded by ${d.supersededBy})`);
+  if (dsTombstones.length === 0) {
+    for (const d of Array.isArray(charter.decisions) ? charter.decisions : []) {
+      if (d?.supersededBy) {
+        pushTomb(
+          `${CHARTER_ID_PREFIXES.supersededDecision}${d.hopCid}#${d.stepIdx}`,
+          `${d.userVerdict} (superseded by ${d.supersededBy})`
+        );
+      }
+    }
   }
   if (tombItems.length > 0) {
     lines.push('Falsified Dead-Ends (Do NOT Repeat):');
@@ -1100,25 +1298,33 @@ export function evaluatePreInvocationCharterSync(payload, opts = {}) {
   const cid = getSafeCid(payload?.conversationId);
   if (!cid || isChildConversation(cid, payload, opts)) return {};
 
+  const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
+  const injectSteps = [];
+  let dirty = false;
+
   const rootCid = resolveRootCidForCharter(cid, paths.stateDir);
-  if (!rootCid) return {};
+  if (rootCid) {
+    const charterFile = path.join(paths.stateDir, 'lineage-charter', `${rootCid}.json`);
+    const charter = readJsonSafe(charterFile, null);
+    const rev = Number(charter?.revision || 0);
+    if (charter && typeof charter === 'object' && rev > 0 && Number(state.injectedCharterRevision || 0) < rev) {
+      const msg = buildIncrementalCharterSyncMessage(charter);
+      if (msg) {
+        state.injectedCharterRevision = rev;
+        dirty = true;
+        injectSteps.push({ systemMessage: { systemMessage: msg } });
+      }
+    }
+  }
 
-  const charterFile = path.join(paths.stateDir, 'lineage-charter', `${rootCid}.json`);
-  const charter = readJsonSafe(charterFile, null);
-  const rev = Number(charter?.revision || 0);
-  if (!charter || typeof charter !== 'object' || rev <= 0) return {};
+  const zombie = inspectZombieStandingCron(cid, payload, paths, state, opts);
+  if (zombie.stateDirty) dirty = true;
+  if (zombie.active && zombie.mode === 'retired_deny' && !zombie.killedInCurrentTick) {
+    injectSteps.push({ systemMessage: { systemMessage: buildZombieCronPreInvocationDirective(zombie) } });
+  }
 
-  const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid);
-  if (Number(state.injectedCharterRevision || 0) >= rev) return {};
-
-  const msg = buildIncrementalCharterSyncMessage(charter);
-  if (!msg) return {};
-
-  state.injectedCharterRevision = rev;
-  writeAtomicJson(stateFile, state);
-  return {
-    injectSteps: [{ systemMessage: { systemMessage: msg } }],
-  };
+  if (dirty) writeAtomicJson(stateFile, state);
+  return injectSteps.length > 0 ? { injectSteps } : {};
 }
 
 export function evaluateStopBoundary(payload, opts = {}) {
@@ -1129,7 +1335,7 @@ export function evaluateStopBoundary(payload, opts = {}) {
   if (!cid) return {};
   if (isChildConversation(cid, payload, opts)) return {};
 
-  const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid);
+  const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
 
   // 1. Incrementally count CHECKPOINT entries from `transcript_full.jsonl` (fallback when sqlite unavailable)
   let transcriptFullPath = '';
@@ -1157,10 +1363,10 @@ export function evaluateStopBoundary(payload, opts = {}) {
   // 2. Compaction generation `G >= 3` zero-model-token inline user notice
   const sqlGen = readCompactionGenerationCount(cid, opts);
   const compactionGen = Math.max(sqlGen, Number(state.transcriptCheckpoints) || 0);
+  const zh = isZhUiConfigured(paths, opts);
   let out = {};
   if (compactionGen >= 3 && (Number(state.lastNudgedCompactionGen) || 0) < compactionGen) {
     state.lastNudgedCompactionGen = compactionGen;
-    const zh = isZhUiConfigured(paths, opts);
     out = {
       systemMessage: '',
       metadata: {
@@ -1169,6 +1375,26 @@ export function evaluateStopBoundary(payload, opts = {}) {
           : `💡 **AGY Studio**: This chat has reached **G=${compactionGen}** compactions. Click the **G${compactionGen}** dock pill to package progress & Git snapshot into a fresh chat cleanly.`,
       },
     };
+  }
+
+  // 3. Zombie standing cron zero-token user notices (`retired_deny` if unkilled, `archived_soft` once per tick)
+  const zombie = inspectZombieStandingCron(cid, payload, paths, state, opts);
+  if (zombie.active && !zombie.killedInCurrentTick) {
+    if (zombie.mode === 'retired_deny') {
+      const warn = zh
+        ? `⚠️ **AGY Studio**: 已交接会话仍被常驻定时任务 \`${zombie.taskId}\` 唤醒且尚未停止，请立即执行 \`manage_task(Action="kill", TaskId="${zombie.taskId}")\`。`
+        : `⚠️ **AGY Studio**: Handed-off conversation was woken by standing cron \`${zombie.taskId}\` without killing it. Run \`manage_task(Action="kill", TaskId="${zombie.taskId}")\` to stop it.`;
+      out = appendUserMarkdownNotice(out, warn);
+    } else if (zombie.mode === 'archived_soft') {
+      const tickKey = `${zombie.taskId}:${zombie.tickStepKey}`;
+      if (state.lastSoftNoticedCronTick !== tickKey) {
+        state.lastSoftNoticedCronTick = tickKey;
+        const notice = zh
+          ? `💡 **AGY Studio**: 已归档会话仍有活跃常驻定时任务 \`${zombie.taskId}\` 在后台触发；如无需继续监控，请运行 \`manage_task(Action="kill", TaskId="${zombie.taskId}")\`。`
+          : `💡 **AGY Studio**: This archived chat still has active standing cron \`${zombie.taskId}\`. Run \`manage_task(Action="kill", TaskId="${zombie.taskId}")\` if unintended.`;
+        out = appendUserMarkdownNotice(out, notice);
+      }
+    }
   }
 
   writeAtomicJson(stateFile, state);

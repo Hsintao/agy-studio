@@ -8,6 +8,7 @@ import { createMagaKernel } from './core/kernel.mjs';
 import { createCapsulePickerRuntime, shortenEffortBadge, shortenModelName } from './modules/capsule-picker.mjs';
 import { createFooterUnifiedRuntime } from './modules/footer-unified.mjs';
 import { createOverviewUsageRuntime } from './modules/overview-usage.mjs';
+import { createOverviewDigestRuntime } from './modules/overview-digest.mjs';
 import { createOpusGatePillRuntime } from './modules/opus-gate-pill.mjs';
 import { createAutoCompactRuntime } from './modules/auto-compact.mjs';
 import { createAnchorsPillRuntime } from './modules/anchors-pill.mjs';
@@ -16,7 +17,6 @@ import { createStepPlanBarRuntime } from './modules/step-plan-bar.mjs';
 import { createVerifyLandSignalRuntime } from './modules/verify-land-signal.mjs';
 import { cleanupLegacyRow1Pills, createAutonomyPillRuntime } from './modules/autonomy-pill.mjs';
 import { createProjectUsageRuntime } from './modules/project-usage.mjs';
-import { createForkRaceRuntime } from './modules/fork-race.mjs';
 import { createResumeBannerRuntime } from './modules/resume-banner.mjs';
 import { createScrollbarClampRuntime } from './modules/scrollbar-clamp.mjs';
 import { createStudioPrefsRuntime } from './modules/studio-prefs.mjs';
@@ -91,8 +91,8 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   });
 
   const usage = createOverviewUsageRuntime({ motionThemes, studioPrefs });
+  const overviewDigest = createOverviewDigestRuntime({ studioPrefs });
   const projectUsage = createProjectUsageRuntime({ motionThemes, studioPrefs });
-  const forkRace = createForkRaceRuntime();
   let autonomyPill = null;
   let handoffLineageBar = null;
   let stepPlanBar = null;
@@ -107,7 +107,13 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
     }
   };
   const resumeBanner = createResumeBannerRuntime({ studioPrefs, onStateChange: onAutonomySignalChange });
-  const subagentFooter = createSubagentFooterRuntime({ motionThemes, shortenModelName, shortenEffortBadge, studioPrefs });
+  const subagentFooter = createSubagentFooterRuntime({
+    motionThemes,
+    shortenModelName,
+    shortenEffortBadge,
+    studioPrefs,
+    onLayoutChange: () => kernel.markDirty('composer', false),
+  });
   const opusGatePill = createOpusGatePillRuntime({
     studioPrefs,
     openSubagent: subagentFooter.openSubagent,
@@ -191,8 +197,8 @@ import { motionThemes } from '../vendor/agy-capsule/motion_themes.mjs';
   });
   kernel.register({ id: 'footer-unified', ...footer });
   kernel.register({ id: 'overview-usage', ...usage });
+  kernel.register({ id: 'overview-digest', ...overviewDigest });
   kernel.register({ id: 'project-usage', ...projectUsage });
-  kernel.register({ id: 'fork-race', ...forkRace });
   kernel.register({ id: 'studio-settings', ...studioSettings });
 
   const offPrefsSync = studioPrefs.subscribe((_, reason) => {

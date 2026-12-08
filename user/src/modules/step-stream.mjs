@@ -17,6 +17,7 @@ export function createStepStreamModule(rt) {
   const autoCollapseToolBurst = new WeakMap();
   const programmaticToolCollapse = new WeakSet();
   const autoCollapsedToolGroups = new WeakSet();
+  const seenRunningToolGroups = new WeakSet();
   let stepRowCache = new WeakMap();
   let timerIntervalId = null;
 
@@ -33,32 +34,68 @@ export function createStepStreamModule(rt) {
     return true;
   }
 
-  function toolGroupHasWaitingStep(btn) {
-    if (!btn) return false;
-    let foundFiberSteps = false;
+  function findToolGroupFiberSteps(btn) {
+    if (!btn) return null;
     try {
       const fk = Object.keys(btn).find((k) => k.startsWith('__reactFiber$'));
       let f = fk ? btn[fk] : null;
       for (let i = 0; i < 8 && f; i += 1, f = f.return) {
         const steps = f.memoizedProps?.steps;
-        if (Array.isArray(steps)) {
-          foundFiberSteps = true;
-          for (const s of steps) {
-            if (!s) continue;
-            const st = s.status;
-            if (
-              st === 9 ||
-              st === 'WAITING' ||
-              st === 'CORTEX_STEP_STATUS_WAITING' ||
-              (Boolean(s.requestedInteraction) && (st == null || st === 1 || st === 2 || st === 8))
-            ) {
-              return true;
-            }
-          }
-          break;
-        }
+        if (Array.isArray(steps)) return steps;
       }
     } catch {}
+    return null;
+  }
+
+  const ACTIVE_STEP_STATUS_STR = new Set([
+    'PENDING',
+    'RUNNING',
+    'GENERATING',
+    'QUEUED',
+    'CORTEX_STEP_STATUS_PENDING',
+    'CORTEX_STEP_STATUS_RUNNING',
+    'CORTEX_STEP_STATUS_GENERATING',
+    'CORTEX_STEP_STATUS_QUEUED',
+  ]);
+
+  function toolGroupHasActiveRunningStep(btn) {
+    const steps = findToolGroupFiberSteps(btn);
+    if (steps) {
+      for (const s of steps) {
+        if (!s) continue;
+        const st = s.status;
+        if (st === 1 || st === 2 || st === 8 || ACTIVE_STEP_STATUS_STR.has(st)) {
+          return true;
+        }
+      }
+    }
+    const panel = btn?.nextElementSibling;
+    if (panel && (!panel.classList || !panel.classList.contains('ag-collapse-ghost')) && panel.querySelector) {
+      if (panel.querySelector('[data-testid="ephemeral-tool-status"], .ag-orbit-dots, [data-maga-running="1"]')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function toolGroupHasWaitingStep(btn) {
+    if (!btn) return false;
+    const steps = findToolGroupFiberSteps(btn);
+    const foundFiberSteps = Boolean(steps);
+    if (steps) {
+      for (const s of steps) {
+        if (!s) continue;
+        const st = s.status;
+        if (
+          st === 9 ||
+          st === 'WAITING' ||
+          st === 'CORTEX_STEP_STATUS_WAITING' ||
+          (Boolean(s.requestedInteraction) && (st == null || st === 1 || st === 2 || st === 8))
+        ) {
+          return true;
+        }
+      }
+    }
     const panel = btn.nextElementSibling;
     if (panel && (!panel.classList || !panel.classList.contains('ag-collapse-ghost')) && panel.querySelector) {
       if (
@@ -75,11 +112,22 @@ export function createStepStreamModule(rt) {
     return false;
   }
 
+  function isToolGroupManuallyCollapsed(btn) {
+    return userToolGroupPref.get(btn) === 'closed' || btn?.getAttribute?.('data-maga-user-collapsed') === '1';
+  }
+
   function tryAutoCollapseToolGroup(btn) {
     if (rtState.disposed || !isCollapseToolDetailsEnabled() || !btn || !btn.isConnected) return false;
     if (btn.getAttribute('aria-expanded') !== 'true') return false;
     if (userToolGroupPref.get(btn) === 'open') return false;
     if (toolGroupHasWaitingStep(btn)) return false;
+    if (toolGroupHasActiveRunningStep(btn)) {
+      seenRunningToolGroups.add(btn);
+      return false;
+    }
+    if (seenRunningToolGroups.has(btn)) {
+      seenRunningToolGroups.delete(btn);
+    }
     const now = Date.now();
     const prev = autoCollapseToolBurst.get(btn);
     const count = prev && now - prev.lastTs < 1500 ? prev.count : 0;
@@ -101,7 +149,7 @@ export function createStepStreamModule(rt) {
       } else if (
         exp === 'false' &&
         autoCollapsedToolGroups.has(root) &&
-        userToolGroupPref.get(root) !== 'closed' &&
+        !isToolGroupManuallyCollapsed(root) &&
         toolGroupHasWaitingStep(root)
       ) {
         autoCollapsedToolGroups.delete(root);
@@ -115,7 +163,7 @@ export function createStepStreamModule(rt) {
     }
     const closedBtns = root.querySelectorAll('button[data-testid="tool-group-collapsible"][aria-expanded="false"]');
     for (const btn of closedBtns) {
-      if (autoCollapsedToolGroups.has(btn) && userToolGroupPref.get(btn) !== 'closed' && toolGroupHasWaitingStep(btn)) {
+      if (autoCollapsedToolGroups.has(btn) && !isToolGroupManuallyCollapsed(btn) && toolGroupHasWaitingStep(btn)) {
         autoCollapsedToolGroups.delete(btn);
         btn.click();
       }
@@ -249,9 +297,32 @@ export function createStepStreamModule(rt) {
     setLeafText(span, finalSummary);
   }
 
+  function findWorkedCollapsibleFiberActive(btn) {
+    if (!btn) return false;
+    try {
+      const fk = Object.keys(btn).find((k) => k.startsWith('__reactFiber$'));
+      let f = fk ? btn[fk] : null;
+      for (let i = 0; i < 6 && f; i += 1, f = f.return) {
+        const p = f.memoizedProps;
+        if (p && (p.isActive === true || p.triggerVisible === false)) return true;
+      }
+    } catch {}
+    return false;
+  }
+
   function isWorkedTurnActive(btn, panel, panesArg) {
-    if (panel && panel.querySelector && panel.querySelector('[data-testid="ephemeral-tool-status"], .ag-orbit-dots')) {
+    if (btn && (btn.classList?.contains?.('hidden') || findWorkedCollapsibleFiberActive(btn))) {
       return true;
+    }
+    if (panel && panel.querySelector && panel.querySelector('[data-testid="ephemeral-tool-status"], .ag-orbit-dots, [data-maga-running="1"]')) {
+      return true;
+    }
+    const subConv = btn && btn.closest ? btn.closest('[data-testid="subagent-tab-conversation"]') : null;
+    if (subConv && subConv.getAttribute('data-agy-sub-active') === '1') {
+      const subWorked = subConv.querySelectorAll('button[data-testid="worked-for-collapsible"]');
+      if (subWorked.length > 0 && subWorked[subWorked.length - 1] === btn) {
+        return true;
+      }
     }
     const resp = btn && btn.closest ? btn.closest('[data-testid="agent-response"]') : null;
     if (!resp) return false;
@@ -261,7 +332,7 @@ export function createStepStreamModule(rt) {
       const turns = p.root.querySelectorAll('[data-testid="agent-response"]');
       if (!turns.length || turns[turns.length - 1] !== resp) return false;
       return (
-        Boolean(document.querySelector('button[data-testid="input-cancel-button"]')) ||
+        Boolean(p.root.querySelector('button[data-testid="input-cancel-button"]')) ||
         paneHasWorkingHeading(p.root)
       );
     }
@@ -323,7 +394,10 @@ export function createStepStreamModule(rt) {
     if (toolBtn) {
       programmaticToolCollapse.delete(toolBtn);
       autoCollapsedToolGroups.delete(toolBtn);
-      userToolGroupPref.set(toolBtn, toolBtn.getAttribute('aria-expanded') === 'true' ? 'closed' : 'open');
+      const nextPref = toolBtn.getAttribute('aria-expanded') === 'true' ? 'closed' : 'open';
+      userToolGroupPref.set(toolBtn, nextPref);
+      if (nextPref === 'closed') toolBtn.setAttribute('data-maga-user-collapsed', '1');
+      else toolBtn.removeAttribute('data-maga-user-collapsed');
     }
   };
   document.addEventListener('click', onDocClick, true);
@@ -385,13 +459,13 @@ export function createStepStreamModule(rt) {
   }
 
   /* One pane = one composer input box + its conversation. Computed once per sync (panes are few). */
-  const INPUT_BOX_SEL = '[id="antigravity.agentSidePanelInputBox"]';
+  const INPUT_BOX_SEL = '[id="antigravity.agentSidePanelInputBox"], [data-testid="subagent-tab-composer"]';
   function collectPanes() {
     const panes = [];
     for (const inputBox of document.querySelectorAll(INPUT_BOX_SEL)) {
       let cur = inputBox.parentElement;
       for (let i = 0; i < 16 && cur; i++, cur = cur.parentElement) {
-        if (cur.querySelector('[data-testid="agent-response"]')) {
+        if (cur.querySelector('[data-testid="agent-response"], [data-testid="subagent-tab-conversation"]')) {
           if (cur.querySelectorAll(INPUT_BOX_SEL).length === 1) panes.push({ root: cur, inputBox });
           break;
         }
@@ -456,13 +530,24 @@ export function createStepStreamModule(rt) {
       lastInPane.set(pane, el);
     }
     const generatingCache = new Map();
+    const paneHasCancelBtn = (pane) => {
+      if (!pane) return false;
+      if (pane.inputBox.querySelector?.('button[data-testid="input-cancel-button"]')) return true;
+      const parent = pane.inputBox.parentElement;
+      if (parent && parent !== pane.root && parent.querySelectorAll?.(INPUT_BOX_SEL).length === 1) {
+        if (parent.querySelector?.('button[data-testid="input-cancel-button"]')) return true;
+      }
+      return Boolean(
+        pane.root.querySelector?.('button[data-testid="input-cancel-button"]') &&
+          pane.root.querySelectorAll?.(INPUT_BOX_SEL).length === 1
+      );
+    };
     const paneGenerating = (pane) => {
       if (!pane) return panes.length === 0 && globalGenerating;
       if (!generatingCache.has(pane)) {
         generatingCache.set(
           pane,
-          Boolean(pane.inputBox.querySelector('button[data-testid="input-cancel-button"]')) ||
-            paneHasWorkingHeading(pane.root)
+          paneHasCancelBtn(pane) || paneHasWorkingHeading(pane.root)
         );
       }
       return generatingCache.get(pane);
@@ -1100,7 +1185,7 @@ export function createStepStreamModule(rt) {
           openSnapshots.delete(t);
           return;
         }
-        if (autoCollapsedToolGroups.has(t) && userToolGroupPref.get(t) !== 'closed' && toolGroupHasWaitingStep(t)) {
+        if (autoCollapsedToolGroups.has(t) && !isToolGroupManuallyCollapsed(t) && toolGroupHasWaitingStep(t)) {
           autoCollapsedToolGroups.delete(t);
           t.click();
           return;
@@ -1147,7 +1232,12 @@ export function createStepStreamModule(rt) {
           classifyAndReconcileWorkedBtn(btn, panes);
         } else {
           const kind = workedKind.get(btn);
-          if (userToggled.has(btn) || kind === 'tools') {
+          if (kind === 'tools' && !userToggled.has(btn) && isWorkedTurnActive(btn, resolveWorkedPanel(btn), panes)) {
+            workedKind.delete(btn);
+            applyWorkedInlineSummary(btn, '');
+            if (wrap && wrap.hasAttribute('data-ag-inline-kind')) wrap.removeAttribute('data-ag-inline-kind');
+            tryToggleWorkedBtn(btn);
+          } else if (userToggled.has(btn) || kind === 'tools') {
             if (kind === 'tools') {
               if (wrap && wrap.getAttribute('data-ag-inline-kind') !== 'tools') {
                 wrap.setAttribute('data-ag-inline-kind', 'tools');
@@ -1199,6 +1289,7 @@ export function createStepStreamModule(rt) {
     document.querySelectorAll('[data-maga-step-trigger]').forEach((el) => el.removeAttribute('data-maga-step-trigger'));
     document.querySelectorAll('[data-maga-step-static]').forEach((el) => el.removeAttribute('data-maga-step-static'));
     document.querySelectorAll('[data-maga-running]').forEach((el) => el.removeAttribute('data-maga-running'));
+    document.querySelectorAll('[data-maga-user-collapsed]').forEach((el) => el.removeAttribute('data-maga-user-collapsed'));
     stepRowCache = new WeakMap();
     teardownWorkedInlineState();
   }

@@ -59,6 +59,33 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
     el('span', { text: '概览' })
   );
 
+  const triggerRefreshSpin = async (btn) => {
+    if (!btn || btn.getAttribute('aria-busy') === 'true') return;
+    btn.setAttribute('aria-busy', 'true');
+    btn.disabled = true;
+    const svg = btn.querySelector?.('svg');
+    const anim =
+      typeof svg?.animate === 'function'
+        ? svg.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }], {
+            duration: 680,
+            iterations: Infinity,
+          })
+        : null;
+    try {
+      await Promise.all([
+        Promise.resolve(handlers.onRefreshAll?.()),
+        new Promise((r) => setTimeout(r, 680)),
+      ]);
+    } catch {
+    } finally {
+      try {
+        anim?.cancel();
+      } catch {}
+      btn.disabled = false;
+      btn.removeAttribute('aria-busy');
+    }
+  };
+
   const refreshBtn = el(
     'button',
     {
@@ -66,7 +93,7 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
       className: 'rc-topbar-icon-btn rc-desktop-only',
       'aria-label': '刷新全部数据',
       title: '刷新全部数据',
-      onClick: () => handlers.onRefreshAll?.(),
+      onClick: () => triggerRefreshSpin(refreshBtn),
     },
     createSvgIcon('refresh', { size: 15 })
   );
@@ -97,7 +124,7 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
       className: 'rc-icon-btn rc-mobile-only',
       'aria-label': '刷新',
       title: '刷新',
-      onClick: () => handlers.onRefreshAll?.(),
+      onClick: () => triggerRefreshSpin(mobileRefreshBtn),
     },
     createSvgIcon('refresh', { size: 16 })
   );
@@ -296,14 +323,17 @@ export function createWorkspaceShellDom({ rootEl, state, layoutButtonLabel, hand
 
   const detailTitle = el('h2', { className: 'rc-detail-title', text: '请选择一个会话' });
   const detailSub = el('div', { className: 'rc-detail-sub' });
-  const backBtn = el('button', {
-    type: 'button',
-    className: 'rc-icon-btn rc-back-btn rc-mobile-only',
-    'aria-label': '返回会话列表',
-    title: '返回会话列表',
-    text: '‹',
-    onClick: () => handlers.onBackToList?.(),
-  });
+  const backBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'rc-icon-btn rc-back-btn rc-mobile-only',
+      'aria-label': '返回会话列表',
+      title: '返回会话列表',
+      onClick: () => handlers.onBackToList?.(),
+    },
+    createSvgIcon('back', { size: 19 })
+  );
 
   const detailHead = el(
     'div',

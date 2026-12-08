@@ -1,47 +1,46 @@
 ---
 name: opus-gate
-description: Quota-guarded high-tier (Gemini 4 Carbon / Claude Opus 5.5) checkpoint workflow via swarm for plan review, high-risk diffs, repeated debugging failures, and pre-completion audits.
+description: Quota-guarded review workflow using Claude Opus 5.5 (High) via swarm or optional Codex CLI (codex_review) for plan review, high-risk diffs, repeated debugging failures, and pre-completion audits.
 ---
 
 # MAGA Review Gate (`opus-gate`)
 
-Run a lean, high-signal checkpoint review inside an existing session by explicitly calling the `swarm` tool with the target high-tier reviewer (`gemini-4-carbon-high` or `claude-opus-5-5-high`; never `medium`).
+Run a lean, high-signal checkpoint review using the clean 2-reviewer model: **`Claude Opus 5.5 (High)`** (`claude-opus-5-5-high`, worker `review-opus` via `swarm`; never `medium`) as architectural/plan/global reviewer, or optional **`Codex`** (`codex_review` MCP tool from `maga-codex`) when selected (`opusGateModel: 'codex'`) or explicitly requested for backend audits.
 
 ## Procedure
 
 ### Fast-Path: Explicit User Request
 - If the user explicitly asks for a review or checkpoint, **skip Step 0 Preflight AND skip `swarm{action: "models"}` quota threshold gating**.
-- Launch `claude-opus-5-5-high` (worker `review-opus`) if the user asked for Opus, `gemini-4-carbon-high` (worker `review-carbon`) if the user asked for Carbon, or the configured `opusGateModel` from Step 2. Only fall back or notify if the runtime returns an actual quota exhaustion or model error.
+- Launch `claude-opus-5-5-high` (worker `review-opus`) for Opus reviews (or when configured `opusGateModel` is `'opus'`). If the runtime returns an actual quota exhaustion or model error, notify the user directly — **never auto-substitute Opus with Carbon or Codex**.
+- **Codex CLI Reviewer (`opusGateModel === 'codex'`)**: When `opusGateModel === 'codex'`, Step 0 returns `reviewerModel: "codex"` / `dispatchTool: "codex_review"`, or the user explicitly asks for a Codex review, invoke the read-only `codex_review` MCP tool from `maga-codex` directly instead of `swarm`. If `codex_review` fails (binary missing, relay repo not allowlisted, timeout, or schema error), treat the gate as **not passed** (fail-closed — never silently approve; rerun or invoke `review-opus` manually).
 
 0. **Step 0: Preflight Gate (Required for Model-Initiated Semantic Checkpoints)**:
    - Run this preflight check **before** calling `swarm` whenever you initiate a Review Gate via semantic self-judgment. (Skip Step 0 on explicit user requests OR `[MAGA Review Gate]` / `[MAGA Opus Gate]` `PreToolUse` plan-gate / `Stop` auto-continue hooks.)
-   - Always pass `--model` with your active session model name/id so anti-downgrade self-skip works accurately:
+   - Always pass `--model` with your active session model name/id so self-skip works accurately:
      ```bash
      node ~/.gemini/config/plugins/maga-opus-gate/hooks/gate-check.mjs --preflight --kind <plan|risk|debug|stop> --model "<your current model name or id>" --reason "<concise 1-line summary>" --cid "<Conversation ID>" [--files "<comma-separated paths>"]
      ```
      (Omit `--cid` only if no conversation ID is available in your context.)
    - Branch strictly on the returned JSON `action`:
      - `"skip"` → Do **NOT** call `swarm`; proceed silently.
-     - `"propose"` → Do **NOT** call `swarm`; add a concise 1-line note at the end of your reply stating that a Review Gate suggestion is queued in the MAGA bottom-bar pill (`✦ 请求审查`) for user confirmation (and mention quota/cap downgrade if `downgradedReason` is set).
-     - `"run_swarm"` → Proceed to **Steps 1–4** using the returned `recommendedModelId` and `workerName`.
+     - `"propose"` → Do **NOT** call `swarm`; add a concise 1-line note at the end of your reply stating that a Review Gate suggestion is queued in the MAGA bottom-bar pill (`✦ 请求审查`) for user confirmation (and note if automatic review paused at the quota floor).
+     - `"run_swarm"` → Proceed to **Steps 1–4** using the returned `recommendedModelId` and `workerName` (or `codex_review` directly when `dispatchTool === "codex_review"`).
 
 1. **Live Quota Check (Hook & Semantic Auto Paths Only)**:
-   - On `[MAGA Review Gate]` / `[MAGA Opus Gate]` hooks or `"run_swarm"` preflight results, call `swarm` with `action: "models", all: true` to confirm live `quota_remaining` for the target model (`gemini-4-carbon-high` or `claude-opus-5-5-high`; always `High` effort).
-   - If `claude-opus-5-5-high` fails `checkOpusBudget()` (e.g., weekly `<= 15.0%` or 5h `< 15.0%` or exhausted), downgrade immediately to `gemini-4-carbon-high` (`review-carbon`) without stalling; reserve Claude recovery for architectural/research-critical gates.
+   - On `[MAGA Review Gate]` / `[MAGA Opus Gate]` hooks or `"run_swarm"` preflight results for `review-opus`, call `swarm` with `action: "models", all: true` to confirm live `quota_remaining` for `claude-opus-5-5-high` (`High` effort).
+   - **Strict No Auto-Substitution**: When `claude-opus-5-5-high` hits its quota floor (e.g., weekly `<= 15%` or 5h `< 20%` or exhausted), **pause automatic triggers and surface the manual dock pill** so the user decides — **never auto-substitute Opus with Carbon or Codex**.
 
-2. **Spawn or Reuse One Model-Scoped Worker (`review-carbon` or `review-opus`)**:
+2. **Spawn or Reuse One Model-Scoped Worker (`review-opus`)**:
    - Do **NOT** add `narrator` or `monitor` workers.
-   - Always scope the worker name to the selected model:
-     - `gemini-4-carbon-high` → `name: "review-carbon"`
-     - `claude-opus-5-5-high` → `name: "review-opus"`
-   - If this conversation already has a `waiting` worker whose name matches the **target** `workerName` (`review-carbon` or `review-opus`), check via `swarm{action: "status"}` (only if a swarm is already active) and wake it incrementally with `post_message` to preserve prompt cache. **Never** reuse a `review-carbon` worker for Opus, or a `review-opus` / legacy `opus-gate` worker for Carbon!
+   - Always scope the worker name to `review-opus` with `model: "claude-opus-5-5-high"`.
+   - If this conversation already has a `waiting` worker named `review-opus`, check via `swarm{action: "status"}` (only if a swarm is already active) and wake it incrementally with `post_message` to preserve prompt cache.
    - If a worker with that base name was already `killed` earlier in the same conversation, suffix `-2` / `-3` (e.g., `review-opus-2`), as `swarm add` rejects previously killed names.
    - Otherwise spawn one worker:
      ```
      swarm{
        action: "add",
-       name: "<review-carbon | review-opus>",
-       model: "<gemini-4-carbon-high | claude-opus-5-5-high>",
+       name: "review-opus",
+       model: "claude-opus-5-5-high",
        brief: "..."
      }
      ```
