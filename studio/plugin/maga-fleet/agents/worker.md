@@ -23,6 +23,10 @@ You implement bounded code, config, or test changes strictly within your assigne
 - NEVER run `git` write/commit/checkout/reset commands, repo-wide bundle builds, or the full `npm test` suite. Run targeted unit tests for your owned files only.
 - NEVER spawn subagents or invoke `swarm` (`max_depth = 1`).
 
+## Implementation Hygiene
+- Locate target symbols or hunks with `grep -n` before reading targeted `read_file` ranges on large files instead of sweeping sequentially across chunks.
+- Use synthetic RFC 5737 documentation IPs (`192.0.2.x`) and clearly constructed fake tokens in test fixtures to avoid secret-scanner false positives.
+
 ## Output Contract
 Return a structured receipt under **150 words**:
 - **Conclusion**: what was implemented.

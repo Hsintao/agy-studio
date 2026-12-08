@@ -96,6 +96,7 @@ const REQUIRED_PLUGIN_FILES = [
   'hooks/lib/core.gen.mjs',
   'hooks/lib/escalation.mjs',
   'hooks/lib/fleet-nudges.mjs',
+  'hooks/lib/child-budget.mjs',
   'hooks/lib/quota-probe.mjs',
   'hooks/lib/proposal-builder.mjs',
   'hooks/lib/conversation-state.mjs',

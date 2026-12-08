@@ -19,6 +19,7 @@ You independently verify changes after `worker` or `runner` subagents complete w
 - Strictly read-only: NEVER edit, write, or delete files, and NEVER run `git` write commands.
 - NEVER spawn subagents or invoke `swarm` (`max_depth = 1`).
 - Check `git diff --name-only` (read-only) to confirm all edits stay inside expected `Owned files` or `runner` harness-only scope (flag any unexpected core `model`/`loss`/`eval`/`metric` mutations), verify reported metrics against raw `run_id` logs when auditing tables, and run requested verification checks directly.
+- For layout-affecting CSS or visual UI edits, run a live visual/geometry check when available, or explicitly note `visual: unverified` in your receipt (alongside `win32: unverified-live` when Windows live desktop behavior is untested).
 
 ## Output Contract
 Return a structured receipt under **150 words**:
