@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
+  MANAGED_PLUGIN_OPT_INS,
   MANAGED_PLUGINS_DEFAULT,
   MANAGED_PLUGINS_OPTIONAL,
 } from '../../studio/install-manifest.mjs';
@@ -89,14 +90,9 @@ export function collectPluginsMetadata() {
 export function renderPluginsMarkdown(plugins, lang = 'en') {
   const isZh = lang === 'zh';
   const rows = plugins.map((p) => {
-    const modeLabel =
-      p.mode === 'default'
-        ? isZh
-          ? '默认安装'
-          : 'Default'
-        : isZh
-          ? '可选（`--with-rules`）'
-          : 'Optional (`--with-rules`)';
+    const modeLabel = p.mode === 'default'
+      ? (isZh ? '默认安装' : 'Default')
+      : `${isZh ? '可选' : 'Optional'} (\`${MANAGED_PLUGIN_OPT_INS[p.name]}\`)`;
     const hooksLabel = p.hookEvents.length ? p.hookEvents.map((e) => `\`${e}\``).join(', ') : isZh ? '无 Hook' : 'None';
     const extras = [
       ...p.skills.map((s) => (isZh ? `技能 \`${s}\`` : `Skill \`${s}\``)),

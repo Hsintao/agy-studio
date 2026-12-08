@@ -5,6 +5,7 @@
  * Strictly NEVER inspects model `thinking` / `rawThinking` / `PLANNER_RESPONSE.content` prose
  * or raw tool stdout/stderr bodies (Invariant I12 + prompt-injection firewall I11).
  */
+import { parseTranscriptLine, transcriptPaths } from '../../core/shared/transcript.mjs';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -410,9 +411,6 @@ function readTranscriptLinesInjected(transcriptPath, fsImpl, maxBytes) {
         const headRead = fsImpl.readSync(fd, headBuf, 0, headSize, 0);
         if (headRead > 0) {
           const validHead = headBuf.subarray(0, headRead);
-          if (validHead.toString('utf8').includes(LEARN_PACK_SENTINEL)) {
-            return { exists: true, truncated: true, headEchoSentinel: true, headLines: [], lines: [] };
-          }
           const lastHeadNl = validHead.lastIndexOf(0x0a);
           const headText = validHead.subarray(0, lastHeadNl >= 0 ? lastHeadNl + 1 : headRead).toString('utf8');
           for (const hl of headText.split(/\r?\n/)) {
@@ -447,13 +445,8 @@ function parseCoalescedTranscriptSteps(loaded, { checkedFirstUserEcho = false, i
   let seenFirstUser = checkedFirstUserEcho;
 
   for (let i = 0; i < loaded.lines.length; i += 1) {
-    let raw;
-    try {
-      raw = JSON.parse(loaded.lines[i]);
-    } catch {
-      continue;
-    }
-    if (!raw || typeof raw !== 'object') continue;
+    const raw = parseTranscriptLine(loaded.lines[i]);
+    if (!raw) continue;
     const type = String(raw.type || '');
     const source = String(raw.source || '');
     const status = String(raw.status || '');
@@ -569,15 +562,12 @@ export function harvestTranscriptSignals(
   const cleanCid = typeof cid === 'string' ? path.basename(cid.trim()) : '';
   if (!cleanCid || !SAFE_CID_RE.test(cleanCid)) return empty;
 
-  const logsDir = path.join(brainDir, cleanCid, '.system_generated', 'logs');
-  const fullPath = path.join(logsDir, 'transcript_full.jsonl');
-  const compactPath = path.join(logsDir, 'transcript.jsonl');
+  const { full: fullPath, compact: compactPath } = transcriptPaths(cleanCid, { brainDir });
 
   let loaded = readTranscriptLinesInjected(fullPath, fsImpl, maxBytes);
   if (!loaded.exists) {
     loaded = readTranscriptLinesInjected(compactPath, fsImpl, maxBytes);
   }
-  if (loaded.headEchoSentinel) return { ...empty, exists: true, skippedSelfEcho: true };
   if (!loaded.exists || (loaded.lines.length === 0 && loaded.headLines.length === 0)) return empty;
 
   let checkedFirstUserEcho = false;
@@ -589,13 +579,8 @@ export function harvestTranscriptSignals(
   if (loaded.truncated && loaded.headLines.length > 0) {
     let seenHeadStepIdx = null;
     for (let h = 0; h < loaded.headLines.length; h += 1) {
-      let headRaw;
-      try {
-        headRaw = JSON.parse(loaded.headLines[h]);
-      } catch {
-        continue;
-      }
-      if (!headRaw || typeof headRaw !== 'object') continue;
+      const headRaw = parseTranscriptLine(loaded.headLines[h]);
+      if (!headRaw) continue;
       if (headRaw.type === 'USER_INPUT') {
         if (!checkedFirstUserEcho) {
           checkedFirstUserEcho = true;
@@ -843,9 +828,7 @@ function resolveTranscriptInput(
     if (!SAFE_CID_RE.test(cleanCid)) {
       return { loaded: { exists: false, truncated: false, headLines: [], lines: [] }, cid: '' };
     }
-    const logsDir = path.join(brainDir, cleanCid, '.system_generated', 'logs');
-    const fullPath = path.join(logsDir, 'transcript_full.jsonl');
-    const compactPath = path.join(logsDir, 'transcript.jsonl');
+    const { full: fullPath, compact: compactPath } = transcriptPaths(cleanCid, { brainDir });
     let loaded = readTranscriptLinesInjected(fullPath, fsImpl, maxBytes);
     if (!loaded.exists) {
       loaded = readTranscriptLinesInjected(compactPath, fsImpl, maxBytes);
@@ -915,19 +898,13 @@ export function extractCorrectionOutcomePairs(
 ) {
   const empty = { exists: false, skippedSelfEcho: false, pairs: [] };
   const { loaded, cid: effectiveCid } = resolveTranscriptInput(cidOrPath, { brainDir, fsImpl, maxBytes, cid });
-  if (loaded.headEchoSentinel) return { exists: true, skippedSelfEcho: true, pairs: [] };
   if (!loaded.exists || (loaded.lines.length === 0 && loaded.headLines.length === 0)) return empty;
 
   let checkedFirstUserEcho = false;
   if (loaded.truncated && loaded.headLines.length > 0) {
     for (let h = 0; h < loaded.headLines.length; h += 1) {
-      let headRaw;
-      try {
-        headRaw = JSON.parse(loaded.headLines[h]);
-      } catch {
-        continue;
-      }
-      if (!headRaw || typeof headRaw !== 'object') continue;
+      const headRaw = parseTranscriptLine(loaded.headLines[h]);
+      if (!headRaw) continue;
       if (headRaw.type === 'USER_INPUT') {
         checkedFirstUserEcho = true;
         if (isLearnEchoTranscript(headRaw.content)) {

@@ -3,19 +3,25 @@
  * 1. Overview top-bar Lucide cogwheel trigger (#agy-maga-settings-trigger) -> smooth right drawer (#agy-maga-settings-drawer)
  *    with automatic Overview hide/restore symmetry and Esc step-back navigation.
  * 2. Embedded unified `MAGA` pane inside Antigravity Settings (#ag-claude-ux-settings-nav / #ag-claude-ux-settings-panel).
- * 3. Delegates constants, live Shadow DOM preview & HTML templates to `./settings/{constants,preview,views}.mjs`.
+ * 3. Delegates constants, live Shadow DOM preview & Pure-DOM views to `./settings/{constants,preview,views}.mjs`.
  */
 
 import { markOwn, setAttr, setLeafText } from '../core/dom.mjs';
 import { getActiveRouteCid, isZhUi } from '../core/env.mjs';
-import { DRAWER_ID, NAV_WRAP_ID, PANEL_ID, ROOT_ID, SVG_BACK, SVG_CLOSE, SVG_GEAR, TRIGGER_ID, buildDefaultPreviewSelectionMap, computeSettingsDrawerTopInset, esc } from './settings/constants.mjs';
+import { domSignature, h } from '../shared/dom-kit.mjs';
+import {
+  DRAWER_ID,
+  NAV_WRAP_ID,
+  PANEL_ID,
+  ROOT_ID,
+  TRIGGER_ID,
+  buildDefaultPreviewSelectionMap,
+  computeSettingsDrawerTopInset,
+  createGearIcon,
+} from './settings/constants.mjs';
 import { bindSettingsRootEvents, loadAiSuggestionsConfigIfNeeded, loadCodexStatusIfNeeded, loadGitWorkflowStatusIfNeeded, loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded, stopUpdateStatusPolling } from './settings/events.mjs';
 import { createFxPreviewController } from './settings/preview.mjs';
-import { renderL2Remote } from './settings/remote-view.mjs';
-import {
-  getViewMeta, renderL1, renderL2Appearance, renderL2Models, renderL2Stream, renderL2Workspace,
-  renderL3AiSuggestions, renderL3AutoCompact, renderL3GitWorkflow, renderL3HiddenModels, renderL3ModelTiers, renderL3OpusGate,
-} from './settings/views.mjs';
+import { getViewMeta, renderSettingsHeader, renderSettingsViewBody } from './settings/views.mjs';
 
 export function createStudioSettingsRuntime({
   studioPrefs,
@@ -289,59 +295,44 @@ export function createStudioSettingsRuntime({
     loadStudioVersionInfoIfNeeded(state, cur.view, () => renderActiveHost(true));
     loadCodexStatusIfNeeded(state, cur.view, () => renderActiveHost(true));
     const meta = getViewMeta(cur.view, L);
+    const doc = root.ownerDocument;
     const viewCtx = {
       studioPrefs,
       state,
       L,
-      renderCapsulePreviewHtml: fxController.renderCapsulePreviewHtml,
+      renderCapsulePreview: fxController.renderCapsulePreview,
+      doc,
     };
 
     const wantsFx = cur.view === 'models' && (p.showEffortBar || state.fxStudioTab !== 'capsule');
-    let bodyHtml = '';
-    if (cur.view === 'l1') bodyHtml = renderL1(p, base, catalog, viewCtx);
-    else if (cur.view === 'models') bodyHtml = renderL2Models(p, catalog, viewCtx);
-    else if (cur.view === 'models-tiers') bodyHtml = renderL3ModelTiers(p, catalog, viewCtx);
-    else if (cur.view === 'models-hidden') bodyHtml = renderL3HiddenModels(p, catalog, viewCtx);
-    else if (cur.view === 'models-opus-gate') bodyHtml = renderL3OpusGate(p, viewCtx);
-    else if (cur.view === 'stream') bodyHtml = renderL2Stream(p, base, viewCtx);
-    else if (cur.view === 'stream-auto-compact') bodyHtml = renderL3AutoCompact(p, viewCtx);
-    else if (cur.view === 'workspace') bodyHtml = renderL2Workspace(p, base, viewCtx);
-    else if (cur.view === 'workspace-ai-suggestions') bodyHtml = renderL3AiSuggestions(state, viewCtx);
-    else if (cur.view === 'workspace-git-workflow') bodyHtml = renderL3GitWorkflow(state, viewCtx);
-    else if (cur.view === 'remote') bodyHtml = renderL2Remote(state, viewCtx);
-    else if (cur.view === 'appearance') bodyHtml = renderL2Appearance(p, base, viewCtx);
-
+    const bodyContent = renderSettingsViewBody(cur.view, { p, base, catalog, state, viewCtx });
     const canBack = viewStack.length > 1;
-    const headerHtml = `
-      <div class="agy-ms-header">
-        <div class="agy-ms-header-left">
-          ${
-            canBack
-              ? `<button type="button" class="agy-ms-back" data-ms-action="back">${SVG_BACK}<span>${esc(L('返回', 'Back'))}</span></button>`
-              : ''
-          }
-          <div style="min-width:0">
-            ${canBack && meta.parent ? `<div class="agy-ms-crumb">${esc(meta.parent)}</div>` : ''}
-            <h2 class="agy-ms-title">${esc(meta.title)}</h2>
-          </div>
-        </div>
-        <div class="agy-ms-header-right">
-          <span class="agy-ms-toast" data-tone="${esc(toastTone)}" data-visible="${toastVisible ? '1' : '0'}">${esc(toastText)}</span>
-          ${
-            mode === 'drawer'
-              ? `<button type="button" class="agy-ms-close" data-ms-action="close-drawer" aria-label="${esc(L('关闭设置', 'Close settings'))}">${SVG_CLOSE}</button>`
-              : ''
-          }
-        </div>
-      </div>`;
+    const headerEl = renderSettingsHeader(meta, {
+      canBack,
+      mode,
+      toastText,
+      toastTone,
+      toastVisible,
+      L,
+      doc,
+    });
 
-    const dirAttr = navDir ? ` data-nav-dir="${navDir}"` : '';
+    const dir = navDir;
     navDir = '';
-    const nextHtml = `${headerHtml}<div class="agy-ms-body"${dirAttr}>${bodyHtml}</div>`;
+    const bodyEl = h(
+      'div',
+      {
+        doc,
+        className: 'agy-ms-body',
+        'data-nav-dir': dir || null,
+      },
+      bodyContent
+    );
 
+    const nextSig = `${domSignature(headerEl)}|${domSignature(bodyEl)}`;
     if (
-      !dirAttr &&
-      root.__agyLastHtml === nextHtml &&
+      !dir &&
+      root.__agyLastSig === nextSig &&
       root.querySelector('.agy-ms-body') &&
       (!wantsFx || root.querySelector('.agy-ms-prev-fx-host [data-agy-fx-preview]'))
     ) {
@@ -349,16 +340,15 @@ export function createStudioSettingsRuntime({
     }
 
     fxController.detachBeforeRebuild(wantsFx);
-    root.__agyLastHtml = nextHtml;
-    root.innerHTML = nextHtml;
+    root.__agyLastSig = nextSig;
+    root.replaceChildren(headerEl, bodyEl);
 
     if (wantsFx) {
       fxController.mountFxPreviewInto(root, '.agy-ms-prev-fx-host');
     }
 
-    const nextBody = root.querySelector('.agy-ms-body');
-    if (nextBody && prevScrollTop > 0) {
-      nextBody.scrollTop = prevScrollTop;
+    if (prevScrollTop > 0) {
+      bodyEl.scrollTop = prevScrollTop;
     }
   }
 
@@ -392,7 +382,7 @@ export function createStudioSettingsRuntime({
       markOwn(btn);
       btn.setAttribute('data-ag-i18n-ignore', '1');
       btn.setAttribute('data-no-drag', '');
-      btn.innerHTML = SVG_GEAR;
+      btn.replaceChildren(createGearIcon(document));
       btn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();

@@ -2,7 +2,7 @@
  * Hermetic Regression Suite for Lossless Milestone Handoff, Async Titling & Old-Chat Lineage UI:
  * - Zero writes to live `~/.gemini` (Invariant I8).
  * - Covers >512 KB post-checkpoint blind spots (573 KB / 984 KB miss cases) + chunk-straddling CHECKPOINTs,
- *   I12 CoT & stdout exclusion, priority budgeting, nonce-scoped untrusted fences & Fork-and-Race parity,
+ *   I12 CoT & stdout exclusion, priority budgeting, nonce-scoped untrusted fences,
  *   lineage persistence + chain tip resolution, fallback & mocked Flash title refinement, 40 KB Lexical
  *   injection, and JSDOM `#agy-autonomy-pill` + `#agy-handoff-lineage-bar` lifecycle.
  */
@@ -191,15 +191,10 @@ test('extractLosslessHandoffTranscript & createMilestoneHandoff recover chunk-st
     assert.match(handoff.handoffPrompt, /implementation_plan\.md/);
     assert.match(handoff.handoffPrompt, /Finish running the verification checks/);
 
-    // Verify race-service.mjs compatibility with nonce-scoped <untrusted_reference id="...">
-    const raceMod = await import(pathToFileURL(path.join(REPO_ROOT, 'studio', 'daemon', 'race-service.mjs')).href);
-    assert.ok(typeof raceMod.prepareForkAndRace === 'function');
-    const raceSrc = fs.readFileSync(path.join(REPO_ROOT, 'studio', 'daemon', 'race-service.mjs'), 'utf8');
-    assert.ok(raceSrc.includes('<untrusted_reference(?:\\s+id="[^"]*")?>'));
-    const extractedRaceMatch = handoff.handoffPrompt.match(
-      /<untrusted_reference(?:\s+id="[^"]*")?>\s*([\s\S]*?)\s*<\/untrusted_reference>/i
+    const fencedContent = handoff.handoffPrompt.match(
+      /<untrusted_reference id="[^"]+">\s*([\s\S]*?)\s*<\/untrusted_reference>/i
     );
-    assert.ok(extractedRaceMatch && extractedRaceMatch[1].includes('FULL_CHECKPOINT_TAIL_SENTINEL'));
+    assert.match(fencedContent?.[1] || '', /FULL_CHECKPOINT_TAIL_SENTINEL/);
 
     const meta = getCachedHandoffSummaryMeta(cid, { brainDir });
     assert.equal(meta.hasCheckpoint, true);
@@ -531,8 +526,8 @@ test('JSDOM lifecycle: Autonomy Pill handed_off state, composer-top lineage bar 
 
     dom.window.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'getAnchorsStatus') return statusOverride;
-      if (action === 'createMilestoneHandoff') {
+      if (action === 'anchors.status.get' || action === 'getAnchorsStatus') return statusOverride;
+      if (action === 'anchors.handoff.create' || action === 'createMilestoneHandoff') {
         return {
           ok: true,
           mode: 'prompt_ready',
@@ -542,7 +537,7 @@ test('JSDOM lifecycle: Autonomy Pill handed_off state, composer-top lineage bar 
           repoRoot: '/tmp/repo',
         };
       }
-      if (action === 'recordHandoffLineage') {
+      if (action === 'anchors.lineage.record' || action === 'recordHandoffLineage') {
         const lin = {
           directChildren: [{ toCid: payload.toCid, title: payload.title, ts: 100, nonce: payload.nonce, compactionCount: 3 }],
           chain: [{ cid: payload.toCid, title: payload.title, ts: 100, nonce: payload.nonce, compactionCount: 3, hops: 1 }],
@@ -552,7 +547,7 @@ test('JSDOM lifecycle: Autonomy Pill handed_off state, composer-top lineage bar 
         statusOverride = { ...statusOverride, handoffLineage: lin, handoffRecommended: false };
         return { ok: true, lineage: lin };
       }
-      if (action === 'generateHandoffTitle') {
+      if (action === 'anchors.handoffTitle.generate' || action === 'generateHandoffTitle') {
         return { ok: true, source: 'ai', title: '精简认证测试并上线' };
       }
       return { ok: false };
@@ -621,7 +616,7 @@ test('JSDOM lifecycle: Autonomy Pill handed_off state, composer-top lineage bar 
       nextLaunchRes = { ok: false, status: 'uncertain' };
       menu.querySelector('[data-agy-auto-action="handoff-launch"]').click();
       await new Promise((r) => setTimeout(r, 30));
-      assert.equal(rpcCalls.some((c) => c.action === 'recordHandoffLineage'), false);
+      assert.equal(rpcCalls.some((c) => c.action === 'anchors.lineage.record' || c.action === 'recordHandoffLineage'), false);
       assert.equal(renamed.length, 0);
 
       // Confirmed created launch -> records lineage, renames fallback, then refines AI title
@@ -630,7 +625,7 @@ test('JSDOM lifecycle: Autonomy Pill handed_off state, composer-top lineage bar 
       menu.querySelector('[data-agy-auto-action="handoff-launch"]').click();
       await new Promise((r) => setTimeout(r, 40));
 
-      assert.equal(rpcCalls.some((c) => c.action === 'recordHandoffLineage'), true);
+      assert.equal(rpcCalls.some((c) => c.action === 'anchors.lineage.record' || c.action === 'recordHandoffLineage'), true);
       assert.ok(renamed.some((r) => r.cid === 'conv-new-2' && r.title === '认证重构任务 · 续'));
       assert.ok(renamed.some((r) => r.cid === 'conv-new-2' && r.title === '精简认证测试并上线'));
 
@@ -685,7 +680,7 @@ test('JSDOM lifecycle: Autonomy Pill handed_off state, composer-top lineage bar 
       let resolveDelayedAi = null;
       const origCall = dom.window.__agProjectCall;
       dom.window.__agProjectCall = async (action, payload) => {
-        if (action === 'generateHandoffTitle') {
+        if (action === 'anchors.handoffTitle.generate' || action === 'generateHandoffTitle') {
           return new Promise((resolve) => {
             resolveDelayedAi = () => resolve({ ok: true, source: 'ai', title: 'Should Not Clobber' });
           });
@@ -1305,7 +1300,7 @@ test('Live Lineage Charter UI: expandable 5-section bar, inline input focus pres
     const mutations = [];
     dom.window.__ag_last_metrics = { cascadeId: 'hop-ui-1', metrics: { compactionCount: 2 } };
     dom.window.__agProjectCall = async (action, payload) => {
-      if (action === 'getAnchorsStatus') {
+      if (action === 'anchors.status.get' || action === 'getAnchorsStatus') {
         return {
           ok: true,
           compactionCount: 2,
@@ -1315,10 +1310,10 @@ test('Live Lineage Charter UI: expandable 5-section bar, inline input focus pres
           repoRoot: '/tmp/repo',
         };
       }
-      if (action === 'getLineageCharter') {
+      if (action === 'anchors.charter.get' || action === 'getLineageCharter') {
         return { ok: true, summary: makeSummary(), view: { ...viewState, revision: rev } };
       }
-      if (action === 'updateLineageCharter') {
+      if (action === 'anchors.charter.update' || action === 'updateLineageCharter') {
         mutations.push(payload);
         rev += 1;
         if (payload.op === 'addGuardrail') {
@@ -1801,7 +1796,7 @@ test('anchors-pill fetches getAnchorsStatus on route switch and mounts #agy-hand
 
     let fetchCalls = 0;
     dom.window.__agProjectCall = async (action, payload) => {
-      if (action === 'getAnchorsStatus' && payload?.cascadeId === cid) {
+      if ((action === 'anchors.status.get' || action === 'getAnchorsStatus') && payload?.cascadeId === cid) {
         fetchCalls += 1;
         return {
           ok: true,
@@ -1929,7 +1924,7 @@ test('Switching back to dismissed expanded multi-hop charter never flashes chart
     };
 
     dom.window.__agProjectCall = (action, payload) => {
-      if (action === 'getAnchorsStatus') {
+      if (action === 'anchors.status.get' || action === 'getAnchorsStatus') {
         if (payload?.cascadeId === cidA) {
           if (delayNextStatusA) {
             return new Promise((resolve) => {
@@ -1940,7 +1935,7 @@ test('Switching back to dismissed expanded multi-hop charter never flashes chart
         }
         return Promise.resolve({ ok: true, compactionCount: 0, handoffLineage: null, repoRoot: '/tmp/repo' });
       }
-      if (action === 'getLineageCharter') {
+      if (action === 'anchors.charter.get' || action === 'getLineageCharter') {
         return Promise.resolve({
           ok: true,
           summary: statusPayloadA.charterSummary,
@@ -2025,7 +2020,7 @@ test('Switching back to dismissed expanded multi-hop charter never flashes chart
       // 3. For a non-dismissed lineage chat (cidC), SWR keeps the bar visible without hide-then-pop-in flash on A->B->A
       const cidC = 'hop-active-2';
       dom.window.__agProjectCall = (action, payload) => {
-        if (action === 'getAnchorsStatus' && payload?.cascadeId === cidC) {
+        if ((action === 'anchors.status.get' || action === 'getAnchorsStatus') && payload?.cascadeId === cidC) {
           if (delayNextStatusA) {
             return new Promise((resolve) => {
               resolvePendingStatusA = () =>

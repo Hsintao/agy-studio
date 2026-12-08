@@ -908,7 +908,7 @@ test('[Audit #1, #12 & #13 UI] Projects workspace preserves compose draft on fol
   let resolveSlowRead = null;
   window.__agProjectCall = (action, payload) => {
     rpcCalls.push({ action, payload: JSON.parse(JSON.stringify(payload || {})) });
-    if (action === 'listContexts') {
+    if (action === 'project.context.list' || action === 'listContexts') {
       /* Delay initial listContexts so cache is NOT populated yet when user edits instructions */
       return new Promise((r) => {
         resolveSlowRead = () =>
@@ -927,7 +927,7 @@ test('[Audit #1, #12 & #13 UI] Projects workspace preserves compose draft on fol
           });
       });
     }
-    if (action === 'readContext') {
+    if (action === 'project.context.read' || action === 'readContext') {
       return new Promise((r) => setTimeout(() => r({
         ok: true,
         dirPath: '/tmp/alpha-case',
@@ -937,10 +937,10 @@ test('[Audit #1, #12 & #13 UI] Projects workspace preserves compose draft on fol
         scheduledTasks: []
       }), 80));
     }
-    if (action === 'pickFolder') {
+    if (action === 'host.folder.pick' || action === 'pickFolder') {
       return Promise.resolve({ ok: true, canceled: false, folderPath: '/tmp/newly-linked', name: 'newly-linked' });
     }
-    if (action === 'saveContext') {
+    if (action === 'project.context.save' || action === 'saveContext') {
       return Promise.resolve({
         ok: true,
         dirPath: payload.dirPath,
@@ -969,7 +969,7 @@ test('[Audit #1, #12 & #13 UI] Projects workspace preserves compose draft on fol
     doc.querySelector('[data-ag-pm-save]').click();
     await new Promise((r) => setTimeout(r, 20));
 
-    const instSaveCall = rpcCalls.find((c) => c.action === 'saveContext');
+    const instSaveCall = rpcCalls.find((c) => c.action === 'project.context.save' || c.action === 'saveContext');
     assert.ok(instSaveCall, 'saveContext called');
     assert.equal(instSaveCall.payload.instructions, 'New instructions while loading');
     assert.equal(instSaveCall.payload.files, undefined, 'instructions modal never submits empty files: []');
@@ -1650,7 +1650,7 @@ test('[Pinned History & Image Paste] Pinned conversations (excluded from indexes
     ok: true,
     contexts: {},
     projectMtimes:
-      action === 'listContexts'
+      action === 'project.context.list' || action === 'listContexts'
         ? {
             'proj-empty': Date.now() - 2 * 3600 * 1000,
             'default-cli-project': Date.now() - 5 * 86400 * 1000
@@ -1816,14 +1816,16 @@ test('[Pinned Sidebar Single-Line] hides redundant project folder subtitle line 
   }
 });
 
-test('[Language Persistence Across Ephemeral Port Restarts] persists Chinese/English UI mode & CJK scale to daemon ui-prefs.json across random 127.0.0.1:<port> restarts and discards stale reused-port localStorage', { skip: skipDom }, async () => {
+test('[Language Persistence Across Ephemeral Port Restarts] persists Chinese/English UI mode & CJK scale to daemon v3 studio-prefs.json without recreating ui-prefs.json across random 127.0.0.1:<port> restarts and discards stale reused-port localStorage', { skip: skipDom }, async () => {
   const daemon = await import(pathToFileURL(path.join(REPO, 'core', 'daemon.mjs')).href);
   const customJsSrc = fs.readFileSync(path.join(REPO, 'user', 'custom.js'), 'utf8');
   const uiPrefsPath = path.join(HERMETIC_DAEMON_STATE, 'ui-prefs.json');
+  const studioPrefsPath = path.join(HERMETIC_DAEMON_STATE, 'studio-prefs.json');
   const userDir = path.join(HERMETIC_DAEMON_STATE, 'user');
   fs.mkdirSync(userDir, { recursive: true });
   fs.copyFileSync(path.join(REPO, 'user', 'config.json'), path.join(userDir, 'config.json'));
   fs.rmSync(uiPrefsPath, { force: true });
+  fs.rmSync(studioPrefsPath, { force: true });
 
   const openSimulatedWindow = (port, preseedLocalStorage = null) => {
     daemon.rebuildBundleIfNeeded();
@@ -1851,7 +1853,7 @@ test('[Language Persistence Across Ephemeral Port Restarts] persists Chinese/Eng
       window.localStorage.setItem('ag_claude_ux_modules_v1', JSON.stringify(preseedLocalStorage));
     }
     window.__agProjectCall = async (action, payload) => {
-      if (action === 'saveUiPrefs') {
+      if (action === 'studio.uiPrefs.save' || action === 'saveUiPrefs') {
         const res = daemon.saveUiPrefs(payload);
         daemon.rebuildBundleIfNeeded();
         return res;
@@ -1873,15 +1875,18 @@ test('[Language Persistence Across Ephemeral Port Restarts] persists Chinese/Eng
   let dom3 = null;
   let dom4 = null;
   try {
-    /* 1. Boot on port 51016 with legacy unsynced localStorage { i18n: true } -> auto-migrates to ui-prefs.json */
+    /* 1. Boot on port 51016 with legacy unsynced localStorage { i18n: true } -> auto-migrates to v3 studio-prefs.json without recreating ui-prefs.json */
     dom1 = openSimulatedWindow(51016, { i18n: true, cjkFontScale: '94.5' });
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(dom1.window.document.documentElement.getAttribute('data-ag-ux-lang'), 'zh');
     assert.equal(dom1.window.document.documentElement.getAttribute('data-ag-cjk-scale'), '94.5');
-    assert.equal(fs.existsSync(uiPrefsPath), true, 'auto-migrates existing session localStorage to ui-prefs.json');
-    const saved1 = JSON.parse(fs.readFileSync(uiPrefsPath, 'utf8'));
-    assert.equal(saved1.modules.i18n, true);
+    assert.equal(fs.existsSync(uiPrefsPath), false, 'Prefs v3 never recreates legacy ui-prefs.json');
+    assert.equal(fs.existsSync(studioPrefsPath), true, 'auto-migrates existing session localStorage to v3 studio-prefs.json');
+    const saved1 = JSON.parse(fs.readFileSync(studioPrefsPath, 'utf8'));
+    assert.equal(saved1.schemaVersion, 3);
+    assert.equal(saved1.uiModules.i18n, true);
     assert.equal(saved1.cjkFontScale, '94.5');
+    assert.ok(Number(saved1.uiPrefsUpdatedAt) > 0, 'records positive uiPrefsUpdatedAt timestamp');
 
     /* 2. Simulate Antigravity restart on a brand-new ephemeral port 58432 (empty localStorage) -> stays Chinese! */
     dom2 = openSimulatedWindow(58432);
@@ -1902,14 +1907,16 @@ test('[Language Persistence Across Ephemeral Port Restarts] persists Chinese/Eng
     dom2.window.__agClaudeUxBridge.setModule('i18n', false);
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(dom2.window.document.documentElement.getAttribute('data-ag-ux-lang'), 'en');
-    const saved2 = JSON.parse(fs.readFileSync(uiPrefsPath, 'utf8'));
-    assert.equal(saved2.modules.i18n, false, 'persists English selection to disk');
+    assert.equal(fs.existsSync(uiPrefsPath), false, 'Prefs v3 still never recreates ui-prefs.json on module toggle');
+    const saved2 = JSON.parse(fs.readFileSync(studioPrefsPath, 'utf8'));
+    assert.equal(saved2.uiModules.i18n, false, 'persists English selection to v3 studio-prefs.json');
+    assert.equal(saved2.cjkFontScale, '94.5', 'preserves CJK font scale across partial uiModules save');
 
     /* 4. Restart on BOTH a new port (61200) AND a reused old port (51016 with stale _ts) -> both boot in English! */
     dom3 = openSimulatedWindow(61200);
     assert.equal(dom3.window.document.documentElement.getAttribute('data-ag-ux-lang'), 'en');
 
-    dom4 = openSimulatedWindow(51016, { i18n: true, _ts: saved1.updatedAt });
+    dom4 = openSimulatedWindow(51016, { i18n: true, _ts: saved1.uiPrefsUpdatedAt });
     assert.equal(
       dom4.window.document.documentElement.getAttribute('data-ag-ux-lang'),
       'en',
@@ -1921,6 +1928,7 @@ test('[Language Persistence Across Ephemeral Port Restarts] persists Chinese/Eng
     if (dom3) dom3.window.close();
     if (dom4) dom4.window.close();
     fs.rmSync(uiPrefsPath, { force: true });
+    fs.rmSync(studioPrefsPath, { force: true });
   }
 });
 
@@ -2023,9 +2031,9 @@ test('[v2.34 Conversation Drag, URL Auto-Link & Skill Pill] supports dragging Un
     return: null
   };
   window.__agProjectCall = async (action) => {
-    if (action === 'listContexts') return { ok: true, contexts: {}, projectMtimes: {} };
-    if (action === 'readContext') return { ok: true, instructions: '', files: [], scheduledTasks: [] };
-    if (action === 'saveUiPrefs') return { ok: true };
+    if (action === 'project.context.list' || action === 'listContexts') return { ok: true, contexts: {}, projectMtimes: {} };
+    if (action === 'project.context.read' || action === 'readContext') return { ok: true, instructions: '', files: [], scheduledTasks: [] };
+    if (action === 'studio.uiPrefs.save' || action === 'saveUiPrefs') return { ok: true };
     return { ok: false };
   };
   window.ctx = {
@@ -2440,18 +2448,18 @@ test('[RPC Token Drift Auto-Heal & Read-Only Verify] heals drifted rpcSessionId 
   let pickMode = 'ok';
   const savedPayloads = [];
   window.__agProjectCall = async (action, payload) => {
-    if (action === 'listContexts') return { ok: true, contexts: { '/tmp/p-1': projCtx }, projectMtimes: {} };
-    if (action === 'readContext') return projCtx;
-    if (action === 'saveContext') {
+    if (action === 'project.context.list' || action === 'listContexts') return { ok: true, contexts: { '/tmp/p-1': projCtx }, projectMtimes: {} };
+    if (action === 'project.context.read' || action === 'readContext') return projCtx;
+    if (action === 'project.context.save' || action === 'saveContext') {
       savedPayloads.push(payload);
       return { ...projCtx, files: payload.files || [] };
     }
-    if (action === 'pickFiles') {
+    if (action === 'host.files.pick' || action === 'pickFiles') {
       return pickMode === 'ok'
         ? { ok: true, canceled: false, paths: ['/tmp/p-1/spec.md'] }
         : { ok: false, error: 'unauthorized_context' };
     }
-    if (action === 'saveUiPrefs') return { ok: true };
+    if (action === 'studio.uiPrefs.save' || action === 'saveUiPrefs') return { ok: true };
     return { ok: false };
   };
   window.ctx = { modules: { i18n: false, claudeUxProjects: true }, onCleanup: () => {} };
@@ -2488,7 +2496,7 @@ test('[RPC Token Drift Auto-Heal & Read-Only Verify] heals drifted rpcSessionId 
     let pickFilesCalledWhenElectron = 0;
     const origProjectCall = window.__agProjectCall;
     window.__agProjectCall = (action, payload) => {
-      if (action === 'pickFiles') {
+      if (action === 'host.files.pick' || action === 'pickFiles') {
         pickFilesCalledWhenElectron += 1;
         return Promise.resolve({ ok: false });
       }
@@ -2582,15 +2590,15 @@ test('[Scheduled Task Dynamic Models] populates account models & all effort tier
   };
   let savedScheduledPayload = null;
   window.__agProjectCall = async (action, payload) => {
-    if (action === 'listContexts') return { ok: true, contexts: { '/tmp/p-1': projCtx }, projectMtimes: {} };
-    if (action === 'readContext') return projCtx;
-    if (action === 'saveScheduledTask') {
+    if (action === 'project.context.list' || action === 'listContexts') return { ok: true, contexts: { '/tmp/p-1': projCtx }, projectMtimes: {} };
+    if (action === 'project.context.read' || action === 'readContext') return projCtx;
+    if (action === 'project.task.save' || action === 'saveScheduledTask') {
       savedScheduledPayload = payload;
       const saved = Object.assign({}, payload.task, { id: 'sched-new' });
       projCtx.scheduledTasks = projCtx.scheduledTasks.concat([saved]);
       return projCtx;
     }
-    if (action === 'saveUiPrefs') return { ok: true };
+    if (action === 'studio.uiPrefs.save' || action === 'saveUiPrefs') return { ok: true };
     return { ok: false };
   };
   window.ctx = { modules: { i18n: false, claudeUxProjects: true }, onCleanup: () => {} };
@@ -3041,7 +3049,7 @@ test('[Audit-2026-11-21 · Projects UI] aborts save when readContext fails, rend
   let deleteTaskCalls = 0;
   let readShouldFail = false;
   window.__agProjectCall = async (action, payload) => {
-    if (action === 'listContexts') {
+    if (action === 'project.context.list' || action === 'listContexts') {
       return {
         ok: true,
         contexts: {
@@ -3056,7 +3064,7 @@ test('[Audit-2026-11-21 · Projects UI] aborts save when readContext fails, rend
         }
       };
     }
-    if (action === 'readContext') {
+    if (action === 'project.context.read' || action === 'readContext') {
       if (readShouldFail || payload?.dirPath === timeoutProjDir) return { ok: false, error: 'timeout' };
       return {
         ok: true,
@@ -3067,15 +3075,15 @@ test('[Audit-2026-11-21 · Projects UI] aborts save when readContext fails, rend
         scheduledTasks: mockSchedTasks
       };
     }
-    if (action === 'saveContext') {
+    if (action === 'project.context.save' || action === 'saveContext') {
       saveContextCalls += 1;
       return { ok: true, dirPath: projDir, instructions: '', files: [], extraFolders: [], scheduledTasks: [] };
     }
-    if (action === 'deleteScheduledTask') {
+    if (action === 'project.task.delete' || action === 'deleteScheduledTask') {
       deleteTaskCalls += 1;
       return { ok: true, dirPath: projDir, instructions: 'Keep me', files: [], extraFolders: [], scheduledTasks: [] };
     }
-    if (action === 'pickFolder') {
+    if (action === 'host.folder.pick' || action === 'pickFolder') {
       return { ok: true, folderPath: otherFolder, name: 'other-folder' };
     }
     return { ok: true };
@@ -3462,7 +3470,7 @@ test('[claudeUxOverviewPanel] enhances right Overview panel with Google Blue Use
   doc.querySelector('.bg-sidebar').__reactFiber$s = { memoizedProps: { sidebarStore: mockStore }, return: null };
 
   window.__agProjectCall = async (action) => {
-    if (action === 'getOverviewSnapshot') {
+    if (action === 'studio.overview.get' || action === 'getOverviewSnapshot') {
       return {
         ok: true,
         workspace: { dirPath: projDir, name: 'DemoProj', git: { branch: 'main', added: 12, deleted: 3, changedFiles: 2 } },

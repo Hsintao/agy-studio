@@ -3,6 +3,7 @@
  */
 import { resolveActiveWorkspacePath } from '../../core/env.mjs';
 import { isSameRepoAllowlistPath, normalizeRepoAllowlistPath } from '../../shared/prefs-schema.mjs';
+import { desktopRpc } from '../../shared/rpc-client.mjs';
 import { PREVIEW_SAMPLE_GROUPS, buildDefaultPreviewSelectionMap } from './constants.mjs';
 import { handleRemoteSettingsClick, loadRemoteControlStatusIfNeeded } from './remote-events.mjs';
 import {
@@ -16,46 +17,43 @@ export { loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded, stopUpd
 export function loadAiSuggestionsConfigIfNeeded(state, viewName, onLoaded) {
   if (!state || (viewName !== 'workspace' && viewName !== 'workspace-ai-suggestions')) return;
   if (state.aiSuggestionsCfg || state.aiSuggestionsLoading) return;
-  if (typeof window?.__agProjectCall !== 'function') return;
+  if (!desktopRpc.isAvailable()) return;
   state.aiSuggestionsLoading = true;
-  Promise.resolve(window.__agProjectCall('getProjectSuggestionsConfig', {}, 4000))
+  desktopRpc.project.suggestionsConfig
+    .get()
     .then((res) => {
       state.aiSuggestionsLoading = false;
       if (res && res.ok) {
         state.aiSuggestionsCfg = res;
         onLoaded?.();
       }
-    })
-    .catch(() => {
-      state.aiSuggestionsLoading = false;
     });
 }
 
 export function loadGitWorkflowStatusIfNeeded(state, viewName, onLoaded) {
   if (!state || (viewName !== 'workspace' && viewName !== 'workspace-git-workflow')) return;
   if (state.gitWorkflowStatus || state.gitWorkflowLoading) return;
-  if (typeof window?.__agProjectCall !== 'function') return;
+  if (!desktopRpc.isAvailable()) return;
   state.gitWorkflowLoading = true;
-  Promise.resolve(window.__agProjectCall('getGitWorkflowPolicy', {}, 4000))
+  desktopRpc.git.policy
+    .get()
     .then((res) => {
       state.gitWorkflowLoading = false;
       if (res && res.ok) {
         state.gitWorkflowStatus = res;
         onLoaded?.();
       }
-    })
-    .catch(() => {
-      state.gitWorkflowLoading = false;
     });
 }
 
 export function loadCodexStatusIfNeeded(state, viewName, onLoaded, { force = false } = {}) {
   if (!state || viewName !== 'models-opus-gate') return;
   if (!force && (state.codexStatus || state.codexLoading)) return;
-  if (typeof window?.__agProjectCall !== 'function') return;
+  if (!desktopRpc.isAvailable()) return;
   state.codexLoading = true;
   const seq = (state._codexSeq = (state._codexSeq || 0) + 1);
-  Promise.resolve(window.__agProjectCall('codex.status', { includeQuota: true, forceRefresh: force }, 5000))
+  desktopRpc.codex
+    .status({ includeQuota: true, forceRefresh: force })
     .then((res) => {
       if (seq !== state._codexSeq) return;
       state.codexLoading = false;
@@ -63,9 +61,6 @@ export function loadCodexStatusIfNeeded(state, viewName, onLoaded, { force = fal
         state.codexStatus = res;
         onLoaded?.();
       }
-    })
-    .catch(() => {
-      if (seq === state._codexSeq) state.codexLoading = false;
     });
 }
 
@@ -77,15 +72,15 @@ function readAiSuggestionsInputs(root) {
 }
 
 function syncAutonomyPluginsIfActivated(prev, after) {
-  if (typeof window?.__agProjectCall !== 'function') return;
+  if (!desktopRpc.isAvailable()) return;
   if (prev?.opusGateMode === 'off' && after?.opusGateMode !== 'off') {
-    window.__agProjectCall('syncOpusGatePlugin', {}, 5000).catch(() => {});
+    desktopRpc.opus.plugin.sync();
   }
   if (prev?.autoCompactMode === 'off' && after?.autoCompactMode !== 'off') {
-    window.__agProjectCall('syncAutoCompactPlugin', {}, 5000).catch(() => {});
+    desktopRpc.compact.plugin.sync();
   }
   if (prev?.anchorsMode === 'off' && after?.anchorsMode !== 'off') {
-    window.__agProjectCall('syncAnchorsPlugin', {}, 5000).catch(() => {});
+    desktopRpc.anchors.plugin.sync();
   }
 }
 
@@ -222,8 +217,8 @@ export function bindSettingsRootEvents(root, {
         studioPrefs.patch({ defaultTierByFamily: { 'Gemini 4 Neon': 'high' } });
         flashToast('✓ 已恢复推荐档位', '✓ Tier defaults restored');
       } else if (act === 'sync-opus-plugin') {
-        if (typeof window.__agProjectCall === 'function') {
-          const res = await window.__agProjectCall('syncOpusGatePlugin', {}, 5000).catch(() => null);
+        if (desktopRpc.isAvailable()) {
+          const res = await desktopRpc.opus.plugin.sync();
           if (res?.ok) flashToast('✓ 已同步审查关卡插件', '✓ Review Gate plugin synced');
           else flashToast('同步插件失败', 'Plugin sync failed', 'error');
         }
@@ -233,16 +228,16 @@ export function bindSettingsRootEvents(root, {
           window.__agyOpusGateTrigger('manual');
         }
       } else if (act === 'sync-auto-compact-plugin') {
-        if (typeof window.__agProjectCall === 'function') {
-          const res = await window.__agProjectCall('syncAutoCompactPlugin', {}, 5000).catch(() => null);
+        if (desktopRpc.isAvailable()) {
+          const res = await desktopRpc.compact.plugin.sync();
           if (res?.ok) flashToast('✓ 已同步 Auto-Compact 插件', '✓ Auto-Compact plugin synced');
           else flashToast('同步插件失败', 'Plugin sync failed', 'error');
         }
       } else if (act === 'sync-git-workflow-plugin') {
-        if (typeof window.__agProjectCall === 'function') {
-          const res = await window.__agProjectCall('syncGitWorkflowPlugin', {}, 5000).catch(() => null);
+        if (desktopRpc.isAvailable()) {
+          const res = await desktopRpc.git.plugin.sync();
           if (res?.ok) {
-            const st = await window.__agProjectCall('getGitWorkflowPolicy', {}, 4000).catch(() => null);
+            const st = await desktopRpc.git.policy.get();
             if (st?.ok) state.gitWorkflowStatus = st;
             renderActiveHost(true);
             flashToast('✓ 已同步 Git 工作流插件', '✓ Git Workflow plugin synced');
@@ -251,8 +246,8 @@ export function bindSettingsRootEvents(root, {
           }
         }
       } else if (act === 'prune-git-workflow-stale') {
-        if (typeof window.__agProjectCall === 'function') {
-          const res = await window.__agProjectCall('setGitWorkflowPolicy', { pruneStale: true }, 5000).catch(() => null);
+        if (desktopRpc.isAvailable()) {
+          const res = await desktopRpc.git.policy.set({ pruneStale: true }, { timeoutMs: 5000 });
           if (res?.ok) {
             state.gitWorkflowStatus = res;
             renderActiveHost(true);
@@ -305,9 +300,9 @@ export function bindSettingsRootEvents(root, {
         }
         if (input) input.value = '';
         flashToast('✓ 已添加到白名单', '✓ Added to allowlist');
-      } else if (act === 'ai-sugg-save' && typeof window.__agProjectCall === 'function') {
+      } else if (act === 'ai-sugg-save' && desktopRpc.isAvailable()) {
         const { apiKey, model, baseUrl } = readAiSuggestionsInputs(root);
-        const res = await window.__agProjectCall('saveProjectSuggestionsConfig', { apiKey, model, baseUrl }, 5000).catch(() => null);
+        const res = await desktopRpc.project.suggestionsConfig.save({ apiKey, model, baseUrl });
         if (res?.ok) {
           state.aiSuggestionsCfg = res;
           state.aiSuggestionsTestStatus = null;
@@ -316,8 +311,8 @@ export function bindSettingsRootEvents(root, {
         } else {
           flashToast('保存配置失败', 'Failed to save config', 'error');
         }
-      } else if (act === 'ai-sugg-clear-key' && typeof window.__agProjectCall === 'function') {
-        const res = await window.__agProjectCall('saveProjectSuggestionsConfig', { clearApiKey: true }, 5000).catch(() => null);
+      } else if (act === 'ai-sugg-clear-key' && desktopRpc.isAvailable()) {
+        const res = await desktopRpc.project.suggestionsConfig.save({ clearApiKey: true });
         if (res?.ok) {
           state.aiSuggestionsCfg = res;
           state.aiSuggestionsTestStatus = null;
@@ -326,7 +321,7 @@ export function bindSettingsRootEvents(root, {
         } else {
           flashToast('清除失败', 'Failed to clear key', 'error');
         }
-      } else if (act === 'ai-sugg-test' && typeof window.__agProjectCall === 'function') {
+      } else if (act === 'ai-sugg-test' && desktopRpc.isAvailable()) {
         const { apiKey, model, baseUrl } = readAiSuggestionsInputs(root);
         const isZh = document.documentElement?.getAttribute?.('data-ag-ux-lang') === 'zh';
         state.aiSuggestionsTestStatus = {
@@ -335,7 +330,7 @@ export function bindSettingsRootEvents(root, {
           message: isZh ? '正在测试连接…' : 'Testing connection…',
         };
         renderActiveHost(true);
-        const res = await window.__agProjectCall('testProjectSuggestionsConfig', { apiKey, model, baseUrl }, 15000).catch(() => null);
+        const res = await desktopRpc.project.suggestionsConfig.test({ apiKey, model, baseUrl });
         if (res?.ok) {
           state.aiSuggestionsTestStatus = {
             busy: false,
@@ -373,14 +368,14 @@ export function bindSettingsRootEvents(root, {
     }
 
     const wfProjBtn = target.closest('[data-ms-wf-proj-dir][data-ms-wf-proj-mode], [data-ms-wf-proj-dir][data-ms-wf-proj-remote-kill]');
-    if (wfProjBtn && typeof window.__agProjectCall === 'function') {
+    if (wfProjBtn && desktopRpc.isAvailable()) {
       const dirPath = wfProjBtn.getAttribute('data-ms-wf-proj-dir') || '';
       if (!dirPath) return;
       const remoteKill = wfProjBtn.getAttribute('data-ms-wf-proj-remote-kill');
       const patch = remoteKill
         ? { dirPath, gatesPatch: { remoteKill } }
         : { dirPath, mode: wfProjBtn.getAttribute('data-ms-wf-proj-mode') || 'default' };
-      const res = await window.__agProjectCall('setGitWorkflowPolicy', patch, 5000).catch(() => null);
+      const res = await desktopRpc.git.policy.set(patch, { timeoutMs: 5000 });
       if (res?.ok) {
         state.gitWorkflowStatus = res;
         renderActiveHost(true);
@@ -401,11 +396,11 @@ export function bindSettingsRootEvents(root, {
     }
 
     const aiPresetBtn = target.closest('[data-ms-ai-model-preset]');
-    if (aiPresetBtn && typeof window.__agProjectCall === 'function') {
+    if (aiPresetBtn && desktopRpc.isAvailable()) {
       const presetModel = aiPresetBtn.getAttribute('data-ms-ai-model-preset') || '';
       const modelInput = root.querySelector('[data-ms-ai-input="model"]');
       if (modelInput && presetModel) modelInput.value = presetModel;
-      const res = await window.__agProjectCall('saveProjectSuggestionsConfig', { model: presetModel }, 5000).catch(() => null);
+      const res = await desktopRpc.project.suggestionsConfig.save({ model: presetModel });
       if (res?.ok) {
         state.aiSuggestionsCfg = res;
         state.aiSuggestionsTestStatus = null;
@@ -436,15 +431,15 @@ export function bindSettingsRootEvents(root, {
         curTr[key] = nextVal;
         studioPrefs.patch({ autoCompactTriggers: curTr });
         flashToast('✓ 已保存', '✓ Saved');
-      } else if (kind === 'ai-sugg' && typeof window.__agProjectCall === 'function') {
-        const res = await window.__agProjectCall('saveProjectSuggestionsConfig', { [key]: nextVal }, 5000).catch(() => null);
+      } else if (kind === 'ai-sugg' && desktopRpc.isAvailable()) {
+        const res = await desktopRpc.project.suggestionsConfig.save({ [key]: nextVal });
         if (res?.ok) {
           state.aiSuggestionsCfg = res;
           renderActiveHost(true);
           flashToast('✓ 已保存', '✓ Saved');
         }
-      } else if (kind === 'wf-global' && typeof window.__agProjectCall === 'function') {
-        const res = await window.__agProjectCall('setGitWorkflowPolicy', { [key]: nextVal }, 5000).catch(() => null);
+      } else if (kind === 'wf-global' && desktopRpc.isAvailable()) {
+        const res = await desktopRpc.git.policy.set({ [key]: nextVal }, { timeoutMs: 5000 });
         if (res?.ok) {
           state.gitWorkflowStatus = res;
           renderActiveHost(true);
@@ -463,8 +458,8 @@ export function bindSettingsRootEvents(root, {
       const kind = segBtn.getAttribute('data-ms-seg-kind');
       const key = segBtn.getAttribute('data-ms-seg-key');
       const val = segBtn.getAttribute('data-ms-seg-val');
-      if (kind === 'wf-global' && typeof window.__agProjectCall === 'function') {
-        const res = await window.__agProjectCall('setGitWorkflowPolicy', { [key]: val }, 5000).catch(() => null);
+      if (kind === 'wf-global' && desktopRpc.isAvailable()) {
+        const res = await desktopRpc.git.policy.set({ [key]: val }, { timeoutMs: 5000 });
         if (res?.ok) {
           state.gitWorkflowStatus = res;
           renderActiveHost(true);
@@ -480,14 +475,14 @@ export function bindSettingsRootEvents(root, {
         const prevAcMode = studioPrefs.get().autoCompactMode;
         const prevAnchorsMode = studioPrefs.get().anchorsMode;
         studioPrefs.patch({ [key]: val });
-        if (key === 'opusGateMode' && prevMode === 'off' && val !== 'off' && typeof window.__agProjectCall === 'function') {
-          window.__agProjectCall('syncOpusGatePlugin', {}, 5000).catch(() => {});
+        if (key === 'opusGateMode' && prevMode === 'off' && val !== 'off' && desktopRpc.isAvailable()) {
+          desktopRpc.opus.plugin.sync();
         }
-        if (key === 'autoCompactMode' && prevAcMode === 'off' && val !== 'off' && typeof window.__agProjectCall === 'function') {
-          window.__agProjectCall('syncAutoCompactPlugin', {}, 5000).catch(() => {});
+        if (key === 'autoCompactMode' && prevAcMode === 'off' && val !== 'off' && desktopRpc.isAvailable()) {
+          desktopRpc.compact.plugin.sync();
         }
-        if (key === 'anchorsMode' && prevAnchorsMode === 'off' && val !== 'off' && typeof window.__agProjectCall === 'function') {
-          window.__agProjectCall('syncAnchorsPlugin', {}, 5000).catch(() => {});
+        if (key === 'anchorsMode' && prevAnchorsMode === 'off' && val !== 'off' && desktopRpc.isAvailable()) {
+          desktopRpc.anchors.plugin.sync();
         }
         flashToast('✓ 已保存', '✓ Saved');
       } else if (kind === 'studio-num') {

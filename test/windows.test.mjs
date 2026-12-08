@@ -1301,7 +1301,6 @@ test('Windows WinForms file/folder picker PowerShell scripts host dialogs under 
 test('Windows 30px top-bar clearance applies to all fixed fullscreen drawers and modals without :has()', async () => {
   const { JSDOM } = await import('jsdom');
   const styleFiles = [
-    'studio/styles/fork-race.css',
     'studio/styles/studio-settings.css',
   ];
   const cssByRel = Object.fromEntries(
@@ -1315,26 +1314,15 @@ test('Windows 30px top-bar clearance applies to all fixed fullscreen drawers and
     return m[1];
   };
 
-  for (const [rel, selectors] of [
-    ['studio/styles/fork-race.css', ['#agy-fork-race-modal', '#agy-fork-race-modal .agy-race-backdrop']],
-  ]) {
-    for (const sel of selectors) {
-      const block = extractRuleBlock(cssByRel[rel], sel);
-      assert.equal(/\binset\s*:\s*0\b/.test(block), false, `${sel} in ${rel} must not use bare inset: 0`);
-      assert.match(block, /top:\s*var\(--ag-win-top-bar,\s*0px\)\s*!important/, `${sel} must offset top by --ag-win-top-bar`);
-    }
-  }
-  assert.match(
-    extractRuleBlock(cssByRel['studio/styles/fork-race.css'], '#agy-fork-race-modal .agy-race-dialog'),
-    /--ag-win-top-bar/
-  );
+  const drawerBlock = extractRuleBlock(cssByRel['studio/styles/studio-settings.css'], '#agy-maga-settings-drawer');
+  assert.equal(/\binset\s*:\s*0\b/.test(drawerBlock), false, '#agy-maga-settings-drawer must not use bare inset: 0');
+  assert.match(drawerBlock, /--ag-win-top-bar/, '#agy-maga-settings-drawer must offset top by --ag-win-top-bar');
 
   // JSDOM CSSOM verification under win32 + --ag-win-top-bar: 30px
   const dom = new JSDOM(
     `<!doctype html><html data-agy-platform="win32" style="--ag-win-top-bar: 30px">
       <head><style>${styleFiles.map((f) => cssByRel[f]).join('\n')}</style></head>
       <body>
-        <div id="agy-fork-race-modal" data-open="true"><div class="agy-race-backdrop"><div class="agy-race-dialog"></div></div></div>
         <div id="agy-maga-settings-drawer" data-open="1"></div>
       </body>
     </html>`,
@@ -1342,8 +1330,6 @@ test('Windows 30px top-bar clearance applies to all fixed fullscreen drawers and
   );
   const { document, getComputedStyle } = dom.window;
   for (const sel of [
-    '#agy-fork-race-modal',
-    '#agy-fork-race-modal .agy-race-backdrop',
     '#agy-maga-settings-drawer',
   ]) {
     const el = document.querySelector(sel);

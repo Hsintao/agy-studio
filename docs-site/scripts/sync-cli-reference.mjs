@@ -21,7 +21,7 @@ function extractCliDocLines(relPath) {
   const head = fs.readFileSync(full, 'utf8').split(/\r?\n/).slice(0, 35).join('\n');
   const lines = [];
   for (const line of head.split('\n')) {
-    const m = line.match(/^\s*\*\s+(node\s+\S+.*?)(?:\s{2,}|\s+-\s+)(.+)$/);
+    const m = line.match(/^\s*\*\s+(node\s+\S+.*?)(?:\s{2,}|\s+-\s+|(?<=<subcmd>)\s+)(.+)$/);
     if (m) {
       lines.push({ cmd: m[1].trim(), desc: m[2].trim() });
     }
@@ -37,7 +37,6 @@ export function collectCliReference() {
     { file: 'studio/cli.mjs', en: 'Unified installer, deploy, doctor, learn & remote CLI', zh: '统一安装、热部署、体检、经验提炼与远程网关控制' },
     { file: 'studio/wt-cli.mjs', en: 'Repo-local worktree lifecycle (`wt:list`, `wt:new`, `wt:clean`)', zh: '仓内 Worktree 生命周期命令（列出、新建、清理）' },
     { file: 'studio/plugin/maga-git-workflow/bin/wt.mjs', en: 'Global worktree helper across any Antigravity Git repository', zh: '面向所有受管仓库的全局 Worktree 管理工具' },
-    { file: 'studio/plugin/maga-git-workflow/bin/gov.mjs', en: 'Adaptive governance CLI (`probe`, `replay`, `apply`, `rollback`, `persona`)', zh: '项目规则治理工具（探测、历史试跑、应用、回滚与画像）' },
     { file: 'studio/remote-cli.mjs', en: 'Loopback remote gateway lifecycle & device pairing', zh: '回环远程控制网关启停、配对与设备撤销' },
     { file: 'scripts/build-android-apk.mjs', en: 'Build & locally sign `AGY-Studio-Remote.apk` (JDK 17 + Android SDK)', zh: '本地编译并签名 Android 原生客户端 APK' },
     { file: 'cli/statusline.mjs', en: 'Zero-dependency terminal status line for Antigravity CLI (`agy`)', zh: '面向 `agy` 终端的无依赖单行状态栏' },
@@ -53,7 +52,7 @@ export function renderCliMarkdown(data, lang = 'en') {
   lines.push(isZh ? '| 命令 | 用途 |' : '| Command | Purpose |');
   lines.push('| :--- | :--- |');
   for (const row of data.studioCliCommands) {
-    lines.push(`| \`${row.cmd}\` | ${row.desc.replace(/\|/g, '\\|')} |`);
+    lines.push(`| \`${row.cmd.replace(/\|/g, '\\|')}\` | ${row.desc.replace(/\|/g, '\\|')} |`);
   }
   lines.push('');
   lines.push(isZh ? '### 独立命令行工具' : '### Standalone CLI Entrypoints');

@@ -12,6 +12,7 @@ import {
   syncFleetPlugin,
 } from '../studio/daemon/fleet-service.mjs';
 import { buildBoostHandoffBrief, getOpusGateStatus } from '../studio/daemon/opus-gate-service.mjs';
+import { loadReviewGateConfig } from '../studio/plugin/maga-opus-gate/hooks/lib/git-landing.mjs';
 import { evaluateHookEvent } from '../studio/plugin/maga-opus-gate/hooks/gate-check.mjs';
 import {
   extractCmdFamily,
@@ -180,7 +181,7 @@ test('L0 Static: maga-fleet agent frontmatter, tool allowlist, max_depth=1, rule
   const gateLines = fs
     .readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'gate-check.mjs'), 'utf8')
     .split('\n').length;
-  assert.ok(gateLines < 1500, `gate-check.mjs must be <1500 lines (got ${gateLines})`);
+  assert.ok(gateLines <= 250, `gate-check.mjs must be <=250 lines (got ${gateLines})`);
 
   const pillLines = fs.readFileSync(path.join(REPO, 'studio', 'modules', 'autonomy-pill.mjs'), 'utf8').split('\n').length;
   assert.ok(pillLines < 2000, `autonomy-pill.mjs must be <2000 lines (got ${pillLines})`);
@@ -761,10 +762,10 @@ test('PreToolUse(run_command) Subagent Cluster Guard asks on destructive/job-con
       "ssh host 'docker container rm c1'",
       "ssh host 'kubectl delete pod p1'",
       "ssh host 'docker restart levi-npu'",
-      "ssh host 'scancel 123456'",
+      "ssh host 'shutdown now'",
       "timeout 120 ssh h 'pkill -f train'",
       "timeout -s KILL -k 5 60s ssh h 'rm -rf /mnt/shared/x'",
-      "setsid -f stdbuf -oL nice -n 10 ssh h 'scancel 123'",
+      "setsid -f stdbuf -oL nice -n 10 ssh h 'killall worker'",
       "ssh h 'pgrep python | xargs kill -9'",
       "ssh h \"pgrep python | xargs -I {} sh -c 'kill -9 {}'\"",
       "ssh ascend64-0 <<'EOF'\nexport X=1\npkill -f train\nEOF",
@@ -803,7 +804,7 @@ test('PreToolUse(run_command) Subagent Cluster Guard asks on destructive/job-con
       "ssh -o ConnectTimeout=15 ascend64-0 'export CUDA_VISIBLE_DEVICES=-1; ls -la /tmp'",
       "ssh -o ConnectTimeout=15 ascend64-0 'docker exec -i levi-npu python scripts/train/smoke.py --cpu'",
       'ssh h "grep -n kill log"',
-      'srun --kill-on-bad-exit python train.py',
+      'task-launch -- python worker.py',
       "ssh h 'rm -rf /tmp/verify_anyres_8bvit'",
       "ssh h 'kill -0 12345'",
       "timeout 120 ssh h 'docker exec c python smoke.py'",
@@ -843,7 +844,33 @@ test('PreToolUse(run_command) Subagent Cluster Guard asks on destructive/job-con
   }
 });
 
-test('Unwrapped SSH/Docker/srun command families preserve remote read-only patrols and detect cross-signature episode & edit-run-fail loops', () => {
+test('Repo review policy extends fleet licensing, launcher grouping and remote hazard checks', (t) => {
+  const dirs = makeTempDirs('fleet-repo-policy-');
+  t.after(dirs.cleanup);
+  execFileSync('git', ['init', '-q', dirs.root]);
+  fs.mkdirSync(path.join(dirs.root, '.agents'));
+  fs.writeFileSync(path.join(dirs.root, '.agents', 'review-gate.json'), JSON.stringify({
+    longRunningPatterns: ['\\btask-launch\\b', '[invalid'],
+    hazardBins: ['job-admin'],
+  }));
+  const repoPolicy = loadReviewGateConfig(dirs.root);
+  const plan = 'Use task-launch to check the package.';
+  assert.equal(buildPlanDelegationOverwrite(plan), null);
+  assert.match(buildPlanDelegationOverwrite(plan, 0, repoPolicy).plan, /Execution license/);
+  assert.equal(extractCmdFamily('task-launch --pool workers -- python worker.py', 0, repoPolicy), 'launcher:python:worker.py');
+  fs.writeFileSync(dirs.prefsFile, JSON.stringify({ opusGateMode: 'off' }));
+  const evaluate = (command, isSubagent) => evaluateHookEvent({
+    hookEventName: 'PreToolUse', conversationId: 'conv_repo_policy', cwd: dirs.root, isSubagent,
+    toolCall: isSubagent ? { name: 'run_command', args: { CommandLine: command } }
+      : { name: 'exit_plan_mode', args: { plan: command } },
+  }, makeHookOpts(dirs));
+  assert.match(evaluate(plan, false).overwrite.plan, /Execution license/);
+  assert.equal(evaluate("ssh host 'job-admin cancel 123'", true).decision, 'ask');
+  assert.equal(evaluate("ssh host 'job-admin cancel 123; sleep 130'", true).decision, 'deny');
+  assert.equal(evaluate("ssh host 'job-status 123'", true).decision, 'allow');
+});
+
+test('Unwrapped SSH/Docker command families preserve remote read-only patrols and detect cross-signature episode & edit-run-fail loops', () => {
   assert.equal(
     extractCmdFamily('ssh -o ConnectTimeout=15 ascend64-0 "export CUDA_VISIBLE_DEVICES=-1; docker exec -w /tmp -i levi-npu bash -c \'.venv-npu/bin/python smoke.py\'"'),
     'ssh:docker:python:smoke.py'
@@ -854,7 +881,6 @@ test('Unwrapped SSH/Docker/srun command families preserve remote read-only patro
   );
   assert.equal(extractCmdFamily("ssh -o ConnectTimeout=15 ascend64-0 'export CUDA_VISIBLE_DEVICES=-1; ls -la /tmp'"), 'ssh:ls');
   assert.equal(extractCmdFamily("ssh ascend64-0 'npu-smi info'"), 'ssh:npu-smi');
-  assert.equal(extractCmdFamily('srun -p gpu -N 1 --gres=gpu:1 python train.py'), 'srun:python:train.py');
   assert.equal(extractCmdFamily("timeout -k 5 120 ssh h 'docker exec c python smoke.py'"), 'ssh:docker:python:smoke.py');
   assert.equal(extractCmdFamily('stdbuf -oL nice -n 5 python train.py'), 'python:train.py');
   assert.equal(isBenignReadOnlyCommand("ssh ascend64-0 'export CUDA_VISIBLE_DEVICES=-1; npu-smi info'"), true);

@@ -5,6 +5,8 @@
  * Strictly hermetic: uses `mkdtempSync` temp sandboxes and injected paths/callbacks;
  * NEVER reads or writes live `~/.gemini/antigravity/anti-claude/`.
  */
+import { isWsWriteMethod } from '../remote/gateway/ws-router.mjs';
+import { READ_METHODS, READ_PASSTHROUGH_SPECS } from '../remote/gateway/ws-rpc-specs.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -190,24 +192,20 @@ async function withMockDom(dom, fn) {
 }
 
 test('Remote ACL: studio.inbox stays read-only and never forwards force or write/land RPCs', () => {
-  // Verify gateway strictly exposes only read-only studio.inbox and NEVER landWorktreeFromReceipt / dismissInboxItem
-  const wsSrc = fs.readFileSync(path.join(REPO, 'remote', 'gateway', 'ws-server.mjs'), 'utf8');
-  assert.match(wsSrc, /'studio\.inbox'/);
-  assert.equal(wsSrc.includes('landWorktreeFromReceipt'), false, 'ws-server.mjs must never expose landWorktreeFromReceipt');
-  assert.equal(wsSrc.includes('dismissInboxItem'), false, 'ws-server.mjs must never expose dismissInboxItem');
-  const writeMatch = wsSrc.match(/const WRITE_METHODS = new Set\(\[([^\]]+)\]\)/);
-  assert.ok(writeMatch, 'WRITE_METHODS set found');
-  assert.equal(writeMatch[1].includes('studio.inbox'), false, 'studio.inbox must NOT be in WRITE_METHODS');
-  assert.equal(writeMatch[1].includes('land'), false, 'WRITE_METHODS must NOT contain any land action');
+  assert.equal(READ_METHODS.has('studio.inbox'), true);
+  for (const method of ['studio.inbox', 'landWorktreeFromReceipt', 'dismissInboxItem']) {
+    assert.equal(isWsWriteMethod(method), false);
+  }
+  assert.equal(READ_METHODS.has('landWorktreeFromReceipt'), false);
+  assert.equal(READ_METHODS.has('dismissInboxItem'), false);
 
   const bridgeSrc = fs.readFileSync(path.join(REPO, 'core', 'daemon', 'remote-bridge.mjs'), 'utf8');
   assert.equal(bridgeSrc.includes('landWorktreeFromReceipt'), false, 'remote-bridge.mjs must never expose landWorktreeFromReceipt');
   assert.equal(bridgeSrc.includes('dismissInboxItem'), false, 'remote-bridge.mjs must never expose dismissInboxItem');
 
-  // Verify ws-server.mjs studio.inbox spec does NOT forward force:true from Remote clients (CP2 P1-1)
-  const inboxSpecMatch = wsSrc.match(/'studio\.inbox':\s*\{[\s\S]*?\n\s*\},/);
-  assert.ok(inboxSpecMatch, 'studio.inbox passthrough spec exists');
-  assert.equal(inboxSpecMatch[0].includes('params.force'), false, 'ws-server studio.inbox must never forward force from Remote');
+  assert.deepEqual(READ_PASSTHROUGH_SPECS['studio.inbox'].build({ projectId: 'project-one', force: true }), {
+    params: { projectId: 'project-one' },
+  });
 });
 
 test('Daemon Inbox Aggregator: all 6 kinds, priority sort, anti-spoofing locks.json, subagent bubble-up, collision, stall & zero CoT leakage', async () => {
@@ -876,11 +874,8 @@ test('Remote PWA Inbox View: Pure DOM, desktop overlay + mobile inline, offline 
   });
 });
 
-test('fork-race modal anti-flicker & desktop inbox retirement', () => {
+test('desktop decision inbox stays retired', () => {
   assert.equal(OWN_HOST_IDS.has('agy-decision-inbox'), false);
-  const css = fs.readFileSync(path.join(REPO, 'studio/styles/fork-race.css'), 'utf8');
-  assert.match(css, /html\[data-agy-platform="win32"\][\s\S]*?backdrop-filter:\s*none\s*!important/);
-  assert.match(css, /contain:\s*layout style\s*!important/);
 });
 
 test('Opus audit corner cases: active-run landable suppression, server-side land guard, nested reflog cache bust, real updatedAt, stall/verdict/200-cap hygiene', async () => {

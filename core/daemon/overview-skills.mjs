@@ -1,5 +1,5 @@
 /**
- * 4.6 Local Skills, Custom Agents, Git Status, Overview Snapshot & Host RPC Router
+ * Local Skills, Custom Agents, Git Status & Overview Snapshot
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,53 +12,13 @@ import {
   parsePorcelainDirtyFiles,
   readOverviewGitStatusAsync,
 } from './git-exec.mjs';
+import { listRepoWorktreesAsync, normalizeRealPath, resolveConversationWorktreeAsync } from './worktrees.mjs';
+import { getProjectWorkflowPolicyBadgeAsync } from '../../studio/daemon/git-workflow-service.mjs';
 import {
-  collectAuthorizedWorktreeRootsAsync,
-  getAuthorizedProjectDirs,
-  handleWorktreeRpc,
-  listRepoWorktreesAsync,
-  normalizeRealPath,
-  resolveConversationWorktreeAsync,
-} from './worktrees.mjs';
-import {
-  getProjectWorkflowPolicyBadgeAsync,
-  handleGitWorkflowRpc,
-} from '../../studio/daemon/git-workflow-service.mjs';
-import { isCascadeWriteActiveOrRecent } from './remote/cascade-lock.mjs';
-import {
-  ALLOWED_AGENT_TOOLS,
-  GLOBAL_AGENTS_DIR,
-  GLOBAL_SKILLS_DIR,
-  HOME,
-  NATIVE_PROJECTS_DIR,
-  PENDING_HOST_SEED_FILE,
-  RESERVED_AGENT_NAMES,
-  attachedTargets,
-  copyPathRecursiveSync,
-  readJsonOrFallback,
-  setBounded,
-  writeAtomicUtf8
+  ALLOWED_AGENT_TOOLS, GLOBAL_AGENTS_DIR, GLOBAL_SKILLS_DIR, HOME, RESERVED_AGENT_NAMES,
+  readJsonOrFallback, setBounded, writeAtomicUtf8,
 } from './env.mjs';
-import {
-  getBundleHash,
-  loadStudioPrefs,
-  rebuildBundleIfNeeded,
-  saveStudioPrefs,
-  saveUiPrefs
-} from './prefs-bundle.mjs';
-import {
-  deleteProjectScheduledTask,
-  isPathInsideDir,
-  normalizeGitRemoteUrl,
-  openExternalUrl,
-  pickLocalFilesNative,
-  pickLocalFolderNative,
-  readProjectContext,
-  resolveLocalProjectDir,
-  revealLocalPath,
-  saveProjectContext,
-  saveProjectScheduledTask
-} from './projects.mjs';
+import { isPathInsideDir, normalizeGitRemoteUrl, resolveLocalProjectDir } from './projects.mjs';
 
 function formatYamlScalar(raw, alwaysQuote = false) {
   const s = String(raw ?? '').replace(/\r?\n/g, ' ').trim();
@@ -73,7 +33,7 @@ function formatYamlScalar(raw, alwaysQuote = false) {
   return JSON.stringify(s);
 }
 
-function sanitizeSkillFolderName(rawName) {
+export function sanitizeSkillFolderName(rawName) {
   const cleaned = String(rawName || '')
     .trim()
     .replace(/[\\/:*?"<>|\x00-\x1f]+/g, '-')
@@ -106,34 +66,6 @@ export function createLocalSkill(payload, { skillsDir = GLOBAL_SKILLS_DIR } = {}
   const skillMdPath = path.join(targetDir, 'SKILL.md');
   writeAtomicUtf8(skillMdPath, content);
   return { ok: true, name: rawName, folderName, dirPath: targetDir, skillMdPath };
-}
-
-async function importLocalSkillNative() {
-  const picked = await pickLocalFolderNative();
-  if (!picked || !picked.ok || picked.canceled || !picked.folderPath) {
-    return { ok: true, canceled: true };
-  }
-  const srcDir = path.resolve(picked.folderPath);
-  const srcSkillMd = path.join(srcDir, 'SKILL.md');
-  if (!fs.existsSync(srcSkillMd)) {
-    return { ok: false, error: 'missing_skill_md' };
-  }
-  const baseName = sanitizeSkillFolderName(path.basename(srcDir));
-  if (!baseName) return { ok: false, error: 'invalid_skill_name' };
-  fs.mkdirSync(GLOBAL_SKILLS_DIR, { recursive: true });
-  let destName = baseName;
-  let destDir = path.join(GLOBAL_SKILLS_DIR, destName);
-  let idx = 1;
-  while (fs.existsSync(destDir)) {
-    if (path.resolve(destDir) === srcDir) {
-      return { ok: true, canceled: false, alreadyInstalled: true, folderName: destName, dirPath: destDir };
-    }
-    destName = `${baseName}-${idx++}`;
-    destDir = path.join(GLOBAL_SKILLS_DIR, destName);
-  }
-  if (!isPathInsideDir(GLOBAL_SKILLS_DIR, destDir)) return { ok: false, error: 'invalid_skill_path' };
-  copyPathRecursiveSync(srcDir, destDir);
-  return { ok: true, canceled: false, folderName: destName, dirPath: destDir, skillMdPath: path.join(destDir, 'SKILL.md') };
 }
 
 export function createLocalAgent(payload, { agentsDir = GLOBAL_AGENTS_DIR } = {}) {
@@ -180,35 +112,6 @@ export function createLocalAgent(payload, { agentsDir = GLOBAL_AGENTS_DIR } = {}
   return { ok: true, name: fileSlug, filePath: targetFile, dirPath: agentsDir };
 }
 
-async function importLocalAgentNative() {
-  const picked = await pickLocalFilesNative();
-  if (!picked || !picked.ok || picked.canceled || !Array.isArray(picked.paths) || picked.paths.length === 0) {
-    return { ok: true, canceled: true };
-  }
-  const mdFiles = picked.paths.filter((p) => /\.md$/i.test(p) && fs.existsSync(p));
-  if (!mdFiles.length) return { ok: false, error: 'missing_md_file' };
-  fs.mkdirSync(GLOBAL_AGENTS_DIR, { recursive: true });
-  const imported = [];
-  for (const src of mdFiles) {
-    const absSrc = path.resolve(src);
-    const stem = sanitizeSkillFolderName(path.basename(absSrc, path.extname(absSrc)));
-    if (!stem) continue;
-    let destName = stem;
-    let destPath = path.join(GLOBAL_AGENTS_DIR, `${destName}.md`);
-    let idx = 1;
-    while (fs.existsSync(destPath)) {
-      if (path.resolve(destPath) === absSrc) break;
-      destName = `${stem}-${idx++}`;
-      destPath = path.join(GLOBAL_AGENTS_DIR, `${destName}.md`);
-    }
-    if (!isPathInsideDir(GLOBAL_AGENTS_DIR, destPath)) continue;
-    if (path.resolve(destPath) !== absSrc) fs.copyFileSync(absSrc, destPath);
-    imported.push({ name: destName, filePath: destPath });
-  }
-  if (!imported.length) return { ok: false, error: 'invalid_agent_name' };
-  return { ok: true, canceled: false, imported, dirPath: GLOBAL_AGENTS_DIR };
-}
-
 const CONNECTOR_DISPLAY_OVERRIDES = {
   'chrome-devtools': 'Chrome devtools',
   'chrome-devtools_chrome-devtools': 'Chrome devtools',
@@ -235,6 +138,15 @@ const recentCommitsCache = new Map();
 const commitDetailCache = new Map();
 
 export { normalizeNumstatPath, parseNumstatZ, readOverviewGitStatusAsync };
+
+export function invalidateProjectWorkspaceCache(dirPath = '') {
+  const dir = dirPath ? normalizeRealPath(String(dirPath).trim()) : '';
+  for (const cache of [projectWorkspaceCache, projectWorkspaceInFlight]) {
+    for (const key of cache.keys()) {
+      if (!dir || key.split('::').some((part) => normalizeRealPath(part) === dir)) cache.delete(key);
+    }
+  }
+}
 
 export async function readGitCommitDetailAsync(rawDir, rawHash) {
   const absDir = resolveLocalProjectDir(rawDir);
@@ -392,10 +304,12 @@ export async function readProjectWorkspaceStatusAsync(rawDir, { force = false, w
       workflowPolicy,
       fetchedAt: Date.now()
     };
-    setBounded(projectWorkspaceCache, cacheKey, { ts: Date.now(), data }, 32);
+    if (projectWorkspaceInFlight.get(cacheKey) === task) {
+      setBounded(projectWorkspaceCache, cacheKey, { ts: Date.now(), data }, 32);
+    }
     return data;
   })().finally(() => {
-    projectWorkspaceInFlight.delete(cacheKey);
+    if (projectWorkspaceInFlight.get(cacheKey) === task) projectWorkspaceInFlight.delete(cacheKey);
   });
 
   projectWorkspaceInFlight.set(cacheKey, task);
@@ -613,24 +527,6 @@ export async function collectOverviewSnapshotAsync(payload = {}, opts = {}) {
   return collectOverviewSnapshot(payload, Object.assign({}, opts, { gitResolved, effectiveDir, worktreeMeta }));
 }
 
-function getSafePluginDocRoots(configDir = path.join(HOME, '.gemini', 'config')) {
-  const pluginsRoot = path.join(configDir, 'plugins');
-  const roots = [];
-  let entries = [];
-  try {
-    entries = fs.readdirSync(pluginsRoot, { withFileTypes: true });
-  } catch {
-    return roots;
-  }
-  for (const ent of entries) {
-    if ((!ent.isDirectory() && !ent.isSymbolicLink()) || ent.name.startsWith('.')) continue;
-    for (const sub of ['skills', 'rules', 'agents']) {
-      roots.push(path.join(pluginsRoot, ent.name, sub));
-    }
-  }
-  return roots;
-}
-
 export async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
   let req;
   try {
@@ -638,415 +534,7 @@ export async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
   } catch {
     return null;
   }
-  const reqId = req?.reqId;
-  const action = req?.action;
-  const payload = req?.payload || {};
-  if (!reqId || !action) return null;
-
-  try {
-    const wtResult = await handleWorktreeRpc(action, payload);
-    if (wtResult !== null) return { reqId, result: wtResult };
-    if (action === 'saveUiPrefs') {
-      const res = saveUiPrefs(payload);
-      rebuildBundleIfNeeded();
-      const nextHash = getBundleHash();
-      if (callerEntry && callerEntry.hostConfirmed) {
-        callerEntry.injectedBundleHash = nextHash;
-        await callerEntry.updateNewDocScript().catch(() => {});
-      }
-      for (const [, other] of attachedTargets.entries()) {
-        if (other !== callerEntry && other.hostConfirmed) {
-          other.updateNewDocScript().catch(() => {});
-          other.checkAndInject(true).catch(() => {});
-        }
-      }
-      return { reqId, result: res };
-    }
-    if (action === 'clearPendingHostSeed') {
-      try {
-        fs.rmSync(PENDING_HOST_SEED_FILE, { force: true });
-      } catch {}
-      rebuildBundleIfNeeded();
-      const nextHash = getBundleHash();
-      if (callerEntry && callerEntry.hostConfirmed) {
-        callerEntry.injectedBundleHash = nextHash;
-        await callerEntry.updateNewDocScript().catch(() => {});
-      }
-      for (const [, other] of attachedTargets.entries()) {
-        if (other !== callerEntry && other.hostConfirmed) {
-          other.updateNewDocScript().catch(() => {});
-        }
-      }
-      return { reqId, result: { ok: true } };
-    }
-    if (action === 'getStudioPrefs') {
-      return { reqId, result: { ok: true, prefs: loadStudioPrefs() } };
-    }
-    if (action === 'saveStudioPrefs') {
-      const res = saveStudioPrefs(payload);
-      rebuildBundleIfNeeded();
-      const nextHash = getBundleHash();
-      if (callerEntry && callerEntry.hostConfirmed) {
-        callerEntry.injectedBundleHash = nextHash;
-        await callerEntry.updateNewDocScript().catch(() => {});
-      }
-      for (const [, other] of attachedTargets.entries()) {
-        if (other !== callerEntry && other.hostConfirmed) {
-          other.updateNewDocScript().catch(() => {});
-          other.checkAndInject(true).catch(() => {});
-        }
-      }
-      return { reqId, result: res };
-    }
-    if (action === 'listContexts') {
-      const paths = Array.isArray(payload.paths) ? payload.paths.slice(0, 80) : [];
-      const projectIds = Array.isArray(payload.projectIds) ? payload.projectIds.slice(0, 120) : [];
-      const contexts = {};
-      for (const raw of paths) {
-        const res = readProjectContext(raw);
-        if (res.ok) contexts[raw] = res;
-      }
-      const projectMtimes = {};
-      for (const rawId of projectIds) {
-        const id = String(rawId || '').trim();
-        if (!id || !/^[a-zA-Z0-9._-]+$/.test(id)) continue;
-        const projFile = path.join(NATIVE_PROJECTS_DIR, `${id}.json`);
-        if (!isPathInsideDir(NATIVE_PROJECTS_DIR, projFile)) continue;
-        try {
-          const st = fs.statSync(projFile, { throwIfNoEntry: false });
-          if (st && st.isFile()) projectMtimes[id] = Math.floor(st.mtimeMs);
-        } catch {}
-      }
-      return { reqId, result: { ok: true, contexts, projectMtimes } };
-    }
-    if (action === 'readContext') {
-      return { reqId, result: readProjectContext(payload.dirPath) };
-    }
-    if (action === 'readProjectWorkspaceStatus') {
-      const result = await readProjectWorkspaceStatusAsync(payload?.dirPath, {
-        force: Boolean(payload?.force),
-        worktreePath: typeof payload?.worktreePath === 'string' ? payload.worktreePath : ''
-      });
-      return { reqId, result };
-    }
-    if (action === 'readGitCommitDetail') {
-      const result = await readGitCommitDetailAsync(payload?.dirPath, payload?.hash);
-      return { reqId, result };
-    }
-    if (action === 'openExternalUrl') {
-      return { reqId, result: openExternalUrl(payload?.url) };
-    }
-    if (action === 'saveContext') {
-      return { reqId, result: saveProjectContext(payload) };
-    }
-    if (action === 'pickFiles') {
-      const res = await pickLocalFilesNative();
-      return { reqId, result: res };
-    }
-    if (action === 'pickFolder') {
-      const res = await pickLocalFolderNative();
-      return { reqId, result: res };
-    }
-    if (action === 'saveScheduledTask') {
-      return { reqId, result: saveProjectScheduledTask(payload) };
-    }
-    if (action === 'deleteScheduledTask') {
-      return { reqId, result: deleteProjectScheduledTask(payload) };
-    }
-    if (action === 'openSkillsDir') {
-      fs.mkdirSync(GLOBAL_SKILLS_DIR, { recursive: true });
-      return { reqId, result: revealLocalPath(GLOBAL_SKILLS_DIR, { openFolderContents: true }) };
-    }
-    if (action === 'createLocalSkill') {
-      return { reqId, result: createLocalSkill(payload) };
-    }
-    if (action === 'importLocalSkill') {
-      const res = await importLocalSkillNative();
-      return { reqId, result: res };
-    }
-    if (action === 'openAgentsDir') {
-      fs.mkdirSync(GLOBAL_AGENTS_DIR, { recursive: true });
-      return { reqId, result: revealLocalPath(GLOBAL_AGENTS_DIR, { openFolderContents: true }) };
-    }
-    if (action === 'createLocalAgent') {
-      return { reqId, result: createLocalAgent(payload) };
-    }
-    if (action === 'importLocalAgent') {
-      const res = await importLocalAgentNative();
-      return { reqId, result: res };
-    }
-    if (action === 'getOverviewSnapshot') {
-      const result = await collectOverviewSnapshotAsync(payload);
-      return { reqId, result };
-    }
-    if (action === 'getUsageStats') {
-      const { collectUsageStatsAsync } = await import('../../studio/daemon/usage-service.mjs');
-      const result = await collectUsageStatsAsync(payload);
-      return { reqId, result };
-    }
-    if (action === 'getSubagentMetrics') {
-      const { collectSubagentMetrics } = await import('../../studio/daemon/subagent-metrics.mjs');
-      const result = collectSubagentMetrics(payload);
-      return { reqId, result };
-    }
-    if (action === 'getResumeState') {
-      const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
-      if (cid && isCascadeWriteActiveOrRecent(cid)) {
-        return {
-          reqId,
-          result: { ok: true, cascadeId: cid, interrupted: false, active: true, reason: 'remote_write_active' },
-        };
-      }
-      const { collectResumeState } = await import('../../studio/daemon/resume-detector.mjs');
-      const result = collectResumeState(payload);
-      return { reqId, result };
-    }
-    if (action === 'getBackgroundTaskStates') {
-      const { collectBackgroundTaskStates } = await import('../../studio/daemon/bg-task-status.mjs');
-      const convDir = callerEntry?.endpoint?.conversationsDir;
-      const result = collectBackgroundTaskStates(payload, convDir ? { conversationsDir: convDir } : {});
-      return { reqId, result };
-    }
-    if (
-      action === 'saveQuotaState' ||
-      action === 'getOpusGateStatus' ||
-      action === 'dismissOpusGateProposal' ||
-      action === 'buildOpusHandoffBrief' ||
-      action === 'buildBoostHandoffBrief' ||
-      action === 'syncOpusGatePlugin'
-    ) {
-      const { handleOpusGateRpc } = await import('../../studio/daemon/opus-gate-service.mjs');
-      return { reqId, result: await handleOpusGateRpc(action, payload) };
-    }
-    if (action === 'syncFleetPlugin') {
-      const { handleFleetRpc } = await import('../../studio/daemon/fleet-service.mjs');
-      return { reqId, result: await handleFleetRpc(action, payload) };
-    }
-    if (
-      action === 'syncCodexPlugin' ||
-      action === 'getCodexStatus' ||
-      action === 'codex.status' ||
-      action === 'codex.quota'
-    ) {
-      const { handleCodexRpc } = await import('../../studio/daemon/codex-service.mjs');
-      return { reqId, result: await handleCodexRpc(action, payload) };
-    }
-    if (
-      action === 'getAutoCompactStatus' ||
-      action === 'claimAutoCompactRequest' ||
-      action === 'commitAutoCompactRequest' ||
-      action === 'releaseAutoCompactRequest' ||
-      action === 'dismissAutoCompactRequest' ||
-      action === 'syncAutoCompactPlugin'
-    ) {
-      const { handleAutoCompactRpc } = await import('../../studio/daemon/auto-compact-service.mjs');
-      return { reqId, result: await handleAutoCompactRpc(action, payload) };
-    }
-    if (
-      action === 'getAnchorsStatus' ||
-      action === 'getLineageCharter' ||
-      action === 'updateLineageCharter' ||
-      action === 'createMilestoneHandoff' ||
-      action === 'recordHandoffLineage' ||
-      action === 'generateHandoffTitle' ||
-      action === 'syncAnchorsPlugin' ||
-      action === 'cleanupRetiredLocalAnchors'
-    ) {
-      const { handleAnchorsRpc } = await import('../../studio/daemon/anchors-service.mjs');
-      return { reqId, result: await handleAnchorsRpc(action, payload) };
-    }
-    if (
-      action === 'getGitWorkflowPolicy' ||
-      action === 'setGitWorkflowPolicy' ||
-      action === 'syncGitWorkflowPlugin' ||
-      action === 'probeProjectGovernance' ||
-      action === 'replayProjectGovernance' ||
-      action === 'rollbackProjectGovernance' ||
-      action === 'dismissGovernanceEvolution' ||
-      action === 'initProjectGit'
-    ) {
-      const result = await handleGitWorkflowRpc(action, payload);
-      if (
-        result?.ok &&
-        payload?.dirPath &&
-        (action === 'setGitWorkflowPolicy' ||
-          action === 'rollbackProjectGovernance' ||
-          action === 'dismissGovernanceEvolution' ||
-          action === 'initProjectGit')
-      ) {
-        const rawDir = String(payload.dirPath).trim();
-        const absDir = resolveLocalProjectDir(rawDir);
-        const normReal = absDir ? normalizeRealPath(absDir) : '';
-        for (const k of Array.from(projectWorkspaceCache.keys())) {
-          if (
-            k === rawDir ||
-            k.startsWith(`${rawDir}::`) ||
-            (absDir && (k === absDir || k.startsWith(`${absDir}::`))) ||
-            (normReal && normalizeRealPath(k.split('::')[0]) === normReal)
-          ) {
-            projectWorkspaceCache.delete(k);
-          }
-        }
-      }
-      return { reqId, result };
-    }
-    if (
-      action === 'exportReceiptMarkdown' ||
-      action === 'landWorktreeFromReceipt'
-    ) {
-      const { handleReceiptRpc } = await import('../../studio/daemon/receipt-service.mjs');
-      const convDir = callerEntry?.endpoint?.conversationsDir;
-      const result = await handleReceiptRpc(action, payload, convDir ? { conversationsDir: convDir } : {});
-      if (action === 'landWorktreeFromReceipt' && result?.ok && result.repoRoot) {
-        for (const k of Array.from(projectWorkspaceCache.keys())) {
-          if (k === result.repoRoot || k.startsWith(`${result.repoRoot}::`)) {
-            projectWorkspaceCache.delete(k);
-          }
-        }
-        try {
-          const { invalidateInboxGitCache } = await import('../../studio/daemon/inbox-service.mjs');
-          invalidateInboxGitCache(result.repoRoot);
-        } catch {}
-        try {
-          const { invalidateVerifyLandCache } = await import('../../studio/daemon/verify-land-service.mjs');
-          invalidateVerifyLandCache(result.repoRoot);
-        } catch {}
-      }
-      return { reqId, result };
-    }
-    if (action === 'getTopbarVerifyLandStatus') {
-      const { handleVerifyLandRpc } = await import('../../studio/daemon/verify-land-service.mjs');
-      const convDir = callerEntry?.endpoint?.conversationsDir;
-      const result = await handleVerifyLandRpc(action, payload, convDir ? { conversationsDir: convDir } : {});
-      return { reqId, result };
-    }
-    if (
-      action === 'prepareForkAndRace' ||
-      action === 'bindRaceContenderCid' ||
-      action === 'listRaces' ||
-      action === 'getRaceStatus' ||
-      action === 'landRaceWinner' ||
-      action === 'pruneRace' ||
-      action === 'getQuotaAwareRaceDefaults' ||
-      action === 'runRaceCrossTest'
-    ) {
-      const { handleRaceRpc } = await import('../../studio/daemon/race-service.mjs');
-      const convDir = callerEntry?.endpoint?.conversationsDir;
-      const result = await handleRaceRpc(action, payload, convDir ? { conversationsDir: convDir } : {});
-      const raceCacheDirty = Boolean(result?.ok || result?.landed || result?.landResult?.landed);
-      if (
-        (action === 'prepareForkAndRace' ||
-          action === 'landRaceWinner' ||
-          action === 'pruneRace' ||
-          action === 'runRaceCrossTest') &&
-        raceCacheDirty
-      ) {
-        const root = result.repoRoot || result.race?.repoRoot || '';
-        if (root) {
-          for (const k of Array.from(projectWorkspaceCache.keys())) {
-            if (k === root || k.startsWith(`${root}::`)) {
-              projectWorkspaceCache.delete(k);
-            }
-          }
-          if (action === 'landRaceWinner') {
-            try {
-              const { invalidateInboxGitCache } = await import('../../studio/daemon/inbox-service.mjs');
-              invalidateInboxGitCache(root);
-            } catch {}
-          }
-        }
-      }
-      return { reqId, result };
-    }
-    if (
-      action === 'getStudioVersionInfo' ||
-      action === 'checkStudioUpdate' ||
-      action === 'startStudioUpdate' ||
-      action === 'getStudioUpdateStatus'
-    ) {
-      const { handleStudioUpdateRpc } = await import('../../studio/daemon/update-service.mjs');
-      return { reqId, result: await handleStudioUpdateRpc(action, payload) };
-    }
-    if (
-      action === 'getRemoteControlStatus' ||
-      action === 'saveRemoteControlConfig' ||
-      action === 'createRemotePairing' ||
-      action === 'revokeRemoteDevice' ||
-      action === 'updateRemoteDeviceRole' ||
-      action === 'runRemoteDiagnostics'
-    ) {
-      const { handleRemoteSettingsRpc } = await import('./remote/settings-rpc.mjs');
-      return { reqId, result: await handleRemoteSettingsRpc(action, payload) };
-    }
-    if (
-      action === 'getProjectSuggestionsConfig' ||
-      action === 'saveProjectSuggestionsConfig' ||
-      action === 'testProjectSuggestionsConfig' ||
-      action === 'getProjectSuggestions'
-    ) {
-      const { handleProjectSuggestionsRpc } = await import('../../studio/daemon/project-suggestions.mjs');
-      return {
-        reqId,
-        result: await handleProjectSuggestionsRpc(action, payload, {
-          readWorkspaceStatus: readProjectWorkspaceStatusAsync
-        })
-      };
-    }
-    if (
-      action === 'buildLearnPack' ||
-      action === 'recordLearnPackSession' ||
-      action === 'getLearnPackStatus'
-    ) {
-      const { handleLearnPackRpc } = await import('../../studio/daemon/learn-pack-service.mjs');
-      const convDir = callerEntry?.endpoint?.conversationsDir;
-      return {
-        reqId,
-        result: await handleLearnPackRpc(action, payload, convDir ? { conversationsDir: convDir } : {}),
-      };
-    }
-    if (
-      action === 'getMaintenanceDigest' ||
-      action === 'refreshMaintenanceDigest' ||
-      action === 'snoozeMaintenanceDigest' ||
-      action === 'archiveStaleConversations'
-    ) {
-      const { handleMaintenanceRpc } = await import('../../studio/daemon/maintenance-service.mjs');
-      const convDir = callerEntry?.endpoint?.conversationsDir;
-      const authorizedDirs = getAuthorizedProjectDirs();
-      return {
-        reqId,
-        result: await handleMaintenanceRpc(action, payload, {
-          ...(convDir ? { conversationsDir: convDir } : {}),
-          authorizedDirs,
-        }),
-      };
-    }
-    if (action === 'revealFile') {
-      const rawTarget = typeof payload?.targetPath === 'string' ? payload.targetPath.trim() : '';
-      if (!rawTarget) return { reqId, result: { ok: false, error: 'missing_path' } };
-      const absTarget = path.resolve(rawTarget);
-      const explicitProj = resolveLocalProjectDir(payload?.dirPath);
-      const globalAgentsMd = path.join(HOME, '.gemini', 'AGENTS.md');
-      const builtinRootDir = path.join(HOME, '.gemini', 'antigravity', 'builtin');
-      const authorizedWorktrees = await collectAuthorizedWorktreeRootsAsync(explicitProj);
-      const allowedRoots = [
-        ...getAuthorizedProjectDirs(),
-        ...authorizedWorktrees,
-        GLOBAL_SKILLS_DIR,
-        GLOBAL_AGENTS_DIR,
-        builtinRootDir,
-        ...getSafePluginDocRoots()
-      ];
-      const authorized =
-        absTarget === globalAgentsMd ||
-        allowedRoots.some((root) => absTarget === root || isPathInsideDir(root, absTarget));
-      if (!authorized) {
-        return { reqId, result: { ok: false, error: 'path_outside_project' } };
-      }
-      return { reqId, result: revealLocalPath(absTarget, { openFolderContents: Boolean(payload?.openFolder) }) };
-    }
-    return { reqId, result: { ok: false, error: `unknown_action:${action}` } };
-  } catch (err) {
-    return { reqId, result: { ok: false, error: String(err?.message || err) } };
-  }
+  if (!req?.reqId || !req.action) return null;
+  const { dispatchRpc } = await import('./rpc/dispatch.mjs');
+  return dispatchRpc(req, callerEntry);
 }

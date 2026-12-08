@@ -9,6 +9,7 @@
  *   legacy Row-1 pill DOM cleanup is owned centrally by `cleanupLegacyRow1Pills` in `autonomy-pill.mjs`.
  */
 import { getActiveRouteCid, isComposerRunning, isConversationBusy, isZhUi, L } from '../core/env.mjs';
+import { desktopRpc } from '../shared/rpc-client.mjs';
 import { dispatchNativeBoostSlash, hasNativeBoostSlashCommand } from './boost-escalate-card.mjs';
 
 export const REVIEWER_META = Object.freeze({
@@ -421,21 +422,16 @@ export function createOpusGatePillRuntime({
     if (curEntry?.data) {
       setBoundedStatus(cacheKey, { ...curEntry, data: { ...curEntry.data, proposal: null } });
     }
-    if (typeof window.__agProjectCall === 'function') {
+    if (desktopRpc.isAvailable()) {
       const diffHash = typeof prop?.diffHash === 'string' ? prop.diffHash : '';
       const ts = Number(prop?.ts || prop?.createdAt || 0);
-      Promise.resolve(
-        window.__agProjectCall(
-          'dismissOpusGateProposal',
-          {
-            cascadeId: cid,
-            diffHash,
-            ts,
-            strictCas: Boolean(diffHash || ts > 0),
-          },
-          3000
-        )
-      )
+      desktopRpc.opus.proposal
+        .dismiss({
+          cascadeId: cid,
+          diffHash,
+          ts,
+          strictCas: Boolean(diffHash || ts > 0),
+        })
         .then((res) => {
           if (disposed) return;
           if (!res || !res.ok) {
@@ -457,19 +453,6 @@ export function createOpusGatePillRuntime({
             fetchStatus(cid, { force: true });
           }
           dispatchDecisionStateChanged('dismiss-review', cid);
-        })
-        .catch(() => {
-          if (disposed) return;
-          if (key && !hadDismissed) {
-            dismissedSet.delete(key);
-            persistDismissed();
-          }
-          const latestEntry = statusByKey.get(cacheKey);
-          if (latestEntry?.data && !latestEntry.data.proposal && prevProposal) {
-            setBoundedStatus(cacheKey, { ...latestEntry, data: { ...latestEntry.data, proposal: prevProposal } });
-          }
-          emitChange(true);
-          fetchStatus(cid, { force: true });
         });
     } else {
       dispatchDecisionStateChanged('dismiss-review', cid);
@@ -482,11 +465,14 @@ export function createOpusGatePillRuntime({
     const cid = getActiveRouteCid();
     const curProp = getCachedEntry(cid)?.data?.proposal || null;
     const box = getMainBox();
-    if (!box || typeof window.__agProjectCall !== 'function') return false;
+    if (!box || !desktopRpc.isAvailable()) return false;
     const model = normalizeReviewerModel(modelOverride, getDefaultReviewerModel());
-    const res = await window
-      .__agProjectCall('buildOpusHandoffBrief', { cascadeId: cid, dirPath: resolveActiveDirPath(), kind: kind || curProp?.kind || 'review', model }, 6000)
-      .catch(() => null);
+    const res = await desktopRpc.opus.handoff.build({
+      cascadeId: cid,
+      dirPath: resolveActiveDirPath(),
+      kind: kind || curProp?.kind || 'review',
+      model,
+    });
     if (disposed || !res?.ok || !res.swarmPrompt) return false;
     const ok = submitPromptIntoBox(box, res.swarmPrompt);
     if (ok && cid) {
@@ -497,34 +483,24 @@ export function createOpusGatePillRuntime({
   }
 
   async function fetchBoostBrief(cid = getActiveRouteCid(), { force = false } = {}) {
-    if (disposed || !cid || typeof window.__agProjectCall !== 'function') return null;
+    if (disposed || !cid || !desktopRpc.isAvailable()) return null;
     const curProp = getCachedEntry(cid)?.data?.proposal || null;
     const cacheKey = `${cid}:${curProp?.diffHash || curProp?.ts || 0}`;
     if (!force && boostBriefCache.key === cacheKey && (boostBriefCache.loading || boostBriefCache.brief)) {
       return boostBriefCache;
     }
     boostBriefCache = { key: cacheKey, cid, brief: '', loading: true, error: '', ts: Date.now() };
-    try {
-      const res = await window.__agProjectCall(
-        'buildBoostHandoffBrief',
-        {
-          cascadeId: cid,
-          dirPath: resolveActiveDirPath(),
-          errorSig: curProp?.errorSig || curProp?.lastErrorSig || '',
-          errorSigCount: curProp?.errorSigCount || curProp?.consecutiveErrors || 0,
-        },
-        5000
-      );
-      if (disposed || boostBriefCache.key !== cacheKey) return null;
-      if (res?.ok && res.brief) {
-        boostBriefCache = { key: cacheKey, cid, brief: res.brief, loading: false, error: '', ts: Date.now() };
-      } else {
-        boostBriefCache = { key: cacheKey, cid, brief: '', loading: false, error: '', ts: Date.now() };
-      }
-    } catch {
-      if (!disposed && boostBriefCache.key === cacheKey) {
-        boostBriefCache = { key: cacheKey, cid, brief: '', loading: false, error: '', ts: Date.now() };
-      }
+    const res = await desktopRpc.opus.boostHandoff.build({
+      cascadeId: cid,
+      dirPath: resolveActiveDirPath(),
+      errorSig: curProp?.errorSig || curProp?.lastErrorSig || '',
+      errorSigCount: curProp?.errorSigCount || curProp?.consecutiveErrors || 0,
+    });
+    if (disposed || boostBriefCache.key !== cacheKey) return null;
+    if (res?.ok && res.brief) {
+      boostBriefCache = { key: cacheKey, cid, brief: res.brief, loading: false, error: '', ts: Date.now() };
+    } else {
+      boostBriefCache = { key: cacheKey, cid, brief: '', loading: false, error: '', ts: Date.now() };
     }
     if (!disposed) emitChange(true);
     return boostBriefCache;
@@ -540,10 +516,11 @@ export function createOpusGatePillRuntime({
       const cacheKey = `${cid}:${curProp?.diffHash || curProp?.ts || 0}`;
       if (boostBriefCache.key === cacheKey && boostBriefCache.brief) {
         brief = boostBriefCache.brief;
-      } else if (typeof window.__agProjectCall === 'function') {
-        const res = await window
-          .__agProjectCall('buildBoostHandoffBrief', { cascadeId: cid, dirPath: resolveActiveDirPath() }, 5000)
-          .catch(() => null);
+      } else if (desktopRpc.isAvailable()) {
+        const res = await desktopRpc.opus.boostHandoff.build({
+          cascadeId: cid,
+          dirPath: resolveActiveDirPath(),
+        });
         if (disposed) return false;
         if (res?.ok && res.brief) brief = res.brief;
       }
@@ -584,7 +561,7 @@ export function createOpusGatePillRuntime({
   }
 
   function fetchStatus(cid = '', { force = false } = {}) {
-    if (disposed || typeof window.__agProjectCall !== 'function') return;
+    if (disposed || !desktopRpc.isAvailable()) return;
     const normCid = typeof cid === 'string' ? cid : '';
     const cacheKey = normCid || '__global__';
     const prev = statusByKey.get(cacheKey) || null;
@@ -602,7 +579,8 @@ export function createOpusGatePillRuntime({
       inFlight: true,
       data: prev?.data || null,
     });
-    Promise.resolve(window.__agProjectCall('getOpusGateStatus', { cascadeId: normCid }, 3000))
+    desktopRpc.opus.status
+      .get({ cascadeId: normCid })
       .then((res) => {
         const cur = statusByKey.get(cacheKey);
         if (disposed || !cur || cur.reqGen !== myGen) return;

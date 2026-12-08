@@ -7,8 +7,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { HOME, STATE_DIR, STUDIO_PREFS_FILE } from '../../core/daemon/env.mjs';
-import { classifyCodexTransport, readCodexConfig } from '../plugin/maga-codex/mcp/lib/codex-policy.mjs';
-import { probeOfficialCodexQuota, summarizeCodexTelemetry } from '../plugin/maga-codex/mcp/lib/codex-quota.mjs';
+import { classifyCodexTransport, probeOfficialCodexQuota, readCodexConfig, summarizeCodexTelemetry } from '../../core/shared/codex-core.mjs';
 import { getPluginTargetDir, isPluginInstalled, syncManagedPlugin } from './plugin-sync.mjs';
 
 export const CODEX_PLUGIN_NAME = 'maga-codex';
@@ -24,6 +23,7 @@ export const CODEX_PLUGIN_FILES = Object.freeze([
   'mcp/lib/codex-runner.mjs',
   'mcp/lib/codex-exec.mjs',
   'mcp/lib/codex-quota.mjs',
+  'mcp/lib/core.gen.mjs',
   'mcp/lib/review-schema.json',
   'mcp/lib/exec-schema.json',
 ]);

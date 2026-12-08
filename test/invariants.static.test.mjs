@@ -1,21 +1,15 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
 import test from 'node:test';
 import esbuild from 'esbuild';
 import { REPO, gitLsFiles, readSrc } from './helpers/repo.mjs';
 
 const UNSAFE_DOM_RE = /\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/;
-const INLINE_STYLE_ATTR_RE = /\bstyle\s*=/;
 
-// Legacy studio/modules that render HTML templates intentionally; all other studio/modules/*.mjs must stay Pure-DOM.
-const HTML_TEMPLATE_STUDIO_MODULES = new Set([
-  'studio/modules/overview-usage.mjs',
-  'studio/modules/project-usage.mjs',
-  'studio/modules/studio-settings.mjs',
-  'studio/modules/subagent/pills.mjs',
-  'studio/modules/usage-card-core.mjs',
-]);
+// All studio/modules/*.mjs must stay Pure-DOM (zero innerHTML/outerHTML/insertAdjacentHTML/document.write).
+const HTML_TEMPLATE_STUDIO_MODULES = new Set([]);
 
 function stripJsComments(src) {
   return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
@@ -46,17 +40,28 @@ test('L0 Static: Pure-DOM safety (zero unsafe HTML sinks in Remote PWA & Pure-DO
     assert.equal(UNSAFE_DOM_RE.test(src), false, `Unsafe DOM HTML API forbidden in ${rel}`);
   }
 
-  const pureDomStudioMods = gitLsFiles(['studio/modules', 'studio/shared/autonomy-icons.mjs']).filter(
+  const pureDomStudioMods = gitLsFiles(['studio/modules', 'studio/shared/autonomy-icons.mjs', 'studio/shared/dom-kit.mjs']).filter(
     (rel) => rel.endsWith('.mjs') && !HTML_TEMPLATE_STUDIO_MODULES.has(rel)
   );
   assert.ok(pureDomStudioMods.length >= 15);
   for (const rel of pureDomStudioMods) {
     const code = stripJsComments(readSrc(rel));
     assert.equal(UNSAFE_DOM_RE.test(code), false, `Pure-DOM module ${rel} must not use unsafe HTML sinks`);
-    if (rel.startsWith('studio/modules/fork-race')) {
-      assert.equal(INLINE_STYLE_ATTR_RE.test(code), false, `${rel} must not inject inline style=`);
-      assert.equal(/\bnew\s+MutationObserver\b/.test(code), false, `${rel} must not spawn MutationObserver`);
-    }
+  }
+
+  // Enforce Pure-DOM & reject cryptic ae69b8f hand-minification helpers across all settings/*.mjs on disk
+  const settingsDir = path.join(REPO, 'studio', 'modules', 'settings');
+  const settingsFiles = fs.readdirSync(settingsDir).filter((f) => f.endsWith('.mjs'));
+  assert.ok(settingsFiles.length >= 5);
+  for (const fname of settingsFiles) {
+    const rel = `studio/modules/settings/${fname}`;
+    const code = stripJsComments(readSrc(rel));
+    assert.equal(UNSAFE_DOM_RE.test(code), false, `Settings module ${rel} must not use unsafe HTML sinks`);
+    assert.equal(
+      /\b(?:dv|sp|bt|sw|swList|seg|dr|optG)\s*\(/.test(code) || /\bconst\s+(?:dv|sp|bt|sw|swList|seg|dr|optG)\b/.test(code),
+      false,
+      `${rel} must use semantic Pure-DOM helpers instead of cryptic dv/sp/bt/sw/dr/optG shorthands`
+    );
   }
 
   const noObserverMods = gitLsFiles(['studio/modules/settings', 'studio/modules/studio-settings.mjs', 'user/src/modules']).filter(
@@ -151,21 +156,20 @@ test('L0 Static: user bundle stays untracked, all user/src modules are reachable
   assert.deepEqual(unreachable, [], `Orphaned user/src module(s) not reachable from user/src/entry.mjs: ${unreachable.join(', ')}`);
 
   // Remote gateway & shared must use Node built-ins or relative imports only
-  // Remote gateway & shared must use Node built-ins or relative imports only
   for (const rel of gitLsFiles(['remote/gateway', 'remote/shared']).filter((f) => f.endsWith('.mjs'))) {
     const src = readSrc(rel);
     importRe.lastIndex = 0;
     let m;
     while ((m = importRe.exec(src)) !== null) {
       const spec = m[1];
-      assert.ok(spec.startsWith('./') || spec === '../shared/fs-paths.mjs', `Unexpected relative import '${spec}' in ${rel}`);
+      assert.ok(spec.startsWith('./') || spec.startsWith('../shared/'), `Unexpected relative import '${spec}' in ${rel}`);
     }
     const bareImportRe = /^\s*import\s+(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/gm;
     let bm;
     while ((bm = bareImportRe.exec(src)) !== null) {
       const spec = bm[1];
       assert.ok(
-        spec.startsWith('node:') || spec.startsWith('./') || spec === '../shared/fs-paths.mjs',
+        spec.startsWith('node:') || spec.startsWith('./') || spec.startsWith('../shared/'),
         `Third-party import '${spec}' forbidden in ${rel}`
       );
     }
@@ -173,31 +177,31 @@ test('L0 Static: user bundle stays untracked, all user/src modules are reachable
 });
 
 test('L0 Static: bundle-size budget ratchet prevents silent desktop/PWA bloat', async () => {
+  // Compare fresh outputs with rounded caps close to the measured v3 sizes.
+  // user/custom.js ships in readable form, so its cap uses the unminified build.
   const studioStylesBytes = gitLsFiles(['studio/styles/*.css']).reduce(
     (sum, rel) => sum + fs.statSync(path.join(REPO, rel)).size,
     0
   );
-  assert.ok(studioStylesBytes <= 590_000, `studio/styles/*.css total exceeded 590KB budget: ${studioStylesBytes}`);
-
-  const { compileStudioCoreIife } = await import(new URL('../studio/build.mjs', import.meta.url).href);
-  const studioCoreIife = await compileStudioCoreIife();
-  const studioCoreBytes = Buffer.byteLength(studioCoreIife, 'utf8');
-  assert.ok(studioCoreBytes <= 1_230_000, `Compiled studio-entry IIFE (${studioCoreBytes} B) exceeds budget (1230000 B)`);
-
-  const builtCaps = [
-    { rel: 'user/custom.js', maxBytes: 1_160_000 },
-    { rel: 'remote/pwa/dist/app.js', maxBytes: 465_000 },
-    { rel: 'remote/pwa/dist/styles.css', maxBytes: 132_000 },
-  ];
-  const enforceBuiltPresence = process.env.CI === 'true' && fs.existsSync(path.join(REPO, 'user', 'custom.js'));
-  for (const { rel, maxBytes } of builtCaps) {
-    const abs = path.join(REPO, rel);
-    if (enforceBuiltPresence) {
-      assert.equal(fs.existsSync(abs), true, `Expected built bundle ${rel} to exist`);
+  const { buildRemotePwa, buildUserCustomJs, compileStudioCoreIife } = await import('../studio/build.mjs');
+  const remoteDist = fs.mkdtempSync(path.join(tmpdir(), 'agy-bundle-budget-'));
+  try {
+    const [studioIife, user, remote] = await Promise.all([
+      compileStudioCoreIife(),
+      buildUserCustomJs({ writeToRepo: false }),
+      buildRemotePwa({ outDir: remoteDist }),
+    ]);
+    const budgets = [
+      ['studio-entry IIFE', Buffer.byteLength(studioIife), 940_000], // 850,318 B
+      ['studio/styles/*.css', studioStylesBytes, 560_000], // 512,632 B
+      ['user/custom.js', user.bytes, 1_195_000], // 1,103,643 B
+      ['remote/pwa/dist/app.js', remote.files['app.js'], 415_000], // 370,780 B
+      ['remote/pwa/dist/styles.css', remote.files['styles.css'], 132_000], // 121,790 B
+    ];
+    for (const [name, bytes, cap] of budgets) {
+      assert.ok(Number.isInteger(bytes) && bytes > 0 && bytes <= cap, `${name} (${bytes} B) exceeds the ${cap} B budget or is empty`);
     }
-    if (fs.existsSync(abs)) {
-      const sz = fs.statSync(abs).size;
-      assert.ok(sz <= maxBytes, `Built bundle ${rel} (${sz} B) exceeds budget (${maxBytes} B)`);
-    }
+  } finally {
+    fs.rmSync(remoteDist, { recursive: true, force: true });
   }
 });

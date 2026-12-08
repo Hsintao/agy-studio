@@ -2,6 +2,7 @@
  * Claude-Style Projects Workspace Orchestrator (#ag-claude-projects-view Grid & Detail).
  */
 import { createProjectSharedContext } from './shared.mjs';
+import { desktopRpc } from '../../../../studio/shared/rpc-client.mjs';
 import { createProjectMentionsMedia } from './mentions-media.mjs';
 import { createProjectNativeStore } from './native-store.mjs';
 import { createProjectModals } from './modals.mjs';
@@ -994,9 +995,9 @@ export function createProjectsModule(rt, modelApi) {
       fetchProjectWorkspaceStatus(proj.dirPath);
       suggestionsUi.loadProjectSuggestions(proj, { force: false });
     }
-    if (proj.dirPath && typeof window.__agProjectCall === 'function') {
+    if (proj.dirPath && desktopRpc.isAvailable()) {
       const prevSig = JSON.stringify(pState.projectsContextMap[proj.dirPath] || null);
-      window.__agProjectCall('readContext', { dirPath: proj.dirPath }, 8000).then((fresh) => {
+      desktopRpc.project.context.read({ dirPath: proj.dirPath }).then((fresh) => {
         if (!rtState.disposed && fresh && fresh.ok) {
           pState.projectsContextMap[proj.dirPath] = fresh;
           if (rtState.projectsViewOpen && pState.activeProjectId === proj.id && JSON.stringify(fresh) !== prevSig) {

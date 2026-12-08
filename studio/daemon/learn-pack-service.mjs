@@ -9,6 +9,7 @@
  * - Precomputes a `local-only` vs `git-tracked` Target Path Routing Table via read-only Git checks
  *   so approved skills/rules never hit `guard-main-branch` or get wiped on `wt:clean`.
  */
+import { transcriptPaths } from '../../core/shared/transcript.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -30,7 +31,7 @@ import {
   loadConversationWorktreeMap,
   normalizeRealPath,
 } from '../../core/daemon/worktrees.mjs';
-import { getRealPathPreserveCase } from '../plugin/maga-git-workflow/lib/worktree-core.mjs';
+import { getRealPathPreserveCase } from '../../core/shared/git-paths.mjs';
 import { readAuthorizedProjectCatalog } from './inbox-git-scan.mjs';
 import {
   DEFAULT_MAX_HARVEST_BYTES,
@@ -356,7 +357,7 @@ export function discoverProjectTopLevelChats(
         let ts = parseTimestampAny(bind.updatedAt);
         if (!ts) {
           try {
-            const logFile = path.join(dirs.brainDir, path.basename(cid), '.system_generated', 'logs', 'transcript_full.jsonl');
+            const logFile = transcriptPaths(path.basename(cid), { brainDir: dirs.brainDir })?.full;
             const st = fs.statSync(logFile, { throwIfNoEntry: false });
             if (st?.mtimeMs) ts = Math.floor(st.mtimeMs);
           } catch {}

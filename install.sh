@@ -324,7 +324,7 @@ Options: fast-io plugin=$FAST_IO_STATUS | auto-relaunch=$RELAUNCH_STATUS
 Will create / manage:
   + ~/.gemini/antigravity/anti-claude/ — AGY Studio runtime bundles (custom.js/css), prefs, and local state
   + ~/Library/LaunchAgents/com.antigravity.anti-claude.daemon.plist — User-level LaunchAgent running core/daemon.mjs on loopback CDP
-  + ~/.gemini/config/plugins/maga-{opus-gate,auto-compact,git-workflow,anchors}/ — 4 managed Antigravity hook/skill plugins (synced idempotently)
+  + ~/.gemini/config/plugins/maga-{opus-gate,auto-compact,git-workflow,anchors,fleet}/ — 5 managed Antigravity hook/skill/agent plugins (synced idempotently)
 EOF
     if [[ "$WITH_RULES" -eq 1 && "$NO_RULES" -eq 0 ]]; then
       echo "  + ~/.gemini/config/plugins/maga-fast-io/ — Optional fast-io & progress rhythm rules plugin (--with-rules / -WithRules)"

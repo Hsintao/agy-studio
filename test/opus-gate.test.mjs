@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { inspectGitSummary } from '../studio/plugin/maga-opus-gate/hooks/lib/git-landing.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const realpathNative = fs.realpathSync.native || fs.realpathSync;
@@ -237,6 +238,9 @@ test('opus-gate-service persists quota, syncs plugin, enforces CAS dismiss, reco
     assert.ok(synced.files.includes('rules/AGENTS.md'));
     assert.ok(synced.files.includes('skills/opus-gate/SKILL.md'));
     assert.ok(synced.files.includes('hooks/gate-check.mjs'));
+    for (const role of ['review-gate', 'fleet-nudges', 'escalation', 'subagent-wait', 'swarm-model-guard', 'plan-license']) {
+      assert.ok(synced.files.includes(`hooks/roles/${role}.mjs`));
+    }
     assert.ok(synced.files.includes('hooks/lib/git-landing.mjs'));
     assert.ok(synced.files.includes('hooks/lib/escalation.mjs'));
     assert.ok(synced.files.includes('hooks/lib/fleet-nudges.mjs'));
@@ -244,16 +248,16 @@ test('opus-gate-service persists quota, syncs plugin, enforces CAS dismiss, reco
     const gateCheckLines = fs
       .readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'gate-check.mjs'), 'utf8')
       .split('\n').length;
-    assert.ok(gateCheckLines < 1500, `Expected gate-check.mjs < 1500 lines after split, got ${gateCheckLines}`);
+    assert.ok(gateCheckLines <= 250, `Expected gate-check.mjs <= 250 lines after split, got ${gateCheckLines}`);
 
     const cid = 'conv_service_123456';
     writeOpusGateProposal(
       cid,
       {
         kind: 'risk',
-        reason: 'High-risk file changes (studio/core/kernel.mjs)',
+        reason: 'High-risk file changes (studio/core/auth.mjs)',
         diffHash: 'abc123def456',
-        highRiskFiles: ['studio/core/kernel.mjs'],
+        highRiskFiles: ['studio/core/auth.mjs'],
         planFiles: ['docs/architecture-plan.md'],
         worktreeRoot: REPO,
         recommendedTier: 'high',
@@ -498,7 +502,7 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
           modelName: 'Claude Opus 5.5 (High)',
           terminationReason: 'NO_TOOL_CALL',
         },
-        hookOpts({ gitSummary: { changedFiles: 5, changedLines: 300, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'd0' } })
+        hookOpts({ gitSummary: { changedFiles: 5, changedLines: 300, gitHighRisk: ['studio/core/auth.mjs'], diffHash: 'd0' } })
       ),
       {}
     );
@@ -507,7 +511,7 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
         hookEventName: 'PostToolUse',
         conversationId: 'bad',
         cwd: REPO,
-        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/kernel.mjs') } },
+        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/auth.mjs') } },
       },
       hookOpts()
     );
@@ -569,7 +573,7 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
         hookEventName: 'PostToolUse',
         conversationId: cid,
         cwd: REPO,
-        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/kernel.mjs') } },
+        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/auth.mjs') } },
       },
       hookOpts()
     );
@@ -591,7 +595,7 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
     assert.deepEqual(
       evaluateHookEvent(
         { hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' },
-        hookOpts({ gitSummary: { changedFiles: 1, changedLines: 12, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_risk_1' } })
+        hookOpts({ gitSummary: { changedFiles: 1, changedLines: 12, gitHighRisk: ['studio/core/auth.mjs'], diffHash: 'hash_risk_1' } })
       ),
       {}
     );
@@ -602,7 +606,7 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
     fs.unlinkSync(proposalFile(dirs, cid));
     evaluateHookEvent(
       { hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' },
-      hookOpts({ gitSummary: { changedFiles: 2, changedLines: 30, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_risk_2' } })
+      hookOpts({ gitSummary: { changedFiles: 2, changedLines: 30, gitHighRisk: ['studio/core/auth.mjs'], diffHash: 'hash_risk_2' } })
     );
     assert.equal(fs.existsSync(proposalFile(dirs, cid)), false);
 
@@ -620,7 +624,7 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
 
     const auto1 = evaluateHookEvent(
       { hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' },
-      hookOpts({ gitSummary: { changedFiles: 1, changedLines: 20, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_auto_1' } })
+      hookOpts({ gitSummary: { changedFiles: 1, changedLines: 20, gitHighRisk: ['studio/core/auth.mjs'], diffHash: 'hash_auto_1' } })
     );
     assert.equal(auto1.decision, 'continue');
     assert.match(auto1.reason, /\[MAGA Review Gate · risk\]/);
@@ -631,7 +635,7 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
     assert.deepEqual(
       evaluateHookEvent(
         { hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' },
-        hookOpts({ gitSummary: { changedFiles: 4, changedLines: 180, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_auto_2' } })
+        hookOpts({ gitSummary: { changedFiles: 4, changedLines: 180, gitHighRisk: ['studio/core/auth.mjs'], diffHash: 'hash_auto_2' } })
       ),
       {}
     );
@@ -644,7 +648,7 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
     );
     const auto2 = evaluateHookEvent(
       { hookEventName: 'Stop', conversationId: cid, terminationReason: 'NO_TOOL_CALL' },
-      hookOpts({ gitSummary: { changedFiles: 4, changedLines: 180, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_auto_2b' } })
+      hookOpts({ gitSummary: { changedFiles: 4, changedLines: 180, gitHighRisk: ['studio/core/auth.mjs'], diffHash: 'hash_auto_2b' } })
     );
     assert.equal(auto2.decision, 'continue');
     assert.match(auto2.reason, /\[MAGA Review Gate · plan\]/);
@@ -656,7 +660,7 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
         hookEventName: 'PostToolUse',
         conversationId: cid,
         cwd: REPO,
-        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/dom.mjs') } },
+        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/security.mjs') } },
       },
       hookOpts()
     );
@@ -666,7 +670,7 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
         gitSummary: {
           changedFiles: 5,
           changedLines: 210,
-          gitHighRisk: ['studio/core/kernel.mjs', 'studio/core/dom.mjs'],
+          gitHighRisk: ['studio/core/auth.mjs', 'studio/core/security.mjs'],
           diffHash: 'hash_auto_3',
         },
       })
@@ -691,13 +695,13 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
         hookEventName: 'PostToolUse',
         conversationId: cidBreaker,
         cwd: REPO,
-        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/kernel.mjs') } },
+        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/auth.mjs') } },
       },
       hookOpts()
     );
     const blockedRes = evaluateHookEvent(
       { hookEventName: 'Stop', conversationId: cidBreaker, terminationReason: 'NO_TOOL_CALL' },
-      hookOpts({ gitSummary: { changedFiles: 1, changedLines: 20, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_brk_1' } })
+      hookOpts({ gitSummary: { changedFiles: 1, changedLines: 20, gitHighRisk: ['studio/core/auth.mjs'], diffHash: 'hash_brk_1' } })
     );
     assert.deepEqual(blockedRes, {});
     prop = readProposal(dirs, cidBreaker);
@@ -730,7 +734,7 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
         conversationId: cidCarbon,
         cwd: REPO,
         modelName: 'Gemini 4 Neon (High)',
-        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/kernel.mjs') } },
+        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/auth.mjs') } },
       },
       hookOpts()
     );
@@ -738,13 +742,13 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
     assert.deepEqual(
       evaluateHookEvent(
         { hookEventName: 'Stop', conversationId: cidCarbon, modelName: 'Gemini 4 Carbon (High)', terminationReason: 'NO_TOOL_CALL' },
-        hookOpts({ gitSummary: { changedFiles: 1, changedLines: 25, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_cb_skip' } })
+        hookOpts({ gitSummary: { changedFiles: 1, changedLines: 25, gitHighRisk: ['studio/core/auth.mjs'], diffHash: 'hash_cb_skip' } })
       ),
       {}
     );
     const carbonAuto = evaluateHookEvent(
       { hookEventName: 'Stop', conversationId: cidCarbon, modelName: 'Gemini 4 Neon (High)', terminationReason: 'NO_TOOL_CALL' },
-      hookOpts({ gitSummary: { changedFiles: 1, changedLines: 25, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_cb_run' } })
+      hookOpts({ gitSummary: { changedFiles: 1, changedLines: 25, gitHighRisk: ['studio/core/auth.mjs'], diffHash: 'hash_cb_run' } })
     );
     assert.equal(carbonAuto.decision, 'continue');
     assert.match(carbonAuto.reason, /gemini-4-carbon-high/);
@@ -767,13 +771,13 @@ test('gate-check sentinel enforces self-skip, error streak, risk/stop dedup, aut
         conversationId: cidCarbonBlocked,
         cwd: REPO,
         modelName: 'Gemini 4 Hydrogen (Low)',
-        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/kernel.mjs') } },
+        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/auth.mjs') } },
       },
       hookOpts()
     );
     const cbBlocked = evaluateHookEvent(
       { hookEventName: 'Stop', conversationId: cidCarbonBlocked, modelName: 'Gemini 4 Hydrogen (Low)', terminationReason: 'NO_TOOL_CALL' },
-      hookOpts({ gitSummary: { changedFiles: 1, changedLines: 20, gitHighRisk: ['studio/core/kernel.mjs'], diffHash: 'hash_cb_blk' } })
+      hookOpts({ gitSummary: { changedFiles: 1, changedLines: 20, gitHighRisk: ['studio/core/auth.mjs'], diffHash: 'hash_cb_blk' } })
     );
     assert.deepEqual(cbBlocked, {});
     const cbProp = readProposal(dirs, cidCarbonBlocked);
@@ -791,10 +795,10 @@ test('per-conversation attribution, linked worktree .git file detection, paralle
   fs.writeFileSync(path.join(wtRoot, '.git'), 'gitdir: /tmp/fake-main/.git/worktrees/wt1\n');
   fs.mkdirSync(path.join(wtRoot, 'studio', 'core'), { recursive: true });
   fs.mkdirSync(path.join(wtRoot, 'src', '..foo'), { recursive: true });
-  const kernelAbs = path.join(wtRoot, 'studio', 'core', 'kernel.mjs');
+  const authAbs = path.join(wtRoot, 'studio', 'core', 'auth.mjs');
   const siblingDotAbs = path.join(wtRoot, 'src', '..foo', 'edge.mjs');
-  const unrelatedAbs = path.join(wtRoot, 'studio', 'core', 'dom.mjs');
-  fs.writeFileSync(kernelAbs, '// kernel\n');
+  const unrelatedAbs = path.join(wtRoot, 'studio', 'core', 'security.mjs');
+  fs.writeFileSync(authAbs, '// auth\n');
   fs.writeFileSync(siblingDotAbs, '// sibling ..foo dir\n');
   fs.writeFileSync(unrelatedAbs, '// touched by someone else\n');
 
@@ -820,20 +824,20 @@ test('per-conversation attribution, linked worktree .git file detection, paralle
     // Workspace has dirty files edited by another conversation; pure Q&A session must NOT fire!
     const sharedSummary = {
       gitRoot: wtRoot,
-      changedAbsFiles: [kernelAbs, siblingDotAbs, unrelatedAbs],
+      changedAbsFiles: [authAbs, siblingDotAbs, unrelatedAbs],
       changedRelByAbs: {
-        [kernelAbs]: 'studio/core/kernel.mjs',
+        [authAbs]: 'studio/core/auth.mjs',
         [siblingDotAbs]: 'src/..foo/edge.mjs',
-        [unrelatedAbs]: 'studio/core/dom.mjs',
+        [unrelatedAbs]: 'studio/core/security.mjs',
       },
       perFileLines: {
-        [kernelAbs]: 30,
+        [authAbs]: 30,
         [siblingDotAbs]: 15,
         [unrelatedAbs]: 95,
       },
       changedFiles: 3,
       changedLines: 140,
-      gitHighRisk: ['studio/core/kernel.mjs', 'studio/core/dom.mjs'],
+      gitHighRisk: ['studio/core/auth.mjs', 'studio/core/security.mjs'],
       diffHash: 'wt_diff_1',
     };
 
@@ -852,7 +856,7 @@ test('per-conversation attribution, linked worktree .git file detection, paralle
         hookEventName: 'PostToolUse',
         conversationId: cidWork,
         cwd: REPO,
-        toolCall: { name: 'edit_file', args: { Path: kernelAbs } },
+        toolCall: { name: 'edit_file', args: { Path: authAbs } },
       },
       hookOpts()
     );
@@ -943,7 +947,7 @@ test('opus-gate-pill renders generic label, supports per-click Carbon/Opus switc
 
     window.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'getOpusGateStatus') {
+      if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
         return {
           ok: true,
           pluginInstalled: true,
@@ -953,7 +957,7 @@ test('opus-gate-pill renders generic label, supports per-click Carbon/Opus switc
           },
           proposal: {
             kind: 'risk',
-            reason: 'High-risk file changes (kernel.mjs)',
+            reason: 'High-risk file changes (auth.mjs)',
             diffHash: 'dom_hash_1',
             reviewerModel: 'opus',
             quotaPool: 'claude',
@@ -963,7 +967,7 @@ test('opus-gate-pill renders generic label, supports per-click Carbon/Opus switc
           },
         };
       }
-      if (action === 'buildOpusHandoffBrief') {
+      if (action === 'opus.handoff.build' || action === 'buildOpusHandoffBrief') {
         const model = payload.model === 'carbon' ? 'carbon' : 'opus';
         return {
           ok: true,
@@ -974,7 +978,7 @@ test('opus-gate-pill renders generic label, supports per-click Carbon/Opus switc
           swarmPrompt: `[MAGA Review Gate · risk] model=${model}`,
         };
       }
-      if (action === 'dismissOpusGateProposal') {
+      if (action === 'opus.proposal.dismiss' || action === 'dismissOpusGateProposal') {
         return { ok: true };
       }
       return { ok: false };
@@ -1024,7 +1028,7 @@ test('opus-gate-pill renders generic label, supports per-click Carbon/Opus switc
       assert.equal(menu.getAttribute('data-maga-own'), '1');
       assert.equal(menu.getAttribute('data-open'), 'true');
       assert.equal(menu.getAttribute('data-reviewer-model'), 'opus');
-      assert.match(menu.textContent || '', /涉及高风险文件：kernel\.mjs/);
+      assert.match(menu.textContent || '', /涉及高风险文件：auth\.mjs/);
       assert.match(menu.querySelector('.agy-am-quota')?.textContent || '', /5h 12%.*周 64%/);
       const swarmBtn = menu.querySelector('button[data-agy-auto-action="review"]');
       assert.ok(swarmBtn);
@@ -1045,8 +1049,8 @@ test('opus-gate-pill renders generic label, supports per-click Carbon/Opus switc
 
       assert.equal(submittedPrompts.length, 1);
       assert.match(submittedPrompts[0], /MAGA Review Gate.*model=carbon/);
-      assert.ok(rpcCalls.some((c) => c.action === 'buildOpusHandoffBrief' && c.payload.model === 'carbon'));
-      assert.ok(rpcCalls.some((c) => c.action === 'dismissOpusGateProposal'));
+      assert.ok(rpcCalls.some((c) => (c.action === 'opus.handoff.build' || c.action === 'buildOpusHandoffBrief') && c.payload.model === 'carbon'));
+      assert.ok(rpcCalls.some((c) => c.action === 'opus.proposal.dismiss' || c.action === 'dismissOpusGateProposal'));
       assert.equal(pill.getAttribute('data-state'), 'idle');
 
       // Manual trigger opens unified autonomy menu
@@ -1488,6 +1492,31 @@ test('detectLandingAction identifies git merge/push/deploy while ignoring safe a
   assert.equal(detectLandingAction('npm test', REPO), null);
 });
 
+test('Repo review gate config adds high-risk paths and recognizes custom deploy commands', (t) => {
+  const repo = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), 'review-policy-')));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q', repo]);
+  fs.mkdirSync(path.join(repo, '.agents'));
+  fs.mkdirSync(path.join(repo, 'pipelines'));
+  fs.writeFileSync(path.join(repo, 'pipelines', 'publish.yml'), 'jobs: {}\n');
+  fs.writeFileSync(path.join(repo, 'auth.mjs'), 'export {};\n');
+  fs.writeFileSync(path.join(repo, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n');
+  execFileSync('git', ['-C', repo, 'add', '--', 'pipelines/publish.yml']);
+  assert.deepEqual(inspectGitSummary(repo).gitHighRisk.sort(), ['auth.mjs', 'pnpm-lock.yaml']);
+
+  const configFile = path.join(repo, '.agents', 'review-gate.json');
+  fs.writeFileSync(configFile, JSON.stringify({ highRiskPaths: ['pipelines/publish.yml'], deployCommands: ['make publish'] }));
+  const cwd = path.join(repo, 'pipelines');
+  assert.deepEqual(inspectGitSummary(repo).gitHighRisk.sort(), ['auth.mjs', 'pipelines/publish.yml', 'pnpm-lock.yaml']);
+  assert.deepEqual(detectLandingAction('make publish ENV=prod', cwd), {
+    action: 'deploy', repoDir: cwd, sourceRef: '', label: 'make publish',
+  });
+  assert.equal(detectLandingAction('make publisher', cwd), null);
+  fs.writeFileSync(configFile, '{broken');
+  assert.equal(detectLandingAction('make publish', cwd), null);
+  assert.deepEqual(inspectGitSummary(repo).gitHighRisk.sort(), ['auth.mjs', 'pnpm-lock.yaml']);
+});
+
 test('PreToolUse never blocks landing in semi mode, and enforces quota-guarded auto-review in auto mode', () => {
   const dirs = makeTempDirs('og-prelanding-');
   const cid = 'conv_prelanding_1111';
@@ -1517,7 +1546,7 @@ test('PreToolUse never blocks landing in semi mode, and enforces quota-guarded a
     );
 
     const smallAbs = path.join(REPO, 'studio/styles/footer-capsules.css');
-    const riskAbs = path.join(REPO, 'studio/core/kernel.mjs');
+    const riskAbs = path.join(REPO, 'studio/core/auth.mjs');
     evaluateHookEvent(
       { hookEventName: 'PostToolUse', conversationId: cid, cwd: REPO, toolCall: { name: 'edit_file', args: { Path: smallAbs } } },
       hookOpts()
@@ -1531,12 +1560,12 @@ test('PreToolUse never blocks landing in semi mode, and enforces quota-guarded a
       changedAbsFiles: [smallAbs, riskAbs],
       changedRelByAbs: {
         [smallAbs]: 'studio/styles/footer-capsules.css',
-        [riskAbs]: 'studio/core/kernel.mjs',
+        [riskAbs]: 'studio/core/auth.mjs',
       },
       perFileLines: { [smallAbs]: 12, [riskAbs]: 25 },
       changedFiles: 2,
       changedLines: 37,
-      gitHighRisk: ['studio/core/kernel.mjs'],
+      gitHighRisk: ['studio/core/auth.mjs'],
       diffHash: 'risk_1',
     };
 
@@ -1594,9 +1623,9 @@ test('PreToolUse never blocks landing in semi mode, and enforces quota-guarded a
     assert.equal(
       prop?.diffHash,
       computeAttributionHash({
-        attributedRel: ['studio/styles/footer-capsules.css', 'studio/core/kernel.mjs'],
+        attributedRel: ['studio/styles/footer-capsules.css', 'studio/core/auth.mjs'],
         stopLines: 37,
-        highRiskRel: ['studio/core/kernel.mjs'],
+        highRiskRel: ['studio/core/auth.mjs'],
       })
     );
 
@@ -1677,7 +1706,7 @@ test('PreToolUse catches committed clean worktree diffs on git merge & handles c
 
   try {
     fs.mkdirSync(path.join(mainRepo, 'studio', 'core'), { recursive: true });
-    fs.writeFileSync(path.join(mainRepo, 'studio', 'core', 'kernel.mjs'), 'export const v = 1;\n');
+    fs.writeFileSync(path.join(mainRepo, 'studio', 'core', 'auth.mjs'), 'export const v = 1;\n');
     fs.writeFileSync(path.join(mainRepo, 'notes.txt'), 'line 1\n');
     fs.mkdirSync(otherRepo, { recursive: true });
     fs.writeFileSync(path.join(otherRepo, 'notes.md'), '# Other repo\n');
@@ -1711,15 +1740,15 @@ test('PreToolUse catches committed clean worktree diffs on git merge & handles c
       })
     );
 
-    const wtKernel = path.join(wtDir, 'studio', 'core', 'kernel.mjs');
+    const wtAuth = path.join(wtDir, 'studio', 'core', 'auth.mjs');
     const otherNotes = path.join(otherRepo, 'notes.md');
-    fs.writeFileSync(wtKernel, 'export const v = 2;\nexport const paused = true;\n');
+    fs.writeFileSync(wtAuth, 'export const v = 2;\nexport const paused = true;\n');
     evaluateHookEvent(
       {
         hookEventName: 'PostToolUse',
         conversationId: cid,
         cwd: wtDir,
-        toolCall: { name: 'edit_file', args: { Path: wtKernel } },
+        toolCall: { name: 'edit_file', args: { Path: wtAuth } },
       },
       hookOpts()
     );
@@ -1752,7 +1781,7 @@ test('PreToolUse catches committed clean worktree diffs on git merge & handles c
     assert.deepEqual(mergeRes, { decision: 'allow' });
     const prop = readProposal(dirs, cid);
     assert.equal(prop?.kind, 'risk');
-    assert.deepEqual(prop?.highRiskFiles, ['studio/core/kernel.mjs']);
+    assert.deepEqual(prop?.highRiskFiles, ['studio/core/auth.mjs']);
 
     // P1-2(c): unrelated unstaged change filling diffStat does NOT skip committed high-risk branch diffSnippet fallback
     fs.writeFileSync(path.join(wtDir, 'notes.txt'), 'line 1 modified unstaged\n');
@@ -1767,19 +1796,19 @@ test('PreToolUse catches committed clean worktree diffs on git merge & handles c
       }
     );
     assert.equal(brief.ok, true);
-    assert.match(brief.swarmPrompt, /studio\/core\/kernel\.mjs/);
+    assert.match(brief.swarmPrompt, /studio\/core\/auth\.mjs/);
     assert.match(brief.swarmPrompt, /\+export const paused = true;/);
 
     // P1-2(b): overlapping uncommitted edit on committed branch file uses merge-base unified diff (no double count & same hash after commit)
     fs.writeFileSync(dirs.studioPrefsFile, JSON.stringify({ ...DEFAULT_STUDIO_PREFS, opusGateMode: 'semi', opusGateModel: 'carbon' }));
     fs.writeFileSync(path.join(wtDir, 'notes.txt'), 'line 1\n');
-    fs.writeFileSync(wtKernel, 'export const v = 2;\nexport const paused = false;\n');
+    fs.writeFileSync(wtAuth, 'export const v = 2;\nexport const paused = false;\n');
     evaluateHookEvent(
       {
         hookEventName: 'PostToolUse',
         conversationId: cidOverlap,
         cwd: wtDir,
-        toolCall: { name: 'edit_file', args: { Path: wtKernel } },
+        toolCall: { name: 'edit_file', args: { Path: wtAuth } },
       },
       hookOpts()
     );
@@ -1792,7 +1821,7 @@ test('PreToolUse catches committed clean worktree diffs on git merge & handles c
     );
     const overlapProp = readProposal(dirs, cidOverlap);
     assert.equal(overlapProp?.changedLines, 3, 'expected unified merge-base line count 3 (not double-counted 5)');
-    gitIn(wtDir, 'add', 'studio/core/kernel.mjs');
+    gitIn(wtDir, 'add', 'studio/core/auth.mjs');
     gitIn(wtDir, 'commit', '-m', 'fix: toggle paused');
     assert.deepEqual(
       evaluateHookEvent(
@@ -1833,7 +1862,7 @@ test('PostToolUse(swarm) requires review worker name and defers audit stamp unti
       dirs.quotaStateFile,
       JSON.stringify({ schema: 1, updatedAt: 930_000, gemini: { fiveHourRemainingPct: 88, weeklyRemainingPct: 90 } })
     );
-    const riskAbs = path.join(REPO, 'studio/core/kernel.mjs');
+    const riskAbs = path.join(REPO, 'studio/core/auth.mjs');
     const planAbs = path.join(REPO, 'docs/architecture-plan.md');
 
     evaluateHookEvent(
@@ -1848,11 +1877,11 @@ test('PostToolUse(swarm) requires review worker name and defers audit stamp unti
     const riskSummary = {
       gitRoot: REPO,
       changedAbsFiles: [riskAbs],
-      changedRelByAbs: { [riskAbs]: 'studio/core/kernel.mjs' },
+      changedRelByAbs: { [riskAbs]: 'studio/core/auth.mjs' },
       perFileLines: { [riskAbs]: 35 },
       changedFiles: 1,
       changedLines: 35,
-      gitHighRisk: ['studio/core/kernel.mjs'],
+      gitHighRisk: ['studio/core/auth.mjs'],
       diffHash: 'swarm_diff_1',
     };
 
@@ -2005,7 +2034,7 @@ test('opus-gate-pill localizes pre-landing and pre-plan proposal reasons in zh-C
   await withMockDom(dom, async () => {
     let curProposal = {
       kind: 'risk',
-      reason: 'Pre-merge high-risk changes (kernel.mjs)',
+      reason: 'Pre-merge high-risk changes (auth.mjs)',
       diffHash: 'zh_hash_1',
       reviewerModel: 'carbon',
       quotaPool: 'gemini',
@@ -2014,7 +2043,7 @@ test('opus-gate-pill localizes pre-landing and pre-plan proposal reasons in zh-C
       ts: Date.now(),
     };
     window.__agProjectCall = async (action) => {
-      if (action === 'getOpusGateStatus') {
+      if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
         return {
           ok: true,
           pluginInstalled: true,
@@ -2035,7 +2064,7 @@ test('opus-gate-pill localizes pre-landing and pre-plan proposal reasons in zh-C
       runtime.sync();
       await tick(30);
       document.querySelector('#agy-autonomy-pill .agy-auto-main')?.click();
-      assert.match(document.querySelector('#agy-autonomy-menu .agy-am-card.is-review .agy-am-card-desc')?.textContent || '', /合并前涉及高风险文件：kernel\.mjs/);
+      assert.match(document.querySelector('#agy-autonomy-menu .agy-am-card.is-review .agy-am-card-desc')?.textContent || '', /合并前涉及高风险文件：auth\.mjs/);
       document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 
       curProposal = {
@@ -2076,7 +2105,7 @@ test('A2: PreToolUse(swarm) enforces Opus/Carbon model family even during active
   );
   assert.match(gateHooksCfg['maga-opus-gate'].PreToolUse[0].matcher, /\bswarm\b/);
   const gateSrcLines = fs.readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'gate-check.mjs'), 'utf8').split('\n').length;
-  assert.ok(gateSrcLines < 1500, `gate-check.mjs must stay < 1500 lines (got ${gateSrcLines})`);
+  assert.ok(gateSrcLines <= 250, `gate-check.mjs must stay <= 250 lines (got ${gateSrcLines})`);
 
   const dirs = makeTempDirs('og-swarm-model-');
   const hookOpts = (extra = {}) => ({
@@ -2441,8 +2470,8 @@ test('PreToolUse never blocks landing in auto mode and surfaces optional high-ri
       })
     );
 
-    const kAbs = path.join(REPO, 'studio/core/kernel.mjs');
-    const dAbs = path.join(REPO, 'studio/core/dom.mjs');
+    const kAbs = path.join(REPO, 'studio/core/auth.mjs');
+    const dAbs = path.join(REPO, 'studio/core/security.mjs');
 
     const touchAndMakeSummary = (absFiles, rels) => {
       evaluateHookEvent(
@@ -2467,7 +2496,7 @@ test('PreToolUse never blocks landing in auto mode and surfaces optional high-ri
       };
     };
 
-    const s1 = touchAndMakeSummary([kAbs], ['studio/core/kernel.mjs']);
+    const s1 = touchAndMakeSummary([kAbs], ['studio/core/auth.mjs']);
     const r1 = evaluateHookEvent(
       { hookEventName: 'PreToolUse', conversationId: cid, cwd: REPO, toolCall: { name: 'run_command', args: { CommandLine: 'git merge feat/1' } } },
       hookOpts({ gitSummary: s1 })
@@ -2475,7 +2504,7 @@ test('PreToolUse never blocks landing in auto mode and surfaces optional high-ri
     assert.deepEqual(r1, { decision: 'allow' });
     assert.equal(readProposal(dirs, cid)?.kind, 'risk');
 
-    const s2 = touchAndMakeSummary([kAbs, dAbs], ['studio/core/kernel.mjs', 'studio/core/dom.mjs']);
+    const s2 = touchAndMakeSummary([kAbs, dAbs], ['studio/core/auth.mjs', 'studio/core/security.mjs']);
     const r2 = evaluateHookEvent(
       { hookEventName: 'PreToolUse', conversationId: cid, cwd: REPO, toolCall: { name: 'run_command', args: { CommandLine: 'git merge feat/1' } } },
       hookOpts({ gitSummary: s2 })
@@ -2684,10 +2713,10 @@ test('Auto-dismisses consumed hook proposals across PreToolUse, PostToolUse and 
     const cidMerge = 'conv_autodismiss_merge_1';
     const riskSummary = {
       gitRoot: REPO,
-      changedAbsFiles: [path.join(REPO, 'studio/core/kernel.mjs')],
+      changedAbsFiles: [path.join(REPO, 'studio/core/auth.mjs')],
       changedFiles: 1,
       changedLines: 25,
-      gitHighRisk: ['studio/core/kernel.mjs'],
+      gitHighRisk: ['studio/core/auth.mjs'],
       diffHash: 'hash_merge_auto_1',
     };
     evaluateHookEvent(
@@ -2695,7 +2724,7 @@ test('Auto-dismisses consumed hook proposals across PreToolUse, PostToolUse and 
         hookEventName: 'PostToolUse',
         conversationId: cidMerge,
         cwd: REPO,
-        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/kernel.mjs') } },
+        toolCall: { name: 'edit_file', args: { Path: path.join(REPO, 'studio/core/auth.mjs') } },
       },
       hookOpts()
     );
@@ -3313,13 +3342,13 @@ test('opus-gate-pill & autonomy-pill hold pending review proposals until subagen
   await withMockDom(dom, async () => {
     let fetchedCount = 0;
     window.__agProjectCall = async (action, payload) => {
-      if (action === 'getOpusGateStatus') {
+      if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
         if (payload?.cascadeId === cid) fetchedCount += 1;
         return {
           ok: true,
           pluginInstalled: true,
           quotaState: { claude: { fiveHourRemainingPct: 80, weeklyRemainingPct: 90 } },
-          proposal: payload?.cascadeId === cid ? { kind: 'risk', reason: 'High-risk file changes (kernel.mjs)', diffHash: 'bh1', ts: Date.now() } : null,
+          proposal: payload?.cascadeId === cid ? { kind: 'risk', reason: 'High-risk file changes (auth.mjs)', diffHash: 'bh1', ts: Date.now() } : null,
         };
       }
       return { ok: false };

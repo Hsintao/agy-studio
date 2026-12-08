@@ -7,6 +7,8 @@
  * - Executes user-click-only Milestone Handoff (`ConversationService/CreateConversation` with
  *   sanitized `<untrusted_reference>` wrapping and HTTP 200 + `conversation.id` read-back verification)
  */
+import { transcriptPaths } from '../../core/shared/transcript.mjs';
+import { redactSensitiveText } from '../../core/shared/redact.mjs';
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -26,9 +28,8 @@ import {
 } from './plugin-sync.mjs';
 import {
   readCompactionGenerationCount,
-  redactSensitiveText,
   resolveAnchorPaths,
-} from '../plugin/maga-anchors/hooks/anchor-guard.mjs';
+} from '../../core/shared/anchor-paths.mjs';
 import {
   buildFallbackHandoffTitle,
   generateHandoffTitle,
@@ -56,12 +57,14 @@ const PLUGIN_FILES = [
   'skills/anchors/SKILL.md',
   'hooks/anchor-guard.mjs',
   'hooks/lib/anchor-paths.mjs',
+  'hooks/lib/core.gen.mjs',
 ];
 const REQUIRED_PLUGIN_FILES = [
   'plugin.json',
   'hooks.json',
   'hooks/anchor-guard.mjs',
   'hooks/lib/anchor-paths.mjs',
+  'hooks/lib/core.gen.mjs',
 ];
 const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/anchor-guard.mjs']);
 const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
@@ -609,7 +612,7 @@ export async function createMilestoneHandoff(payload = {}, opts = {}) {
     }
   }
 
-  const transcriptFullPath = path.join(paths.brainDir, cid, '.system_generated', 'logs', 'transcript_full.jsonl');
+  const transcriptFullPath = transcriptPaths(cid, { brainDir: paths.brainDir }).full;
   const [gitSnapshot, txCtx, activeParentSchedules] = await Promise.all([
     opts.gitSnapshotOverride !== undefined
       ? Promise.resolve(opts.gitSnapshotOverride)

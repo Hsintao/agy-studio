@@ -19,6 +19,7 @@ const {
   isProtectedPath,
   isCodexExecEnabled,
   evaluateWorktreeIsolation,
+  evaluateRepoAccess,
   validateOwnedFiles,
 } = await import('../studio/plugin/maga-codex/mcp/lib/codex-policy.mjs');
 
@@ -142,6 +143,7 @@ test('Phase 2 static invariants: exec-schema, mcp_config, SKILL.md, AGENTS.md < 
     'mcp/lib/codex-runner.mjs',
     'mcp/lib/codex-exec.mjs',
     'mcp/lib/codex-quota.mjs',
+    'mcp/lib/core.gen.mjs',
   ];
   const importRe = /(?:import|export)\s+(?:[^'"`]*?\s+from\s+)?['"]([^'"]+)['"]/g;
   for (const rel of pluginJs) {
@@ -176,6 +178,40 @@ test('Phase 2 static invariants: exec-schema, mcp_config, SKILL.md, AGENTS.md < 
   assert.deepEqual(parsed.commands_run, ['node --test']);
   assert.equal(parsed.usage.input_tokens, 100);
   assert.equal(JSON.stringify(parsed).includes('HIDDEN_COT_DO_NOT_LEAK'), false);
+});
+
+test('relay access inherits an allowlisted primary only for its registered linked worktree', (t) => {
+  const sb = makeTempEnv('maga-cdx-linked-relay-');
+  t.after(sb.cleanup);
+  const { mainRepo, wtDir } = initGitRepoWithWorktree(sb.root);
+  const options = { env: {}, stateDir: sb.stateDir, homeDir: sb.homeDir, codexHome: sb.codexHome };
+  const prefs = path.join(sb.stateDir, 'studio-prefs.json');
+  const config = path.join(sb.codexHome, 'config.toml');
+  fs.writeFileSync(config, 'openai_base_url = "https://relay.example.test/v1"\n');
+  const allow = (...entries) => fs.writeFileSync(prefs, JSON.stringify({ codexRelayAllowedRepos: entries }));
+  allow(mainRepo);
+
+  const nested = path.join(wtDir, 'src');
+  const registered = evaluateRepoAccess(nested, options);
+  assert.equal(registered.allowed, true);
+  assert.equal(registered.gitRoot, wtDir);
+  assert.equal(registered.matchedAllowlistEntry, mainRepo);
+  assert.equal(evaluateRepoAccess(sb.outsideDir, options).code, 'relay_repo_not_allowlisted');
+
+  // A copied forward marker does not make another directory a registered worktree.
+  fs.copyFileSync(path.join(wtDir, '.git'), path.join(sb.outsideDir, '.git'));
+  assert.equal(evaluateRepoAccess(sb.outsideDir, options).code, 'relay_repo_not_allowlisted');
+
+  const research = path.join(sb.homeDir, 'Research', 'linked');
+  fs.mkdirSync(path.dirname(research));
+  gitIn(mainRepo, ['worktree', 'add', '-b', 'feat/research-fixture', research]);
+  assert.equal(evaluateRepoAccess(research, options).code, 'relay_repo_not_allowlisted');
+  allow(research, nested);
+  assert.equal(evaluateRepoAccess(research, options).allowed, true);
+  assert.equal(evaluateRepoAccess(nested, options).matchedAllowlistEntry, realNative(nested));
+  fs.writeFileSync(config, 'openai_base_url = "https://api.openai.com/v1"\n');
+  allow();
+  assert.equal(evaluateRepoAccess(research, options).code, 'allowed_official_openai');
 });
 
 test('codex-policy: opt-in gate, protected branches/paths, real git worktree isolation & owned_files containment', () => {
@@ -341,14 +377,18 @@ test('codex-exec: delta snapshot, porcelain -z renames, scope audit, 5 gates, mu
     fs.writeFileSync(path.join(wtDir, '.agents', 'locks.json'), '{"tamper":true}\n', 'utf8');
     fs.mkdirSync(path.join(wtDir, '.githooks'), { recursive: true });
     fs.writeFileSync(path.join(wtDir, '.githooks', 'evil.sh'), 'echo hi\n', 'utf8');
-    const origGitPtr = fs.readFileSync(path.join(wtDir, '.git'), 'utf8');
-    fs.writeFileSync(path.join(wtDir, '.git'), `${origGitPtr} `, 'utf8');
+    const gitPtrPath = path.join(wtDir, '.git');
+    const origGitPtr = fs.readFileSync(gitPtrPath, 'utf8');
+    // Windows git marks linked worktree .git files HIDDEN, where in-place O_TRUNC fails with EPERM.
+    fs.rmSync(gitPtrPath, { force: true });
+    fs.writeFileSync(gitPtrPath, `${origGitPtr} `, 'utf8');
     const postProtSnap = snapshotWorktreeState(wtDir);
     const protDelta = computeWorktreeDelta(preProtSnap, postProtSnap, wtDir);
     const protAudit = auditChangedFiles(protDelta.changedFiles, ['src/app.mjs']);
     assert.deepEqual(protAudit.protectedPathViolations, ['.agents/locks.json', '.git', '.githooks/evil.sh', 'AGENTS.md', 'GEMINI.md']);
     assert.equal(protAudit.scopeClean, false);
-    fs.writeFileSync(path.join(wtDir, '.git'), origGitPtr, 'utf8');
+    fs.rmSync(gitPtrPath, { force: true });
+    fs.writeFileSync(gitPtrPath, origGitPtr, 'utf8');
     fs.rmSync(path.join(wtDir, '.githooks'), { recursive: true, force: true });
     fs.rmSync(path.join(wtDir, '.agents'), { recursive: true, force: true });
     fs.rmSync(path.join(wtDir, 'GEMINI.md'), { force: true });
@@ -806,7 +846,7 @@ test('codex-mcp-server: 6 MCP tools dispatch, status/quota extensions, arg-sanit
     const execCwds = new Set();
     let spawnedChild = null;
     const server = createMcpServer({
-      input, output, homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, platform: 'darwin',
+      input, output, homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir,
       jobRegistry: registry, activeExecCwds: execCwds, skipStartupReap: true, env: {},
       execFileSyncFn: (cmd, args) => {
         if (cmd === 'codex' && args[0] === '--version') return 'codex-cli 0.174.0\n';

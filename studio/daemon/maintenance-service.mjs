@@ -6,6 +6,7 @@
  * Never mutates Antigravity internal state except reversible `UpdateConversation(archived: true)`
  * on explicit apply with host-provided `lsAddress` & `csrfToken`, and NEVER deletes worktrees or chats.
  */
+import { transcriptPaths } from '../../core/shared/transcript.mjs';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -27,7 +28,7 @@ import {
   loadConversationWorktreeMap,
   normalizeRealPath,
 } from '../../core/daemon/worktrees.mjs';
-import { listRepoWorktreesPorcelainAsync } from '../plugin/maga-git-workflow/lib/worktree-core.mjs';
+import { listRepoWorktreesPorcelainAsync } from '../../core/shared/git-paths.mjs';
 import { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } from '../shared/prefs-schema.mjs';
 import { readAuthorizedProjectCatalog } from './inbox-git-scan.mjs';
 import { deriveLearnProjectKey, loadLearnProjectState } from './learn-pack-service.mjs';
@@ -728,7 +729,7 @@ export async function runMaintenanceTick(opts = {}) {
       const branch = String(binding?.branch || '').trim();
       let updatedAtMs = parseTimestampMs(conv?.updatedAtMs || conv?.updatedAt || conv?.lastModifiedTime);
       if (!updatedAtMs) {
-        const logSt = statFileWithOpts(path.join(paths.brainDir, cid, '.system_generated', 'logs', 'transcript_full.jsonl'), opts, fsImpl);
+        const logSt = statFileWithOpts(transcriptPaths(cid, { brainDir: paths.brainDir })?.full, opts, fsImpl);
         if (logSt?.mtimeMs) updatedAtMs = Math.floor(logSt.mtimeMs);
       }
       const ageDays = updatedAtMs > 0 ? Math.max(0, Math.floor((now - updatedAtMs) / DAILY_CADENCE_MS)) : 0;

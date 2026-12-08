@@ -2,7 +2,7 @@
  * Lossless Milestone Handoff Transcript Extractor (`studio/daemon/handoff-transcript.mjs`).
  *
  * Pure leaf module (zero dependency on `anchors-service.mjs` or `handoff-lineage.mjs`):
- * - Reverse-chunk scans `transcript_full.jsonl` in 256 KB chunks carrying partial lines across
+ * - Reverse-chunk scans the full transcript in 256 KB chunks carrying partial lines across
  *   boundaries (fixes the 512 KB tail blind spot).
  * - Performs a bounded head forward scan (64 KB) for Turn-1 original user goal.
  * - Strictly honors Invariant I12: NEVER reads `thinking`, `rawThinking`, `thought`, or raw
@@ -10,9 +10,11 @@
  * - Applies deterministic priority budgeting so Turn 1, full latest `CHECKPOINT`, and the last 3
  *   post-checkpoint turns are always preserved before trimming older assistant replies.
  */
+import { redactSensitiveText } from '../../core/shared/redact.mjs';
+import { getSafeCid } from '../../core/shared/cid.mjs';
+import { parseTranscriptLine, transcriptPaths } from '../../core/shared/transcript.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { redactSensitiveText } from '../plugin/maga-anchors/hooks/anchor-guard.mjs';
 import { redactCommandText } from './receipt-transcript.mjs';
 
 const DEFAULT_CHUNK_BYTES = 256 * 1024;
@@ -121,13 +123,8 @@ function readFirstUserGoal(fd, fileSize, headBytes = DEFAULT_HEAD_SCAN_BYTES) {
     if (sliceEnd > 0) {
       const lines = valid.subarray(0, sliceEnd).toString('utf8').split(/\r?\n/).filter(Boolean);
       for (const line of lines) {
-        let step;
-        try {
-          step = JSON.parse(line);
-        } catch {
-          continue;
-        }
-        if (!step || typeof step !== 'object') continue;
+        const step = parseTranscriptLine(line);
+        if (!step) continue;
         const isUser = (step.source === 'USER_EXPLICIT' || step.source === 'USER') && step.type === 'USER_INPUT';
         if (!isUser || typeof step.content !== 'string') continue;
         const cleanReq = extractCleanHandoffUserRequest(step.content);
@@ -251,10 +248,8 @@ function scanFromTailToLatestCheckpoint(
     const lines = completeSlice.toString('utf8').split(/\r?\n/).filter(Boolean);
     const chunkSteps = [];
     for (const line of lines) {
-      try {
-        const projected = projectStepForHandoff(JSON.parse(line));
-        if (projected) chunkSteps.push(projected);
-      } catch {}
+      const projected = projectStepForHandoff(parseTranscriptLine(line));
+      if (projected) chunkSteps.push(projected);
     }
 
     let foundCpIndex = -1;
@@ -287,10 +282,8 @@ function scanFromTailToLatestCheckpoint(
               const combinedLook = carryChunks.length ? Buffer.concat([bodyLook, ...carryChunks]) : bodyLook;
               const extraSteps = [];
               for (const l of combinedLook.toString('utf8').split(/\r?\n/).filter(Boolean)) {
-                try {
-                  const p = projectStepForHandoff(JSON.parse(l));
-                  if (p && p.type !== 'CHECKPOINT') extraSteps.push(p);
-                } catch {}
+                const projected = projectStepForHandoff(parseTranscriptLine(l));
+                if (projected && projected.type !== 'CHECKPOINT') extraSteps.push(projected);
               }
               beforeCp = [...extraSteps, ...beforeCp];
             }
@@ -540,10 +533,11 @@ export function extractLosslessHandoffTranscript(cid, paths, opts = {}) {
       approxKb: 0,
     },
   };
-  if (!cid || !paths?.brainDir) return empty;
+  const safeCid = getSafeCid(cid);
+  if (!safeCid || !paths?.brainDir) return empty;
 
-  const transcriptPath = path.join(paths.brainDir, cid, '.system_generated', 'logs', 'transcript_full.jsonl');
-  const artifacts = listBrainArtifacts(paths.brainDir, cid);
+  const { full: transcriptPath } = transcriptPaths(safeCid, paths);
+  const artifacts = listBrainArtifacts(paths.brainDir, safeCid);
   if (!fs.existsSync(transcriptPath)) {
     const approxBytes = artifacts.reduce((s, a) => s + a.name.length + a.path.length + 16, 0);
     return {
@@ -694,8 +688,9 @@ function setCachedSummaryMeta(transcriptPath, size, mtimeMs, meta, cachedAt = Da
 }
 
 export function getCachedHandoffSummaryMeta(cid, paths, opts = {}) {
-  if (!cid || !paths?.brainDir) return null;
-  const transcriptPath = path.join(paths.brainDir, cid, '.system_generated', 'logs', 'transcript_full.jsonl');
+  if (!paths?.brainDir) return null;
+  const transcriptPath = transcriptPaths(cid, paths)?.full;
+  if (!transcriptPath) return null;
   let st;
   try {
     st = fs.statSync(transcriptPath, { throwIfNoEntry: false });

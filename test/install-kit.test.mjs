@@ -2,11 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
 import { waitFor } from './helpers/wait.mjs';
+import { gitLsFiles } from './helpers/repo.mjs';
+import { assertPrebuiltPluginAssets } from '../scripts/ci/smoke-prebuilt.mjs';
+import { MANAGED_PLUGINS_DEFAULT, MANAGED_PLUGINS_OPTIONAL } from '../studio/install-manifest.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -162,6 +166,33 @@ test('install.sh / install.ps1 and uninstall --dry-run and pipe-mode isolation r
   }
 });
 
+async function assertArchiveRuntimeTree(extractedRoot) {
+  const files = gitLsFiles(['install.mjs', 'core', 'studio', 'user', 'remote', 'cli', 'vendor', 'assets']);
+  const pluginFiles = files.filter((file) => file.startsWith('studio/plugin/'));
+  const plugins = new Set(pluginFiles.map((file) => file.split('/')[2]));
+  assert.deepEqual(plugins, new Set([...MANAGED_PLUGINS_DEFAULT, ...MANAGED_PLUGINS_OPTIONAL]));
+  const { metafile } = await build({
+    absWorkingDir: REPO,
+    entryPoints: [
+      'core/daemon.mjs', 'studio/cli.mjs', 'remote/gateway/server.mjs', 'install.mjs',
+      ...pluginFiles.filter((file) => file.endsWith('.mjs')),
+    ],
+    outdir: 'archive-import-graph',
+    platform: 'node',
+    format: 'esm',
+    bundle: true,
+    packages: 'external',
+    metafile: true,
+    write: false,
+  });
+  // The import graph also finds dependencies outside the usual release roots. The
+  // tracked tree covers entrypoints and assets loaded by path instead of import.
+  const required = new Set([...files, ...Object.keys(metafile.inputs)]);
+  const missing = [...required].filter((file) => !existsSync(path.join(extractedRoot, file)));
+  assert.deepEqual(missing, [], 'Release archive is missing runtime files');
+  assertPrebuiltPluginAssets(extractedRoot, REPO);
+}
+
 test('packRelease builds zero-npm-install macOS tarball with valid SHA-256, zero personal prefs, and clean manifest', async () => {
   const distOut = mkdtempSync(path.join(tmpdir(), 'maga-dist-'));
   const unpackDir = mkdtempSync(path.join(tmpdir(), 'maga-unpack-'));
@@ -191,6 +222,21 @@ test('packRelease builds zero-npm-install macOS tarball with valid SHA-256, zero
 
     extractTarGzArchive(res.archive, unpackDir);
     const extractedRoot = path.join(unpackDir, `agy-studio-v${res.version}-macos`);
+    await assertArchiveRuntimeTree(extractedRoot);
+    const pluginAssets = gitLsFiles(['studio/plugin']).filter((file) =>
+      file.endsWith('/core.gen.mjs') || file.startsWith('studio/plugin/maga-opus-gate/hooks/roles/'));
+    assert.equal(pluginAssets.filter((file) => file.endsWith('/core.gen.mjs')).length, 6);
+    assert.equal(pluginAssets.filter((file) => file.includes('/roles/')).length, 6);
+    for (const file of pluginAssets) {
+      const asset = path.join(extractedRoot, file);
+      const backup = `${asset}.test-backup`;
+      renameSync(asset, backup);
+      try {
+        assert.throws(() => assertPrebuiltPluginAssets(extractedRoot), { message: `Prebuilt archive is missing ${file}` });
+      } finally {
+        renameSync(backup, asset);
+      }
+    }
     assert.equal(existsSync(path.join(extractedRoot, 'node_modules')), false, 'tarball must exclude node_modules');
     assert.equal(existsSync(path.join(extractedRoot, 'test')), false, 'tarball must exclude test/');
     assert.equal(existsSync(path.join(extractedRoot, 'user', 'custom.js')), true);
@@ -295,6 +341,7 @@ test('packRelease builds zero-npm-install Windows zip with remote PWA, shared fs
       execFileSync('tar', ['-xf', res.archive, '-C', unpackDir]);
     }
     const extractedRoot = path.join(unpackDir, `agy-studio-v${res.version}-windows`);
+    await assertArchiveRuntimeTree(extractedRoot);
     assert.equal(existsSync(path.join(extractedRoot, 'install.ps1')), true);
     assert.equal(existsSync(path.join(extractedRoot, 'uninstall.ps1')), true);
     assert.equal(existsSync(path.join(extractedRoot, 'user', 'custom.js')), true);
@@ -311,7 +358,7 @@ test('packRelease builds zero-npm-install Windows zip with remote PWA, shared fs
   }
 });
 
-test('studio/cli.mjs sync-rules, legacy fast-io migration, and rollback manage maga-fast-io plugin without writing user AGENTS.md', async () => {
+test('studio CLI retires sync-rules and preserves fast-io migration and rollback', async () => {
   const { reconcileFastIoRules, isFastIoPluginInstalled } = await import(
     pathToFileURL(path.join(REPO, 'studio', 'daemon', 'fast-io-service.mjs')).href
   );
@@ -338,27 +385,19 @@ test('studio/cli.mjs sync-rules, legacy fast-io migration, and rollback manage m
     assert.equal(isFastIoPluginInstalled({ pluginsDir }), false);
     assert.equal(readFileSync(agentsMd, 'utf8'), '# User Custom Rules\n- Keep my custom workflow.\n');
 
-    // 2. Deprecated sync-rules installs maga-fast-io plugin without mutating ~/.gemini/AGENTS.md
-    const syncOut = JSON.parse(
-      execFileSync(process.execPath, [path.join(REPO, 'studio', 'cli.mjs'), 'sync-rules'], {
+    assert.throws(
+      () => execFileSync(process.execPath, [path.join(REPO, 'studio', 'cli.mjs'), 'sync-rules'], {
         cwd: REPO,
         env,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
-      })
+      }),
+      (err) => err.status === 1 && /Unknown command: sync-rules/.test(err.stderr)
     );
-    assert.equal(syncOut.ok, true);
-    assert.equal(syncOut.fastIoPlugin.installed, true);
-    assert.equal(syncOut.opusGatePlugin.pinned, true);
-    assert.equal(syncOut.autoCompactPlugin.pinned, true);
-    assert.equal(syncOut.gitWorkflowPlugin.pinned, true);
-    assert.equal(isFastIoPluginInstalled({ pluginsDir }), true);
-    const afterSync = readFileSync(agentsMd, 'utf8');
-    assert.equal(afterSync, '# User Custom Rules\n- Keep my custom workflow.\n');
-    assert.equal(afterSync.includes('agy-fast-io-pruned'), false, 'sync-rules must not write fast-io block into ~/.gemini/AGENTS.md');
+    assert.equal(isFastIoPluginInstalled({ pluginsDir }), false);
+    assert.equal(readFileSync(agentsMd, 'utf8'), '# User Custom Rules\n- Keep my custom workflow.\n');
 
     // 3. Legacy ~/.gemini/AGENTS.md block is atomically stripped and migrated to maga-fast-io on auto reconcile
-    rmSync(path.join(pluginsDir, 'maga-fast-io'), { recursive: true, force: true });
     writeFileSync(
       agentsMd,
       '# User Custom Rules\n- Keep my custom workflow.\n\n<!-- BEGIN agy-fast-io-pruned -->\nlegacy rule\n<!-- END agy-fast-io-pruned -->\n',
@@ -445,7 +484,7 @@ test('static guard: production code never writes ~/.gemini/config/config.json or
       const allowIdx = src.indexOf('LEGACY_HOST_FILE_RESTORE_ALLOWLIST');
       assert.ok(allowIdx !== -1, 'install.mjs must retain explicit LEGACY_HOST_FILE_RESTORE_ALLOWLIST marker');
       const revertStart = src.indexOf('async function revertStepUnlock(', allowIdx);
-      const nextSection = src.indexOf('/* AGENTS.md rule', revertStart);
+      const nextSection = src.indexOf('// AGENTS.md rule', revertStart);
       assert.ok(revertStart > allowIdx && nextSection > revertStart, 'revertStepUnlock bounds must be intact');
       src = src.slice(0, revertStart) + src.slice(nextSection);
     }
@@ -572,10 +611,11 @@ test('studio-prefs applies one-time pendingHostSeed via host setPrefValue and cl
     rt = createStudioPrefsRuntime({
       pendingHostSeed: { verboseConversationSteps: false, createdAt: 1700000001 },
     });
-    await waitFor(() => rpcCalls.includes('clearPendingHostSeed'), { label: 'clearPendingHostSeed RPC' });
+    const isClearSeedRpc = (action) => action === 'studio.hostSeed.clear' || action === 'clearPendingHostSeed';
+    await waitFor(() => rpcCalls.some(isClearSeedRpc), { label: 'studio.hostSeed.clear RPC' });
     assert.equal(hostState.verboseConversationSteps, false, 'pendingHostSeed applied via host prefStore');
     assert.equal(lsStore.get('agy_host_seed_applied_v1'), '1700000001', 'localStorage marks seed token applied');
-    assert.ok(rpcCalls.includes('clearPendingHostSeed'), 'daemon clearPendingHostSeed RPC invoked once applied');
+    assert.ok(rpcCalls.some(isClearSeedRpc), 'daemon studio.hostSeed.clear RPC invoked once applied');
 
     // Simulate user turning verbose back ON and reloading while pendingHostSeed was not yet cleared on disk
     hostState.verboseConversationSteps = true;
@@ -775,7 +815,7 @@ test('install.sh and install.ps1 git ls-remote stable fallback crosses major ver
     commitAndTag('2.0.0-rc.1', 'v2.0.0-rc.1');
     commitAndTag('2.0.0', 'v2.0.0');
     commitAndTag('2.1.0-beta.1', 'v2.1.0-beta.1');
-    execFileSync('git', ['-C', seedDir, 'push', bareDir, 'main', '--tags'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', bareDir, 'fetch', '--tags', seedDir, 'main:main'], { stdio: 'ignore' });
     execFileSync('git', ['clone', bareDir, cloneDir], { stdio: 'ignore' });
     execFileSync('git', ['-C', cloneDir, 'checkout', '--detach', 'refs/tags/v1.6.0'], { stdio: 'ignore' });
 

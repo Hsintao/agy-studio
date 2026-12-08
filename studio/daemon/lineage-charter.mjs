@@ -14,21 +14,19 @@
  * - Scans repo `AGENTS.md` / `GEMINI.md` / `ENV.md` for literal `KEY=VALUE` drift against newer user
  *   verdicts and applies user-approved patches atomically with SHA-256 CAS + primary-`main` protection.
  */
-import { execFileSync } from 'node:child_process';
+import { redactSensitiveText } from '../../core/shared/redact.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { readJsonOrFallback, writeAtomicUtf8 } from '../../core/daemon/env.mjs';
 import {
   CHARTER_ID_PREFIXES,
-  redactSensitiveText,
   resolveAnchorPaths,
   sha1Short,
-} from '../plugin/maga-anchors/hooks/anchor-guard.mjs';
+} from '../../core/shared/anchor-paths.mjs';
 import {
   PINNED_TARGET_ID_PREFIX,
   applyPinnedTargetsToGoal,
-  extractPinnedQuantitativeTargets,
   mergeDistilledSummaryIntoDoc,
   mergePinnedTargets,
   resolveLineageChainTip,
@@ -37,7 +35,6 @@ import {
 import { resolveHandoffLineageForCid } from './handoff-lineage.mjs';
 import {
   sanitizeUntrustedSummaryBlock,
-  unwrapHandoffUserRequestLines,
 } from './handoff-transcript.mjs';
 import {
   CHARTER_DISTILL_VERSION,
@@ -51,10 +48,15 @@ import {
   loadProjectSuggestionsConfig,
 } from './project-suggestions.mjs';
 
+import { transcriptPaths } from '../../core/shared/transcript.mjs';
+import { SHORT_APPROVAL_RE, scanHopTranscriptSignals } from './charter-scan.mjs';
+import { applyApprovedDocDriftPatches, detectRepoDocDrift, resolveGitWorktreeRootFromPath } from './charter-doc-drift.mjs';
+
+export { applyApprovedDocDriftPatches, detectRepoDocDrift } from './charter-doc-drift.mjs';
+
 export const CHARTER_SCHEMA_VERSION = 1;
 
 const SAFE_CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
-const MAX_HOP_SCAN_BYTES = 2 * 1024 * 1024;
 const MAX_STORED_DECISIONS = 24;
 const MAX_RENDERED_DECISIONS = 12;
 const MAX_STORED_GUARDRAILS = 16;
@@ -63,47 +65,13 @@ const MAX_STORED_MILESTONES = 20;
 const MAX_STORED_USER_ITEMS = 16;
 const MAX_DISMISSED_IDS = 64;
 const MAX_CHAIN_ARTIFACTS = 12;
-const MAX_DOC_DRIFTS = 8;
-const MAX_DOC_FILE_BYTES = 128 * 1024;
 const VALID_MILESTONE_STATUSES = new Set(['pending', 'active', 'done']);
 const VALID_PHASE_OVERRIDES = new Set(['', 'DISCUSS_PENDING', 'EXECUTING']);
-const realpathNative = fs.realpathSync.native || fs.realpathSync;
-
-const EDIT_AND_PATH_TOOLS = new Set([
-  'edit_file',
-  'write_file',
-  'write_to_file',
-  'replace_file_content',
-  'multi_replace_file_content',
-  'read_file',
-  'run_command',
-]);
-
-const SYNTHETIC_HANDOFF_HEADER_RE =
-  /^#\s*(?:Milestone Continuation|Fork\s*&\s*Race Contender Assignment)\b/i;
-
-const SYNTHETIC_SYSTEM_INPUT_RE =
-  /^(?:\[(?:Message|board|plan review|MAGA\b|AGY Studio\b)|The following is a <SYSTEM_MESSAGE>)/i;
-
-const STATUS_POLL_NOISE_RE =
-  /^(?:\/compact\b|查询进度[。！!？?]*|看下进度[。！!？?]*|看看进度[。！!？?]*|检查进度[。！!？?]*|现在什么进度[？?]*|跑完了吗[？?]*|check\s+(?:progress|status)\.?|status\s*\??)$/i;
-
-const SHORT_APPROVAL_RE =
-  /^(?:好|好的|可以|行|同意|没问题|通过|按推荐(?:的)?(?:方案|方式)?(?:来|做|执行)?|选(?:择)?推荐(?:的)?(?:方案|方式)?|开始(?:吧|落地)?|直接(?:开始|做|合入|落地)|继续|ok|okay|yes|sounds good|approved|lgtm|go ahead|proceed|[1-4]\.\s*(?:同意|可以|选推荐)|选\s*[A-D1-4])\s*[。！!]*$/i;
-
 const EXPLICIT_EXEC_APPROVAL_RE =
   /(?:同意|按推荐|选择推荐|开始(?:落地|执行|做|跑|实现)?|直接(?:做|改|跑|合入|部署|落地)|先做|继续(?:执行|推进)?|照这个来|按方案\s*[A-D1-4]|选\s*[A-D1-4]|go ahead|proceed|ship it|approved|let['’]?s do|implement)/i;
 
-const GUARDRAIL_CUE_RE =
-  /(?:(?<!要)不要|别再|禁止|严禁|不准|切勿|必须|务必|强制|严格对齐|统一用|一律|never\b|do\s+not\b|don['’]t\b|must\s+(?:always|never|not)\b|strictly\b|avoid\b)/i;
-
-const PIVOT_CUE_RE =
-  /(?:改为|切成|切换为|换成|放弃|不再|只跑|只看|仅保留|冻结|调整为|instead\s+of|switch\s+to|drop\b|abandon\b|freeze\b|only\s+run)/i;
-
 const ASSISTANT_PENDING_PROPOSAL_RE =
   /(?:需要你(?:拍板|确认|决定|选择)|请(?:确认|选择|拍板|告知)|是否同意|你更倾向于|等待你(?:确认|拍板|回复)|待(?:你)?拍板|(?:方案|选项)\s*[A-C1-3]\s*[：:·(（]|Wave\s*1[AB]\b|Option\s+[A-C1-3]\b|Which\s+(?:option|approach)|Would\s+you\s+like\s+me\s+to|Please\s+confirm\s+whether)/i;
-
-const DOC_CANDIDATE_REL_PATHS = ['AGENTS.md', 'ENV.md', 'GEMINI.md', 'docs/ENV.md'];
 
 const inFlightDistillations = new Set();
 const distillCooldowns = new Map(); // charterFile -> { ts, hash }
@@ -120,348 +88,6 @@ function getCharterDir(stateDir) {
 
 function getCharterFilePath(stateDir, rootCid) {
   return path.join(getCharterDir(stateDir), `${rootCid}.json`);
-}
-
-function stripHandoffPromptToUserFocus(rawReq) {
-  const text = String(rawReq || '').trim();
-  if (!text) return '';
-  if (!SYNTHETIC_HANDOFF_HEADER_RE.test(text)) return text;
-  const hdrMatches = [...text.matchAll(/^##\s+Next Instruction\b[^\n]*(?:\n|$)/gim)];
-  if (hdrMatches.length === 0) return '';
-  const lastHdr = hdrMatches[hdrMatches.length - 1];
-  const afterHdr = text.slice((lastHdr.index || 0) + lastHdr[0].length).trim();
-  if (
-    !afterHdr ||
-    /continue directly with the unfinished next step/i.test(afterHdr) ||
-    /wait for my next instruction/i.test(afterHdr) ||
-    /Summarize the pending options/i.test(afterHdr)
-  ) {
-    return '';
-  }
-  return afterHdr
-    .replace(/^Verify repository ground truth[^\n]*\n?/i, '')
-    .trim();
-}
-
-function summarizeAssistantProposalAnchor(assistantText, maxLen = 220) {
-  const raw = String(assistantText || '').trim();
-  if (!raw) return '';
-  const lines = raw
-    .split(/\r?\n/)
-    .map((l) => l.replace(/^\s*[-*#>+]+\s*/, '').trim())
-    .filter(Boolean);
-  if (lines.length === 0) return '';
-
-  // Prefer option / decision lines near the end of the assistant reply
-  const decisionLines = lines.filter((l) =>
-    /(?:方案|选项|Option|Wave|推荐|1\.|2\.|3\.|是否|确认|拍板|\?|？)/i.test(l)
-  );
-  const picked = (decisionLines.length > 0 ? decisionLines.slice(-3) : lines.slice(-2)).join(' / ');
-  const cleaned = redactSensitiveText(picked).replace(/\s+/g, ' ').trim();
-  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
-}
-
-function extractTopicKeyFromVerdict(text) {
-  const s = String(text || '');
-  const kvMatch = s.match(/\b([A-Za-z][A-Za-z0-9_]{1,31})\s*[:=]\s*([^\s,，。；;]+)/);
-  if (kvMatch) return `kv:${kvMatch[1].toLowerCase()}`;
-  if (/\b(?:FA2|flash[_-]?attention|SDPA)\b/i.test(s)) return 'topic:attention_backend';
-  if (/\b(?:GBS|global[_-]?batch[_-]?size)\b/i.test(s)) return 'topic:global_batch_size';
-  if (/\b(?:MME-RW|mmerealworld)\b/i.test(s)) return 'topic:mmerw_eval_split';
-  if (/\bQwen3(?:\.5|-VL)?\b/i.test(s)) return 'topic:qwen_family';
-  return '';
-}
-
-function extractKeyValueAssertions(text) {
-  const out = [];
-  const src = String(text || '');
-  if (!src || SYNTHETIC_HANDOFF_HEADER_RE.test(src)) return out;
-
-  // 1. Explicit KEY=VALUE or KEY: VALUE tokens (e.g., GBS=128, PID=48291, MAX_LR=1e-4)
-  const kvRe = /\b([A-Za-z][A-Za-z0-9_]{1,31})\s*=\s*([A-Za-z0-9._/-]{1,48})\b/g;
-  let m;
-  while ((m = kvRe.exec(src)) !== null) {
-    const key = m[1];
-    const value = m[2];
-    if (/^(?:https?|file|conversation|id|step|line)$/i.test(key)) continue;
-    out.push({ kind: 'kv', key, value, quote: src.slice(0, 140) });
-  }
-
-  // 2. Attention backend canonical pivot (FA2 <-> SDPA)
-  if (
-    /(?:切(?:换)?|改(?:用)?|用|开启|启用|锁死|统一)\s*(?:为|成)?\s*(?:FA2|flash_attention_2)\b/i.test(src) &&
-    !/不要\s*FA2/i.test(src)
-  ) {
-    out.push({ kind: 'token_swap', key: 'attention_backend', fromToken: 'SDPA', value: 'FA2', quote: src.slice(0, 140) });
-  } else if (/(?:切(?:换)?回|改为|改用)\s*SDPA\b/i.test(src)) {
-    out.push({ kind: 'token_swap', key: 'attention_backend', fromToken: 'FA2', value: 'SDPA', quote: src.slice(0, 140) });
-  }
-
-  return out;
-}
-
-function resolveGitWorktreeRootFromPath(candidatePath) {
-  if (!candidatePath || typeof candidatePath !== 'string' || !path.isAbsolute(candidatePath)) return null;
-  let cur = candidatePath;
-  try {
-    const st = fs.statSync(cur, { throwIfNoEntry: false });
-    if (!st) {
-      cur = path.dirname(cur);
-      if (!fs.existsSync(cur)) return null;
-    } else if (!st.isDirectory()) {
-      cur = path.dirname(cur);
-    }
-    cur = realpathNative(cur);
-  } catch {
-    return null;
-  }
-
-  for (let depth = 0; depth < 24; depth += 1) {
-    const dotGit = path.join(cur, '.git');
-    try {
-      const gst = fs.statSync(dotGit, { throwIfNoEntry: false });
-      if (gst) {
-        if (gst.isFile()) {
-          const ptr = fs.readFileSync(dotGit, 'utf8').trim();
-          const m = ptr.match(/^gitdir:\s*(.+)$/im);
-          if (m && m[1]) {
-            const gitDir = path.resolve(cur, m[1].trim());
-            let commonDir = path.resolve(gitDir, '..', '..');
-            try {
-              const cf = path.join(gitDir, 'commondir');
-              if (fs.existsSync(cf)) {
-                const rel = fs.readFileSync(cf, 'utf8').trim();
-                if (rel) commonDir = path.resolve(gitDir, rel);
-              }
-            } catch {}
-            const realCommon = fs.existsSync(commonDir) ? realpathNative(commonDir) : commonDir;
-            const mainRoot = path.basename(realCommon) === '.git' ? path.dirname(realCommon) : cur;
-            return { topLevel: cur, mainRoot, isLinkedWorktree: cur !== mainRoot };
-          }
-        }
-        if (gst.isDirectory()) {
-          return { topLevel: cur, mainRoot: cur, isLinkedWorktree: false };
-        }
-      }
-    } catch {}
-    const parent = path.dirname(cur);
-    if (!parent || parent === cur) break;
-    cur = parent;
-  }
-  return null;
-}
-
-function parseCoalescedJsonlSteps(lines) {
-  const steps = [];
-  const userSlotByStepIdx = new Map();
-  for (const line of lines) {
-    let step;
-    try {
-      step = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (!step || typeof step !== 'object') continue;
-    if (step.type === 'USER_INPUT' && Number.isInteger(step.step_index) && step.step_index >= 0) {
-      const prevSlot = userSlotByStepIdx.get(step.step_index);
-      if (prevSlot !== undefined) {
-        steps[prevSlot] = step;
-        continue;
-      }
-      userSlotByStepIdx.set(step.step_index, steps.length);
-    }
-    steps.push(step);
-  }
-  return steps;
-}
-
-function scanHopTranscriptSignals(cid, transcriptPath, { startOffset = 0, isRootHop = false } = {}) {
-  const result = {
-    nextOffset: startOffset,
-    fileSize: 0,
-    hopFirstGoal: '',
-    decisions: [],
-    guardrails: [],
-    pinnedTargets: [],
-    kvAssertions: [],
-    observedPaths: [],
-    lastSubstantiveUser: null,
-    lastSubstantiveAssistant: null,
-    lastStepIdx: 0,
-  };
-  if (!transcriptPath || !fs.existsSync(transcriptPath)) return result;
-
-  let st;
-  try {
-    st = fs.statSync(transcriptPath);
-  } catch {
-    return result;
-  }
-  if (!st.isFile() || st.size <= 0) return result;
-  result.fileSize = st.size;
-
-  const fd = fs.openSync(transcriptPath, 'r');
-  try {
-    // 1. Root goal scan from head when on Hop 0 and not yet captured
-    if (isRootHop) {
-      const headLen = Math.min(st.size, 96 * 1024);
-      const headBuf = Buffer.allocUnsafe(headLen);
-      const nHead = fs.readSync(fd, headBuf, 0, headLen, 0);
-      if (nHead > 0) {
-        const headStr = headBuf.subarray(0, nHead).toString('utf8');
-        const headLines = headStr.split(/\r?\n/).filter(Boolean);
-        for (const step of parseCoalescedJsonlSteps(headLines)) {
-          if ((step?.source === 'USER_EXPLICIT' || step?.source === 'USER') && step?.type === 'USER_INPUT') {
-            const rawLines = unwrapHandoffUserRequestLines(step.content);
-            if (!rawLines || STATUS_POLL_NOISE_RE.test(rawLines) || SYNTHETIC_SYSTEM_INPUT_RE.test(rawLines)) continue;
-            const unwrapped = stripHandoffPromptToUserFocus(rawLines).replace(/\s+/g, ' ').trim();
-            if (unwrapped) {
-              result.hopFirstGoal = sanitizeUntrustedSummaryBlock(redactSensitiveText(unwrapped), 900);
-              break;
-            }
-          }
-        }
-      }
-    }
-
-    // 2. Bounded incremental or tail scan (never reads `thinking` / `rawThinking` — Invariant I12)
-    let readStart = Number(startOffset) >= 0 && startOffset <= st.size ? startOffset : 0;
-    let partialFirstLine = false;
-    if (st.size - readStart > MAX_HOP_SCAN_BYTES) {
-      readStart = st.size - MAX_HOP_SCAN_BYTES;
-      partialFirstLine = true;
-    }
-    const readLen = st.size - readStart;
-    if (readLen <= 0) {
-      result.nextOffset = st.size;
-      return result;
-    }
-
-    const buf = Buffer.allocUnsafe(readLen);
-    const bytesRead = fs.readSync(fd, buf, 0, readLen, readStart);
-    if (bytesRead <= 0) return result;
-    const slice = buf.subarray(0, bytesRead);
-    const lastNl = slice.lastIndexOf(0x0a);
-    if (lastNl === -1) return result;
-
-    let startIdx = 0;
-    if (partialFirstLine) {
-      const firstNl = slice.indexOf(0x0a);
-      if (firstNl === -1 || firstNl >= lastNl) {
-        result.nextOffset = readStart + lastNl + 1;
-        return result;
-      }
-      startIdx = firstNl + 1;
-    }
-
-    result.nextOffset = readStart + lastNl + 1;
-    const lines = slice.subarray(startIdx, lastNl + 1).toString('utf8').split(/\r?\n/).filter(Boolean);
-
-    let prevAssistantContent = '';
-    for (const step of parseCoalescedJsonlSteps(lines)) {
-      const stepIdx = Number(step.step_index) || 0;
-      if (stepIdx > result.lastStepIdx) result.lastStepIdx = stepIdx;
-
-      if (step.source === 'MODEL' && step.type === 'PLANNER_RESPONSE') {
-        const content = typeof step.content === 'string' ? step.content.trim() : '';
-        if (content) {
-          prevAssistantContent = content;
-          result.lastSubstantiveAssistant = {
-            stepIdx,
-            text: content,
-          };
-        }
-        if (Array.isArray(step.tool_calls)) {
-          for (const tc of step.tool_calls) {
-            if (!tc || !EDIT_AND_PATH_TOOLS.has(tc.name)) continue;
-            const args = tc.args && typeof tc.args === 'object' ? tc.args : {};
-            const p = args.Path || args.TargetFile || args.path || args.Cwd || args.cwd || '';
-            if (typeof p === 'string' && path.isAbsolute(p)) {
-              result.observedPaths.push(p);
-            } else if (tc.name === 'run_command') {
-              const cmd = String(args.CommandLine || args.command || '');
-              const cdMatch = cmd.match(/(?:^|\s)cd\s+["']?(\/[^"'\s;&|]+)/);
-              if (cdMatch && cdMatch[1]) result.observedPaths.push(cdMatch[1]);
-            }
-          }
-        }
-        continue;
-      }
-
-      if ((step.source === 'USER_EXPLICIT' || step.source === 'USER') && step.type === 'USER_INPUT') {
-        const rawLines = unwrapHandoffUserRequestLines(step.content);
-        if (!rawLines || STATUS_POLL_NOISE_RE.test(rawLines) || SYNTHETIC_SYSTEM_INPUT_RE.test(rawLines)) continue;
-        const cleanReq = stripHandoffPromptToUserFocus(rawLines).replace(/\s+/g, ' ').trim();
-        if (!cleanReq || STATUS_POLL_NOISE_RE.test(cleanReq)) continue;
-
-        const redactedVerdict = sanitizeUntrustedSummaryBlock(redactSensitiveText(cleanReq), 420);
-        if (!redactedVerdict) continue;
-
-        result.lastSubstantiveUser = {
-          stepIdx,
-          text: redactedVerdict,
-        };
-
-        // Filter polling/continue nudges from entering durable Charter decisions/milestones
-        if (isNoiseUserTurn(cleanReq)) {
-          continue;
-        }
-
-        const needsAnchor =
-          SHORT_APPROVAL_RE.test(cleanReq) ||
-          cleanReq.length <= 36 ||
-          /^(?:\d+\.\s*[^\n]{1,24}\s*)+$/.test(cleanReq);
-        const proposalAnchor =
-          needsAnchor && prevAssistantContent ? summarizeAssistantProposalAnchor(prevAssistantContent, 200) : '';
-
-        const topicKey = extractTopicKeyFromVerdict(cleanReq);
-        const isPivot = PIVOT_CUE_RE.test(cleanReq);
-        result.decisions.push({
-          hopCid: cid,
-          stepIdx,
-          proposalAnchor,
-          userVerdict: redactedVerdict,
-          topicKey,
-          isPivot,
-          supersededBy: '',
-        });
-
-        if (GUARDRAIL_CUE_RE.test(cleanReq)) {
-          result.guardrails.push({
-            hopCid: cid,
-            stepIdx,
-            rule: sanitizeUntrustedSummaryBlock(redactSensitiveText(cleanReq), 280),
-          });
-        }
-
-        const kvs = extractKeyValueAssertions(cleanReq);
-        for (const kv of kvs) {
-          result.kvAssertions.push({ ...kv, hopCid: cid, stepIdx });
-        }
-
-        if (step.source === 'USER_EXPLICIT') {
-          const targets = extractPinnedQuantitativeTargets([
-            {
-              source: step.source,
-              type: step.type,
-              content: step.content,
-              stepIdx,
-              hopCid: cid,
-              ts: step.created_at ? Date.parse(step.created_at) || 0 : 0,
-            },
-          ]);
-          if (targets.length > 0) {
-            result.pinnedTargets = mergePinnedTargets(result.pinnedTargets, targets);
-          }
-        }
-      }
-    }
-  } finally {
-    try {
-      fs.closeSync(fd);
-    } catch {}
-  }
-  return result;
 }
 
 function mergeDecisionsWithSupersession(existingDecisions, newDecisions) {
@@ -589,254 +215,6 @@ function collectChainBrainArtifacts(brainDir, hopCids) {
   return Array.from(byName.values())
     .sort((a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name))
     .slice(0, MAX_CHAIN_ARTIFACTS);
-}
-
-const GIT_TRACKED_CACHE_TTL_MS = 20_000;
-const GIT_TRACKED_CACHE_MAX = 64;
-const gitTrackedRepoCache = new Map(); // canonicalRepo -> { indexStamp, ts, trackedSet }
-
-function resolveRepoGitIndexStamp(canonicalRepo) {
-  const dotGit = path.join(canonicalRepo, '.git');
-  try {
-    const gst = fs.statSync(dotGit, { throwIfNoEntry: false });
-    if (!gst) return { hasDotGit: false, indexStamp: 'no_dotgit' };
-    let indexPath = '';
-    if (gst.isDirectory()) {
-      indexPath = path.join(dotGit, 'index');
-    } else if (gst.isFile()) {
-      const ptr = fs.readFileSync(dotGit, 'utf8').trim();
-      const m = ptr.match(/^gitdir:\s*(.+)$/im);
-      if (m && m[1]) {
-        indexPath = path.join(path.resolve(canonicalRepo, m[1].trim()), 'index');
-      }
-    }
-    if (!indexPath) return { hasDotGit: true, indexStamp: 'unknown_dotgit' };
-    const ist = fs.statSync(indexPath, { throwIfNoEntry: false });
-    if (ist && ist.isFile()) {
-      return { hasDotGit: true, indexStamp: `${ist.mtimeMs}:${ist.size}` };
-    }
-    return { hasDotGit: true, indexStamp: 'missing_index' };
-  } catch {
-    return { hasDotGit: false, indexStamp: 'stat_error' };
-  }
-}
-
-function getTrackedFilesForRepoSync(repoDir) {
-  if (!repoDir || typeof repoDir !== 'string') return null;
-  let canonicalRepo = path.resolve(repoDir);
-  try {
-    canonicalRepo = realpathNative(canonicalRepo);
-  } catch {
-    return null;
-  }
-
-  const { hasDotGit, indexStamp } = resolveRepoGitIndexStamp(canonicalRepo);
-  const now = Date.now();
-  const cached = gitTrackedRepoCache.get(canonicalRepo);
-  if (cached && cached.indexStamp === indexStamp && now - cached.ts < GIT_TRACKED_CACHE_TTL_MS) {
-    gitTrackedRepoCache.delete(canonicalRepo);
-    gitTrackedRepoCache.set(canonicalRepo, cached);
-    return cached.trackedSet;
-  }
-
-  let trackedSet = null;
-  try {
-    const out = execFileSync('git', ['--no-optional-locks', '-C', canonicalRepo, 'ls-files', '-z'], {
-      encoding: 'utf8',
-      timeout: 600,
-      maxBuffer: 16 * 1024 * 1024,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    trackedSet = new Set();
-    if (out) {
-      for (const entry of out.split('\0')) {
-        if (entry) trackedSet.add(entry.replace(/\\/g, '/'));
-      }
-    }
-  } catch {
-    if (hasDotGit) {
-      return null;
-    }
-    trackedSet = new Set();
-  }
-
-  if (gitTrackedRepoCache.size >= GIT_TRACKED_CACHE_MAX) {
-    const oldest = gitTrackedRepoCache.keys().next().value;
-    if (oldest !== undefined) gitTrackedRepoCache.delete(oldest);
-  }
-  gitTrackedRepoCache.set(canonicalRepo, { indexStamp, ts: now, trackedSet });
-  return trackedSet;
-}
-
-function isFileGitTrackedSync(repoDir, relPath) {
-  const trackedSet = getTrackedFilesForRepoSync(repoDir);
-  if (!trackedSet || !relPath) return false;
-  const norm = String(relPath).replace(/\\/g, '/').replace(/^\.\//, '');
-  return trackedSet.has(norm);
-}
-
-export function detectRepoDocDrift(gitRoots, kvAssertions = []) {
-  const workDir = gitRoots?.topLevel || gitRoots?.mainRoot || '';
-  if (!workDir || !fs.existsSync(workDir) || !Array.isArray(kvAssertions) || kvAssertions.length === 0) {
-    return [];
-  }
-  const isLinkedWorktree = Boolean(gitRoots?.mainRoot && gitRoots?.topLevel && gitRoots.mainRoot !== gitRoots.topLevel);
-
-  // Deduplicate assertions keeping the latest value per key
-  const latestByKey = new Map();
-  for (const item of kvAssertions) {
-    if (!item?.key || !item?.value) continue;
-    latestByKey.set(item.key.toLowerCase(), item);
-  }
-  if (latestByKey.size === 0) return [];
-
-  const drifts = [];
-  for (const relPath of DOC_CANDIDATE_REL_PATHS) {
-    if (drifts.length >= MAX_DOC_DRIFTS) break;
-    const absPath = path.join(workDir, relPath);
-    let st;
-    try {
-      st = fs.statSync(absPath, { throwIfNoEntry: false });
-    } catch {
-      continue;
-    }
-    if (!st || !st.isFile() || st.size <= 0 || st.size > MAX_DOC_FILE_BYTES) continue;
-
-    let rawContent = '';
-    let fileSha256 = '';
-    try {
-      const buf = fs.readFileSync(absPath);
-      fileSha256 = crypto.createHash('sha256').update(buf).digest('hex');
-      rawContent = buf.toString('utf8');
-    } catch {
-      continue;
-    }
-
-    const tracked = isFileGitTrackedSync(workDir, relPath);
-    const canApplyInPlace = isLinkedWorktree || !tracked;
-    const blockedReason = canApplyInPlace ? '' : 'tracked_on_main';
-    const lines = rawContent.split(/\r?\n/);
-
-    for (const [, assertion] of latestByKey) {
-      if (drifts.length >= MAX_DOC_DRIFTS) break;
-      if (assertion.kind === 'kv') {
-        const escKey = assertion.key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const lineAssignRe = new RegExp(`(\\b${escKey}\\s*=\\s*)([A-Za-z0-9._/-]+)\\b`);
-        for (let i = 0; i < lines.length; i += 1) {
-          const m = lines[i].match(lineAssignRe);
-          if (!m) continue;
-          const docVal = m[2];
-          if (docVal === assertion.value) break;
-          const newLine = lines[i].replace(lineAssignRe, `$1${assertion.value}`);
-          drifts.push({
-            id: sha1Short(`${relPath}:${i + 1}:${assertion.key}:${assertion.value}`),
-            relPath,
-            absPath,
-            lineNo: i + 1,
-            key: assertion.key,
-            docValue: docVal,
-            sessionValue: assertion.value,
-            oldLine: redactSensitiveText(lines[i]).slice(0, 160),
-            newLine: redactSensitiveText(newLine).slice(0, 160),
-            rawOldLine: lines[i],
-            rawNewLine: newLine,
-            expectedSha256: fileSha256,
-            isGitTracked: tracked,
-            canApplyInPlace,
-            blockedReason,
-          });
-          break;
-        }
-      } else if (assertion.kind === 'token_swap' && assertion.fromToken) {
-        const escFrom = assertion.fromToken.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const tokRe = new RegExp(`\\b${escFrom}\\b`);
-        for (let i = 0; i < lines.length; i += 1) {
-          if (!tokRe.test(lines[i])) continue;
-          if (lines[i].includes(assertion.value)) continue;
-          const newLine = lines[i].replace(tokRe, assertion.value);
-          drifts.push({
-            id: sha1Short(`${relPath}:${i + 1}:${assertion.key}:${assertion.value}`),
-            relPath,
-            absPath,
-            lineNo: i + 1,
-            key: assertion.key,
-            docValue: assertion.fromToken,
-            sessionValue: assertion.value,
-            oldLine: redactSensitiveText(lines[i]).slice(0, 160),
-            newLine: redactSensitiveText(newLine).slice(0, 160),
-            rawOldLine: lines[i],
-            rawNewLine: newLine,
-            expectedSha256: fileSha256,
-            isGitTracked: tracked,
-            canApplyInPlace,
-            blockedReason,
-          });
-          break;
-        }
-      }
-    }
-  }
-  return drifts;
-}
-
-export function applyApprovedDocDriftPatches(gitRoots, drifts = [], approvedIds = null, { userInitiated = false } = {}) {
-  if (!userInitiated) return { ok: false, error: 'user_approval_required', applied: [] };
-  const workDir = gitRoots?.topLevel || gitRoots?.mainRoot || '';
-  if (!workDir || !fs.existsSync(workDir)) return { ok: true, applied: [] };
-  const realWorkDir = realpathNative(workDir);
-
-  const allowSet = Array.isArray(approvedIds) ? new Set(approvedIds) : null;
-  const byFile = new Map();
-  for (const d of Array.isArray(drifts) ? drifts : []) {
-    if (!d || !d.canApplyInPlace || !d.absPath || !d.expectedSha256) continue;
-    if (allowSet && !allowSet.has(d.id)) continue;
-    const list = byFile.get(d.absPath) || [];
-    list.push(d);
-    byFile.set(d.absPath, list);
-  }
-
-  const applied = [];
-  const skipped = [];
-  for (const [absPath, items] of byFile.entries()) {
-    try {
-      const lst = fs.lstatSync(absPath);
-      if (!lst.isFile() || lst.isSymbolicLink()) {
-        skipped.push({ path: absPath, reason: 'not_regular_file' });
-        continue;
-      }
-      const realTarget = realpathNative(absPath);
-      const relCheck = path.relative(realWorkDir, realTarget);
-      if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
-        skipped.push({ path: absPath, reason: 'outside_worktree' });
-        continue;
-      }
-      const buf = fs.readFileSync(realTarget);
-      const actualSha = crypto.createHash('sha256').update(buf).digest('hex');
-      if (actualSha !== items[0].expectedSha256) {
-        skipped.push({ path: items[0].relPath, reason: 'sha256_cas_mismatch' });
-        continue;
-      }
-      const text = buf.toString('utf8');
-      const eol = text.includes('\r\n') ? '\r\n' : '\n';
-      const lines = text.split(/\r?\n/);
-      let fileChanged = false;
-      for (const patch of items) {
-        const idx = Number(patch.lineNo) - 1;
-        if (idx >= 0 && idx < lines.length && lines[idx] === patch.rawOldLine && typeof patch.rawNewLine === 'string') {
-          lines[idx] = patch.rawNewLine;
-          fileChanged = true;
-          applied.push({ id: patch.id, relPath: patch.relPath, lineNo: patch.lineNo, key: patch.key, value: patch.sessionValue });
-        }
-      }
-      if (fileChanged) {
-        writeAtomicUtf8(realTarget, lines.join(eol));
-      }
-    } catch {
-      skipped.push({ path: absPath, reason: 'write_failed' });
-    }
-  }
-  return { ok: true, applied, skipped };
 }
 
 function scheduleBackgroundCharterDistill(charterFile, doc, evidence, opts = {}) {
@@ -1287,7 +665,7 @@ export function syncAndBuildLineageCharter(
 
   for (let i = 0; i < tipHopChainCids.length; i += 1) {
     const hCid = tipHopChainCids[i];
-    const tfPath = path.join(paths.brainDir, hCid, '.system_generated', 'logs', 'transcript_full.jsonl');
+    const tfPath = transcriptPaths(hCid, { brainDir: paths.brainDir })?.full;
     const prevWm = doc.hopWatermarks[hCid] || { offset: 0, size: 0 };
     // Keep ancestor hops on the watermark skip path so rescanning an ancestor tail cannot
     // resurrect decisions pruned past MAX_STORED_DECISIONS and supersede newer tip verdicts.

@@ -11,7 +11,7 @@
  * - Matching unwrapped command-family success (or unprefixed test-suite pass / clearGateState) resolves the episode
  */
 import fs from 'node:fs';
-import { sanitizePromptText, sha1Short } from './git-landing.mjs';
+import { matchesLongRunning, sanitizePromptText, sha1Short } from './git-landing.mjs';
 
 const MAX_TRACKED_SIGNATURES = 12;
 const MAX_TRANSCRIPT_TAIL_BYTES = 512 * 1024;
@@ -96,13 +96,6 @@ const SSH_VALUE_FLAGS = new Set([
 ]);
 const DOCKER_EXEC_VALUE_FLAGS = new Set([
   '-e', '--env', '--env-file', '-w', '--workdir', '-u', '--user', '--detach-keys',
-]);
-const SRUN_VALUE_FLAGS = new Set([
-  '-A', '--account', '-c', '--cpus-per-task', '-D', '--chdir', '-d', '--dependency',
-  '-e', '--error', '-G', '--gpus', '--gres', '-J', '--job-name', '-m', '-N', '--nodes',
-  '-n', '--ntasks', '--ntasks-per-node', '-o', '--output', '-p', '--partition', '-q', '--qos',
-  '-t', '--time', '-w', '--nodelist', '-x', '--exclude', '--mem', '--mem-per-cpu',
-  '--export', '--container-image', '--container-mounts',
 ]);
 const PDSH_VALUE_FLAGS = new Set(['-w', '-x', '-R', '-f', '-l', '-t', '-u', '-g', '-X', '-o']);
 const PYTHON_VALUE_FLAGS = new Set(['-W', '-X', '--check-hash-based-pycs']);
@@ -394,7 +387,7 @@ function normalizeBaseFamily(tokens) {
 }
 
 export function stripWrapperPrefixes(fam) {
-  return String(fam || '').replace(/^(?:(?:ssh|docker|srun):)+/, '');
+  return String(fam || '').replace(/^(?:(?:ssh|docker|launcher):)+/, '');
 }
 
 function unwrapSshCommand(tokens) {
@@ -440,26 +433,6 @@ function unwrapDockerExecCommand(tokens) {
     i += 1;
   }
   const innerTokens = tokens.slice(i + 1);
-  const innerInline = extractInlineShellArg(innerTokens);
-  return innerInline || innerTokens.join(' ');
-}
-
-function unwrapSrunCommand(tokens) {
-  let i = 1;
-  while (i < tokens.length) {
-    const tok = tokens[i];
-    if (tok === '--') {
-      i += 1;
-      break;
-    }
-    if (!tok.startsWith('-')) break;
-    if (!tok.includes('=') && SRUN_VALUE_FLAGS.has(tok) && i + 1 < tokens.length) {
-      i += 2;
-      continue;
-    }
-    i += 1;
-  }
-  const innerTokens = tokens.slice(i);
   const innerInline = extractInlineShellArg(innerTokens);
   return innerInline || innerTokens.join(' ');
 }
@@ -645,7 +618,7 @@ export function extractRemoteSubcommands(cmdLine) {
   return out;
 }
 
-function resolveStatementFamily(tokens, depth) {
+function resolveStatementFamily(tokens, depth, repoPolicy) {
   if (!tokens.length) return '';
   const bin = tokens[0].replace(/^['"]|['"]$/g, '').split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase();
   if (!bin || SETUP_ONLY_BINS.has(bin)) return '';
@@ -653,7 +626,7 @@ function resolveStatementFamily(tokens, depth) {
     if (bin === 'ssh') {
       const remoteCmd = unwrapSshCommand(tokens);
       if (remoteCmd.trim()) {
-        const inner = extractCmdFamily(remoteCmd, depth + 1);
+        const inner = extractCmdFamily(remoteCmd, depth + 1, repoPolicy);
         if (inner) return `ssh:${inner}`;
       }
       return 'ssh';
@@ -661,29 +634,27 @@ function resolveStatementFamily(tokens, depth) {
     if (bin === 'docker' && (tokens[1] || '').toLowerCase() === 'exec') {
       const innerCmd = unwrapDockerExecCommand(tokens);
       if (innerCmd.trim()) {
-        const inner = extractCmdFamily(innerCmd, depth + 1);
+        const inner = extractCmdFamily(innerCmd, depth + 1, repoPolicy);
         if (inner) return `docker:${inner}`;
       }
       return 'docker';
     }
-    if (bin === 'srun') {
-      const innerCmd = unwrapSrunCommand(tokens);
-      if (innerCmd.trim()) {
-        const inner = extractCmdFamily(innerCmd, depth + 1);
-        if (inner) return `srun:${inner}`;
-      }
-      return 'srun';
+    const launcherSeparator = tokens.indexOf('--');
+    if (launcherSeparator > 0 && matchesLongRunning(tokens.slice(0, launcherSeparator).join(' '), repoPolicy)) {
+      const command = tokens.slice(launcherSeparator + 1).join(' ');
+      const inner = extractCmdFamily(command, depth + 1, repoPolicy);
+      if (inner) return `launcher:${inner}`;
     }
     const inlineShell = extractInlineShellArg(tokens);
     if (inlineShell.trim()) {
-      const inner = extractCmdFamily(inlineShell, depth + 1);
+      const inner = extractCmdFamily(inlineShell, depth + 1, repoPolicy);
       if (inner) return inner;
     }
   }
   return normalizeBaseFamily(tokens);
 }
 
-export function extractCmdFamily(cmdLine, depth = 0) {
+export function extractCmdFamily(cmdLine, depth = 0, repoPolicy) {
   const src = String(cmdLine || '').trim();
   if (!src) return '';
 
@@ -705,7 +676,7 @@ export function extractCmdFamily(cmdLine, depth = 0) {
       continue;
     }
 
-    const fam = resolveStatementFamily(tokens, depth);
+    const fam = resolveStatementFamily(tokens, depth, repoPolicy);
     if (!fam) continue;
     if (BENIGN_READONLY_FAMILIES.has(stripWrapperPrefixes(fam))) {
       if (!firstBenign) firstBenign = fam;
@@ -722,8 +693,8 @@ export function isBenignReadOnlyCommand(cmdLine) {
   return BENIGN_READONLY_FAMILIES.has(stripWrapperPrefixes(fam));
 }
 
-export function normalizeErrorSignature(errText, cmdLine = '') {
-  const cmdFamily = extractCmdFamily(cmdLine);
+export function normalizeErrorSignature(errText, cmdLine = '', repoPolicy) {
+  const cmdFamily = extractCmdFamily(cmdLine, 0, repoPolicy);
   const lines = String(errText || '')
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -840,9 +811,9 @@ export function recordFileEditForEscalation(conv, filePath, { now = Date.now(), 
   if (!st.editRunFail.lastAt) st.editRunFail.lastAt = now;
 }
 
-export function recordCommandFailure(conv, { errText = '', cmdLine = '', now = Date.now(), episodeOnly = false } = {}) {
+export function recordCommandFailure(conv, { errText = '', cmdLine = '', now = Date.now(), episodeOnly = false, repoPolicy } = {}) {
   const st = ensureEscalationState(conv);
-  const { sigHash, sigLabel, cmdFamily } = normalizeErrorSignature(errText, cmdLine);
+  const { sigHash, sigLabel, cmdFamily } = normalizeErrorSignature(errText, cmdLine, repoPolicy);
   const isBenign = Boolean(cmdFamily && BENIGN_READONLY_FAMILIES.has(stripWrapperPrefixes(cmdFamily)));
 
   let ep = null;
@@ -941,7 +912,7 @@ export function recordCommandFailure(conv, { errText = '', cmdLine = '', now = D
   return { rung: 0, sigHash, sigLabel, cmdFamily, count: cur.count, emitProposal: false, diffHash: cur.rung2DiffHash || '' };
 }
 
-export function recordCommandSuccess(conv, { cmdLine = '', now = Date.now() } = {}) {
+export function recordCommandSuccess(conv, { cmdLine = '', now = Date.now(), repoPolicy } = {}) {
   const esc = ensureEscalationState(conv);
   conv.consecutiveErrors = 0;
   conv.lastErrorSig = '';
@@ -951,7 +922,7 @@ export function recordCommandSuccess(conv, { cmdLine = '', now = Date.now() } = 
     return { preserved: true, shouldDismissDebug: false, hasActiveRung2: remainingRung2 };
   }
 
-  const fam = extractCmdFamily(cmdLine);
+  const fam = extractCmdFamily(cmdLine, 0, repoPolicy);
 
   if (!fam || TEST_RUNNER_FAMILIES.has(fam)) {
     esc.errorCounts = {};
@@ -1015,7 +986,7 @@ export function consumePreInvocationEscalationHint(conv) {
       esc.familyEpisodes[entry.cmdFamily].rung1Injected = true;
     }
     const safeErr = sanitizePromptText(entry.sigLabel || 'command failure', 120);
-    const isLoopCmd = /^(?:ssh:|docker:|srun:|python|pytest|cargo|go|npm|pnpm|yarn|node)/.test(entry.cmdFamily || '');
+    const isLoopCmd = /^(?:ssh:|docker:|launcher:|python|pytest|cargo|go|npm|pnpm|yarn|node)/.test(entry.cmdFamily || '');
     const roleHint = isLoopCmd ? '`runner` (or `scout`/`verifier` if read-only)' : '`scout`, `runner`, or `verifier`';
     return {
       injectSteps: [
@@ -1151,7 +1122,7 @@ export function parseRunCommandOutcome(content) {
   return { exitCode, errText: errLine };
 }
 
-export function syncEscalationFromTranscript(conv, transcriptPath, { now = Date.now(), fsModule = fs } = {}) {
+export function syncEscalationFromTranscript(conv, transcriptPath, { now = Date.now(), fsModule = fs, repoPolicy } = {}) {
   ensureEscalationState(conv);
   const empty = { processed: 0, cursorAdvanced: false, rung2Events: [], shouldDismissDebug: false };
   if (!transcriptPath || typeof transcriptPath !== 'string' || !fsModule.existsSync(transcriptPath)) {
@@ -1220,6 +1191,7 @@ export function syncEscalationFromTranscript(conv, transcriptPath, { now = Date.
               cmdLine: bgCmd,
               now,
               episodeOnly: true,
+              repoPolicy,
             });
             shouldDismissDebug = false;
           }
@@ -1265,11 +1237,11 @@ export function syncEscalationFromTranscript(conv, transcriptPath, { now = Date.
     processed += 1;
     const cmdLine = isMetaRunCmd ? meta?.cmdLine || '' : '';
     if (outcome.exitCode !== 0) {
-      const res = recordCommandFailure(conv, { errText: outcome.errText, cmdLine, now });
+      const res = recordCommandFailure(conv, { errText: outcome.errText, cmdLine, now, repoPolicy });
       if (res.emitProposal) rung2Events.push(res);
       shouldDismissDebug = false;
     } else {
-      const okRes = recordCommandSuccess(conv, { cmdLine, now });
+      const okRes = recordCommandSuccess(conv, { cmdLine, now, repoPolicy });
       if (okRes.shouldDismissDebug) shouldDismissDebug = true;
     }
   }

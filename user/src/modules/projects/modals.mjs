@@ -1,6 +1,8 @@
 /**
  * Project Context/Instructions Modal & Scheduled Task Editor Modal.
  */
+import { desktopRpc } from '../../../../studio/shared/rpc-client.mjs';
+
 export function createProjectModals(ctx) {
   const { FEAT, L, FILE_MANAGER_ZH, FILE_MANAGER_EN, rtState, later, escapeHtml, invalidateOverviewSnapshotCache, pState, ICONS, pHooks, modelApi } = ctx;
   const { SVG_CLAUDE_PROJECTS_ICON } = ICONS;
@@ -36,8 +38,8 @@ export function createProjectModals(ctx) {
     rtState.projectsModalState = modalRef;
     renderProjectContextModal();
 
-    if (typeof window.__agProjectCall === 'function') {
-      const fresh = await window.__agProjectCall('readContext', { dirPath: project.dirPath }, 8000);
+    if (desktopRpc.isAvailable()) {
+      const fresh = await desktopRpc.project.context.read({ dirPath: project.dirPath });
       if (rtState.disposed || rtState.projectsModalState !== modalRef) return;
       if (fresh && fresh.ok) {
         pState.projectsContextMap[project.dirPath] = fresh;
@@ -118,9 +120,9 @@ export function createProjectModals(ctx) {
     const revealBtn = rtState.projectsModalEl.querySelector('[data-ag-pm-reveal-agents]');
     if (revealBtn) {
       revealBtn.addEventListener('click', () => {
-        if (st.dirPath && typeof window.__agProjectCall === 'function') {
+        if (st.dirPath && desktopRpc.isAvailable()) {
           const targetPath = `${String(st.dirPath).replace(/[\\/]+$/, '')}/AGENTS.md`;
-          window.__agProjectCall('revealFile', { dirPath: st.dirPath, targetPath }, 5000);
+          desktopRpc.host.file.reveal({ dirPath: st.dirPath, targetPath }, { timeoutMs: 5000 });
         }
       });
     }
@@ -134,7 +136,7 @@ export function createProjectModals(ctx) {
       saveBtn.addEventListener('click', async () => {
         const modalRef = rtState.projectsModalState;
         if (!modalRef || modalRef.saving) return;
-        if (typeof window.__agProjectCall !== 'function') {
+        if (!desktopRpc.isAvailable()) {
           modalRef.error = L('本地写入桥接不可用，请重启 Anti-Claude 守护进程', 'Local write bridge unavailable');
           renderProjectContextModal();
           return;
@@ -143,13 +145,12 @@ export function createProjectModals(ctx) {
         modalRef.error = '';
         renderProjectContextModal();
         /* Submit only `instructions` so in-flight context loads can never overwrite existing attachments or folders */
-        const res = await window.__agProjectCall(
-          'saveContext',
+        const res = await desktopRpc.project.context.save(
           {
             dirPath: modalRef.dirPath,
             instructions: modalRef.instructions
           },
-          20000
+          { timeoutMs: 20000 }
         );
         if (rtState.disposed || rtState.projectsModalState !== modalRef) return;
         if (res && res.ok) {
@@ -191,13 +192,12 @@ export function createProjectModals(ctx) {
   }
 
   async function deleteProjectScheduledTaskFromUi(project, task) {
-    if (!project || !project.dirPath || !task || typeof window.__agProjectCall !== 'function') {
+    if (!project || !project.dirPath || !task || !desktopRpc.isAvailable()) {
       return { ok: false, error: 'unavailable' };
     }
-    const res = await window.__agProjectCall(
-      'deleteScheduledTask',
+    const res = await desktopRpc.project.task.delete(
       { dirPath: project.dirPath, taskId: task.id, sidecarId: task.sidecarId || '' },
-      10000
+      { timeoutMs: 10000 }
     );
     if (!rtState.disposed && res && res.ok) {
       pState.projectsContextMap[project.dirPath] = res;
@@ -520,9 +520,9 @@ export function createProjectModals(ctx) {
         const modalRef = rtState.projectsModalState;
         if (!modalRef) return;
         if (folderSel.value === '__add_folder__') {
-          if (typeof window.__agProjectCall === 'function') {
+          if (desktopRpc.isAvailable()) {
             try {
-              const picked = await window.__agProjectCall('pickFolder', {}, 120000);
+              const picked = await desktopRpc.host.folder.pick();
               if (rtState.disposed || rtState.projectsModalState !== modalRef) return;
               if (picked && picked.ok && !picked.canceled && picked.folderPath) {
                 const nextPath = picked.folderPath;
@@ -642,7 +642,7 @@ export function createProjectModals(ctx) {
       saveBtn.addEventListener('click', async () => {
         const modalRef = rtState.projectsModalState;
         if (!modalRef || modalRef.saving) return;
-        if (typeof window.__agProjectCall !== 'function') {
+        if (!desktopRpc.isAvailable()) {
           modalRef.error = L('本地写入桥接不可用，请重启 Anti-Claude 守护进程', 'Local write bridge unavailable');
           renderProjectScheduledModal();
           return;
@@ -650,8 +650,7 @@ export function createProjectModals(ctx) {
         modalRef.saving = true;
         modalRef.error = '';
         renderProjectScheduledModal();
-        const res = await window.__agProjectCall(
-          'saveScheduledTask',
+        const res = await desktopRpc.project.task.save(
           {
             dirPath: modalRef.dirPath,
             task: {
@@ -670,7 +669,7 @@ export function createProjectModals(ctx) {
               timezone: modalRef.timezone
             }
           },
-          20000
+          { timeoutMs: 20000 }
         );
         if (rtState.disposed || rtState.projectsModalState !== modalRef) return;
         if (res && res.ok) {

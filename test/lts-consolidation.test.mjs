@@ -399,7 +399,7 @@ test('Track A: auto-compact-runner and prefs-bundle respect paused & safeMode he
   }
 });
 
-test('Track B: canonical proto-wire decoder matches standalone plugin hooks (drift guard)', () => {
+test('Track B: canonical proto-wire decoder matches standalone plugin hooks (drift guard)', async () => {
   const nestedSub = encodeField(2, 2, 'read_file');
   const goldenBuf = Buffer.concat([
     encodeField(1, 0, 42),
@@ -429,11 +429,13 @@ test('Track B: canonical proto-wire decoder matches standalone plugin hooks (dri
   ];
 
   const anchorParse = extractStandaloneProtoDecoder('studio/plugin/maga-anchors/hooks/anchor-guard.mjs');
-  const gateParse = extractStandaloneProtoDecoder('studio/plugin/maga-opus-gate/hooks/gate-check.mjs');
+  const { parseProtoFieldsLast: gateParse } = await import(
+    pathToFileURL(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'lib', 'core.gen.mjs')).href
+  );
 
   for (const buf of [goldenBuf, ...truncatedCases]) {
     const canonical = normalizeProtoMap(protoMod.parseProtoFieldsLast(buf));
     assert.deepEqual(normalizeProtoMap(anchorParse(buf)), canonical, 'anchor-guard parseProtoFields drifted');
-    assert.deepEqual(normalizeProtoMap(gateParse(buf)), canonical, 'gate-check parseProtoFields drifted');
+    assert.deepEqual(normalizeProtoMap(gateParse(buf)), canonical, 'gate-check core.gen parseProtoFieldsLast drifted');
   }
 });

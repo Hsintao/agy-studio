@@ -1,0 +1,127 @@
+/* ==========================================================================
+ * AGY Studio Design Tokens & Frozen Z-Index Layer Scale (00-tokens.css)
+ * Canonical single source of truth for --agy-{color,space,radius,font,shadow,motion,z}
+ * tokens and shared root theme tokens across studio/styles/*.css.
+ * ========================================================================== */
+
+:root {
+  /* --- Color Palette --- */
+  --agy-color-bg-light: #FFFFFF;
+  --agy-color-bg-dark: #212120;
+  --agy-color-surface-light: #F9F9F8;
+  --agy-color-surface-dark: #1E1E1D;
+  --agy-color-card-light: #FFFFFF;
+  --agy-color-card-dark: #262624;
+  --agy-color-fg-light: #1C1C1A;
+  --agy-color-fg-dark: #ECECE8;
+  --agy-color-muted-light: #6E6D68;
+  --agy-color-muted-dark: #9A9994;
+  --agy-color-border-light: rgba(28, 28, 26, 0.12);
+  --agy-color-border-dark: rgba(255, 255, 255, 0.12);
+  --agy-color-accent: #2F75C3;
+  --agy-color-accent-dark: #60A5FA;
+  --agy-color-success: #16A34A;
+  --agy-color-warn: #D97706;
+  --agy-color-danger: #DC2626;
+  --agy-color-info: #2563EB;
+  --agy-color-violet: #6D4AE6;
+  --agy-color-lineage: #B83A6B;
+
+  /* --- Spacing Scale --- */
+  --agy-space-1: 4px;
+  --agy-space-2: 8px;
+  --agy-space-3: 12px;
+  --agy-space-4: 16px;
+  --agy-space-5: 20px;
+  --agy-space-6: 24px;
+
+  /* --- Radius Scale --- */
+  --agy-radius-xs: 4px;
+  --agy-radius-sm: 6px;
+  --agy-radius-md: 8px;
+  --agy-radius-lg: 10px;
+  --agy-radius-xl: 12px;
+  --agy-radius-2xl: 14px;
+  --agy-radius-pill: 999px;
+
+  /* --- Typography --- */
+  --agy-font-sans: var(--font-sans, "Google Sans Flex", "Google Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif);
+  --agy-font-mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+
+  /* --- Elevation Shadows --- */
+  --agy-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.06);
+  --agy-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.06);
+  --agy-shadow-lg: 0 14px 36px -8px rgba(0, 0, 0, 0.22), 0 4px 12px -2px rgba(0, 0, 0, 0.10);
+  --agy-shadow-lg-dark: 0 18px 42px -6px rgba(0, 0, 0, 0.65), 0 4px 12px rgba(0, 0, 0, 0.42);
+
+  /* --- Motion Curves --- */
+  --agy-motion-fast: 120ms ease;
+  --agy-motion-base: 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  --agy-motion-spring: 220ms cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* --- Frozen Order-Preserving Z-Index Layer Scale --- */
+  --agy-z-raised: 20;
+  --agy-z-sticky: 30;
+  --agy-z-sticky-2: 42;
+  --agy-z-dock: 60;
+  --agy-z-dock-2: 65;
+  --agy-z-dropdown: 950;
+  --agy-z-popover: 9500;
+  --agy-z-popover-2: 9999;
+  --agy-z-overlay: 99992;
+  --agy-z-overlay-2: 99999;
+  --agy-z-host-dock: 2147482600;
+  --agy-z-host-popover: 2147482900;
+  --agy-z-host-backdrop: 2147482950;
+  --agy-z-host-modal: 2147483000;
+  --agy-z-host-toast: 2147483640;
+  --agy-z-host-tooltip: 2147483646;
+  --agy-z-max: 2147483647;
+}
+
+/* Consolidated root font-sans alias (replaces duplicate in typography.css) */
+:root,
+html,
+html[data-ag-cjk-scale="100"],
+body,
+body[data-agy-theme],
+body[data-agy-font] {
+  --font-sans: var(--ag-sans-stack) !important;
+}
+
+/* Consolidated shared capsule, speed, subagent & lineage tokens (Light / Dark) */
+:is(html:not([data-ag-theme-mode="dark"]):not(.dark), html:not([data-ag-theme-mode="dark"]) body:not(.dark)) {
+  --agy-pill-bg: rgba(28, 28, 26, 0.042);
+  --agy-pill-bg-hover: rgba(28, 28, 26, 0.082);
+  --agy-pill-border: rgba(28, 28, 26, 0.095);
+  --agy-pill-border-hover: rgba(28, 28, 26, 0.165);
+  --agy-speed-fast: #15803D;
+  --agy-speed-mid: #B45309;
+  --agy-speed-slow: #DC2626;
+  --agy-speed-active: #4F46E5;
+  --agy-sub-run: #2563EB;
+  --agy-sub-done: #059669;
+  --agy-lineage-accent: #B83A6B;
+  --agy-lineage-fg: #9A2C58;
+  --agy-lineage-cta-fg: #FFFFFF;
+  --agy-lineage-bg: color-mix(in srgb, #B83A6B 9%, var(--card, #F8F8F6));
+  --agy-lineage-border: color-mix(in srgb, #B83A6B 28%, transparent);
+}
+
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) {
+  --agy-pill-bg: rgba(255, 255, 255, 0.055);
+  --agy-pill-bg-hover: rgba(255, 255, 255, 0.098);
+  --agy-pill-border: rgba(255, 255, 255, 0.105);
+  --agy-pill-border-hover: rgba(255, 255, 255, 0.18);
+  --agy-speed-fast: #4ADE80;
+  --agy-speed-mid: #FBBF24;
+  --agy-speed-slow: #F87171;
+  --agy-speed-active: #818CF8;
+  --agy-sub-run: #60A5FA;
+  --agy-sub-done: #34D399;
+  --agy-lineage-accent: #F28AB3;
+  --agy-lineage-fg: #F7B3CE;
+  --agy-lineage-cta-fg: #2A0F1C;
+  --agy-lineage-bg: color-mix(in srgb, #F28AB3 12%, var(--card, #1E1E1C));
+  --agy-lineage-border: color-mix(in srgb, #F28AB3 34%, transparent);
+}

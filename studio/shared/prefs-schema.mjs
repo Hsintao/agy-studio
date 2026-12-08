@@ -31,6 +31,27 @@ export const AUTONOMY_PROFILE_KEYS = Object.freeze([
   'fleetVerifyMode',
 ]);
 
+export const STUDIO_PREFS_SCHEMA_VERSION = 3;
+
+const DEFAULT_UI_MODULES = Object.freeze({
+  i18n: false,
+  claudeUxStepUnfold: true,
+  claudeUxCodeFold: true,
+  claudeUxHideSidebarProjects: false,
+  claudeUxContextRing: true,
+  claudeUxProjects: true,
+  claudeUxCustomizations: true,
+});
+
+const UI_MODULE_KEYS = [
+  ...Object.keys(DEFAULT_UI_MODULES),
+  'metrics', 'composerWaxSeal', 'deadlockHealer', 'coldBootHealer', 'zoomShortcuts',
+  'customCss', 'customJs', 'claudeUxCollapseAnimation', 'claudeUxRunningTimer',
+  'claudeUxInlineUndo', 'claudeUxFolderStatus', 'claudeUxRecentSection', 'claudeUxOverviewPanel',
+];
+const VALID_CJK_SCALES = new Set(['94.5', '95', '100']);
+const LEGACY_ORCHESTRATOR_STYLES = new Set(['c-matrix', 'c-louver', 'c-spark', 'nebula', 'beam', 'orb']);
+
 export const DEFAULT_STUDIO_PREFS = Object.freeze({
   // Models & Thinking
   modelEffortPicker: true,
@@ -93,7 +114,9 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   maintenanceDigestEnabled: true,
   // Appearance & Motion
   motionLevel: 'full',
-  effortMotion: 'full',
+  uiModules: DEFAULT_UI_MODULES,
+  cjkFontScale: null,
+  uiState: Object.freeze({}),
 });
 
 export const STUDIO_PREFS_ENUMS = {
@@ -104,7 +127,7 @@ export const STUDIO_PREFS_ENUMS = {
   codexTheme: new Set(['nebula', 'beam', 'orb']),
   effortTicks: new Set(['highlight', 'dim', 'hidden']),
   orchestratorMode: new Set(['follow', 'dock', 'custom3d']),
-  orchestrator3dStyle: new Set(['chamber', 'helix', 'orbital', 'c-matrix', 'c-louver', 'c-spark', 'nebula', 'beam', 'orb']),
+  orchestrator3dStyle: new Set(['chamber', 'helix', 'orbital']),
   orchestratorIcon: new Set(['prism', 'gravity', 'semicircle', 'none']),
   overviewUsageDefaultPeriod: new Set(['day', 'week', 'month']),
   quotaDisplayMode: new Set(['used', 'remaining']),
@@ -115,7 +138,6 @@ export const STUDIO_PREFS_ENUMS = {
   anchorsMode: new Set(['off', 'semi']),
   fleetVerifyMode: new Set(['off', 'semi', 'auto']),
   motionLevel: new Set(['full', 'reduced', 'off']),
-  effortMotion: new Set(['fast', 'full']),
 };
 
 export const VALID_EFFORT_TIERS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'extra', 'max']);
@@ -294,6 +316,53 @@ export function sanitizeCodexRelayAllowedRepos(raw, fallback = DEFAULT_STUDIO_PR
   return out;
 }
 
+function pickBooleans(raw, keys) {
+  const picked = {};
+  for (const key of keys) {
+    if (typeof raw?.[key] === 'boolean') picked[key] = raw[key];
+  }
+  return picked;
+}
+
+export function sanitizeUiPrefsPatch(raw = {}) {
+  const patch = {
+    uiModules: pickBooleans(raw?.uiModules, UI_MODULE_KEYS),
+    uiState: pickBooleans(raw?.uiState, ['recentCollapsed', 'unifiedRecentCollapsed']),
+  };
+  const scale = String(raw?.cjkFontScale ?? '').trim().replace(/%$/, '');
+  if (VALID_CJK_SCALES.has(scale)) patch.cjkFontScale = scale;
+  else if (raw?.cjkFontScale === null) patch.cjkFontScale = null;
+  return patch;
+}
+
+function prefsTimestamp(value) {
+  const timestamp = Number(value);
+  return Number.isFinite(timestamp) && timestamp > 0 ? Math.floor(timestamp) : 0;
+}
+
+export function migratePrefsToV3({ studioPrefs, uiPrefs } = {}) {
+  if (studioPrefs?.schemaVersion === STUDIO_PREFS_SCHEMA_VERSION) {
+    return { prefs: studioPrefs, report: [] };
+  }
+  const report = ['schema_upgraded'];
+  const next = { ...studioPrefs };
+  if (uiPrefs && typeof uiPrefs === 'object' && !Array.isArray(uiPrefs)) {
+    const legacy = sanitizeUiPrefsPatch({ ...uiPrefs, uiModules: uiPrefs.modules });
+    next.uiModules = { ...next.uiModules, ...legacy.uiModules };
+    next.uiState = { ...next.uiState, ...legacy.uiState };
+    if ('cjkFontScale' in legacy) next.cjkFontScale = legacy.cjkFontScale;
+    next.uiPrefsUpdatedAt = Math.max(prefsTimestamp(next.uiPrefsUpdatedAt), prefsTimestamp(uiPrefs.updatedAt));
+    report.push('ui_prefs_merged');
+    if (uiPrefs.stepUnfoldDefaultMigrated !== true) {
+      next.uiModules.claudeUxStepUnfold = true;
+      report.push('step_unfold_default_applied');
+    }
+  }
+  if (Object.hasOwn(next, 'effortMotion')) report.push('effort_motion_removed');
+  if (LEGACY_ORCHESTRATOR_STYLES.has(next.orchestrator3dStyle)) report.push('orchestrator_style_normalized');
+  return { prefs: sanitizeStudioPrefs(next), report };
+}
+
 export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
   const def = defaults && typeof defaults === 'object' ? defaults : DEFAULT_STUDIO_PREFS;
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -326,7 +395,9 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     defaultTierByFamily = cleaned;
   }
 
-  const updatedAt = Number(src.updatedAt) > 0 ? Math.floor(Number(src.updatedAt)) : 0;
+  const updatedAt = prefsTimestamp(src.updatedAt);
+  const uiPrefsUpdatedAt = prefsTimestamp(src.uiPrefsUpdatedAt);
+  const ui = sanitizeUiPrefsPatch(src);
 
   const resumeBannerEnabled = boolOr('resumeBannerEnabled', def.resumeBannerEnabled);
   let opusGateMode = enumOr('opusGateMode', def.opusGateMode);
@@ -355,13 +426,14 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
 
   // One-time migration for persisted v2.0 `schema: 1` `fleet` configs (`opusGateMode: 'auto'`) -> non-blocking `'semi'`.
   // Once at `schema: 2`, an explicit user override to `'auto'` under `fleet` is respected and persisted cleanly.
-  const inputSchema = Number(src.schema || 1);
+  const inputSchema = Number(src.schemaVersion ?? src.schema ?? 1);
   if (inputSchema < 2 && autonomyProfile === 'fleet' && opusGateMode === 'auto') {
     opusGateMode = 'semi';
   }
 
   return {
-    schema: 2,
+    schema: STUDIO_PREFS_SCHEMA_VERSION,
+    schemaVersion: STUDIO_PREFS_SCHEMA_VERSION,
     updatedAt,
     autonomyProfile,
     modelEffortPicker: boolOr('modelEffortPicker', def.modelEffortPicker),
@@ -378,7 +450,10 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     codexTheme: enumOr('codexTheme', def.codexTheme),
     effortTicks: enumOr('effortTicks', def.effortTicks),
     orchestratorMode: enumOr('orchestratorMode', def.orchestratorMode),
-    orchestrator3dStyle: enumOr('orchestrator3dStyle', def.orchestrator3dStyle),
+    orchestrator3dStyle: LEGACY_ORCHESTRATOR_STYLES.has(src.orchestrator3dStyle)
+      ? 'helix'
+      : enumOr('orchestrator3dStyle', STUDIO_PREFS_ENUMS.orchestrator3dStyle.has(def.orchestrator3dStyle)
+        ? def.orchestrator3dStyle : DEFAULT_STUDIO_PREFS.orchestrator3dStyle),
     orchestratorIcon: enumOr('orchestratorIcon', def.orchestratorIcon),
     hideThinkingProse: boolOr('hideThinkingProse', def.hideThinkingProse),
     collapseToolDetails: boolOr('collapseToolDetails', def.collapseToolDetails),
@@ -415,6 +490,9 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     fleetVerifyMode,
     maintenanceDigestEnabled: boolOr('maintenanceDigestEnabled', def.maintenanceDigestEnabled !== false),
     motionLevel: enumOr('motionLevel', def.motionLevel),
-    effortMotion: enumOr('effortMotion', def.effortMotion),
+    uiModules: { ...DEFAULT_UI_MODULES, ...pickBooleans(def.uiModules, UI_MODULE_KEYS), ...ui.uiModules },
+    cjkFontScale: ui.cjkFontScale ?? null,
+    uiState: ui.uiState,
+    ...(uiPrefsUpdatedAt > 0 ? { uiPrefsUpdatedAt } : {}),
   };
 }

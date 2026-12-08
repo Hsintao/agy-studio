@@ -1,0 +1,335 @@
+/**
+ * Pure-DOM Views for AGY Studio Settings -> Autonomy Profile, Review Gate & Auto-Compact Pages.
+ */
+import { resolveActiveWorkspacePath } from '../../core/env.mjs';
+import { createAutonomyIconSvg } from '../../shared/autonomy-icons.mjs';
+import { fragmentWithDoc, h } from '../../shared/dom-kit.mjs';
+import {
+  isSameRepoAllowlistPath,
+  normalizeRepoAllowlistPath,
+  resolveAutonomyProfileState,
+} from '../../shared/prefs-schema.mjs';
+import {
+  OPT_AUTO_FULL,
+  OPT_OFF,
+  OPT_SEMI,
+  OPT_SEMI_AUTO,
+  REVIEW_MODELS,
+  percentOptions,
+  renderActionBtn,
+  renderCard,
+  renderDescRow,
+  renderDrillRow,
+  renderRow,
+  renderRowText,
+  renderSectionL,
+  renderSegRowL,
+  renderStackRow,
+  renderSwitchList,
+  renderSwitchRow,
+  renderTools,
+  valueOptions,
+} from './ui-primitives.mjs';
+
+export function renderAutonomyProfileSection(p, { state, L, doc } = {}) {
+  const profileState = resolveAutonomyProfileState(p);
+  const activeProfile = profileState.baseProfile;
+  const isCustom = profileState.isCustom;
+  const advOpen = state?.autonomyAdvancedOpen === true;
+  const profiles = [
+    ['solo', L('Solo · 专注', 'Solo'), '', L('最小打扰，保留异常续跑与 G 换窗', 'Minimal noise · Resume & G handoff'), L('审查关 · 温和压缩', 'Review off · Semi compact')],
+    ['guarded', L('Guarded · 护航', 'Guarded'), L('默认', 'Default'), L('低摩擦安全流，非阻断底栏提示', 'Low-friction guardrails · Non-blocking'), L('半自动审查 · 半自动压缩', 'Semi review · Semi compact')],
+    ['fleet', L('Fleet · 舰队', 'Fleet'), '', L('多仓重度并行，非阻断复核建议与热瘦身', 'Multi-repo parallel · Review suggestions & hot compact'), L('非阻断审查 · 80% 热压缩', 'Non-blocking review · 80% compact')],
+  ];
+  const modeLbl = (m) => (m === 'auto' ? L('自动', 'Auto') : m === 'off' ? L('关', 'Off') : L('半自动', 'Semi'));
+  const modelLbl = p.opusGateModel === 'carbon' ? 'Carbon High' : p.opusGateModel === 'codex' ? 'Codex' : 'Opus High';
+  const acMin = Math.max(1, Math.round((p.autoCompactMinWaitSec ?? 300) / 60));
+  const advSummary = `${L('审查', 'Review')}: ${modeLbl(p.opusGateMode)} · ${L('压缩', 'Compact')}: ${modeLbl(p.autoCompactMode)} · ${L('锁与换窗', 'Locks')}: ${p.anchorsMode === 'off' ? L('关', 'Off') : L('开', 'On')}`;
+
+  const advBodyEl = advOpen
+    ? h(
+        'div',
+        { className: 'agy-ms-adv-body', 'data-ms-adv-body': '1', doc },
+        renderSegRowL(
+          L, 'opusGateMode', '审查关卡模式', 'Review Gate Mode',
+          '关闭停用；半自动仅底栏轻提示；受控自动在配额健康时通过 /swarm 复核',
+          'Off disables; Semi shows calm dock cues; Auto triggers quota-guarded /swarm reviews',
+          [OPT_OFF, OPT_SEMI, ['auto', '自动', 'Auto']], p.opusGateMode || 'semi', 'studio', false, doc
+        ),
+        renderSegRowL(
+          L, 'opusGateModel', '审查模型 (High)', 'Review Model (High)',
+          '跨模型把关默认模型，切换档位时保留你的选择',
+          'Preferred reviewer model; preserved across profile switches',
+          REVIEW_MODELS, p.opusGateModel === 'carbon' ? 'carbon' : p.opusGateModel === 'codex' ? 'codex' : 'opus', 'studio', false, doc
+        ),
+        renderDrillRow(
+          'models-opus-gate',
+          L('审查配额熔断与触发节点', 'Review Quota Floors & Checkpoints'),
+          L('配置 5h/周配额熔断水位、单会话上限与 plan/risk/debug/stop 节点', 'Fine-tune 5h/weekly quota floors, session cap & checkpoint triggers'),
+          p.opusGateModel === 'codex' ? 'Codex · External CLI' : `${modelLbl} · 5h≥${p.opusGateMinQuota5hPct ?? 20}%`,
+          doc
+        ),
+        renderSegRowL(
+          L, 'autoCompactMode', '智能压缩模式', 'Auto-Compact Mode',
+          '半自动在底栏建议；全自动在回合落定且无草稿时趁热执行 /compact',
+          'Semi suggests in dock; Auto runs /compact silently when idle & draft-free',
+          [OPT_OFF, OPT_SEMI, OPT_AUTO_FULL], p.autoCompactMode || 'semi', 'studio', false, doc
+        ),
+        renderDrillRow(
+          'stream-auto-compact',
+          L('压缩阈值与触发条件', 'Compaction Thresholds & Triggers'),
+          L('配置长等待阈值、定时器时长、高水位保护与原生插件同步', 'Fine-tune context %, timer wait, high-water guard & plugin sync'),
+          `≥${p.autoCompactThresholdPct ?? 50}% / ${acMin}m`,
+          doc
+        ),
+        renderSegRowL(
+          L, 'anchorsMode', '压缩代数换窗与确定性锁 (Handoff & Locks)', 'Compaction Handoff & Locks',
+          '追踪 G 压缩代数、提供 G≥3 一键无损换窗，并守护仓库内 .agents/locks.json 与动作死循环升级',
+          'Tracks compaction G, 1-click milestone handoff at G>=3, .agents/locks.json guards & loop escalation',
+          [OPT_OFF, OPT_SEMI_AUTO], p.anchorsMode || 'semi', 'studio', false, doc
+        ),
+        renderSegRowL(
+          L, 'fleetVerifyMode', '工作树验收与合入提醒 (Verify & Land)', 'Worktree Verify & Land Signal',
+          '半自动在可安全合入或发现跨工作树冲突时于胶囊提示；全自动额外检查已提交未测试分支',
+          'Semi surfaces Ready-to-Land & Collision signals when settled; Auto also flags unverified committed branches',
+          [OPT_OFF, OPT_SEMI, OPT_AUTO_FULL], p.fleetVerifyMode || 'semi', 'studio', false, doc
+        ),
+        renderSwitchRow(
+          'resumeBannerEnabled', 'studio',
+          L('中断恢复提示 (Resume)', 'Interrupted Task Resume'),
+          L('检测到对话因崩溃、超时或网络意外中断时在底栏胶囊高亮一键续跑', 'Highlights Resume in the unified dock capsule when a run terminates mid-task'),
+          p.resumeBannerEnabled !== false, doc
+        )
+      )
+    : null;
+
+  const profileCards = profiles.map(([id, name, tag, desc, summary]) => {
+    const active = activeProfile === id;
+    const iconEl = createAutonomyIconSvg(id, { size: 13.5, className: 'agy-ms-profile-svg', doc });
+    return h(
+      'button',
+      {
+        doc, type: 'button', className: `agy-ms-profile-card${active ? ' is-active' : ''}`, role: 'radio',
+        'data-ms-profile': id, 'aria-checked': active ? 'true' : 'false', 'data-custom': active && isCustom ? '1' : '0',
+      },
+      h(
+        'span', { className: 'agy-ms-profile-top', doc },
+        h(
+          'span', { className: 'agy-ms-profile-name-wrap', doc },
+          h('span', { className: 'agy-ms-profile-ico', 'aria-hidden': 'true', doc }, iconEl),
+          h('span', { className: 'agy-ms-profile-name', doc }, name)
+        ),
+        tag ? h('span', { className: 'agy-ms-profile-tag', doc }, tag) : null
+      ),
+      h('span', { className: 'agy-ms-profile-desc', doc }, desc),
+      h('span', { className: 'agy-ms-profile-summary', doc }, summary)
+    );
+  });
+
+  const customHdr = isCustom
+    ? h(
+        'span', { className: 'agy-ms-prof-custom-wrap', doc },
+        h('span', { className: 'agy-ms-prof-custom-badge', 'data-ms-profile-custom': '1', doc }, L('自定义覆盖', 'Custom')),
+        h('button', { type: 'button', className: 'agy-ms-link-btn', 'data-ms-action': 'reset-autonomy-profile', doc }, L('还原预设', 'Reset'))
+      )
+    : null;
+
+  return fragmentWithDoc(
+    doc,
+    h('div', { className: 'agy-ms-sec-hdr agy-ms-sec-hdr-row', doc }, h('span', { doc }, L('自治档位', 'Autonomy Profile')), customHdr),
+    renderCard(
+      [
+        h('div', { className: 'agy-ms-profile-grid', role: 'radiogroup', 'aria-label': L('自治档位预设', 'Autonomy Profile Presets'), doc }, profileCards),
+        h(
+          'div', { className: 'agy-ms-adv-wrap', 'data-open': advOpen ? '1' : '0', doc },
+          h(
+            'button', { doc, type: 'button', className: 'agy-ms-adv-toggle', 'data-ms-action': 'toggle-autonomy-advanced', 'aria-expanded': advOpen ? 'true' : 'false' },
+            h(
+              'span', { className: 'agy-ms-adv-left', doc },
+              h('span', { className: 'agy-ms-adv-chev', 'aria-hidden': 'true', doc }, advOpen ? '▾' : '▸'),
+              h('span', { className: 'agy-ms-adv-title', doc }, L('高级自治覆盖', 'Advanced Overrides')),
+              isCustom ? h('span', { className: 'agy-ms-adv-dot', title: L('已修改档位默认值', 'Customized from preset'), doc }) : null
+            ),
+            h('span', { className: 'agy-ms-adv-sum', doc }, advSummary)
+          ),
+          advBodyEl
+        ),
+      ],
+      'agy-ms-profile-shell',
+      doc
+    )
+  );
+}
+
+function renderCodexStatusRow(state, L, doc) {
+  const cs = state?.codexStatus || null;
+  const loading = Boolean(state?.codexLoading);
+  let badgeTone = 'muted';
+  let badgeText = loading ? L('检测中…', 'Probing…') : L('待检测', 'Not probed');
+  let summaryLine = loading
+    ? L('正在检测 Codex CLI、传输通道与配额…', 'Probing Codex CLI, transport & quota…')
+    : L('点击刷新查看 CLI 版本、传输模式与近 7 天统计', 'Click Refresh to inspect CLI version, transport & 7d stats');
+  if (cs) {
+    badgeTone = cs.codexAvailable ? (cs.isThirdPartyRelay ? 'warn' : 'ok') : 'err';
+    const prov = cs.provider || cs.transport?.providerId || '';
+    const modeLbl = cs.isThirdPartyRelay ? 'Relay' : 'Direct';
+    badgeText = prov ? `${prov} · ${modeLbl}` : modeLbl;
+    const cliPart = cs.codexAvailable ? (cs.codexVersion || 'codex') : L('未检测到 codex CLI', 'codex CLI unavailable');
+    const oq = cs.officialQuota;
+    const tel = cs.telemetry || {};
+    if (oq?.available) {
+      const pct = (b) => (b && Number.isFinite(b.remainingPct) ? `${Math.round(b.remainingPct)}%` : '—');
+      const plan = oq.planType ? ` (${oq.planType})` : '';
+      summaryLine = `${cliPart} · ${L(`官方配额${plan}: 5h 剩 ${pct(oq.primary)} · 7d 剩 ${pct(oq.secondary)}`, `Official${plan}: 5h ${pct(oq.primary)} · 7d ${pct(oq.secondary)} left`)}`;
+    } else {
+      const runs7d = Number(tel.last7dRuns ?? tel.totalRuns ?? 0);
+      const usd7d = Number(tel.last7dEstimatedUsd || 0).toFixed(2);
+      summaryLine = `${cliPart} · ${L(`7d: ${runs7d} 次 · ~$${usd7d}`, `7d: ${runs7d} runs · ~$${usd7d}`)}`;
+    }
+  }
+  return renderRow(
+    [
+      renderRowText(L('Codex CLI 状态与配额', 'Codex CLI Status & Quota'), summaryLine, doc),
+      h(
+        'span', { className: 'agy-ms-remote-dev-actions', doc },
+        h('span', { className: 'agy-ms-remote-pill', 'data-tone': badgeTone, doc }, h('span', { className: 'agy-ms-remote-dot', doc }), badgeText),
+        h('button', { doc, type: 'button', className: 'agy-ms-btn', 'data-ms-codex-refresh': '1', disabled: loading }, loading ? L('刷新中', 'Checking') : L('刷新', 'Refresh'))
+      ),
+    ],
+    '',
+    { 'data-ms-codex-status': '1' },
+    doc
+  );
+}
+
+export function renderL3OpusGate(p, { state, L, activeRepoPath, doc } = {}) {
+  const cp = p.opusGateCheckpoints || { plan: true, risk: true, debug: true, stop: true };
+  const selectedModel = p.opusGateModel === 'carbon' ? 'carbon' : p.opusGateModel === 'codex' ? 'codex' : 'opus';
+  const poolName = selectedModel === 'carbon' ? 'Gemini' : selectedModel === 'codex' ? 'Codex CLI' : 'Claude';
+  const relayRepos = Array.isArray(p.codexRelayAllowedRepos) ? p.codexRelayAllowedRepos : [];
+  const currentRepo = normalizeRepoAllowlistPath(typeof activeRepoPath === 'string' ? activeRepoPath : resolveActiveWorkspacePath());
+  const isCurrentAllowed = Boolean(currentRepo && relayRepos.some((repo) => isSameRepoAllowlistPath(repo, currentRepo)));
+
+  let relaySummary;
+  if (relayRepos.length) {
+    relaySummary = [];
+    relayRepos.forEach((repo, idx) => {
+      if (idx > 0) relaySummary.push(' · ');
+      relaySummary.push(
+        h('code', { doc }, repo),
+        ' ',
+        h('button', { doc, type: 'button', className: 'agy-ms-link-btn', 'data-ms-codex-remove-repo': repo, 'aria-label': L(`移除 ${repo}`, `Remove ${repo}`) }, '×')
+      );
+    });
+  } else {
+    relaySummary = L('未配置（使用官方 OpenAI 时无需配置）', 'None configured (not required for official OpenAI endpoints)');
+  }
+
+  const relayControlEl = h(
+    'div', { className: 'agy-ms-input-row', doc },
+    currentRepo
+      ? [
+          renderActionBtn('codex-toggle-current-repo', isCurrentAllowed ? L('移除当前仓库', 'Remove Current Repo') : L('授权当前仓库', 'Allow Current Repo'), isCurrentAllowed ? 'is-danger' : '', { 'data-ms-repo': currentRepo }, doc),
+          h('span', { className: 'agy-ms-row-desc', doc }, currentRepo),
+        ]
+      : [
+          h('input', { doc, type: 'text', className: 'agy-ms-input', 'data-ms-codex-repo-input': '1', spellcheck: 'false', placeholder: L('输入仓库绝对路径，如 /path/to/repo', 'Absolute repo path, e.g. /path/to/repo') }),
+          renderActionBtn('codex-add-repo', L('添加', 'Add'), '', {}, doc),
+        ]
+  );
+
+  return fragmentWithDoc(
+    doc,
+    renderSectionL(
+      L, '协同策略', 'Orchestration Policy',
+      [
+        renderSegRowL(
+          L, 'opusGateMode', '工作模式', 'Gate Mode',
+          '半自动零阻断，仅在底栏亮起按需审查胶囊；受控自动在配额健康时对复杂方案及收尾节点通过 /swarm 自动派发只读审查，并在活跃仓库生效（除非仓库治理显式设为关闭或由用户锁定）',
+          'Semi-auto is non-blocking (dock pill only); Auto runs quota-guarded /swarm reviews on complex plans & checkpoints across active repos unless disabled or user-pinned in project governance',
+          [OPT_OFF, OPT_SEMI_AUTO, ['auto', '受控自动', 'Auto']], p.opusGateMode || 'semi', 'studio', false, doc
+        ),
+        renderSegRowL(
+          L, 'opusGateModel', '审查模型 (锁定 High)', 'Review Model (High)',
+          '选择关键节点把关模型（Carbon / Opus 固定 High 并受配额熔断；Codex 调用外部 Codex CLI 只读审查）',
+          'Choose checkpoint reviewer (Carbon / Opus use High + quota breaker; Codex dispatches read-only external Codex CLI)',
+          REVIEW_MODELS, selectedModel, 'studio', false, doc
+        ),
+      ],
+      '', doc
+    ),
+    renderSectionL(
+      L, 'Codex CLI 插件 (Opt-in)', 'Codex CLI Plugin (Opt-in)',
+      [
+        ...renderSwitchList(L, 'studio', [
+          ['codexPluginEnabled', '启用 maga-codex 只读审查插件', 'Enable maga-codex Review Plugin', '默认关闭（Opt-in）。启用后注册只读 MCP 工具 codex_review，复用本机 ~/.codex/ 登录态，绝不复制 auth.json', 'Off by default (opt-in). Syncs read-only codex_review MCP tool reusing local ~/.codex/ auth without copying secrets', Boolean(p.codexPluginEnabled)],
+          ['codexExecEnabled', '启用 codex_exec 工作树隔离执行 (Phase 2)', 'Enable codex_exec Worktree Execution (Phase 2)', '默认关闭。需同时开启上方插件；仅在独立 Git worktree 非受保护分支内以 --sandbox workspace-write 执行并自动做范围审计', 'Off by default. Requires plugin enabled; runs only inside linked non-protected Git worktrees under --sandbox workspace-write with diff scope audit', Boolean(p.codexExecEnabled)],
+        ], doc),
+        renderCodexStatusRow(state, L, doc),
+        renderStackRow(L('第三方中转站授权仓库白名单 (codexRelayAllowedRepos)', 'Third-Party Relay Repo Allowlist (codexRelayAllowedRepos)'), relaySummary, relayControlEl, doc),
+      ],
+      '', doc
+    ),
+    renderSectionL(
+      L, '关键把关节点', 'Checkpoint Triggers',
+      renderSwitchList(L, 'opus-cp', [
+        ['plan', '方案定型门禁', 'Plan Gate', '复杂改造前由审查模型评审架构与边界', 'Review architecture & invariants before large edits', cp.plan !== false],
+        ['risk', '高风险改动审计', 'Risk Diff Gate', '触及核心调度器、Daemon、构建或安全路径时审计', 'Audit edits touching kernel, daemon, build, or security paths', cp.risk !== false],
+        ['debug', '连续报错升级排障', 'Debug Escalation', '命令连续失败 2 次以上时调度审查模型定位根因', 'Escalate to reviewer after >=2 consecutive command errors', cp.debug !== false],
+        ['stop', '收尾 / 发布前终审', 'Pre-Stop Final Audit', '改动规模较大且准备结束前做只读 P0/P1/P2 终审', 'Read-only final audit on substantial diffs before stopping', cp.stop !== false],
+      ], doc),
+      '', doc
+    ),
+    renderSectionL(
+      L, '配额熔断与限流', 'Quota Circuit Breaker',
+      [
+        selectedModel === 'codex'
+          ? renderDescRow(L('当前已选择 Codex：外部 Codex CLI 池独立计费，不消耗 Claude / Gemini 配额（以下水位仅在切回 Carbon / Opus 时生效）。', 'Codex selected: runs on your external Codex CLI pool with 0 Claude / Gemini quota cost (floors below apply only to Carbon / Opus).'), doc)
+          : null,
+        renderSegRowL(L, 'opusGateMinQuota5hPct', `${poolName} 5h 熔断水位`, `${poolName} 5h Floor`, `低于当前审查模型 (${poolName}) 5h 剩余百分比时暂停自动拉起，仅保留手动入口`, `Pause auto-triggers below this ${poolName} 5h remaining %`, percentOptions(['10', '20', '30', '40']), String(p.opusGateMinQuota5hPct ?? 20), 'studio-num', false, doc),
+        renderSegRowL(L, 'opusGateMinQuotaWeeklyPct', `${poolName} 周配额熔断水位`, `${poolName} Weekly Floor`, `低于当前审查模型 (${poolName}) 周剩余百分比时暂停自动拉起`, `Pause auto-triggers below this ${poolName} weekly remaining %`, percentOptions(['10', '15', '25']), String(p.opusGateMinQuotaWeeklyPct ?? 15), 'studio-num', false, doc),
+        renderSegRowL(L, 'opusGateMaxAutoPerSession', '单会话自动把关上限', 'Max Auto Calls / Session', '单次审查固定使用 High 档位，建议保持上限 ≤ 2 以防配额过快消耗', 'High-effort audits only; caps automatic checkpoints per conversation', valueOptions(['1', '2', '3']), String(p.opusGateMaxAutoPerSession ?? 2), 'studio-num', false, doc),
+        renderSwitchRow('opusGateCarbonFallback', 'studio', L('Claude 触底自动切 Carbon', 'Auto-Fallback to Carbon'), L('选择 Opus High 且 Claude 配额触发熔断水位时，自动切换 Gemini 4 Carbon (High) 审查（0 Claude 消耗）', 'When Opus High hits quota floor, automatically fall back to Gemini 4 Carbon (High) with 0 Claude cost'), Boolean(p.opusGateCarbonFallback), doc),
+      ],
+      '', doc
+    ),
+    renderSectionL(
+      L, '原生插件与手动触发', 'Native Plugin & Manual Trigger',
+      renderTools([renderActionBtn('sync-opus-plugin', L('同步审查插件', 'Sync Gate Plugin'), '', {}, doc), renderActionBtn('trigger-opus-gate', L('呼出审查菜单', 'Open Review Menu'), '', {}, doc)], {}, doc),
+      '', doc
+    )
+  );
+}
+
+export function renderL3AutoCompact(p, { L, doc }) {
+  const tr = p.autoCompactTriggers || { longTimer: true, modelRequest: true, highWater: false };
+  return fragmentWithDoc(
+    doc,
+    renderSectionL(
+      L, '自动压缩策略', 'Compaction Policy',
+      [
+        renderSegRowL(L, 'autoCompactMode', '工作模式', 'Execution Mode', '半自动在底栏展示一键建议胶囊；全自动在回合落定且输入框无草稿时直接静默执行 /compact', 'Semi-auto shows a one-click dock pill; Auto runs /compact silently when idle & draft-free', [OPT_OFF, OPT_SEMI_AUTO, OPT_AUTO_FULL], p.autoCompactMode || 'semi', 'studio', false, doc),
+        renderSegRowL(L, 'autoCompactThresholdPct', '长等待触发上下文阈值', 'Long-Wait Context Threshold', '设了长定时器且上下文达到此百分比时触发压缩', 'Trigger compaction when context reaches this % before a long timer', percentOptions(['40', '50', '60', '70']), String(p.autoCompactThresholdPct ?? 50), 'studio-num', false, doc),
+        renderSegRowL(L, 'autoCompactMinWaitSec', '长定时器判定阈值', 'Minimum Timer Wait', '定时器/Cron 间隔达到此时间（Prompt Cache 易过期区间）才介入', 'Minimum timer or cron interval before triggering compaction', [['180', '3m'], ['300', '5m'], ['600', '10m'], ['900', '15m']], String(p.autoCompactMinWaitSec ?? 300), 'studio-num', false, doc),
+      ],
+      '', doc
+    ),
+    renderSectionL(
+      L, '触发条件', 'Triggers',
+      [
+        ...renderSwitchList(L, 'ac-trigger', [
+          ['longTimer', '长定时等待前趁热压缩', 'Before Long Timers / Crons', '在长等待回合结束瞬间趁 Prompt Cache 未过期执行 /compact', 'Compacts right after setting a long wait while Prompt Cache is still warm', tr.longTimer !== false],
+          ['modelRequest', '允许模型主动请求压缩', 'Agent-Requested Compaction', '允许模型在复杂阶段收尾时调用 auto-compact 技能排队压缩', 'Allows the agent to queue end-of-turn compaction via the auto-compact skill', tr.modelRequest !== false],
+          ['highWater', '纯高水位线自动保护', 'Pure High-Water Guard', '无定时器时，只要上下文超过下方高水位阈值也在回合结束后触发', 'Also triggers after any turn exceeding the high-water % below', tr.highWater === true],
+        ], doc),
+        renderSegRowL(L, 'autoCompactHighWaterPct', '高水位保护阈值', 'High-Water Threshold', '仅在开启「纯高水位线自动保护」时生效', 'Active only when Pure High-Water Guard is enabled', [['0', '关闭', 'Off'], ...percentOptions(['75', '80', '85'])], String(p.autoCompactHighWaterPct ?? 0), 'studio-num', false, doc),
+      ],
+      '', doc
+    ),
+    renderSectionL(
+      L, '原生插件与手动触发', 'Native Plugin & Manual Action',
+      renderTools([renderActionBtn('sync-auto-compact-plugin', L('同步原生插件', 'Sync Native Plugin'), '', {}, doc), renderActionBtn('trigger-compact-now', L('立即压缩当前会话', 'Compact Now'), '', {}, doc)], {}, doc),
+      '', doc
+    )
+  );
+}

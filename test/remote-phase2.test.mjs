@@ -726,10 +726,10 @@ test('Phase 2 Carbon P1 regressions: strict opus CAS, projectResources/hashed pr
     assert.match(overview.projects[1].id, /^proj-[0-9a-f]{12}$/);
     assert.equal(overview.projects[1].id.includes('secret-user-path'), false);
 
-    // ws-server.mjs passes explicit UDS timeouts >= studio-bridge budgets
-    const wsServerSrc = fs.readFileSync(path.join(GW_DIR, 'ws-server.mjs'), 'utf8');
-    assert.match(wsServerSrc, /request\(\s*'convo\.resumeState'[\s\S]*?timeoutMs:\s*6500/);
-    assert.match(wsServerSrc, /request\(\s*'studio\.overview'[\s\S]*?timeoutMs:\s*8500/);
+    // ws-router.mjs passes explicit UDS timeouts >= studio-bridge budgets
+    const wsRouterSrc = fs.readFileSync(path.join(GW_DIR, 'ws-router.mjs'), 'utf8');
+    assert.match(wsRouterSrc, /request\(\s*'convo\.resumeState'[\s\S]*?timeoutMs:\s*6500/);
+    assert.match(wsRouterSrc, /request\(\s*'studio\.overview'[\s\S]*?timeoutMs:\s*8500/);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

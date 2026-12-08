@@ -9,6 +9,7 @@ import {
   pickDominantRunningSubkind,
   renderRunningGlyphHtml,
 } from './sidebar-status.mjs';
+import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
 
 const COLLAPSED_PROJS_KEY = 'agy_sbp_collapsed_v1';
 const COLLAPSED_SECS_KEY = 'agy_sbp_sec_collapsed_v1';
@@ -533,7 +534,7 @@ export function createSidebarProjectsModule(rt) {
   }
 
   function ensureSidebarUsageIfNeeded(projects, force = false) {
-    if (typeof window === 'undefined' || typeof window.__agProjectCall !== 'function') return;
+    if (!desktopRpc.isAvailable()) return;
     const projectGroups = {};
     const sigParts = [];
     let hasIds = false;
@@ -551,7 +552,8 @@ export function createSidebarProjectsModule(rt) {
     if (usageInFlightSig === sig) return;
     usageInFlightSig = sig;
     const activeId = hooks.getActiveCascadeId?.() || '';
-    Promise.resolve(window.__agProjectCall('getUsageStats', { projectGroups, activeId, force }, 12000))
+    desktopRpc.studio.usage
+      .get({ projectGroups, activeId, force })
       .then((res) => {
         if (rtState.disposed || !res || !res.ok || !res.byProject) return;
         Object.assign(sidebarUsageMap, res.byProject);
@@ -560,7 +562,6 @@ export function createSidebarProjectsModule(rt) {
         lastSig = '';
         hooks.scheduleSidebarSync?.();
       })
-      .catch(() => {})
       .finally(() => {
         if (usageInFlightSig === sig) usageInFlightSig = '';
       });
