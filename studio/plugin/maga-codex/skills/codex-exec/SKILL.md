@@ -23,9 +23,10 @@ Delegate bounded implementation or surgical refactoring tasks to local OpenAI Co
    - Codex runs strictly with `--sandbox workspace-write` and `approval_policy="never"` (never `--dangerously-bypass-approvals-and-sandbox` or `danger-full-access`).
    - Only one write job may run per worktree at a time (`worktree_busy`), capped at 2 concurrent jobs globally.
 3. **Follow-Up Turns (`codex_resume`)**:
-   - Reuse the returned `session_id` with `codex_resume` in the same linked worktree and explicit `owned_files` scope.
-4. **Post-Run Audit & Independent Verification**:
+   - Reuse the returned `session_id` with `codex_resume` in the same linked worktree and explicit `owned_files` scope for follow-up in-scope coding (do not use `codex_resume` merely to retry verification commands blocked by sandbox restrictions).
+4. **Post-Run Audit, Sandbox-Blocked Checks & Independent Verification**:
    - Inspect `out_of_scope_files`, `protected_path_violations` (`.git/`, `.githooks/`, `.agents/`, `AGENTS.md`, `GEMINI.md`), and `needs_audit`. If `needs_audit` is `true`, inspect `git diff` immediately and revert unauthorized edits.
+   - **Honest `PARTIAL` on Sandbox-Blocked Checks**: When sandbox limits (such as loopback bind `EPERM` or blocked host services) prevent required verification inside `codex_exec`, `status` stays `"PARTIAL"` and `risks_or_notes` separates completed edits/checks from the exact pending host-run commands. Run those pending commands yourself in the worktree rather than auto-treating `"PARTIAL"` as `"DONE"`.
    - **Never trust `status: "DONE"` or `verification` claims blindly**: inspect modified files, run targeted local tests yourself, and invoke an independent Verifier (`maga-fleet` `verifier` or Opus gate) before landing.
 5. **Abort (`codex_cancel`)**:
    - Call `codex_cancel` (`{ job_id }` or `{ job_id: "all" }`) if a run stalls or drifts; entire process trees are terminated cleanly.

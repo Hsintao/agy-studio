@@ -24,12 +24,14 @@ export const CODEX_PLUGIN_FILES = Object.freeze([
   'skills/codex-exec/SKILL.md',
   'mcp/codex-mcp-server.mjs',
   'mcp/lib/codex-policy.mjs',
+  'mcp/lib/codex-review-modes.mjs',
   'mcp/lib/codex-runner.mjs',
   'mcp/lib/codex-sessions.mjs',
   'mcp/lib/codex-exec.mjs',
   'mcp/lib/codex-quota.mjs',
   'mcp/lib/core.gen.mjs',
   'mcp/lib/review-schema.json',
+  'mcp/lib/analysis-schema.json',
   'mcp/lib/exec-schema.json',
 ]);
 

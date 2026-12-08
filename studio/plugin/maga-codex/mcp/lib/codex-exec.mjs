@@ -33,6 +33,7 @@ import {
   estimateCodexCostUsd,
   finalizeJsonlAccumulator,
   probeCodexBinary,
+  reconcileObservedCommands,
   recordActivePid,
   removeActivePid,
   resolveCodexSpawnSpec,
@@ -355,6 +356,7 @@ export function buildCodexExecPrompt(userPrompt, ownedFiles = [], { isResume = f
     '- NEVER modify `.git/`, `.githooks/`, `.agents/`, `AGENTS.md`, or `GEMINI.md` (root or nested).',
     '- NEVER run `git push`, `git reset --hard`, or write outside the worktree.',
     '- Run targeted local verification for your changes and return exact JSON matching the output schema.',
+    '- If sandbox restrictions (e.g. loopback bind EPERM or blocked host services) prevent a required verification check, keep `status: "PARTIAL"` (never report `"DONE"` for unrun required checks) and clearly separate completed edits/checks from the exact host-run verification commands pending for the parent agent inside `risks_or_notes`.',
     '',
     'Owned Files Scope:',
     ...scopeList,
@@ -624,7 +626,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       if (!checked.ok) {
         result = failRun('invalid_exec_schema', { details: checked.details });
       } else {
-        const mergedCmds = [...new Set([...checked.value.commands_run, ...parsedEvents.commands_run].map(redactMaskedOutput).filter(Boolean))];
+        const cmdLedger = reconcileObservedCommands(checked.value.commands_run, parsedEvents.commands_run);
         result = {
           ok: true,
           ...basePost,
@@ -633,7 +635,10 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
           status: checked.value.status,
           summary: checked.value.summary,
           files_modified: checked.value.files_modified,
-          commands_run: mergedCmds,
+          commands_run: cmdLedger.commands_run,
+          ...(cmdLedger.commands_reported_unobserved.length > 0
+            ? { commands_reported_unobserved: cmdLedger.commands_reported_unobserved }
+            : {}),
           verification: checked.value.verification,
           risks_or_notes: sessionBindingWarning
             ? [...checked.value.risks_or_notes, sessionBindingWarning]
