@@ -31,6 +31,6 @@ Run an independent, read-only cross-family backend code review via the `maga-cod
    - **Optional Read-Only Session Continuity**:
      - New calls pass `--ephemeral` by default (`ephemeral: true`). When planning a multi-turn audit or analysis, pass `ephemeral: false` on Turn 1 to receive a server-bound `session_id`.
      - On Turn 2+, pass that `session_id` with the matching `cwd`, `mode`, and provider to continue strictly under `--sandbox read-only`. Resuming fails closed on unknown IDs, cross-mode (`exec` / `code_review` / `analysis`), cross-cwd, or cross-provider mismatches.
-   - Returned `commands_run` automatically merges redacted CLI-observed executions with model self-reports so read-only verification provenance is preserved.
+   - Returned `commands_run` is authoritative from redacted CLI-observed executions (separating any unobserved model self-reports into `commands_reported_unobserved`, and falling back to redacted self-reports only when no CLI commands were observed).
 3. **Abort (`codex_cancel`)**:
    - Call `codex_cancel` (`{ job_id }` or `{ job_id: "all" }`) if a review becomes obsolete or hangs; process groups are terminated cleanly.

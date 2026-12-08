@@ -33,6 +33,7 @@ import {
   estimateCodexCostUsd,
   finalizeJsonlAccumulator,
   probeCodexBinary,
+  reconcileObservedCommands,
   recordActivePid,
   removeActivePid,
   resolveCodexSpawnSpec,
@@ -625,7 +626,7 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
       if (!checked.ok) {
         result = failRun('invalid_exec_schema', { details: checked.details });
       } else {
-        const mergedCmds = [...new Set([...checked.value.commands_run, ...parsedEvents.commands_run].map(redactMaskedOutput).filter(Boolean))];
+        const cmdLedger = reconcileObservedCommands(checked.value.commands_run, parsedEvents.commands_run);
         result = {
           ok: true,
           ...basePost,
@@ -634,7 +635,10 @@ async function executeCodexWriteJob(mode, params = {}, opts = {}) {
           status: checked.value.status,
           summary: checked.value.summary,
           files_modified: checked.value.files_modified,
-          commands_run: mergedCmds,
+          commands_run: cmdLedger.commands_run,
+          ...(cmdLedger.commands_reported_unobserved.length > 0
+            ? { commands_reported_unobserved: cmdLedger.commands_reported_unobserved }
+            : {}),
           verification: checked.value.verification,
           risks_or_notes: sessionBindingWarning
             ? [...checked.value.risks_or_notes, sessionBindingWarning]

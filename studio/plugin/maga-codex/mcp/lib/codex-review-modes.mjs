@@ -179,18 +179,54 @@ export function validateReviewModePayload(mode, obj) {
   return mode === 'analysis' ? validateAnalysisPayload(obj) : validateReviewPayload(obj);
 }
 
-/** Merge authoritative CLI-observed commands first, then deduped model-reported commands, with secret redaction. */
-export function mergeObservedCommands(reportedCommands = [], observedCommands = []) {
+function normalizeCommandList(list) {
   const seen = new Set();
-  const merged = [];
-  const push = (raw) => {
-    if (typeof raw !== 'string') return;
+  const out = [];
+  for (const raw of Array.isArray(list) ? list : []) {
+    if (typeof raw !== 'string') continue;
     const clean = redactMaskedOutput(raw).trim();
-    if (!clean || seen.has(clean) || merged.length >= 128) return;
+    if (!clean || seen.has(clean) || out.length >= 128) continue;
     seen.add(clean);
-    merged.push(clean);
-  };
-  for (const cmd of Array.isArray(observedCommands) ? observedCommands : []) push(cmd);
-  for (const cmd of Array.isArray(reportedCommands) ? reportedCommands : []) push(cmd);
-  return merged;
+    out.push(clean);
+  }
+  return out;
+}
+
+const POSIX_SHELL_WRAPPER_RE = /^(?:\/(?:usr\/)?bin\/(?:ba|z|da|k|a)?sh|(?:ba|z)?sh)\s+-[A-Za-z]*c\s+([\s\S]+)$/;
+const WIN_CMD_WRAPPER_RE = /^(?:cmd(?:\.exe)?)\s+(?:\/[A-Za-z]\s+)*\/c\s+([\s\S]+)$/i;
+
+function unwrapShellCommand(cmd) {
+  const s = String(cmd || '').trim();
+  const m = POSIX_SHELL_WRAPPER_RE.exec(s) || WIN_CMD_WRAPPER_RE.exec(s);
+  if (!m) return null;
+  let inner = m[1].trim();
+  if ((inner.startsWith("'") && inner.endsWith("'")) || (inner.startsWith('"') && inner.endsWith('"'))) {
+    inner = inner.slice(1, -1).trim();
+  }
+  return inner || null;
+}
+
+/**
+ * Reconcile authoritative CLI-observed commands against model self-reports with secret redaction.
+ * When CLI observations exist, `commands_run` contains ONLY observed commands and any extra
+ * model-reported entries are separated into `commands_reported_unobserved`. When no CLI
+ * command events were observed, `commands_run` falls back to redacted model self-reports.
+ */
+export function reconcileObservedCommands(reportedCommands = [], observedCommands = []) {
+  const observed = normalizeCommandList(observedCommands);
+  const reported = normalizeCommandList(reportedCommands);
+  if (observed.length === 0) {
+    return { commands_run: reported, commands_reported_unobserved: [] };
+  }
+  const observedSet = new Set(observed);
+  for (const cmd of observed) {
+    const inner = unwrapShellCommand(cmd);
+    if (inner) observedSet.add(inner);
+  }
+  const unobserved = reported.filter((cmd) => {
+    if (observedSet.has(cmd)) return false;
+    const inner = unwrapShellCommand(cmd);
+    return !inner || !observedSet.has(inner);
+  });
+  return { commands_run: observed, commands_reported_unobserved: unobserved };
 }

@@ -22,8 +22,8 @@ import {
   DEFAULT_REVIEW_SCHEMA_PATH,
   VALID_REVIEW_MODES,
   buildCodexReviewPrompt,
-  mergeObservedCommands,
   normalizeReviewMode,
+  reconcileObservedCommands,
   resolveReviewSchemaPath,
   validateAnalysisPayload,
   validateReviewModePayload,
@@ -44,8 +44,8 @@ export {
   DEFAULT_REVIEW_SCHEMA_PATH,
   VALID_REVIEW_MODES,
   buildCodexReviewPrompt,
-  mergeObservedCommands,
   normalizeReviewMode,
+  reconcileObservedCommands,
   resolveReviewSchemaPath,
   validateAnalysisPayload,
   validateReviewModePayload,
@@ -449,7 +449,16 @@ export async function runCodexReview(params = {}, opts = {}) {
       base_url: access.transport?.baseUrl || '',
     }, { ...opts, fsMod });
     if (!bindingCheck.ok) {
-      return { ok: false, error: bindingCheck.code, code: bindingCheck.code, message: bindingCheck.message, session_id: sessionId };
+      let msg = bindingCheck.message;
+      if (bindingCheck.code === 'session_mode_mismatch') {
+        const boundMode = bindingCheck.binding?.mode || '';
+        if (boundMode === 'analysis' || boundMode === 'code_review') {
+          msg = `${msg} Pass mode: "${boundMode}" to resume this read-only session.`;
+        } else if (boundMode === 'exec') {
+          msg = `${msg} Use codex_resume in the bound worktree instead.`;
+        }
+      }
+      return { ok: false, error: bindingCheck.code, code: bindingCheck.code, message: msg, session_id: sessionId };
     }
     if (activeSessions.has(sessionId)) {
       return { ok: false, error: 'session_busy', code: 'session_busy', message: `Codex session '${sessionId}' is already active.`, session_id: sessionId };
@@ -587,7 +596,7 @@ export async function runCodexReview(params = {}, opts = {}) {
       if (!checked.ok) {
         result = fail(reviewMode === 'analysis' ? 'invalid_analysis_schema' : 'invalid_review_schema', { details: checked.details });
       } else {
-        const mergedCmds = mergeObservedCommands(checked.value.commands_run, parsedEvents.commands_run);
+        const cmdLedger = reconcileObservedCommands(checked.value.commands_run, parsedEvents.commands_run);
         result = {
           ok: true,
           job_id: jobId,
@@ -595,7 +604,10 @@ export async function runCodexReview(params = {}, opts = {}) {
           model,
           reasoning_effort: effort,
           ...checked.value,
-          commands_run: mergedCmds,
+          commands_run: cmdLedger.commands_run,
+          ...(cmdLedger.commands_reported_unobserved.length > 0
+            ? { commands_reported_unobserved: cmdLedger.commands_reported_unobserved }
+            : {}),
           ...(sessionBindingWarning && reviewMode === 'analysis' ? { open_risks: [...checked.value.open_risks, sessionBindingWarning] } : {}),
           git_stat: gitStat,
           usage,

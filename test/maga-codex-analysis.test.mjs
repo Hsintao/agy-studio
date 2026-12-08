@@ -22,8 +22,8 @@ const {
   DEFAULT_REVIEW_SCHEMA_PATH,
   VALID_REVIEW_MODES,
   buildCodexReviewPrompt,
-  mergeObservedCommands,
   normalizeReviewMode,
+  reconcileObservedCommands,
   resolveReviewSchemaPath,
   validateAnalysisPayload,
   validateReviewModePayload,
@@ -212,14 +212,31 @@ test('codex-review-modes: mode normalization, schema routing, analysis validatio
   );
 
   const fakeSecret = ['sk', 'SECRET_CMD_TOKEN_99999'].join('-');
-  const merged = mergeObservedCommands(
+  const reconciled = reconcileObservedCommands(
     ['git status --short', `curl -H "Authorization: Bearer ${fakeSecret}"`, 'node --version'],
     ['git status --short', `env KEY=${fakeSecret} git diff`]
   );
-  assert.equal(merged[0], 'git status --short');
-  assert.equal(merged.length, 4);
-  assert.equal(merged.some((c) => c.includes(fakeSecret)), false);
-  assert.equal(merged[3], 'node --version');
+  assert.equal(reconciled.commands_run.length, 2);
+  assert.equal(reconciled.commands_run[0], 'git status --short');
+  assert.equal(reconciled.commands_run.join('\n').includes(fakeSecret), false);
+  assert.equal(reconciled.commands_reported_unobserved.length, 2);
+  assert.match(reconciled.commands_reported_unobserved[0], /Bearer \*\*\*/);
+  assert.equal(reconciled.commands_reported_unobserved[1], 'node --version');
+  assert.equal(reconciled.commands_reported_unobserved.join('\n').includes(fakeSecret), false);
+
+  const fallbackOnly = reconcileObservedCommands(['node --test', `Bearer ${fakeSecret}`], []);
+  assert.equal(fallbackOnly.commands_run.length, 2);
+  assert.equal(fallbackOnly.commands_run[0], 'node --test');
+  assert.equal(fallbackOnly.commands_run.join('\n').includes(fakeSecret), false);
+  assert.deepEqual(fallbackOnly.commands_reported_unobserved, []);
+
+  // Shell-wrapped observed commands (e.g. Codex `/bin/zsh -lc 'cat hello.txt'`) cover bare model-reported commands without flagging false unobserved entries
+  const shellWrapped = reconcileObservedCommands(
+    ['cat hello.txt', 'fabricated-test-cmd'],
+    ["/bin/zsh -lc 'cat hello.txt'"]
+  );
+  assert.deepEqual(shellWrapped.commands_run, ["/bin/zsh -lc 'cat hello.txt'"]);
+  assert.deepEqual(shellWrapped.commands_reported_unobserved, ['fabricated-test-cmd']);
 });
 
 test('runCodexReview: analysis mode, observed commands_run ledger, telemetry & invalid_analysis_schema', async () => {
@@ -254,7 +271,7 @@ test('runCodexReview: analysis mode, observed commands_run ledger, telemetry & i
               verified_evidence: [{ claim: 'Read-only resume supported', source: 'codex exec resume --help', finding: 'Confirmed' }],
               recommendations: ['Keep --ephemeral default'],
               open_risks: [],
-              commands_run: [],
+              commands_run: ['git diff --stat', 'fabricated-unobserved-cmd'],
             }), 'utf8');
             child.stdout.end();
             child.emit('close', 0, null);
@@ -278,11 +295,12 @@ test('runCodexReview: analysis mode, observed commands_run ledger, telemetry & i
     assert.equal(capturedArgs[capturedArgs.indexOf('--sandbox') + 1], 'read-only');
     assert.match(capturedStdin, /Analysis Request:\nEvaluate design tradeoffs/);
 
-    // Observed commands ledger populated & redacted even when model self-reported []
+    // Observed commands ledger is authoritative; unobserved model self-reports are separated (and both redacted)
     assert.equal(res.commands_run.length, 2);
     assert.equal(res.commands_run[0], 'git diff --stat');
     assert.match(res.commands_run[1], /Bearer \*\*\*/);
     assert.equal(res.commands_run.join('\n').includes(secretTok), false);
+    assert.deepEqual(res.commands_reported_unobserved, ['fabricated-unobserved-cmd']);
 
     // Telemetry records kind: 'analysis' and evidence_count, and summarizeCodexTelemetry aggregates it under reviewRuns
     const telemetryLines = fs.readFileSync(path.join(sb.stateDir, 'codex-telemetry.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
@@ -362,7 +380,7 @@ test('runCodexReview: read-only session_id persistence, resume argv order & fail
               verified_evidence: [{ claim: 'A', source: 'src/index.mjs:1', finding: 'ok' }],
               recommendations: ['Inspect B'],
               open_risks: [],
-              commands_run: [],
+              commands_run: ['git diff --stat', 'fabricated-unobserved-cmd'],
             }), 'utf8');
             child.stdout.end();
             child.emit('close', 0, null);
@@ -398,7 +416,7 @@ test('runCodexReview: read-only session_id persistence, resume argv order & fail
               verified_evidence: [{ claim: 'B', source: 'src/index.mjs:1', finding: 'confirmed' }],
               recommendations: [],
               open_risks: [],
-              commands_run: [],
+              commands_run: ['git diff --stat', 'fabricated-unobserved-cmd'],
             }), 'utf8');
             child.stdout.end();
             child.emit('close', 0, null);
@@ -449,6 +467,7 @@ test('runCodexReview: read-only session_id persistence, resume argv order & fail
     const crossDefault = await runCodexReview({ cwd: sb.repoA, prompt: 'X', session_id: sid }, { ...baseOpts, spawnFn: guardSpawn });
     assert.equal(crossDefault.ok, false);
     assert.equal(crossDefault.error, 'session_mode_mismatch');
+    assert.match(crossDefault.message, /Pass mode: "analysis"/);
 
     // 4. Cross-mode: exec session -> codex_review (both modes)
     const execSid = '019d_exec_bound_session_001';

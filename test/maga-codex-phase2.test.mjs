@@ -530,7 +530,8 @@ test('codex-exec: delta snapshot, porcelain -z renames, scope audit, 5 gates, mu
     assert.deepEqual(execRes.protected_path_violations, ['AGENTS.md']);
     assert.equal(execRes.scope_clean, false);
     assert.equal(execRes.needs_audit, true);
-    assert.deepEqual(execRes.commands_run, ['node --test', 'node --check src/app.mjs']);
+    assert.deepEqual(execRes.commands_run, ['node --check src/app.mjs']);
+    assert.deepEqual(execRes.commands_reported_unobserved, ['node --test']);
     assert.equal(JSON.stringify(execRes).includes('RAW_EXEC_COT_SECRET'), false);
 
     const boundAfterExec = getCodexSessionBinding('0194f1a2-3b4c-7d8e-9f01-23456789abcd', { stateDir: sb.stateDir });
