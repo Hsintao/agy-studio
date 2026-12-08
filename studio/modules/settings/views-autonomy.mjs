@@ -44,7 +44,7 @@ export function renderAutonomyProfileSection(p, { state, L, doc } = {}) {
     ['fleet', L('Fleet · 舰队', 'Fleet'), '', L('多仓重度并行，非阻断复核建议与热瘦身', 'Multi-repo parallel · Review suggestions & hot compact'), L('非阻断审查 · 80% 热压缩', 'Non-blocking review · 80% compact')],
   ];
   const modeLbl = (m) => (m === 'auto' ? L('自动', 'Auto') : m === 'off' ? L('关', 'Off') : L('半自动', 'Semi'));
-  const modelLbl = p.opusGateModel === 'carbon' ? 'Carbon High' : p.opusGateModel === 'codex' ? 'Codex' : 'Opus High';
+  const modelLbl = p.opusGateModel === 'codex' ? 'Codex' : 'Opus High';
   const acMin = Math.max(1, Math.round((p.autoCompactMinWaitSec ?? 300) / 60));
   const advSummary = `${L('审查', 'Review')}: ${modeLbl(p.opusGateMode)} · ${L('压缩', 'Compact')}: ${modeLbl(p.autoCompactMode)} · ${L('锁与换窗', 'Locks')}: ${p.anchorsMode === 'off' ? L('关', 'Off') : L('开', 'On')}`;
 
@@ -62,7 +62,7 @@ export function renderAutonomyProfileSection(p, { state, L, doc } = {}) {
           L, 'opusGateModel', '审查模型 (High)', 'Review Model (High)',
           '跨模型把关默认模型，切换档位时保留你的选择',
           'Preferred reviewer model; preserved across profile switches',
-          REVIEW_MODELS, p.opusGateModel === 'carbon' ? 'carbon' : p.opusGateModel === 'codex' ? 'codex' : 'opus', 'studio', false, doc
+          REVIEW_MODELS, p.opusGateModel === 'codex' ? 'codex' : 'opus', 'studio', false, doc
         ),
         renderDrillRow(
           'models-opus-gate',
@@ -163,7 +163,7 @@ export function renderAutonomyProfileSection(p, { state, L, doc } = {}) {
   );
 }
 
-function renderCodexStatusRow(state, L, doc) {
+export function renderCodexStatusRow(state, L, doc) {
   const cs = state?.codexStatus || null;
   const loading = Boolean(state?.codexLoading);
   let badgeTone = 'muted';
@@ -398,11 +398,8 @@ function renderCodexChannelConfigRows(state, L, doc) {
   return [authModeRow, modelRow, effortRow, modeDetailRow];
 }
 
-export function renderL3OpusGate(p, { state, L, activeRepoPath, doc } = {}) {
-  const cp = p.opusGateCheckpoints || { plan: true, risk: true, debug: true, stop: true };
-  const selectedModel = p.opusGateModel === 'carbon' ? 'carbon' : p.opusGateModel === 'codex' ? 'codex' : 'opus';
-  const poolName = selectedModel === 'carbon' ? 'Gemini' : selectedModel === 'codex' ? 'Codex CLI' : 'Claude';
-  const relayRepos = Array.isArray(p.codexRelayAllowedRepos) ? p.codexRelayAllowedRepos : [];
+export function renderL3Codex(p, { state, L, activeRepoPath, doc } = {}) {
+  const relayRepos = Array.isArray(p?.codexRelayAllowedRepos) ? p.codexRelayAllowedRepos : [];
   const currentRepo = normalizeRepoAllowlistPath(typeof activeRepoPath === 'string' ? activeRepoPath : resolveActiveWorkspacePath());
   const isCurrentAllowed = Boolean(currentRepo && relayRepos.some((repo) => isSameRepoAllowlistPath(repo, currentRepo)));
 
@@ -437,6 +434,28 @@ export function renderL3OpusGate(p, { state, L, activeRepoPath, doc } = {}) {
   return fragmentWithDoc(
     doc,
     renderSectionL(
+      L, '渠道与认证配置', 'Channel & Auth',
+      [
+        renderCodexStatusRow(state, L, doc),
+        ...renderCodexChannelConfigRows(state, L, doc),
+      ],
+      '', doc
+    ),
+    renderSectionL(
+      L, '中转站仓库白名单', 'Relay Repo Allowlist',
+      renderStackRow(L('第三方中转站授权仓库白名单 (codexRelayAllowedRepos)', 'Third-Party Relay Repo Allowlist (codexRelayAllowedRepos)'), relaySummary, relayControlEl, doc),
+      '', doc
+    )
+  );
+}
+
+export function renderL3OpusGate(p, { L, doc } = {}) {
+  const cp = p.opusGateCheckpoints || { plan: true, risk: true, debug: true, stop: true };
+  const selectedModel = p.opusGateModel === 'codex' ? 'codex' : 'opus';
+
+  return fragmentWithDoc(
+    doc,
+    renderSectionL(
       L, '协同策略', 'Orchestration Policy',
       [
         renderSegRowL(
@@ -447,23 +466,10 @@ export function renderL3OpusGate(p, { state, L, activeRepoPath, doc } = {}) {
         ),
         renderSegRowL(
           L, 'opusGateModel', '审查模型 (锁定 High)', 'Review Model (High)',
-          '选择关键节点把关模型（Carbon / Opus 固定 High 并受配额熔断；Codex 调用外部 Codex CLI 只读审查）',
-          'Choose checkpoint reviewer (Carbon / Opus use High + quota breaker; Codex dispatches read-only external Codex CLI)',
+          '选择关键节点把关模型（Opus 固定 High 并受配额熔断；Codex 调用外部 Codex CLI 只读审查）',
+          'Choose checkpoint reviewer (Opus uses High + quota breaker; Codex dispatches read-only external Codex CLI)',
           REVIEW_MODELS, selectedModel, 'studio', false, doc
         ),
-      ],
-      '', doc
-    ),
-    renderSectionL(
-      L, 'Codex CLI 插件 (Opt-in)', 'Codex CLI Plugin (Opt-in)',
-      [
-        ...renderSwitchList(L, 'studio', [
-          ['codexPluginEnabled', '启用 maga-codex 只读审查插件', 'Enable maga-codex Review Plugin', '默认关闭（Opt-in）。启用后注册只读 MCP 工具 codex_review，复用本机 ~/.codex/ 登录态，绝不复制 auth.json', 'Off by default (opt-in). Syncs read-only codex_review MCP tool reusing local ~/.codex/ auth without copying secrets', Boolean(p.codexPluginEnabled)],
-          ['codexExecEnabled', '启用 codex_exec 工作树隔离执行 (Phase 2)', 'Enable codex_exec Worktree Execution (Phase 2)', '默认关闭。需同时开启上方插件；仅在独立 Git worktree 非受保护分支内以 --sandbox workspace-write 执行并自动做范围审计', 'Off by default. Requires plugin enabled; runs only inside linked non-protected Git worktrees under --sandbox workspace-write with diff scope audit', Boolean(p.codexExecEnabled)],
-        ], doc),
-        renderCodexStatusRow(state, L, doc),
-        ...renderCodexChannelConfigRows(state, L, doc),
-        renderStackRow(L('第三方中转站授权仓库白名单 (codexRelayAllowedRepos)', 'Third-Party Relay Repo Allowlist (codexRelayAllowedRepos)'), relaySummary, relayControlEl, doc),
       ],
       '', doc
     ),
@@ -478,15 +484,14 @@ export function renderL3OpusGate(p, { state, L, activeRepoPath, doc } = {}) {
       '', doc
     ),
     renderSectionL(
-      L, '配额熔断与限流', 'Quota Circuit Breaker',
+      L, 'Claude Opus 配额熔断', 'Claude Opus Quota Circuit Breaker',
       [
         selectedModel === 'codex'
-          ? renderDescRow(L('当前已选择 Codex：外部 Codex CLI 池独立计费，不消耗 Claude / Gemini 配额（以下水位仅在切回 Carbon / Opus 时生效）。', 'Codex selected: runs on your external Codex CLI pool with 0 Claude / Gemini quota cost (floors below apply only to Carbon / Opus).'), doc)
+          ? renderDescRow(L('当前已选择 Codex：外部 Codex CLI 独立运行，不消耗 Claude 配额；以下 Claude 熔断水位仅在切回 Opus High 时生效。', 'Codex selected: external Codex CLI runs independently with 0 Claude quota cost; Claude floors below apply only when switching back to Opus High.'), doc)
           : null,
-        renderSegRowL(L, 'opusGateMinQuota5hPct', `${poolName} 5h 熔断水位`, `${poolName} 5h Floor`, `低于当前审查模型 (${poolName}) 5h 剩余百分比时暂停自动拉起，仅保留手动入口`, `Pause auto-triggers below this ${poolName} 5h remaining %`, percentOptions(['10', '20', '30', '40']), String(p.opusGateMinQuota5hPct ?? 20), 'studio-num', false, doc),
-        renderSegRowL(L, 'opusGateMinQuotaWeeklyPct', `${poolName} 周配额熔断水位`, `${poolName} Weekly Floor`, `低于当前审查模型 (${poolName}) 周剩余百分比时暂停自动拉起`, `Pause auto-triggers below this ${poolName} weekly remaining %`, percentOptions(['10', '15', '25']), String(p.opusGateMinQuotaWeeklyPct ?? 15), 'studio-num', false, doc),
+        renderSegRowL(L, 'opusGateMinQuota5hPct', 'Claude 5h 熔断水位', 'Claude 5h Floor', '当 Opus High 低于此 5h 剩余百分比时暂停自动拉起（不切换替代模型），仅保留手动触发入口', 'When Opus High hits this 5h remaining %, auto-triggers pause without substituting another model, preserving manual entry', percentOptions(['10', '20', '30', '40']), String(p.opusGateMinQuota5hPct ?? 20), 'studio-num', false, doc),
+        renderSegRowL(L, 'opusGateMinQuotaWeeklyPct', 'Claude 周配额熔断水位', 'Claude Weekly Floor', '当 Opus High 低于此周剩余百分比时暂停自动拉起（不切换替代模型），仍可手动触发', 'Pause auto-triggers below this Claude weekly remaining % without model substitution; manual entry stays open', percentOptions(['10', '15', '25']), String(p.opusGateMinQuotaWeeklyPct ?? 15), 'studio-num', false, doc),
         renderSegRowL(L, 'opusGateMaxAutoPerSession', '单会话自动把关上限', 'Max Auto Calls / Session', '单次审查固定使用 High 档位，建议保持上限 ≤ 2 以防配额过快消耗', 'High-effort audits only; caps automatic checkpoints per conversation', valueOptions(['1', '2', '3']), String(p.opusGateMaxAutoPerSession ?? 2), 'studio-num', false, doc),
-        renderSwitchRow('opusGateCarbonFallback', 'studio', L('Claude 触底自动切 Carbon', 'Auto-Fallback to Carbon'), L('选择 Opus High 且 Claude 配额触发熔断水位时，自动切换 Gemini 4 Carbon (High) 审查（0 Claude 消耗）', 'When Opus High hits quota floor, automatically fall back to Gemini 4 Carbon (High) with 0 Claude cost'), Boolean(p.opusGateCarbonFallback), doc),
       ],
       '', doc
     ),

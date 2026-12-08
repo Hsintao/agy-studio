@@ -40,6 +40,8 @@ import {
   renderSubagentMenu,
 } from '../studio/modules/subagent/pills.mjs';
 import { createStudioSettingsRuntime } from '../studio/modules/studio-settings.mjs';
+import { REVIEW_MODELS } from '../studio/modules/settings/ui-primitives.mjs';
+import { getViewMeta, renderL3OpusGate } from '../studio/modules/settings/views.mjs';
 import { DEFAULT_STUDIO_PREFS } from '../studio/shared/prefs-schema.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -365,13 +367,16 @@ test('Pure-DOM Studio Settings Runtime navigates all L1/L2/L3 views cleanly with
     rt.openDrawer();
     const drawer = doc.getElementById('agy-maga-settings-drawer');
     assert.ok(drawer.querySelector('.agy-ms-profile-grid'));
+    assert.match(drawer.querySelector('[data-ms-nav="models"]')?.textContent || '', /Models & Agents/);
 
     const viewRoutes = [
-      ['models', '.agy-ms-preview-stage'],
+      ['models', '[data-ms-nav="models-codex"]'],
+      ['models-codex', '[data-ms-codex-channel="1"]'],
       ['models-tiers', '[data-ms-action="reset-tiers"]'],
       ['models-hidden', '[data-ms-action="show-all-models"]'],
       ['models-opus-gate', '[data-ms-seg-key="opusGateMode"]'],
-      ['stream', '.agy-ms-stream-preview'],
+      ['models-theme', '.agy-ms-preview-stage'],
+      ['stream', '[data-ms-nav="stream-auto-compact"]'],
       ['stream-auto-compact', '[data-ms-seg-key="autoCompactMode"]'],
       ['workspace', '[data-ms-key="overviewUsageEnabled"]'],
       ['workspace-ai-suggestions', '[data-ms-ai-input="apiKey"]'],
@@ -383,8 +388,32 @@ test('Pure-DOM Studio Settings Runtime navigates all L1/L2/L3 views cleanly with
     for (const [viewName, expectedSel] of viewRoutes) {
       rt.pushView(viewName);
       assert.ok(drawer.querySelector(expectedSel), `view ${viewName} should render ${expectedSel}`);
+      if (viewName === 'models') {
+        assert.equal(drawer.querySelector('.agy-ms-preview-stage'), null, 'models L2 should not mount FX preview stage');
+        assert.ok(drawer.querySelector('[data-ms-nav="models-opus-gate"]'));
+        assert.ok(drawer.querySelector('[data-ms-nav="models-theme"]'));
+      }
+      if (viewName === 'models-theme') {
+        assert.ok(drawer.querySelector('[data-agy-fx-preview="1"]'), 'models-theme L3 mounts live FX preview');
+      }
+      if (viewName === 'stream') {
+        assert.ok(drawer.querySelector('.agy-ms-stream-preview'));
+      }
       assert.ok(rt.popView(), `view ${viewName} should pop cleanly`);
     }
+
+    assert.equal(REVIEW_MODELS.length, 2);
+    assert.deepEqual(REVIEW_MODELS, [['opus', 'Opus High'], ['codex', 'Codex']]);
+    assert.deepEqual(getViewMeta('models', (zh) => zh), { title: '模型与协同', parent: 'AGY Studio 设置' });
+    assert.deepEqual(getViewMeta('models-codex', (_z, en) => en), { title: 'GPT / Codex Channel & Auth', parent: 'Models & Agents' });
+    assert.deepEqual(getViewMeta('models-theme', (_z, en) => en), { title: 'Capsule & Effort Bar UI', parent: 'Models & Agents' });
+    assert.deepEqual(getViewMeta('models-opus-gate', (_z, en) => en), { title: 'Review Checkpoints & Floors', parent: 'Models & Agents' });
+    assert.deepEqual(getViewMeta('stream-auto-compact', (_z, en) => en), { title: 'Auto-Compact', parent: 'Conversation & Stream' });
+
+    const gateHost = doc.createElement('div');
+    gateHost.appendChild(renderL3OpusGate({ opusGateModel: 'opus', opusGateCarbonFallback: true }, { L: (_z, e) => e, doc }));
+    assert.equal(gateHost.querySelector('[data-ms-key="opusGateCarbonFallback"]'), null);
+    assert.equal(gateHost.querySelector('[data-ms-seg-val="carbon"]'), null);
 
     rt.dispose();
   });

@@ -10,7 +10,7 @@ function normalizePosixRel(raw) {
 }
 
 /**
- * Enforces daily & weekly Claude Opus budget discipline with fallback to Gemini 4 Carbon (High).
+ * Enforces daily & weekly Claude Opus budget discipline without substituting another model.
  */
 export function checkOpusBudget(quotaState, opts = {}) {
   const dailyCallsUsed = Number(opts.dailyCallsUsed ?? 0);
@@ -42,7 +42,7 @@ export function checkOpusBudget(quotaState, opts = {}) {
   const allowed = reasons.length === 0;
   return {
     allowed,
-    recommendedModel: allowed ? 'claude-opus-5-5-high' : 'gemini-4-carbon-high',
+    recommendedModel: allowed ? 'claude-opus-5-5-high' : null,
     reasons,
   };
 }

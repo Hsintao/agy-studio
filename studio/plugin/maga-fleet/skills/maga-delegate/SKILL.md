@@ -5,7 +5,7 @@ description: Seamless parallel & clean-context subagent playbook (scout, runner,
 
 # MAGA Seamless Subagent Delegation (`maga-delegate`)
 
-Delegate BOTH parallel work AND noisy single-thread loops via `invoke_subagent` to keep the main context clean, fast, and responsive (both on direct single-model parents such as `Gemini 4 Carbon (High)` / `Neon (XHigh)` and inside `/plan` / Orchestrator). Reserve `swarm` strictly for `opus-gate` checkpoints (using `opus-gate` reviewer models per its skill) or explicit user `/swarm` (best suited for `>=3` cleanly decoupled parallel lanes)—on user `/swarm`, **always pin an explicit `model`** (`gemini-4-neon-high` for authors, `gemini-4-hydrogen-xhigh` for verifiers; never omit `model` and risk inheriting `Carbon`/`Opus`) and avoid `workspace: "share"` on repos that rely on gitignored `.env`, datasets, checkpoints, or local venvs.
+Delegate BOTH parallel work AND noisy single-thread loops via `invoke_subagent` to keep the main context clean, fast, and responsive (both on direct single-model parents such as `Gemini 4 Neon (XHigh)` / `Claude Opus 5.5 (High)` and inside `/plan` / Orchestrator). Reserve `swarm` strictly for `opus-gate` checkpoints (using `opus-gate` reviewer models per its skill) or explicit user `/swarm` (best suited for `>=3` cleanly decoupled parallel lanes)—on user `/swarm`, **always pin an explicit `model`** (`gemini-4-neon-high` for authors, `gemini-4-carbon-high` for verifiers; never omit `model` and risk inheriting `Opus`) and avoid `workspace: "share"` on repos that rely on gitignored `.env`, datasets, checkpoints, or local venvs.
 
 ## 1. Role Selection & Concurrency Caps
 
@@ -14,7 +14,7 @@ Delegate BOTH parallel work AND noisy single-thread loops via `invoke_subagent` 
 | `scout` | `flash` | `5` | Read-only unknown-location / `>=5`-file/cross-branch exploration, log/CI triage, read-only SSH status, and `search_web` external docs/references. |
 | `runner` | `pro` | `1–2` | Single-thread `run->fix` loops (`>=3` tries or heavy logs: remote SSH/container/batch smoke, env debugging, build/test fix loops). Long async waits stay in parent via native timers. |
 | `worker` | `pro` | `3` soft (`5` if disjoint) | Parallel implementation of independent modules, tests, or batch configs with disjoint `Owned files`. |
-| `verifier` | `pro` | `1–2` | Independent read-only diff scope audit (verify no silent core logic/eval/metric mutation), `run_id` provenance check, and final verification. |
+| `verifier` | `inherit` | `1–2` | Independent read-only diff scope audit (verify no silent core logic/eval/metric mutation), `run_id` provenance check, and final verification. Inherits parent frontier model on Gemini sessions; when parent is already Claude Opus, pass `Model: "pro"` for routine mechanical scope/test checks to preserve Claude quota, and use `codex_review` for deep cross-family backend audits when `maga-codex` is enabled. |
 
 **Hard total concurrency ceiling**: at most `5` active subagents per turn (`max_depth = 1`). Never `fork` or dump full chat history; write a self-contained scoped brief.
 

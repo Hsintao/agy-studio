@@ -560,7 +560,8 @@ function collectReviewItems(convoById, convWtMap, catalog, opts = {}) {
         cidsWithProposal.add(cid);
         const binding = resolveAuthorizedBindingForCid(cid, convWtMap, catalog);
         const rawModelHint =
-          prop.reviewerModel || (String(prop.recommendedModelId || '').toLowerCase().includes('carbon') ? 'carbon' : 'opus');
+          prop.reviewerModel ||
+          (String(prop.recommendedModelId || '').toLowerCase().includes('codex') ? 'codex' : 'opus');
         const spec = resolveReviewerSpec(rawModelHint);
         const diffHash = sanitizeInline(prop.diffHash || '', 64);
         const keyPart = diffHash || `ts-${ts}`;

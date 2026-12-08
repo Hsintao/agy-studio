@@ -36,13 +36,6 @@ const REVIEWER_MODELS = Object.freeze({
     label: 'Claude Opus 5.5 (High)',
     pool: 'claude',
   }),
-  carbon: Object.freeze({
-    key: 'carbon',
-    modelId: 'gemini-4-carbon-high',
-    workerName: 'review-carbon',
-    label: 'Gemini 4 Carbon (High)',
-    pool: 'gemini',
-  }),
   codex: Object.freeze({
     key: 'codex',
     modelId: 'codex-cli',
@@ -52,11 +45,13 @@ const REVIEWER_MODELS = Object.freeze({
   }),
 });
 
+export function normalizeReviewerModel(raw) {
+  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  return s === 'codex' ? 'codex' : 'opus';
+}
+
 export function resolveReviewerSpec(rawModel) {
-  const s = typeof rawModel === 'string' ? rawModel.trim().toLowerCase() : '';
-  if (s === 'carbon') return REVIEWER_MODELS.carbon;
-  if (s === 'codex') return REVIEWER_MODELS.codex;
-  return REVIEWER_MODELS.opus;
+  return REVIEWER_MODELS[normalizeReviewerModel(rawModel)];
 }
 
 export function isSelfOrHigherModel(reviewerKey, currentModelName) {
@@ -64,9 +59,6 @@ export function isSelfOrHigherModel(reviewerKey, currentModelName) {
   if (key === 'codex') return false;
   const m = String(currentModelName || '').trim();
   if (!m) return false;
-  if (key === 'carbon') {
-    return /carbon|opus/i.test(m);
-  }
   return /opus/i.test(m);
 }
 
@@ -114,13 +106,8 @@ export function loadPrefs(prefsPath) {
   }
   return {
     opusGateMode,
-    opusGateModel: ['carbon', 'opus', 'codex'].includes(raw.opusGateModel)
-      ? raw.opusGateModel
-      : DEFAULT_PREFS.opusGateModel,
-    opusGateCarbonFallback:
-      typeof raw.opusGateCarbonFallback === 'boolean'
-        ? raw.opusGateCarbonFallback
-        : Boolean(DEFAULT_PREFS.opusGateCarbonFallback),
+    opusGateModel: normalizeReviewerModel(raw.opusGateModel),
+    opusGateCarbonFallback: false,
     opusGateMinQuota5hPct: clampInt(raw.opusGateMinQuota5hPct, 5, 80, DEFAULT_PREFS.opusGateMinQuota5hPct),
     opusGateMinQuotaWeeklyPct: clampInt(raw.opusGateMinQuotaWeeklyPct, 5, 60, DEFAULT_PREFS.opusGateMinQuotaWeeklyPct),
     opusGateMaxAutoPerSession: clampInt(raw.opusGateMaxAutoPerSession, 1, 5, DEFAULT_PREFS.opusGateMaxAutoPerSession),
@@ -150,83 +137,60 @@ export function resolveQuotaSnapshot(quotaPath) {
   };
 }
 
-export function evaluateQuotaPolicy(prefs, quota, evalOpts = {}) {
+export function evaluateQuotaPolicy(prefs, quota) {
   const spec = resolveReviewerSpec(prefs.opusGateModel);
   if (spec.key === 'codex') {
     return {
       healthy: true,
+      quotaBlocked: false,
+      downgradedTo: null,
       recommendedTier: 'high',
       reviewerModel: spec.key,
+      effectiveModel: spec.key,
       recommendedModelId: spec.modelId,
       workerName: spec.workerName,
       label: spec.label,
       quotaPool: 'codex',
       pool5hPct: null,
       poolWeeklyPct: null,
+      useFallback: false,
       carbonSelfBlocked: false,
       fallbackAvailable: false,
       fallbackFrom: '',
       fallbackReason: '',
-      fallbackModel: '',
+      fallbackModel: null,
       fallbackModelId: '',
       fallbackWorkerName: '',
     };
   }
-  const isPoolHealthy = (poolKey) => {
-    const p5h = poolKey === 'gemini' ? quota.gemini5hPct : quota.claude5hPct;
-    const pWk = poolKey === 'gemini' ? quota.geminiWeeklyPct : quota.claudeWeeklyPct;
-    return (
-      (p5h === null || p5h >= prefs.opusGateMinQuota5hPct) &&
-      (pWk === null || pWk >= prefs.opusGateMinQuotaWeeklyPct)
-    );
-  };
-  const pool5hPct = spec.pool === 'gemini' ? quota.gemini5hPct : quota.claude5hPct;
-  const poolWeeklyPct = spec.pool === 'gemini' ? quota.geminiWeeklyPct : quota.claudeWeeklyPct;
-  const primaryHealthy = isPoolHealthy(spec.pool);
-  const geminiHealthy = isPoolHealthy('gemini');
-  const currentModelName = typeof evalOpts === 'object' && evalOpts ? String(evalOpts.currentModelName || '') : '';
-  const carbonSelfBlocked = isSelfOrHigherModel('carbon', currentModelName);
-  const fallbackAvailable = spec.key === 'opus' && !primaryHealthy && geminiHealthy && !carbonSelfBlocked;
-  const shouldAutoFallback = Boolean(prefs.opusGateCarbonFallback) && fallbackAvailable;
+  const pool5hPct = quota.claude5hPct;
+  const poolWeeklyPct = quota.claudeWeeklyPct;
+  const primaryHealthy =
+    (pool5hPct === null || pool5hPct >= prefs.opusGateMinQuota5hPct) &&
+    (poolWeeklyPct === null || poolWeeklyPct >= prefs.opusGateMinQuotaWeeklyPct);
+  const quotaBlocked = !primaryHealthy;
 
-  if (shouldAutoFallback) {
-    const cSpec = REVIEWER_MODELS.carbon;
-    return {
-      healthy: true,
-      recommendedTier: 'high',
-      reviewerModel: cSpec.key,
-      recommendedModelId: cSpec.modelId,
-      workerName: cSpec.workerName,
-      label: cSpec.label,
-      quotaPool: cSpec.pool,
-      pool5hPct: quota.gemini5hPct,
-      poolWeeklyPct: quota.geminiWeeklyPct,
-      carbonSelfBlocked,
-      fallbackAvailable: true,
-      fallbackFrom: 'opus',
-      fallbackReason: 'claude_quota_floor',
-      fallbackModel: cSpec.key,
-      fallbackModelId: cSpec.modelId,
-      fallbackWorkerName: cSpec.workerName,
-    };
-  }
   return {
     healthy: primaryHealthy,
+    quotaBlocked,
+    downgradedTo: null,
     recommendedTier: 'high',
     reviewerModel: spec.key,
+    effectiveModel: spec.key,
     recommendedModelId: spec.modelId,
     workerName: spec.workerName,
     label: spec.label,
     quotaPool: spec.pool,
     pool5hPct,
     poolWeeklyPct,
-    carbonSelfBlocked,
-    fallbackAvailable,
+    useFallback: false,
+    carbonSelfBlocked: false,
+    fallbackAvailable: false,
     fallbackFrom: '',
     fallbackReason: '',
-    fallbackModel: fallbackAvailable ? REVIEWER_MODELS.carbon.key : '',
-    fallbackModelId: fallbackAvailable ? REVIEWER_MODELS.carbon.modelId : '',
-    fallbackWorkerName: fallbackAvailable ? REVIEWER_MODELS.carbon.workerName : '',
+    fallbackModel: null,
+    fallbackModelId: '',
+    fallbackWorkerName: '',
   };
 }
 

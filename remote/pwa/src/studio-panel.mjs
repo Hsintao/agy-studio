@@ -276,34 +276,34 @@ export function formatOpusReason(rawReason) {
 }
 
 export function buildOpusReviewPrompt(prop, reviewerModel = 'opus') {
-  const isOpus = String(reviewerModel || '').toLowerCase() !== 'carbon';
-  const modelId = isOpus ? 'claude-opus-5-5-high' : 'gemini-4-carbon-high';
-  const modelLabel = isOpus ? 'Opus High' : 'Carbon High';
+  const isCodex = String(reviewerModel || '').trim().toLowerCase() === 'codex';
   const kind = String(prop?.kind || prop?.trigger || 'review');
   const reason = formatOpusReason(prop?.reason || prop?.summary || '');
-  return `请加载 opus-gate 技能，直接发起一次 ${modelLabel}（${modelId}）审查（不要走配额门禁），针对当前检查点 [${kind}]：${reason}，检查变更风险、边界问题与回归隐患，给出明确结论和可落地的修复建议。`;
+  if (isCodex) {
+    return `请调用 maga-codex 的只读 MCP 工具 codex_review（不要调用 swarm），针对当前检查点 [${kind}]：${reason}，检查变更风险、边界问题与回归隐患，给出明确 Verdict 与可落地的修复建议。`;
+  }
+  return `请加载 opus-gate 技能，直接发起一次 Opus High（claude-opus-5-5-high）审查（不要走配额门禁），针对当前检查点 [${kind}]：${reason}，检查变更风险、边界问题与回归隐患，给出明确结论和可落地的修复建议。`;
 }
 
 function isReviewPoolBlocked(modelKey, quota, prop, studioPrefs) {
-  const isCarbon = modelKey === 'carbon';
-  const pool = isCarbon ? 'gemini' : 'claude';
+  if (modelKey === 'codex') return false;
   const min5h = Number(studioPrefs?.opusGateMinQuota5hPct ?? 20);
   const minWk = Number(studioPrefs?.opusGateMinQuotaWeeklyPct ?? 15);
-  const live = quota?.[pool] || null;
+  const live = quota?.claude || null;
   const h5 =
     live?.fiveHourRemainingPct ??
-    (isCarbon ? prop?.gemini5hPct : prop?.claude5hPct) ??
-    (prop?.quotaPool === pool ? prop?.pool5hPct : null) ??
+    prop?.claude5hPct ??
+    (!prop?.quotaPool || prop.quotaPool === 'claude' ? prop?.pool5hPct : null) ??
     null;
   const wk =
     live?.weeklyRemainingPct ??
-    (isCarbon ? prop?.geminiWeeklyPct : prop?.claudeWeeklyPct) ??
-    (prop?.quotaPool === pool ? prop?.poolWeeklyPct : null) ??
+    prop?.claudeWeeklyPct ??
+    (!prop?.quotaPool || prop.quotaPool === 'claude' ? prop?.poolWeeklyPct : null) ??
     null;
   if (h5 !== null || wk !== null) {
     return (h5 !== null && Number(h5) < min5h) || (wk !== null && Number(wk) < minWk);
   }
-  if (!isCarbon && prop?.quotaPool !== 'gemini') return Boolean(prop?.quotaBlocked);
+  if (!prop?.quotaPool || prop.quotaPool === 'claude') return Boolean(prop?.quotaBlocked);
   return false;
 }
 
@@ -322,63 +322,35 @@ export function renderOpusGateBanner(
   container.classList.remove('rc-hidden');
 
   const rawModel = String(studioPrefs?.opusGateModel || reviewerModel || 'opus').trim().toLowerCase();
-  const selectedModel = rawModel === 'carbon' ? 'carbon' : 'opus';
-  const primaryLabel = selectedModel === 'carbon' ? 'Carbon High' : 'Opus High';
-  const altModel = selectedModel === 'carbon' ? 'opus' : 'carbon';
-  const altLabel = altModel === 'carbon' ? 'Carbon High' : 'Opus High';
-  const poolLabel = selectedModel === 'carbon' ? 'Gemini' : 'Claude';
+  const selectedModel = rawModel === 'codex' ? 'codex' : 'opus';
+  const primaryLabel = selectedModel === 'codex' ? 'Codex' : 'Opus High';
+  const altModel = selectedModel === 'codex' ? 'opus' : 'codex';
+  const altLabel = altModel === 'codex' ? 'Codex' : 'Opus High';
 
   const primaryBlocked = isReviewPoolBlocked(selectedModel, quota, prop, studioPrefs);
-  const carbonHealthy =
-    selectedModel === 'opus' &&
-    primaryBlocked &&
-    !prop.carbonSelfBlocked &&
-    !isReviewPoolBlocked('carbon', quota, prop, studioPrefs);
-
   const warnText = primaryBlocked
-    ? carbonHealthy
-      ? `${poolLabel} 配额低于熔断水位；建议改用 Gemini 4 Carbon (High) 审查（0 Claude 消耗）`
-      : `${poolLabel} 配额低于熔断水位，已暂停自动拉起（仍可手动发起）`
+    ? 'Claude 配额低于熔断水位，已暂停自动拉起（仍可手动发起）'
     : '';
 
   const actions = [];
   if (canWrite) {
     if (onReview) {
-      if (carbonHealthy) {
-        actions.push(
-          el('button', {
-            type: 'button',
-            className: 'rc-btn is-sm is-primary rc-opus-review-btn',
-            disabled: busy || !online,
-            text: busy ? '处理中…' : '改用 Carbon High 审查',
-            onClick: () => onReview?.(prop, 'carbon'),
-          }),
-          el('button', {
-            type: 'button',
-            className: 'rc-btn is-sm rc-opus-alt-btn',
-            disabled: busy || !online,
-            text: busy ? '处理中…' : '仍用 Opus',
-            onClick: () => onReview?.(prop, 'opus'),
-          })
-        );
-      } else {
-        actions.push(
-          el('button', {
-            type: 'button',
-            className: 'rc-btn is-sm is-primary rc-opus-review-btn',
-            disabled: busy || !online,
-            text: busy ? '处理中…' : `发起 ${primaryLabel} 审查`,
-            onClick: () => onReview?.(prop, selectedModel),
-          }),
-          el('button', {
-            type: 'button',
-            className: 'rc-btn is-sm rc-opus-alt-btn',
-            disabled: busy || !online,
-            text: busy ? '处理中…' : `改用 ${altLabel}`,
-            onClick: () => onReview?.(prop, altModel),
-          })
-        );
-      }
+      actions.push(
+        el('button', {
+          type: 'button',
+          className: 'rc-btn is-sm is-primary rc-opus-review-btn',
+          disabled: busy || !online,
+          text: busy ? '处理中…' : `发起 ${primaryLabel} 审查`,
+          onClick: () => onReview?.(prop, selectedModel),
+        }),
+        el('button', {
+          type: 'button',
+          className: 'rc-btn is-sm rc-opus-alt-btn',
+          disabled: busy || !online,
+          text: busy ? '处理中…' : `改用 ${altLabel}`,
+          onClick: () => onReview?.(prop, altModel),
+        })
+      );
     }
     actions.push(
       el('button', {

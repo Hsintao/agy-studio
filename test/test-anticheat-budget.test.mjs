@@ -157,10 +157,11 @@ test('auditTestDiffAntiCheat catches all JS/TS & Python pytest/unittest cheat ve
   assert.ok(renameRes.violations.some((v) => v.code === 'readonly_test_modified'));
 });
 
-test('checkOpusBudget enforces daily cap, 15% weekly floor & Carbon fallback, and buildOpusScalpelBrief omits conclusion', () => {
+test('checkOpusBudget enforces daily cap & 15% weekly floor, and buildOpusScalpelBrief omits conclusion', () => {
   const blocked = checkOpusBudget({ claude: { weeklyRemainingPct: 12 } });
   assert.equal(blocked.allowed, false);
-  assert.equal(blocked.recommendedModel, 'gemini-4-carbon-high');
+  assert.equal(blocked.recommendedModel, null);
+  assert.ok(blocked.reasons.some((r) => r.includes('claude_weekly_floor_reached')));
 
   const okBudget = checkOpusBudget({ claude: { weeklyRemainingPct: 45 } }, { dailyCallsUsed: 1, dailyCap: 3 });
   assert.equal(okBudget.allowed, true);
@@ -177,6 +178,7 @@ test('checkOpusBudget enforces daily cap, 15% weekly floor & Carbon fallback, an
   assert.equal(brief.ok, true);
   assert.equal(brief.uncitedClaimCount, 1);
   assert.equal(brief.quotaDecision.allowed, false);
+  assert.equal(brief.quotaDecision.recommendedModel, null);
   assert.equal(brief.markdown.includes('SHOULD_BE_OMITTED'), false);
 });
 
@@ -208,7 +210,7 @@ test('receipt-transcript & receipt-service surface executionModel and reviewVerd
       model: 'gemini-4-neon-high',
       created_at: '2026-12-01T10:00:00Z',
       thinking: COT_SECRET,
-      tool_calls: [{ id: 'tc1', name: 'swarm', args: { action: 'add', name: 'review-carbon', model: 'gemini-4-carbon-high' } }],
+      tool_calls: [{ id: 'tc1', name: 'swarm', args: { action: 'add', name: 'review-opus', model: 'claude-opus-5-5-high' } }],
     },
     {
       step_index: 2,
@@ -242,6 +244,7 @@ test('receipt-transcript & receipt-service surface executionModel and reviewVerd
   const tx = parseTranscriptEvidence(cid, { brainDir, worktreePath: repoDir, repoRoot: repoDir });
   assert.equal(tx.executionModel, 'gemini-4-neon-high');
   assert.equal(tx.swarmReviews.length, 1);
+  assert.equal(tx.swarmReviews[0].workerName, 'review-opus');
 
   const receipt = await buildEvidenceReceipt(
     { cid, repoRoot: repoDir, worktreePath: repoDir },
@@ -250,6 +253,7 @@ test('receipt-transcript & receipt-service surface executionModel and reviewVerd
   assert.equal(receipt.ok, true);
   assert.equal(receipt.executionModel, 'gemini-4-neon-high');
   assert.equal(receipt.reviewVerdict.history.length, 1);
+  assert.equal(receipt.reviewVerdict.history[0].reviewer, 'claude-opus-5-5-high');
   assert.equal(JSON.stringify(receipt).includes(COT_SECRET), false);
 
   const remote = sanitizeReceiptForRemote(receipt);

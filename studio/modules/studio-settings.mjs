@@ -114,12 +114,7 @@ export function createStudioSettingsRuntime({
   function pushView(view, meta = null) {
     navDir = 'forward';
     state.resetArmed = state.updateArmed = false;
-    let targetView = view;
-    if (targetView === 'models-theme') {
-      targetView = 'models';
-      state.fxStudioTab = 'slider';
-    }
-    viewStack.push(meta ? { view: targetView, meta } : { view: targetView });
+    viewStack.push(meta ? { view, meta } : { view });
     renderActiveHost(false);
   }
 
@@ -304,7 +299,7 @@ export function createStudioSettingsRuntime({
       doc,
     };
 
-    const wantsFx = cur.view === 'models' && (p.showEffortBar || state.fxStudioTab !== 'capsule');
+    const wantsFx = cur.view === 'models-theme' && (p.showEffortBar || state.fxStudioTab !== 'capsule');
     const bodyContent = renderSettingsViewBody(cur.view, { p, base, catalog, state, viewCtx });
     const canBack = viewStack.length > 1;
     const headerEl = renderSettingsHeader(meta, {

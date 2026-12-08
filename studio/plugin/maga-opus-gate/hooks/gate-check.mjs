@@ -16,7 +16,7 @@ import { evaluate as planLicense } from './roles/plan-license.mjs';
 
 export { clearGateState, isFleetPluginActive, isSelfOrHigherModel, resolveEffectiveGateMode };
 export { detectLandingAction, isComplexPlanText } from './lib/git-landing.mjs';
-export { GATE_DEFAULT_PREFS, resolveReviewerSpec } from './lib/quota-probe.mjs';
+export { GATE_DEFAULT_PREFS, normalizeReviewerModel, resolveReviewerSpec } from './lib/quota-probe.mjs';
 export { computeAttributionHash } from './lib/proposal-builder.mjs';
 export { evaluateSwarmModelDecl } from './roles/swarm-model-guard.mjs';
 

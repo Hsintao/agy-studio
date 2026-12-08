@@ -10,7 +10,6 @@ export const SHARED_3D_TAIL = [
   ['orb', '液态流珠', 'Liquid orb'],
 ];
 export const REVIEW_MODELS = [
-  ['carbon', 'Carbon High'],
   ['opus', 'Opus High'],
   ['codex', 'Codex'],
 ];

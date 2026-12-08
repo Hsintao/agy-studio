@@ -592,7 +592,7 @@ test('Fleet non-blocking migration, research-cluster opus-gate suppression & tai
       { stateDir, allowUnregistered: true, authorizedDirs: [repo] }
     );
     const prefsFile = path.join(stateDir, 'studio-prefs.json');
-    fs.writeFileSync(prefsFile, JSON.stringify({ opusGateMode: 'auto', opusGateModel: 'carbon' }), 'utf8');
+    fs.writeFileSync(prefsFile, JSON.stringify({ opusGateMode: 'auto', opusGateModel: 'opus' }), 'utf8');
     const stopRes = evaluateHookEvent(
       { hookEventName: 'Stop', conversationId: 'conv-res-01', cwd: repo, terminationReason: 'NO_TOOL_CALL' },
       {
@@ -871,7 +871,7 @@ test('Profile drift resolution & nearest-ancestor inheritance across git-guard, 
 
     // opus-gate respects drifted observe->research-cluster and ancestor inheritance
     const prefsFile = path.join(stateDir, 'studio-prefs.json');
-    fs.writeFileSync(prefsFile, JSON.stringify({ opusGateMode: 'auto', opusGateModel: 'carbon' }), 'utf8');
+    fs.writeFileSync(prefsFile, JSON.stringify({ opusGateMode: 'auto', opusGateModel: 'opus' }), 'utf8');
     assert.deepEqual(
       evaluateHookEvent(
         { hookEventName: 'Stop', conversationId: 'conv-nested-obs', cwd: childObs, terminationReason: 'NO_TOOL_CALL' },

@@ -54,7 +54,7 @@ const { evaluateHookEvent, evaluatePreflight } = await import(
 const { buildOpusHandoffBrief, getOpusGateStatus } = await import('../studio/daemon/opus-gate-service.mjs');
 const { createStudioPrefsRuntime } = await import('../studio/modules/studio-prefs.mjs');
 const { bindSettingsRootEvents, loadCodexStatusIfNeeded } = await import('../studio/modules/settings/events.mjs');
-const { renderL1, renderL3OpusGate } = await import('../studio/modules/settings/views.mjs');
+const { renderL1, renderL2Models, renderL3Codex, renderL3OpusGate } = await import('../studio/modules/settings/views.mjs');
 const { REVIEWER_META, createOpusGatePillRuntime, normalizeReviewerModel } = await import(
   '../studio/modules/opus-gate-pill.mjs'
 );
@@ -690,72 +690,63 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
   const viewDom = new JSDOM('<!doctype html><html><body></body></html>');
   const viewDoc = viewDom.window.document;
   const renderToHtml = (node) => {
-    if (typeof node === 'string') return node;
     const box = viewDoc.createElement('div');
     if (node) box.appendChild(node);
     return box.innerHTML;
   };
-  const l3Html = renderToHtml(
-    renderL3OpusGate(
-      {
-        ...DEFAULT_STUDIO_PREFS,
-        opusGateModel: 'codex',
-        codexPluginEnabled: true,
-        codexExecEnabled: true,
-        codexRelayAllowedRepos: ['/Users/alice/repo-a'],
-      },
-      {
-        state: {
-          codexStatus: {
-            ok: true,
-            codexAvailable: true,
-            codexVersion: 'codex-cli 0.26.0<script>',
-            provider: 'openai',
-            isThirdPartyRelay: false,
-            officialQuota: {
-              available: true,
-              planType: 'plus',
-              primary: { remainingPct: 84 },
-              secondary: { remainingPct: 62 },
-            },
-            telemetry: { totalRuns: 3, last7dEstimatedUsd: 0.42 },
-          },
-        },
-        L: (zh, en) => en,
-        doc: viewDoc,
-      }
+  const mockStudioPrefs = { discoverHostPrefStore: () => true, getHostPref: () => 0 };
+  const directState = {
+    codexStatus: {
+      ok: true, codexAvailable: true, codexVersion: 'codex-cli 0.26.0<script>', provider: 'openai', isThirdPartyRelay: false,
+      channel: { authMode: 'oauth', model: 'gpt-6.2-sol', reasoningEffort: 'high' },
+      officialQuota: { available: true, planType: 'plus', primary: { remainingPct: 84 }, secondary: { remainingPct: 62 } },
+      telemetry: { totalRuns: 3, last7dEstimatedUsd: 0.42 },
+    },
+  };
+  const l2ModelsHtml = renderToHtml(
+    renderL2Models(
+      { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex', codexPluginEnabled: true, codexExecEnabled: true },
+      { executors: [], families: [] },
+      { studioPrefs: mockStudioPrefs, state: directState, L: (zh, en) => en, doc: viewDoc }
     )
   );
-  assert.match(l3Html, /data-ms-seg-val="codex"/);
-  assert.match(l3Html, /data-ms-key="codexPluginEnabled"/);
-  assert.match(l3Html, /data-ms-key="codexExecEnabled"/);
-  assert.match(l3Html, /Codex CLI Plugin \(Opt-in\)/);
-  assert.match(l3Html, /data-ms-codex-refresh="1"/);
-  assert.match(l3Html, /84%/);
-  assert.match(l3Html, /62%/);
-  assert.match(l3Html, /openai · Direct/);
-  assert.equal(l3Html.includes('<script>'), false);
-  assert.match(l3Html, /\/Users\/alice\/repo-a/);
+  assert.match(l2ModelsHtml, /data-ms-seg-val="codex"/);
+  assert.match(l2ModelsHtml, /data-ms-seg-val="opus"/);
+  assert.doesNotMatch(l2ModelsHtml, /data-ms-seg-val="carbon"/);
+  assert.match(l2ModelsHtml, /data-ms-key="codexPluginEnabled"/);
+  assert.match(l2ModelsHtml, /data-ms-key="codexExecEnabled"/);
+  assert.match(l2ModelsHtml, /data-ms-nav="models-codex"/);
+  assert.match(l2ModelsHtml, /OAuth · gpt-6\.2-sol/);
+  assert.match(l2ModelsHtml, /data-ms-codex-refresh="1"/);
+  assert.match(l2ModelsHtml, /84%/);
+  assert.match(l2ModelsHtml, /62%/);
+  assert.match(l2ModelsHtml, /openai · Direct/);
+  assert.equal(l2ModelsHtml.includes('<script>'), false);
+
+  const l3CodexHtml = renderToHtml(
+    renderL3Codex({ ...DEFAULT_STUDIO_PREFS, codexRelayAllowedRepos: ['/Users/alice/repo-a'] }, { state: directState, L: (zh, en) => en, doc: viewDoc })
+  );
+  assert.match(l3CodexHtml, /data-ms-codex-refresh="1"/);
+  assert.match(l3CodexHtml, /data-ms-codex-channel="1"/);
+  assert.match(l3CodexHtml, /84%/);
+  assert.match(l3CodexHtml, /62%/);
+  assert.match(l3CodexHtml, /openai · Direct/);
+  assert.equal(l3CodexHtml.includes('<script>'), false);
+  assert.match(l3CodexHtml, /\/Users\/alice\/repo-a/);
+
+  const l3GateHtml = renderToHtml(renderL3OpusGate({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' }, { L: (zh, en) => en, doc: viewDoc }));
+  assert.match(l3GateHtml, /data-ms-seg-val="opus"/);
+  assert.match(l3GateHtml, /data-ms-seg-val="codex"/);
+  assert.doesNotMatch(l3GateHtml, /data-ms-seg-val="carbon"/);
+  assert.doesNotMatch(l3GateHtml, /opusGateCarbonFallback/);
+  assert.doesNotMatch(l3GateHtml, /codexPluginEnabled/);
+  assert.doesNotMatch(l3GateHtml, /data-ms-codex-channel/);
 
   const l3RelayTelHtml = renderToHtml(
-    renderL3OpusGate(
-      { ...DEFAULT_STUDIO_PREFS, codexPluginEnabled: true },
-      {
-        state: {
-          codexStatus: {
-            ok: true,
-            codexAvailable: true,
-            codexVersion: 'codex-cli 0.26.0',
-            provider: 'crs',
-            isThirdPartyRelay: true,
-            officialQuota: { available: false, reason: 'third_party_relay' },
-            telemetry: { totalRuns: 19, last7dRuns: 4, last7dEstimatedUsd: 1.25 },
-          },
-        },
-        L: (zh, en) => en,
-        doc: viewDoc,
-      }
-    )
+    renderL3Codex({ ...DEFAULT_STUDIO_PREFS, codexPluginEnabled: true }, {
+      state: { codexStatus: { ok: true, codexAvailable: true, codexVersion: 'codex-cli 0.26.0', provider: 'crs', isThirdPartyRelay: true, officialQuota: { available: false, reason: 'third_party_relay' }, telemetry: { totalRuns: 19, last7dRuns: 4, last7dEstimatedUsd: 1.25 } } },
+      L: (zh, en) => en, doc: viewDoc,
+    })
   );
   assert.match(l3RelayTelHtml, /crs · Relay/);
   assert.match(l3RelayTelHtml, /7d: 4 runs · ~\$1\.25/);
@@ -766,15 +757,12 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
       { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' },
       { modules: {}, cjkFontScale: '95' },
       { executors: [] },
-      {
-        studioPrefs: { getHostPref: () => 0, getStepStreamMode: () => 'inline' },
-        state: { autonomyAdvancedOpen: true },
-        L: (zh, en) => `${zh}|${en}`,
-        doc: viewDoc,
-      }
+      { studioPrefs: { getHostPref: () => 0, getStepStreamMode: () => 'inline' }, state: { autonomyAdvancedOpen: true }, L: (zh, en) => `${zh}|${en}`, doc: viewDoc }
     )
   );
   assert.match(l1Html, /data-ms-seg-val="codex"/);
+  assert.doesNotMatch(l1Html, /data-ms-seg-val="carbon"/);
+  assert.match(l1Html, /模型与协同\|Models &amp; Agents/);
 
   const vm = resolveAutonomyPillViewModel({
     cid: 'c1',
@@ -829,112 +817,68 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
       studioPrefs.patch({ codexPluginEnabled: false });
       assert.ok(rpcCalls.some((c) => (c.action === 'codex.plugin.sync' || c.action === 'syncCodexPlugin') && c.payload.remove === true));
 
-      // Verify Settings UI codexPluginEnabled switch + 1-click active-repo toggle + manual input add/remove
+      // Verify Settings UI L2 models switches + L3 models-codex status/channel/allowlist & loadCodexStatusIfNeeded triggers
       const tick = () => new Promise((r) => setTimeout(r, 0));
       const settingsRoot = document.createElement('div');
       document.body.appendChild(settingsRoot);
       const state = {};
-      const renderSettings = (activeRepoPath) => {
-        settingsRoot.replaceChildren(
-          renderL3OpusGate(studioPrefs.get(), {
-            state,
-            L: (zh, en) => en,
-            activeRepoPath,
-            doc: document,
-          })
-        );
+      let activeView = 'models';
+      const renderSettings = (activeRepoPath, view = activeView) => {
+        activeView = view;
+        const viewNode = view === 'models'
+          ? renderL2Models(studioPrefs.get(), { executors: [], families: [] }, { studioPrefs, state, L: (_z, e) => e, doc: document })
+          : renderL3Codex(studioPrefs.get(), { state, L: (_z, e) => e, activeRepoPath, doc: document });
+        settingsRoot.replaceChildren(viewNode);
       };
       bindSettingsRootEvents(settingsRoot, {
-        studioPrefs,
-        state,
-        pushView: () => {},
-        popView: () => {},
-        closeDrawer: () => {},
-        renderActiveHost: () => renderSettings('/tmp/active-ws'),
-        flashToast: () => {},
+        studioPrefs, state, pushView: () => {}, popView: () => {}, closeDrawer: () => {},
+        renderActiveHost: () => renderSettings('/tmp/active-ws', activeView), flashToast: () => {},
       });
 
-      renderSettings('/tmp/active-ws');
+      renderSettings('/tmp/active-ws', 'models');
       rpcCalls.length = 0;
       settingsRoot.querySelector('[data-ms-kind="studio"][data-ms-key="codexPluginEnabled"]').click();
       await tick();
       assert.equal(studioPrefs.get().codexPluginEnabled, true);
       assert.ok(rpcCalls.some((c) => (c.action === 'codex.plugin.sync' || c.action === 'syncCodexPlugin') && c.payload.remove === false));
 
-      renderSettings('/tmp/active-ws');
+      renderSettings('/tmp/active-ws', 'models');
       settingsRoot.querySelector('[data-ms-kind="studio"][data-ms-key="codexPluginEnabled"]').click();
       await tick();
       assert.equal(studioPrefs.get().codexPluginEnabled, false);
       assert.ok(rpcCalls.some((c) => (c.action === 'codex.plugin.sync' || c.action === 'syncCodexPlugin') && c.payload.remove === true));
 
       rpcCalls.length = 0;
-      renderSettings('/tmp/active-ws');
+      renderSettings('/tmp/active-ws', 'models');
       settingsRoot.querySelector('[data-ms-kind="studio"][data-ms-key="codexExecEnabled"]').click();
       await tick();
       assert.equal(studioPrefs.get().codexExecEnabled, true);
       assert.equal(rpcCalls.some((c) => c.action === 'codex.plugin.sync' || c.action === 'syncCodexPlugin'), false);
 
       let mockStatus = {
-        ok: true,
-        codexAvailable: true,
-        codexVersion: 'codex-cli 0.26.0',
-        provider: 'openai',
-        isThirdPartyRelay: false,
-        channel: {
-          authMode: 'oauth',
-          activeAuthKind: 'oauth',
-          model: 'gpt-6.2-sol',
-          reasoningEffort: 'high',
-          providerId: 'openai',
-          baseUrl: '',
-          savedRelayProviderId: 'my_relay',
-          savedRelayBaseUrl: 'https://relay.example.com/v1',
-          hasOauthCredential: true,
-          hasApiKeyCredential: false,
-        },
-        officialQuota: { available: false },
-        telemetry: { totalRuns: 2, last7dEstimatedUsd: 0.15 },
+        ok: true, codexAvailable: true, codexVersion: 'codex-cli 0.26.0', provider: 'openai', isThirdPartyRelay: false,
+        channel: { authMode: 'oauth', activeAuthKind: 'oauth', model: 'gpt-6.2-sol', reasoningEffort: 'high', providerId: 'openai', baseUrl: '', savedRelayProviderId: 'my_relay', savedRelayBaseUrl: 'https://relay.example.com/v1', hasOauthCredential: true, hasApiKeyCredential: false },
+        officialQuota: { available: false }, telemetry: { totalRuns: 2, last7dEstimatedUsd: 0.15 },
       };
       dom.window.__agProjectCall = async (action, payload, timeoutMs) => {
         rpcCalls.push({ action, payload, timeoutMs });
-        if (action === 'codex.status') {
-          return structuredClone(mockStatus);
-        }
+        if (action === 'codex.status') return structuredClone(mockStatus);
         if (action === 'codex.config.save') {
           mockStatus = {
-            ...mockStatus,
-            provider: payload.authMode === 'api_key' ? (payload.providerId || 'my_relay') : 'openai',
-            isThirdPartyRelay: payload.authMode === 'api_key' && Boolean(payload.baseUrl),
-            channel: {
-              authMode: payload.authMode,
-              activeAuthKind: payload.authMode === 'api_key' ? 'api_key' : 'oauth',
-              model: payload.model,
-              reasoningEffort: payload.reasoningEffort,
-              providerId: payload.authMode === 'api_key' && payload.baseUrl ? (payload.providerId || 'my_relay') : 'openai',
-              baseUrl: payload.baseUrl || '',
-              savedRelayProviderId: 'my_relay',
-              savedRelayBaseUrl: payload.baseUrl || 'https://relay.example.com/v1',
-              hasOauthCredential: true,
-              hasApiKeyCredential: true,
-            },
+            ...mockStatus, provider: payload.authMode === 'api_key' ? (payload.providerId || 'my_relay') : 'openai', isThirdPartyRelay: payload.authMode === 'api_key' && Boolean(payload.baseUrl),
+            channel: { authMode: payload.authMode, activeAuthKind: payload.authMode === 'api_key' ? 'api_key' : 'oauth', model: payload.model, reasoningEffort: payload.reasoningEffort, providerId: payload.authMode === 'api_key' && payload.baseUrl ? (payload.providerId || 'my_relay') : 'openai', baseUrl: payload.baseUrl || '', savedRelayProviderId: 'my_relay', savedRelayBaseUrl: payload.baseUrl || 'https://relay.example.com/v1', hasOauthCredential: true, hasApiKeyCredential: true },
           };
-          return {
-            ok: true,
-            needsOauthLogin: false,
-            status: structuredClone(mockStatus),
-          };
+          return { ok: true, needsOauthLogin: false, status: structuredClone(mockStatus) };
         }
-        if (action === 'codex.login.start') {
-          return {
-            ok: true,
-            launched: true,
-            authUrl: 'https://auth.openai.com/oauth/authorize?client_id=ui_test',
-          };
-        }
+        if (action === 'codex.login.start') return { ok: true, launched: true, authUrl: 'https://auth.openai.com/oauth/authorize?client_id=ui_test' };
         return { ok: true };
       };
       rpcCalls.length = 0;
-      loadCodexStatusIfNeeded(state, 'models-opus-gate', () => renderSettings('/tmp/active-ws'));
+      loadCodexStatusIfNeeded(state, 'models-opus-gate', () => renderSettings('/tmp/active-ws', 'models-opus-gate'));
+      await tick();
+      assert.equal(rpcCalls.length, 0, 'models-opus-gate must not trigger loadCodexStatusIfNeeded');
+
+      loadCodexStatusIfNeeded(state, 'models', () => renderSettings('/tmp/active-ws', 'models'));
       await tick();
       assert.equal(state.codexStatus?.ok, true);
       assert.ok(rpcCalls.some((c) => c.action === 'codex.status' && c.payload.includeQuota === true && c.payload.forceRefresh === false && c.timeoutMs === 15000));
@@ -942,7 +886,16 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
       await tick();
       assert.ok(rpcCalls.some((c) => c.action === 'codex.status' && c.payload.includeQuota === true && c.payload.forceRefresh === true && c.timeoutMs === 15000));
 
-      renderSettings('/tmp/active-ws');
+      state.codexStatus = null;
+      rpcCalls.length = 0;
+      loadCodexStatusIfNeeded(state, 'models-codex', () => renderSettings('/tmp/active-ws', 'models-codex'));
+      await tick();
+      assert.equal(state.codexStatus?.ok, true);
+      assert.ok(rpcCalls.some((c) => c.action === 'codex.status' && c.payload.includeQuota === true && c.payload.forceRefresh === false));
+      renderSettings('/tmp/active-ws', 'models-codex');
+      settingsRoot.querySelector('[data-ms-codex-refresh]').click();
+      await tick();
+      assert.ok(rpcCalls.some((c) => c.action === 'codex.status' && c.payload.forceRefresh === true));
       assert.ok(settingsRoot.querySelector('[data-ms-codex-mode="oauth"][aria-checked="true"]'));
       assert.ok(settingsRoot.querySelector('[data-ms-action="codex-oauth-login"]'));
       settingsRoot.querySelector('[data-ms-codex-mode="api_key"]').click();

@@ -143,7 +143,11 @@ test('L0 Static: maga-fleet agent frontmatter, tool allowlist, max_depth=1, rule
     assert.ok(fm.description.length > 10, `${file}: descriptive description required`);
     assert.equal(fm.subagent, true, `${file}: subagent must be true`);
     assert.equal(fm.mainAgent, false, `${file}: mainAgent must be false`);
-    assert.ok(['flash', 'pro', 'flash_lite'].includes(fm.model), `${file}: disallowed model '${fm.model}' (never inherit)`);
+    if (file === 'verifier.md') {
+      assert.equal(fm.model, 'inherit', 'verifier.md must declare model: inherit');
+    } else {
+      assert.ok(['flash', 'pro', 'flash_lite'].includes(fm.model), `${file}: disallowed model '${fm.model}' (never inherit)`);
+    }
     assert.ok(Array.isArray(fm.tools) && fm.tools.length > 0, `${file}: non-empty tools allowlist required`);
     if (file === 'scout.md') {
       assert.equal(fm.tools.includes('search_web'), true, 'scout.md must include search_web for external research');
@@ -168,6 +172,8 @@ test('L0 Static: maga-fleet agent frontmatter, tool allowlist, max_depth=1, rule
   assert.match(rulesText, /opus-gate[^\n]*skill/i);
   assert.match(rulesText, /user `\/swarm`/);
   assert.match(rulesText, /gemini-4-neon-high/);
+  assert.match(rulesText, /gemini-4-carbon-high/);
+  assert.match(rulesText, /verifier.*inherit/i);
   assert.match(rulesText, /workspace:"share"/);
 
   for (const helperRel of ['escalation.mjs', 'fleet-nudges.mjs']) {

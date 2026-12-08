@@ -88,7 +88,7 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   sidebarProjectMaxTotal: 8,
   sidebarProjectSortMode: 'recent',
   sidebarProjectSortCooldownSec: 300,
-  // Review Gate (Carbon High / Opus High / Codex)
+  // Review Gate (Opus High / Codex)
   opusGateMode: 'semi',
   opusGateModel: 'opus',
   opusGateCarbonFallback: false,
@@ -133,7 +133,7 @@ export const STUDIO_PREFS_ENUMS = {
   quotaDisplayMode: new Set(['used', 'remaining']),
   sidebarProjectSortMode: new Set(['recent', 'fixed', 'name', 'usage']),
   opusGateMode: new Set(['off', 'semi', 'auto']),
-  opusGateModel: new Set(['carbon', 'opus', 'codex']),
+  opusGateModel: new Set(['opus', 'codex']),
   autoCompactMode: new Set(['off', 'semi', 'auto']),
   anchorsMode: new Set(['off', 'semi']),
   fleetVerifyMode: new Set(['off', 'semi', 'auto']),
@@ -472,8 +472,11 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
       def.sidebarProjectSortCooldownSec ?? 300
     ),
     opusGateMode,
-    opusGateModel: enumOr('opusGateModel', def.opusGateModel),
-    opusGateCarbonFallback: boolOr('opusGateCarbonFallback', Boolean(def.opusGateCarbonFallback)),
+    opusGateModel: enumOr(
+      'opusGateModel',
+      STUDIO_PREFS_ENUMS.opusGateModel.has(def.opusGateModel) ? def.opusGateModel : DEFAULT_STUDIO_PREFS.opusGateModel
+    ),
+    opusGateCarbonFallback: false,
     opusGateMinQuota5hPct: clampInt(src.opusGateMinQuota5hPct, 5, 80, def.opusGateMinQuota5hPct),
     opusGateMinQuotaWeeklyPct: clampInt(src.opusGateMinQuotaWeeklyPct, 5, 60, def.opusGateMinQuotaWeeklyPct),
     opusGateMaxAutoPerSession: clampInt(src.opusGateMaxAutoPerSession, 1, 5, def.opusGateMaxAutoPerSession),

@@ -46,7 +46,7 @@ export function evaluatePreflight(params, opts, isChildConversation) {
   const { convFile, touchLogFile, conv, hadLog } = loadConvState(pluginDataDir, cid);
   const now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
   const quota = resolveQuotaSnapshot(quotaFile);
-  const quotaPolicy = evaluateQuotaPolicy(prefs, quota, { currentModelName: params?.model });
+  const quotaPolicy = evaluateQuotaPolicy(prefs, quota);
 
   const reasonText = sanitizePromptText(params?.reason || '', 220) || `Semantic ${kind} checkpoint`;
   const fileList = (Array.isArray(params?.files) ? params.files : String(params?.files || '').split(','))
@@ -83,6 +83,7 @@ export function evaluatePreflight(params, opts, isChildConversation) {
   const preflightBase = () => ({
     kind,
     reviewerModel: quotaPolicy.reviewerModel,
+    effectiveModel: quotaPolicy.effectiveModel || quotaPolicy.reviewerModel,
     workerName: quotaPolicy.workerName,
     quotaPool: quotaPolicy.quotaPool,
     recommendedTier: 'high',
@@ -91,9 +92,11 @@ export function evaluatePreflight(params, opts, isChildConversation) {
     ...(quotaPolicy.reviewerModel === 'codex'
       ? { dispatchGuidance: 'Invoke the read-only codex_review MCP tool from maga-codex (do NOT call swarm).' }
       : {}),
-    fallbackAvailable: Boolean(quotaPolicy.fallbackAvailable),
-    fallbackModel: quotaPolicy.fallbackModel || '',
-    fallbackModelId: quotaPolicy.fallbackModelId || '',
+    useFallback: false,
+    downgradedTo: null,
+    fallbackAvailable: false,
+    fallbackModel: null,
+    fallbackModelId: '',
     pool5hPct: quotaPolicy.pool5hPct,
     poolWeeklyPct: quotaPolicy.poolWeeklyPct,
     claude5hPct: quota.claude5hPct,
@@ -116,8 +119,8 @@ export function evaluatePreflight(params, opts, isChildConversation) {
         action: 'run_swarm',
         mode: 'auto',
         ...preflightBase(),
-        fallbackFrom: quotaPolicy.fallbackFrom || '',
-        fallbackReason: quotaPolicy.fallbackReason || '',
+        fallbackFrom: '',
+        fallbackReason: '',
         autoCallsUsed: conv.autoCalls,
         autoCallsMax: prefs.opusGateMaxAutoPerSession,
       };

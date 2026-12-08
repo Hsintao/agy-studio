@@ -26,6 +26,6 @@ Delegate bounded implementation or surgical refactoring tasks to local OpenAI Co
    - Reuse the returned `session_id` with `codex_resume` in the same linked worktree and explicit `owned_files` scope.
 4. **Post-Run Audit & Independent Verification**:
    - Inspect `out_of_scope_files`, `protected_path_violations` (`.git/`, `.githooks/`, `.agents/`, `AGENTS.md`, `GEMINI.md`), and `needs_audit`. If `needs_audit` is `true`, inspect `git diff` immediately and revert unauthorized edits.
-   - **Never trust `status: "DONE"` or `verification` claims blindly**: inspect modified files, run targeted local tests yourself, and invoke an independent Verifier (`maga-fleet` `verifier` or Opus/Carbon gate) before landing.
+   - **Never trust `status: "DONE"` or `verification` claims blindly**: inspect modified files, run targeted local tests yourself, and invoke an independent Verifier (`maga-fleet` `verifier` or Opus gate) before landing.
 5. **Abort (`codex_cancel`)**:
    - Call `codex_cancel` (`{ job_id }` or `{ job_id: "all" }`) if a run stalls or drifts; entire process trees are terminated cleanly.
