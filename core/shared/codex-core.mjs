@@ -724,7 +724,7 @@ function emptyQuotaResult(reason, extra = {}) {
  * Short-circuits immediately when `transport.isThirdPartyRelay === true`.
  */
 export async function probeOfficialCodexQuota({
-  timeoutMs = 4000,
+  timeoutMs = 10000,
   transport = null,
   spawnFn = spawn,
   env = process.env,
@@ -864,7 +864,7 @@ export async function probeOfficialCodexQuota({
     });
 
     if (signal?.aborted) return onAbort();
-    timer = setTimeout(() => settle(emptyQuotaResult('timeout')), Math.max(25, Number(timeoutMs) || 4000));
+    timer = setTimeout(() => settle(emptyQuotaResult('timeout')), Math.max(25, Number(timeoutMs) || 10000));
     writeMsg({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { clientInfo: { name: 'maga-codex', version: '1.0.0' } } });
   });
 

@@ -170,6 +170,8 @@ export function sanitizeQuotaState(raw) {
     tierName: typeof src.tierName === 'string' ? src.tierName.trim().slice(0, 64) : '',
     claude: sanitizePool(src.claude, true),
     gemini: sanitizePool(src.gemini, true),
+    codex: sanitizePool(src.codex, true),
+    codexPlanType: typeof src.codexPlanType === 'string' ? src.codexPlanType.trim().slice(0, 32) : '',
   };
 }
 

@@ -5,6 +5,11 @@ All notable changes to **AGY Studio (`agy-studio`, formerly MAGA)** will be docu
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **`[cross]` Official Codex 5h/7d Subscription Quota Pool, Pure `Claude` Pool Labeling, Dual-Slot Codex OAuth/API-Key Channel Config & Probe Timeout Relaxation (`user/src/modules/{quota-popover,metrics-quota,overview-panel}.mjs`, `studio/daemon/{opus-gate-service,codex-service}.mjs`, `studio/modules/settings/`, `core/{shared/codex-core,daemon/remote/studio-bridge}.mjs`, `remote/pwa/src/{overview-panel,composer-bar}.mjs`, `test/{quota-display-mode,ui,audit-regressions}.test.mjs`)**: Relaxes Codex official quota probe timeouts; replaces Antigravity's legacy `Claude / GPT` quota label with `Claude` and integrates official ChatGPT/Codex 5h/7d rate-limit windows as a 3rd emerald (`#10A37F`) quota pool across Desktop Quota Popover, Overview Panel, daemon `quota-state.json`, and Remote PWA (preserving 2-pool UI when unavailable); and adds dual-slot Codex OAuth / API Key channel configuration in Settings.
+
 ## [2.5.0] - 2026-12-08
 
 Architectural consolidation release unifying the desktop/daemon RPC contract, Preferences v3 single source of truth, Pure-DOM studio rendering & CSS design tokens, build-time portable `hook-core` plugin bundles, domain-neutral global plugins, `maga-codex` Phase 1/2 opt-in reviewer & worktree-gated exec integration, and zero-LLM daily maintenance digest.

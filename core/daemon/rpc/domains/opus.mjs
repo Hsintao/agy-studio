@@ -24,3 +24,5 @@ async function handleCodex(action, payload) {
 
 defineServiceRpc('codex.plugin.sync', handleCodex);
 defineServiceRpc('codex.status', handleCodex);
+defineServiceRpc('codex.config.save', handleCodex);
+defineServiceRpc('codex.login.start', handleCodex);

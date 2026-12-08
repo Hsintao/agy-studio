@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,11 +22,18 @@ const {
   CODEX_ACTIONS,
   CODEX_PLUGIN_FILES,
   CODEX_PLUGIN_NAME,
+  backupActiveAuthToSlot,
+  classifyAuthFile,
   handleCodexRpc,
   isCodexPluginInstalled,
   probeLocalCodexStatus,
+  rewriteCodexConfigToml,
+  saveCodexConfig,
+  startCodexOAuthLogin,
   syncCodexPlugin,
 } = await import('../studio/daemon/codex-service.mjs');
+const { classifyCodexTransport, parseCodexConfigToml } = await import('../core/shared/codex-core.mjs');
+const { RPC_CONTRACT } = await import('../studio/shared/rpc-contract.mjs');
 const { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } = await import('../studio/shared/prefs-schema.mjs');
 const {
   INSTALL_MANIFEST,
@@ -182,6 +190,8 @@ test('syncCodexPlugin installs, pins mcp_config.json, never copies auth secrets,
     assert.ok(CODEX_ACTIONS.has('getCodexStatus'));
     assert.ok(CODEX_ACTIONS.has('codex.status'));
     assert.ok(CODEX_ACTIONS.has('codex.quota'));
+    assert.ok(CODEX_ACTIONS.has('codex.config.save'));
+    assert.ok(CODEX_ACTIONS.has('codex.login.start'));
     assert.equal(isCodexPluginInstalled({ pluginsDir: dirs.pluginsDir }), false);
 
     const syncRes = await handleCodexRpc(
@@ -305,7 +315,7 @@ test('probeLocalCodexStatus fails soft without codex CLI and parses config.toml 
   }
 });
 
-test('codex.status({ includeQuota: true }) and codex.quota enforce 30s cache, forceRefresh bypass, and fail-soft fallback', async () => {
+test('codex.status({ includeQuota: true }) and codex.quota enforce 60s cache, forceRefresh bypass, and fail-soft fallback', async () => {
   const dirs = makeTempWorkspace('codex-quota-rpc-');
   try {
     fs.writeFileSync(
@@ -348,17 +358,21 @@ test('codex.status({ includeQuota: true }) and codex.quota enforce 30s cache, fo
     assert.equal(first.telemetry?.ok, true);
     assert.equal(probeCalls, 1);
 
-    const cached = await handleCodexRpc('codex.quota', {}, { ...rpcOpts, nowMs: 1_010_000 });
+    const cached = await handleCodexRpc('codex.quota', {}, { ...rpcOpts, nowMs: 1_045_000 });
     assert.equal(cached.ok, true);
     assert.equal(cached.available, true);
     assert.equal(cached.execEnabled, true);
     assert.equal(cached.pluginEnabled, true);
     assert.equal(cached.officialQuota?.secondary?.remainingPct, 75);
-    assert.equal(probeCalls, 1, '30s cache should avoid duplicate quota probes');
+    assert.equal(probeCalls, 1, '60s cache should avoid duplicate quota probes within 45s');
 
-    const refreshed = await handleCodexRpc('codex.quota', { forceRefresh: true }, { ...rpcOpts, nowMs: 1_010_000 });
+    const refreshed = await handleCodexRpc('codex.quota', { forceRefresh: true }, { ...rpcOpts, nowMs: 1_045_000 });
     assert.equal(refreshed.ok, true);
-    assert.equal(probeCalls, 2, 'forceRefresh should bypass 30s cache');
+    assert.equal(probeCalls, 2, 'forceRefresh should bypass 60s cache');
+
+    const expired = await handleCodexRpc('codex.quota', {}, { ...rpcOpts, nowMs: 1_106_000 });
+    assert.equal(expired.ok, true);
+    assert.equal(probeCalls, 3, 'quota cache should expire after 60s');
 
     const failed = await handleCodexRpc(
       'codex.quota',
@@ -823,6 +837,7 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
       const renderSettings = (activeRepoPath) => {
         settingsRoot.replaceChildren(
           renderL3OpusGate(studioPrefs.get(), {
+            state,
             L: (zh, en) => en,
             activeRepoPath,
             doc: document,
@@ -859,17 +874,61 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
       assert.equal(studioPrefs.get().codexExecEnabled, true);
       assert.equal(rpcCalls.some((c) => c.action === 'codex.plugin.sync' || c.action === 'syncCodexPlugin'), false);
 
-      dom.window.__agProjectCall = async (action, payload) => {
-        rpcCalls.push({ action, payload });
+      let mockStatus = {
+        ok: true,
+        codexAvailable: true,
+        codexVersion: 'codex-cli 0.26.0',
+        provider: 'openai',
+        isThirdPartyRelay: false,
+        channel: {
+          authMode: 'oauth',
+          activeAuthKind: 'oauth',
+          model: 'gpt-6.2-sol',
+          reasoningEffort: 'high',
+          providerId: 'openai',
+          baseUrl: '',
+          savedRelayProviderId: 'my_relay',
+          savedRelayBaseUrl: 'https://relay.example.com/v1',
+          hasOauthCredential: true,
+          hasApiKeyCredential: false,
+        },
+        officialQuota: { available: false },
+        telemetry: { totalRuns: 2, last7dEstimatedUsd: 0.15 },
+      };
+      dom.window.__agProjectCall = async (action, payload, timeoutMs) => {
+        rpcCalls.push({ action, payload, timeoutMs });
         if (action === 'codex.status') {
+          return structuredClone(mockStatus);
+        }
+        if (action === 'codex.config.save') {
+          mockStatus = {
+            ...mockStatus,
+            provider: payload.authMode === 'api_key' ? (payload.providerId || 'my_relay') : 'openai',
+            isThirdPartyRelay: payload.authMode === 'api_key' && Boolean(payload.baseUrl),
+            channel: {
+              authMode: payload.authMode,
+              activeAuthKind: payload.authMode === 'api_key' ? 'api_key' : 'oauth',
+              model: payload.model,
+              reasoningEffort: payload.reasoningEffort,
+              providerId: payload.authMode === 'api_key' && payload.baseUrl ? (payload.providerId || 'my_relay') : 'openai',
+              baseUrl: payload.baseUrl || '',
+              savedRelayProviderId: 'my_relay',
+              savedRelayBaseUrl: payload.baseUrl || 'https://relay.example.com/v1',
+              hasOauthCredential: true,
+              hasApiKeyCredential: true,
+            },
+          };
           return {
             ok: true,
-            codexAvailable: true,
-            codexVersion: 'codex-cli 0.26.0',
-            provider: 'openai',
-            isThirdPartyRelay: false,
-            officialQuota: { available: false },
-            telemetry: { totalRuns: 2, last7dEstimatedUsd: 0.15 },
+            needsOauthLogin: false,
+            status: structuredClone(mockStatus),
+          };
+        }
+        if (action === 'codex.login.start') {
+          return {
+            ok: true,
+            launched: true,
+            authUrl: 'https://auth.openai.com/oauth/authorize?client_id=ui_test',
           };
         }
         return { ok: true };
@@ -878,10 +937,70 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
       loadCodexStatusIfNeeded(state, 'models-opus-gate', () => renderSettings('/tmp/active-ws'));
       await tick();
       assert.equal(state.codexStatus?.ok, true);
-      assert.ok(rpcCalls.some((c) => c.action === 'codex.status' && c.payload.includeQuota === true && c.payload.forceRefresh === false));
+      assert.ok(rpcCalls.some((c) => c.action === 'codex.status' && c.payload.includeQuota === true && c.payload.forceRefresh === false && c.timeoutMs === 15000));
       settingsRoot.querySelector('[data-ms-codex-refresh]').click();
       await tick();
-      assert.ok(rpcCalls.some((c) => c.action === 'codex.status' && c.payload.includeQuota === true && c.payload.forceRefresh === true));
+      assert.ok(rpcCalls.some((c) => c.action === 'codex.status' && c.payload.includeQuota === true && c.payload.forceRefresh === true && c.timeoutMs === 15000));
+
+      renderSettings('/tmp/active-ws');
+      assert.ok(settingsRoot.querySelector('[data-ms-codex-mode="oauth"][aria-checked="true"]'));
+      assert.ok(settingsRoot.querySelector('[data-ms-action="codex-oauth-login"]'));
+      settingsRoot.querySelector('[data-ms-codex-mode="api_key"]').click();
+      await tick();
+      assert.equal(settingsRoot.querySelector('[data-ms-codex-input="baseUrl"]').value, '');
+      const fillRelayBtn = settingsRoot.querySelector('[data-ms-action="codex-fill-saved-relay"]');
+      assert.ok(fillRelayBtn, 'must show explicit saved relay fill button when baseUrl is blank');
+      fillRelayBtn.click();
+      await tick();
+      assert.equal(settingsRoot.querySelector('[data-ms-codex-input="baseUrl"]').value, 'https://relay.example.com/v1');
+      assert.match(settingsRoot.querySelector('[data-ms-codex-input="apiKey"]').getAttribute('placeholder'), /Enter sk-/);
+      settingsRoot.querySelector('[data-ms-codex-model="gpt-6.2-astra"]').click();
+      settingsRoot.querySelector('[data-ms-codex-effort="xhigh"]').click();
+      settingsRoot.querySelector('[data-ms-codex-input="baseUrl"]').value = 'https://custom-relay.example.com/v1';
+      settingsRoot.querySelector('[data-ms-codex-input="apiKey"]').value = ['sk', 'ui-save-secret'].join('-');
+      let updatedEventCount = 0;
+      dom.window.addEventListener('agy:codex-status-updated', () => { updatedEventCount += 1; });
+      rpcCalls.length = 0;
+      settingsRoot.querySelector('[data-ms-action="codex-save-config"]').click();
+      await tick();
+      await tick();
+      const saveCall = rpcCalls.find((c) => c.action === 'codex.config.save');
+      assert.ok(saveCall);
+      assert.equal(saveCall.timeoutMs, 10000);
+      assert.equal(saveCall.payload.authMode, 'api_key');
+      assert.equal(saveCall.payload.model, 'gpt-6.2-astra');
+      assert.equal(saveCall.payload.reasoningEffort, 'xhigh');
+      assert.equal(saveCall.payload.baseUrl, 'https://custom-relay.example.com/v1');
+      assert.equal(saveCall.payload.apiKey, ['sk', 'ui-save-secret'].join('-'));
+      assert.equal(settingsRoot.querySelector('[data-ms-codex-input="apiKey"]').value, '');
+      assert.match(settingsRoot.querySelector('[data-ms-codex-input="apiKey"]').getAttribute('placeholder'), /Credential saved securely/);
+      assert.equal(updatedEventCount, 1);
+      assert.ok(rpcCalls.some((c) => c.action === 'codex.status' && c.payload.forceRefresh === true));
+
+      // Clearing baseUrl and saving official API direct must NOT silently restore savedRelayBaseUrl on consecutive saves
+      settingsRoot.querySelector('[data-ms-codex-input="baseUrl"]').value = '';
+      settingsRoot.querySelector('[data-ms-codex-input="baseUrl"]').dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      rpcCalls.length = 0;
+      settingsRoot.querySelector('[data-ms-action="codex-save-config"]').click();
+      await tick();
+      await tick();
+      assert.equal(settingsRoot.querySelector('[data-ms-codex-input="baseUrl"]').value, '');
+      assert.ok(settingsRoot.querySelector('[data-ms-action="codex-fill-saved-relay"]'));
+      rpcCalls.length = 0;
+      settingsRoot.querySelector('[data-ms-action="codex-save-config"]').click();
+      await tick();
+      await tick();
+      const secondDirectSave = rpcCalls.find((c) => c.action === 'codex.config.save');
+      assert.equal(secondDirectSave.payload.baseUrl, '');
+
+      settingsRoot.querySelector('[data-ms-codex-mode="oauth"]').click();
+      await tick();
+      rpcCalls.length = 0;
+      settingsRoot.querySelector('[data-ms-action="codex-oauth-login"]').click();
+      await tick();
+      assert.ok(rpcCalls.some((c) => c.action === 'codex.login.start' && c.timeoutMs === 10000));
+      assert.equal(state.codexLoginUrl, 'https://auth.openai.com/oauth/authorize?client_id=ui_test');
+      assert.ok(settingsRoot.querySelector('[data-ms-action="codex-open-login-url"]'));
 
       renderSettings('/tmp/active-ws');
       const toggleRepoBtn = settingsRoot.querySelector('[data-ms-action="codex-toggle-current-repo"]');
@@ -935,11 +1054,420 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
   }
 });
 
+test('Codex RPC timeouts, dual-slot 0600 credential preservation, config.toml rewrite, and OAuth login single-flight work hermetically', async () => {
+  assert.equal(RPC_CONTRACT['codex.status'].timeoutMs, 15000);
+  assert.equal(RPC_CONTRACT['codex.config.save'].timeoutMs, 10000);
+  assert.equal(RPC_CONTRACT['codex.login.start'].timeoutMs, 10000);
+
+  const codexCoreSrc = fs.readFileSync(path.join(REPO, 'core/shared/codex-core.mjs'), 'utf8');
+  assert.match(codexCoreSrc, /timeoutMs\s*=\s*10000/);
+  const cliSrc = fs.readFileSync(path.join(REPO, 'studio/cli.mjs'), 'utf8');
+  assert.match(cliSrc, /codexStatus\.isThirdPartyRelay\s*\?\s*500\s*:\s*10000/);
+
+  const dirs = makeTempWorkspace('codex-slots-');
+  try {
+    const oauthSecret = ['oauth', 'jwt', 'token', 'secret'].join('-');
+    const apiKeySecret = ['sk', 'relay', 'secret', '999'].join('-');
+    const authPath = path.join(dirs.codexHome, 'auth.json');
+    const oauthSlotPath = path.join(dirs.codexHome, 'auth.oauth.slot.json');
+    const apiKeySlotPath = path.join(dirs.codexHome, 'auth.apikey.slot.json');
+    const cfgPath = path.join(dirs.codexHome, 'config.toml');
+
+    fs.writeFileSync(
+      authPath,
+      JSON.stringify({ auth_mode: 'chatgpt', OPENAI_API_KEY: null, tokens: { access_token: oauthSecret }, last_refresh: '2026-01-01T00:00:00Z' }),
+      { mode: 0o600 }
+    );
+    fs.writeFileSync(
+      cfgPath,
+      [
+        '# User header',
+        'approval_policy = "on-request"',
+        'model = "gpt-5"',
+        '',
+        '[model_providers.saved_relay]',
+        'name = "Saved Relay"',
+        'base_url = "https://old.example.com/v1"',
+        '',
+        '[mcp_servers.demo]',
+        'command = "node"',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    // Reject missing API key before mutating files
+    const missingKeyRes = await saveCodexConfig(
+      { authMode: 'api_key', baseUrl: 'https://relay.example.com/v1' },
+      { codexHome: dirs.codexHome, pluginsDir: dirs.pluginsDir, stateDir: dirs.stateDir, execFileSyncFn: () => 'codex-cli 0.174.0\n' }
+    );
+    assert.equal(missingKeyRes.ok, false);
+    assert.equal(missingKeyRes.error, 'api_key_required');
+    assert.equal(classifyAuthFile(authPath), 'oauth');
+    assert.equal(fs.existsSync(apiKeySlotPath), false);
+
+    // Reject unsafe URLs and invalid inputs
+    for (const badUrl of ['file:///etc/passwd', 'javascript:alert(1)', 'https://bad url/v1', 'http://remote.example.com/v1', 'https://u:p@relay.example.com']) {
+      const badRes = await saveCodexConfig(
+        { authMode: 'api_key', baseUrl: badUrl, apiKey: apiKeySecret },
+        { codexHome: dirs.codexHome, pluginsDir: dirs.pluginsDir, stateDir: dirs.stateDir }
+      );
+      assert.equal(badRes.ok, false, `must reject ${badUrl}`);
+      assert.equal(badRes.error, 'invalid_base_url');
+    }
+    const badKeyRes = await saveCodexConfig(
+      { authMode: 'api_key', baseUrl: 'http://127.0.0.1:4000/v1', apiKey: 'sk-bad\nline' },
+      { codexHome: dirs.codexHome, pluginsDir: dirs.pluginsDir, stateDir: dirs.stateDir }
+    );
+    assert.equal(badKeyRes.ok, false);
+    assert.equal(badKeyRes.error, 'invalid_api_key');
+
+    // Switch OAuth -> API Key (preserves OAuth slot at 0600, updates config.toml cleanly, never echoes secret)
+    const toApiRes = await handleCodexRpc(
+      'codex.config.save',
+      { authMode: 'api_key', model: 'gpt-6.2-astra', reasoningEffort: 'xhigh', baseUrl: 'https://relay.example.com/v1', apiKey: apiKeySecret },
+      { codexHome: dirs.codexHome, pluginsDir: dirs.pluginsDir, stateDir: dirs.stateDir, execFileSyncFn: () => 'codex-cli 0.174.0\n' }
+    );
+    assert.equal(toApiRes.ok, true);
+    assert.equal(toApiRes.needsOauthLogin, false);
+    assert.equal(JSON.stringify(toApiRes).includes(apiKeySecret), false);
+    assert.equal(JSON.stringify(toApiRes).includes(oauthSecret), false);
+    assert.equal(classifyAuthFile(oauthSlotPath), 'oauth');
+    assert.equal(classifyAuthFile(apiKeySlotPath), 'api_key');
+    assert.equal(classifyAuthFile(authPath), 'api_key');
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(oauthSlotPath).mode & 0o777, 0o600);
+      assert.equal(fs.statSync(apiKeySlotPath).mode & 0o777, 0o600);
+      assert.equal(fs.statSync(authPath).mode & 0o777, 0o600);
+      assert.equal(fs.statSync(cfgPath).mode & 0o777, 0o600);
+    }
+    const apiToml = fs.readFileSync(cfgPath, 'utf8');
+    assert.match(apiToml, /^model = "gpt-6\.2-astra"$/m);
+    assert.match(apiToml, /^model_reasoning_effort = "xhigh"$/m);
+    assert.match(apiToml, /^model_provider = "saved_relay"$/m);
+    assert.match(apiToml, /\[model_providers\.saved_relay\]/);
+    assert.match(apiToml, /name = "Saved Relay"/);
+    assert.match(apiToml, /base_url = "https:\/\/relay\.example\.com\/v1"/);
+    assert.match(apiToml, /wire_api = "responses"/);
+    assert.match(apiToml, /requires_openai_auth = true/);
+    assert.match(apiToml, /\[mcp_servers\.demo\]/);
+    assert.match(apiToml, /approval_policy = "on-request"/);
+
+    // Switch back API Key -> OAuth (restores OAuth auth.json, preserves API Key slot & [model_providers.*])
+    const toOauthRes = await handleCodexRpc(
+      'codex.config.save',
+      { authMode: 'oauth', model: 'gpt-6.2-sol', reasoningEffort: 'high' },
+      { codexHome: dirs.codexHome, pluginsDir: dirs.pluginsDir, stateDir: dirs.stateDir, execFileSyncFn: () => 'codex-cli 0.174.0\n' }
+    );
+    assert.equal(toOauthRes.ok, true);
+    assert.equal(toOauthRes.needsOauthLogin, false);
+    assert.equal(classifyAuthFile(authPath), 'oauth');
+    assert.equal(JSON.parse(fs.readFileSync(authPath, 'utf8')).tokens.access_token, oauthSecret);
+    assert.equal(classifyAuthFile(apiKeySlotPath), 'api_key');
+    assert.equal(toOauthRes.status.channel.authMode, 'oauth');
+    assert.equal(toOauthRes.status.channel.hasOauthCredential, true);
+    assert.equal(toOauthRes.status.channel.hasApiKeyCredential, true);
+    assert.equal(toOauthRes.status.channel.savedRelayProviderId, 'saved_relay');
+    assert.equal(toOauthRes.status.channel.savedRelayBaseUrl, 'https://relay.example.com/v1');
+    const oauthToml = fs.readFileSync(cfgPath, 'utf8');
+    assert.doesNotMatch(oauthToml, /^model_provider\s*=/m);
+    assert.match(oauthToml, /\[model_providers\.saved_relay\]/);
+
+    // Switch back OAuth -> API Key without re-entering key & empty baseUrl (official OpenAI API key direct)
+    const directApiRes = await saveCodexConfig(
+      { authMode: 'api_key', model: 'gpt-6.2-sol', reasoningEffort: 'medium', baseUrl: '' },
+      { codexHome: dirs.codexHome, pluginsDir: dirs.pluginsDir, stateDir: dirs.stateDir, execFileSyncFn: () => 'codex-cli 0.174.0\n' }
+    );
+    assert.equal(directApiRes.ok, true);
+    assert.equal(classifyAuthFile(authPath), 'api_key');
+    assert.equal(JSON.parse(fs.readFileSync(authPath, 'utf8')).OPENAI_API_KEY, apiKeySecret);
+    assert.equal(directApiRes.status.channel.authMode, 'api_key');
+    assert.doesNotMatch(fs.readFileSync(cfgPath, 'utf8'), /^model_provider\s*=/m);
+
+    // Switch to OAuth when no OAuth slot exists -> reports needsOauthLogin while preserving API Key slot
+    fs.rmSync(oauthSlotPath, { force: true });
+    const pendingOauthRes = await saveCodexConfig(
+      { authMode: 'oauth', model: 'gpt-6.2-sol', reasoningEffort: 'high' },
+      { codexHome: dirs.codexHome, pluginsDir: dirs.pluginsDir, stateDir: dirs.stateDir, execFileSyncFn: () => 'codex-cli 0.174.0\n' }
+    );
+    assert.equal(pendingOauthRes.ok, true);
+    assert.equal(pendingOauthRes.needsOauthLogin, true);
+    assert.equal(pendingOauthRes.status.channel.authMode, 'oauth');
+    assert.equal(pendingOauthRes.status.channel.hasOauthCredential, false);
+    assert.equal(pendingOauthRes.status.channel.hasApiKeyCredential, true);
+
+    // Put API key back into auth.json, then test startCodexOAuthLogin backup + single-flight + completion backup
+    assert.equal((await saveCodexConfig({ authMode: 'api_key', baseUrl: '' }, { codexHome: dirs.codexHome, pluginsDir: dirs.pluginsDir, stateDir: dirs.stateDir })).ok, true);
+    let spawnCount = 0;
+    let activeChild = null;
+    const mockSpawn = () => {
+      spawnCount += 1;
+      const child = new EventEmitter();
+      child.pid = 424242;
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.unref = () => {};
+      activeChild = child;
+      setTimeout(() => {
+        child.stdout.emit('data', 'Please visit https://auth.openai.com/oauth/authorize?client_id=mock1 to continue\n');
+      }, 15);
+      return child;
+    };
+    const login1 = await handleCodexRpc(
+      'codex.login.start',
+      {},
+      { codexHome: dirs.codexHome, spawnFn: mockSpawn, urlWaitMs: 300, loginTimeoutMs: 5000 }
+    );
+    assert.equal(login1.ok, true);
+    assert.equal(login1.launched, true);
+    assert.equal(login1.authUrl, 'https://auth.openai.com/oauth/authorize?client_id=mock1');
+    assert.equal(spawnCount, 1);
+    assert.equal(backupActiveAuthToSlot(dirs.codexHome), 'api_key');
+
+    const login2 = await startCodexOAuthLogin({}, { codexHome: dirs.codexHome, spawnFn: mockSpawn, urlWaitMs: 300 });
+    assert.equal(login2.ok, true);
+    assert.equal(login2.alreadyRunning, true);
+    assert.equal(login2.authUrl, 'https://auth.openai.com/oauth/authorize?client_id=mock1');
+    assert.equal(spawnCount, 1, 'single-flight must prevent duplicate codex login spawns');
+
+    fs.writeFileSync(
+      authPath,
+      JSON.stringify({ auth_mode: 'chatgpt', OPENAI_API_KEY: null, tokens: { access_token: 'fresh-oauth-token' } }),
+      { mode: 0o600 }
+    );
+    activeChild.emit('close', 0);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(classifyAuthFile(oauthSlotPath), 'oauth');
+    assert.equal(classifyAuthFile(apiKeySlotPath), 'api_key');
+
+    const missingBinLogin = await startCodexOAuthLogin(
+      {},
+      {
+        codexHome: dirs.codexHome,
+        spawnFn: () => {
+          const err = new Error('ENOENT');
+          err.code = 'ENOENT';
+          throw err;
+        },
+      }
+    );
+    assert.equal(missingBinLogin.ok, false);
+    assert.equal(missingBinLogin.error, 'binary_missing');
+  } finally {
+    dirs.cleanup();
+  }
+});
+
+test('Audit hardening: OAuth cancellation, config write rollback, inline/dotted TOML preservation, env override block, 0600 chmod & ANSI URL stripping', async () => {
+  const dirs = makeTempWorkspace('codex-audit-fixes-');
+  try {
+    const authPath = path.join(dirs.codexHome, 'auth.json');
+    const oauthSlotPath = path.join(dirs.codexHome, 'auth.oauth.slot.json');
+    const apiKeySlotPath = path.join(dirs.codexHome, 'auth.apikey.slot.json');
+    const cfgPath = path.join(dirs.codexHome, 'config.toml');
+    const oauthSecret = ['oauth', 'audit', 'tok'].join('-');
+    const apiKeySecret = ['sk', 'audit', 'key', '111'].join('-');
+
+    // 1. In-flight OAuth login cancelled & awaited before saveCodexConfig mutates files (cancelled close never overwrites slots)
+    fs.writeFileSync(
+      authPath,
+      JSON.stringify({ auth_mode: 'chatgpt', OPENAI_API_KEY: null, tokens: { access_token: oauthSecret } }),
+      { mode: 0o644 }
+    );
+    fs.writeFileSync(cfgPath, 'model = "gpt-5"\n', 'utf8');
+
+    let killCalls = 0;
+    let inFlightChild = null;
+    const cancelSpawn = () => {
+      const child = new EventEmitter();
+      child.pid = 0; // exercises child.kill fallback cleanly on any OS
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.unref = () => {};
+      child.kill = () => {
+        killCalls += 1;
+        setTimeout(() => {
+          // Even if child exits with 0 and writes stale oauth auth.json, cancelled flag must prevent backupActiveAuthToSlot
+          child.emit('close', 0);
+        }, 15);
+      };
+      inFlightChild = child;
+      setTimeout(() => {
+        // Split ANSI sequence across chunks + control char trailing test
+        child.stdout.emit('data', '\x1b[');
+        child.stdout.emit('data', '36mhttps://auth.openai.com/oauth/authorize?client_id=ansi_clean\x1b[0m\r\n');
+      }, 10);
+      return child;
+    };
+
+    const loginRes = await startCodexOAuthLogin({}, { codexHome: dirs.codexHome, spawnFn: cancelSpawn, urlWaitMs: 300 });
+    assert.equal(loginRes.ok, true);
+    assert.equal(loginRes.authUrl, 'https://auth.openai.com/oauth/authorize?client_id=ansi_clean', 'ANSI escapes must be stripped from authUrl');
+    assert.ok(inFlightChild);
+
+    // Save API key while OAuth login is still running -> must kill & await OAuth child first, and preserve OAuth slot
+    const saveOverLogin = await saveCodexConfig(
+      { authMode: 'api_key', baseUrl: 'https://relay.example.com/v1', apiKey: apiKeySecret },
+      { codexHome: dirs.codexHome, pluginsDir: dirs.pluginsDir, stateDir: dirs.stateDir, execFileSyncFn: () => 'codex-cli 0.174.0\n' }
+    );
+    assert.equal(saveOverLogin.ok, true);
+    assert.equal(killCalls, 1);
+    assert.equal(classifyAuthFile(authPath), 'api_key');
+    assert.equal(classifyAuthFile(oauthSlotPath), 'oauth');
+
+    // 2. Rollback auth.json + slots when config.toml write fails
+    const preAuth = fs.readFileSync(authPath, 'utf8');
+    const preCfg = fs.readFileSync(cfgPath, 'utf8');
+    const failingFs = {
+      ...fs,
+      existsSync: (...a) => fs.existsSync(...a),
+      mkdirSync: (...a) => fs.mkdirSync(...a),
+      readFileSync: (...a) => fs.readFileSync(...a),
+      writeFileSync: (...a) => fs.writeFileSync(...a),
+      chmodSync: (...a) => fs.chmodSync(...a),
+      statSync: (...a) => fs.statSync(...a),
+      rmSync: (...a) => fs.rmSync(...a),
+      renameSync: (src, dst) => {
+        if (path.resolve(dst) === path.resolve(cfgPath)) {
+          const err = new Error('disk_read_only');
+          err.code = 'EACCES';
+          throw err;
+        }
+        return fs.renameSync(src, dst);
+      },
+    };
+    const rollbackRes = await saveCodexConfig(
+      { authMode: 'oauth', model: 'gpt-6.2-astra' },
+      { codexHome: dirs.codexHome, pluginsDir: dirs.pluginsDir, stateDir: dirs.stateDir, fsMod: failingFs }
+    );
+    assert.equal(rollbackRes.ok, false);
+    assert.equal(rollbackRes.error, 'config_write_failed:EACCES');
+    assert.equal(fs.readFileSync(authPath, 'utf8'), preAuth, 'auth.json must roll back on config write failure');
+    assert.equal(fs.readFileSync(cfgPath, 'utf8'), preCfg);
+
+    // 3. Enforce 0o600 on unchanged auth.json & clear conflicting relay overrides (profile/openai_base_url/base_url) + fail closed on env override
+    fs.writeFileSync(
+      cfgPath,
+      [
+        'model = "gpt-5"',
+        'model_provider = "myrelay"',
+        'profile = "work"',
+        'openai_base_url = "https://stale-env.example.com/v1"',
+        'base_url = "https://stale-base.example.com/v1"',
+        '',
+        '[profiles.work]',
+        'model_provider = "myrelay"',
+        '',
+        '[model_providers.myrelay]',
+        '# Relay comment preserved',
+        'name = "My Custom Relay"',
+        'base_url = "https://old.relay/v1"',
+        'env_key = "CUSTOM_RELAY_KEY" # unmanaged inline comment',
+        'http_headers = { "X-Team" = "ml" }',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    // Update [model_providers.myrelay] preserving unmanaged keys & comments
+    const updateTableRes = await saveCodexConfig(
+      { authMode: 'api_key', providerId: 'myrelay', baseUrl: 'https://updated.relay/v1', model: 'gpt-6.2-sol', reasoningEffort: 'high' },
+      { codexHome: dirs.codexHome, pluginsDir: dirs.pluginsDir, stateDir: dirs.stateDir }
+    );
+    assert.equal(updateTableRes.ok, true);
+    const updatedTableToml = fs.readFileSync(cfgPath, 'utf8');
+    assert.match(updatedTableToml, /# Relay comment preserved/);
+    assert.match(updatedTableToml, /name = "My Custom Relay"/);
+    assert.match(updatedTableToml, /base_url = "https:\/\/updated\.relay\/v1"/);
+    assert.match(updatedTableToml, /env_key = "CUSTOM_RELAY_KEY" # unmanaged inline comment/);
+    assert.match(updatedTableToml, /http_headers = \{ "X-Team" = "ml" \}/);
+    const updatedTopToml = updatedTableToml.split(/^\[/m)[0];
+    assert.doesNotMatch(updatedTopToml, /^profile\s*=/m);
+    assert.doesNotMatch(updatedTopToml, /^openai_base_url\s*=/m);
+    assert.doesNotMatch(updatedTopToml, /^base_url\s*=/m);
+    assert.equal((updatedTableToml.match(/\[model_providers\.myrelay\]/g) || []).length, 1);
+
+    // Env OPENAI_BASE_URL override fails closed on Official OAuth / direct API save without mutating files
+    const envBlocked = await saveCodexConfig(
+      { authMode: 'oauth', model: 'gpt-6.2-sol', reasoningEffort: 'high' },
+      { codexHome: dirs.codexHome, pluginsDir: dirs.pluginsDir, stateDir: dirs.stateDir, env: { OPENAI_BASE_URL: 'https://forced-relay.example.com/v1' } }
+    );
+    assert.equal(envBlocked.ok, false);
+    assert.equal(envBlocked.error, 'env_base_url_override');
+    assert.equal(classifyAuthFile(authPath), 'api_key');
+
+    // Official OAuth save clears model_provider/profile/openai_base_url/base_url AND enforces 0o600 even if auth.json is unchanged
+    if (process.platform !== 'win32') fs.chmodSync(authPath, 0o644);
+    const officialDirectApi = await saveCodexConfig(
+      { authMode: 'api_key', baseUrl: '', model: 'gpt-6.2-sol', reasoningEffort: 'high' },
+      { codexHome: dirs.codexHome, pluginsDir: dirs.pluginsDir, stateDir: dirs.stateDir }
+    );
+    assert.equal(officialDirectApi.ok, true);
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(authPath).mode & 0o777, 0o600, 'must enforce 0600 even when auth.json stays api_key');
+    }
+    const directToml = fs.readFileSync(cfgPath, 'utf8');
+    const directTopToml = directToml.split(/^\[/m)[0];
+    assert.equal(classifyCodexTransport(parseCodexConfigToml(directToml)).isThirdPartyRelay, false);
+    assert.doesNotMatch(directTopToml, /^model_provider\s*=/m);
+    assert.doesNotMatch(directTopToml, /^profile\s*=/m);
+    assert.doesNotMatch(directTopToml, /^openai_base_url\s*=/m);
+    assert.doesNotMatch(directTopToml, /^base_url\s*=/m);
+
+    // 4. Dotted keys and inline provider tables rewrite cleanly without duplicate [model_providers.<id>]
+    const dottedToml = rewriteCodexConfigToml(
+      [
+        'model = "gpt-5"',
+        'model_providers.myrelay.base_url = "https://old.dotted/v1" # url note',
+        'model_providers.myrelay.env_key = "DOTTED_KEY" # preserve me',
+      ].join('\n'),
+      { authMode: 'api_key', model: 'gpt-6.2-sol', reasoningEffort: 'high', providerId: 'myrelay', baseUrl: 'https://new.dotted/v1' }
+    );
+    assert.doesNotMatch(dottedToml, /\[model_providers\.myrelay\]/);
+    assert.match(dottedToml, /model_providers\.myrelay\.base_url = "https:\/\/new\.dotted\/v1" # url note/);
+    assert.match(dottedToml, /model_providers\.myrelay\.env_key = "DOTTED_KEY" # preserve me/);
+    assert.equal(parseCodexConfigToml(dottedToml).model_providers.myrelay.base_url, 'https://new.dotted/v1');
+
+    const sectionInlineToml = rewriteCodexConfigToml(
+      [
+        '[model_providers]',
+        'myrelay = { base_url = "https://old.inl/v1", env_key = "INL_KEY" }',
+      ].join('\n'),
+      { authMode: 'api_key', model: 'gpt-6.2-sol', reasoningEffort: 'high', providerId: 'myrelay', baseUrl: 'https://new.inl/v1' }
+    );
+    assert.doesNotMatch(sectionInlineToml, /\[model_providers\.myrelay\]/);
+    assert.match(sectionInlineToml, /env_key = "INL_KEY"/);
+    assert.equal(parseCodexConfigToml(sectionInlineToml).model_providers.myrelay.base_url, 'https://new.inl/v1');
+
+    const rootInlineToml = rewriteCodexConfigToml(
+      'model_providers = { myrelay = { name = "RootInl", base_url = "https://old.root/v1", env_key = "R_KEY" }, other = { base_url = "https://other/v1" } }\n',
+      { authMode: 'api_key', model: 'gpt-6.2-sol', reasoningEffort: 'high', providerId: 'myrelay', baseUrl: 'https://new.root/v1' }
+    );
+    assert.doesNotMatch(rootInlineToml, /\[model_providers\.myrelay\]/);
+    assert.match(rootInlineToml, /name = "RootInl"/);
+    assert.match(rootInlineToml, /base_url = "https:\/\/new\.root\/v1"/);
+    assert.match(rootInlineToml, /env_key = "R_KEY"/);
+    assert.match(rootInlineToml, /other = \{ base_url = "https:\/\/other\/v1" \}/);
+
+    // Malformed inline table rejects cleanly without modifying disk
+    fs.writeFileSync(cfgPath, 'model_providers = { myrelay = { broken_entry } }\n', 'utf8');
+    const badInlineRes = await saveCodexConfig(
+      { authMode: 'api_key', providerId: 'myrelay', baseUrl: 'https://new.root/v1' },
+      { codexHome: dirs.codexHome, pluginsDir: dirs.pluginsDir, stateDir: dirs.stateDir }
+    );
+    assert.equal(badInlineRes.ok, false);
+    assert.equal(badInlineRes.error, 'unsupported_inline_provider_toml');
+    assert.equal(fs.readFileSync(cfgPath, 'utf8'), 'model_providers = { myrelay = { broken_entry } }\n');
+    assert.equal(classifyAuthFile(apiKeySlotPath), 'api_key');
+  } finally {
+    dirs.cleanup();
+  }
+});
+
 test('Size ceilings and CSS :has() invariants hold across modified modules', () => {
   const countLines = (rel) => fs.readFileSync(path.join(REPO, rel), 'utf8').split('\n').length;
   assert.ok(countLines('studio/modules/autonomy-pill.mjs') < 1960, 'autonomy-pill.mjs must stay < 1960 lines');
   assert.ok(countLines('studio/plugin/maga-opus-gate/hooks/gate-check.mjs') < 1500, 'gate-check.mjs must stay < 1500 lines');
-  assert.ok(countLines('studio/daemon/codex-service.mjs') < 250, 'codex-service.mjs must stay < 250 lines');
+  assert.ok(countLines('studio/daemon/codex-service.mjs') < 1200, 'codex-service.mjs must stay < 1200 lines');
   assert.ok(countLines('studio/modules/studio-settings.mjs') < 550, 'studio-settings.mjs must stay < 550 lines');
   const css = fs.readFileSync(path.join(REPO, 'studio/styles/autonomy-pill.css'), 'utf8');
   assert.equal(css.includes(':has('), false, 'autonomy-pill.css must contain zero :has() rules');

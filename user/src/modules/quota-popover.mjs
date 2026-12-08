@@ -61,8 +61,11 @@ export function createQuotaPopoverController(rt, deps) {
     const s = String(name || '').trim();
     if (!s) return L('全部模型', 'All models');
     if (/^gemini(?:\s+models?)?$/i.test(s)) return L('Gemini 模型', 'Gemini');
-    if (/claude/i.test(s) && /gpt/i.test(s)) return 'Claude / GPT';
+    if (/claude/i.test(s) && /gpt/i.test(s)) return L('Claude 模型', 'Claude');
     if (/^claude(?:\s+models?)?$/i.test(s)) return L('Claude 模型', 'Claude');
+    if (/^gpt(?:\s*\([^)]+\))?$/i.test(s)) return s;
+    if (/^codex(?:\s*\([^)]+\))?$/i.test(s)) return s.replace(/^codex/i, 'GPT');
+    if (/^codex\b/i.test(s)) return 'GPT';
     return s;
   }
 
@@ -71,20 +74,36 @@ export function createQuotaPopoverController(rt, deps) {
     const inputBox = document.getElementById('antigravity.agentSidePanelInputBox');
     const trigger = inputBox && inputBox.querySelector('button[data-testid="model-selector-trigger"]');
     const txt = ((trigger ? trigger.textContent : inputBox ? inputBox.textContent : '') || '').trim().toLowerCase();
+    if (/\bcodex\b|\bgpt\b/i.test(txt)) {
+      const codexIdx = groups.findIndex((g) => g?.source === 'codex');
+      if (codexIdx >= 0) return codexIdx;
+    }
     const specificIdx = groups.findIndex((g) => {
-      const dn = String(g.displayName || '').trim().toLowerCase();
-      return dn && !/^gemini(?:\s+models?)?$/.test(dn) && !(/claude/.test(dn) && /gpt/.test(dn)) && txt.includes(dn);
+      if (g?.source === 'codex') return false;
+      const dn = String(g?.displayName || '').trim().toLowerCase();
+      return (
+        dn &&
+        !/^gemini(?:\s+models?)?$/.test(dn) &&
+        !/^claude(?:\s+models?)?$/.test(dn) &&
+        !(/claude/.test(dn) && /gpt/.test(dn)) &&
+        txt.includes(dn)
+      );
     });
     if (specificIdx >= 0) return specificIdx;
-    const want3p = /claude|sonnet|opus|gpt/i.test(txt);
+    const wantClaude = /claude|sonnet|opus/i.test(txt);
     const exactFamilyIdx = groups.findIndex((g) => {
-      const dn = String(g.displayName || '').trim();
-      return want3p ? /claude|gpt/i.test(dn) : /^gemini(?:\s+models?)?$/i.test(dn);
+      if (g?.source === 'codex') return false;
+      const dn = String(g?.displayName || '').trim();
+      return wantClaude
+        ? /^claude(?:\s+models?)?$/i.test(dn) || (/claude/i.test(dn) && /gpt/i.test(dn))
+        : /^gemini(?:\s+models?)?$/i.test(dn);
     });
     if (exactFamilyIdx >= 0) return exactFamilyIdx;
-    const broadIdx = groups.findIndex((g) =>
-      want3p ? /claude|gpt/i.test(g.displayName || '') : /gemini/i.test(g.displayName || '')
-    );
+    const broadIdx = groups.findIndex((g) => {
+      if (g?.source === 'codex') return false;
+      const dn = String(g?.displayName || '');
+      return wantClaude ? /claude|opus|sonnet/i.test(dn) : /gemini/i.test(dn);
+    });
     return broadIdx >= 0 ? broadIdx : 0;
   }
 
@@ -104,7 +123,9 @@ export function createQuotaPopoverController(rt, deps) {
   function barColorForPoolPct(pct, displayName = '', warnAt = 75, critAt = 90) {
     if (pct >= critAt) return '#DC2626';
     if (pct >= warnAt) return '#D97706';
-    if (/claude|opus|sonnet/i.test(String(displayName || ''))) return '#D97757';
+    const dn = String(displayName || '').trim();
+    if (/^gpt\b|\bcodex\b/i.test(dn)) return '#10A37F';
+    if (/claude|opus|sonnet/i.test(dn)) return '#D97757';
     return 'var(--primary, #2F75C3)';
   }
 

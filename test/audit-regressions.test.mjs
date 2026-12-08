@@ -3549,26 +3549,26 @@ test('[claudeUxOverviewPanel] enhances right Overview panel with Google Blue Use
     assert.equal(txt.includes('Atlassian'), false, 'Connectors card starts collapsed by default');
 
     const quotaBoxes = sec.querySelectorAll('.ag-ov-quota-box');
-    assert.equal(quotaBoxes.length, 3, 'promotes both Gemini (5h/weekly) and Claude / GPT (5h) into first-class quota boxes');
+    assert.equal(quotaBoxes.length, 3, 'promotes both Gemini (5h/weekly) and Claude (5h) into first-class quota boxes');
     const firstQuotaSegs = quotaBoxes[0].querySelectorAll('.ag-ov-seg');
     assert.equal(firstQuotaSegs.length, 20, '20-segment quota bar rendered');
     assert.match(firstQuotaSegs[0].style.background, /var\(--ag-ov-blue/, 'lit quota segments use Google Blue token');
     assert.match(firstQuotaSegs[7].style.background, /var\(--ag-ov-track\)/, 'unused segments beyond 35% (7/20) use track');
-    assert.match(quotaBoxes[2].querySelector('.ag-ov-qtitle')?.textContent || '', /Claude \/ GPT/, 'Claude / GPT promoted alongside Gemini');
-    assert.match(quotaBoxes[2].querySelectorAll('.ag-ov-seg')[0].style.background, /var\(--ag-ov-claude/, 'Claude / GPT segments use Claude terracotta accent token');
+    assert.match(quotaBoxes[2].querySelector('.ag-ov-qtitle')?.textContent || '', /^Claude · 5h$/, 'Claude promoted alongside Gemini');
+    assert.match(quotaBoxes[2].querySelectorAll('.ag-ov-seg')[0].style.background, /var\(--ag-ov-claude/, 'Claude segments use Claude terracotta accent token');
     assert.ok(sec.querySelector('.ag-ov-time-cursor'), 'elapsed time cursor rendered');
 
     /* Expand Connectors card on click */
     sec.querySelector('[data-ag-ov-collapse="connectors"]').click();
     assert.match(sec.textContent || '', /Atlassian/, 'clicking Connectors header expands list');
 
-    /* Switching active model to Claude dynamically switches primary quota pool to Claude / GPT */
+    /* Switching active model to Claude dynamically switches primary quota pool to Claude */
     const modelBtn = doc.querySelector('button[data-testid="model-selector-trigger"]');
     modelBtn.textContent = 'Claude Sonnet 4.5';
     await new Promise((r) => setTimeout(r, 120));
     const boxesAfterSwitch = sec.querySelectorAll('.ag-ov-quota-box');
     const primaryTitleAfterSwitch = boxesAfterSwitch[0]?.querySelector('.ag-ov-qtitle')?.textContent || '';
-    assert.match(primaryTitleAfterSwitch, /Claude \/ GPT/, 'primary quota card follows model switch to Claude/GPT');
+    assert.match(primaryTitleAfterSwitch, /^Claude · 5h$/, 'primary quota card follows model switch to Claude');
     assert.match(boxesAfterSwitch[0]?.querySelector('.ag-ov-qpct')?.textContent || '', /20% used/);
     assert.match(boxesAfterSwitch[1]?.querySelector('.ag-ov-qtitle')?.textContent || '', /Gemini/, 'Gemini remains promoted as full quota box when Claude is active');
 

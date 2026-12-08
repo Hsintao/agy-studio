@@ -39,6 +39,8 @@ export function createMetricsQuotaModule(rt) {
     if (!Array.isArray(groups)) return [];
     return groups.map((g) => ({
       displayName: String(g.displayName || ''),
+      ...(g.source ? { source: String(g.source) } : {}),
+      ...(g.planType ? { planType: String(g.planType) } : {}),
       buckets: Array.isArray(g.buckets)
         ? g.buckets.map((b) => ({
             displayName: b && b.displayName ? String(b.displayName) : '',
@@ -58,12 +60,68 @@ export function createMetricsQuotaModule(rt) {
         : []
     }));
   }
+  function buildCodexQuotaGroup(officialQuota) {
+    if (!officialQuota || officialQuota.available !== true) return null;
+    const mapWin = (win, defaultWindow) => {
+      if (!win || typeof win !== 'object') return null;
+      const hasRem =
+        win.remainingPct !== null &&
+        win.remainingPct !== undefined &&
+        win.remainingPct !== '' &&
+        Number.isFinite(Number(win.remainingPct));
+      const hasUsed =
+        win.usedPercent !== null &&
+        win.usedPercent !== undefined &&
+        win.usedPercent !== '' &&
+        Number.isFinite(Number(win.usedPercent));
+      if (!hasRem && !hasUsed) return null;
+      const remPct = hasRem ? Number(win.remainingPct) : 100 - Number(win.usedPercent);
+      const remainingFraction = Math.max(0, Math.min(1, remPct / 100));
+      const durMins = Number(win.windowDurationMins);
+      const windowName =
+        Number.isFinite(durMins) && durMins > 0
+          ? durMins >= 1440
+            ? 'weekly'
+            : '5h'
+          : defaultWindow;
+      const resetsAt = Number(win.resetsAt);
+      return {
+        displayName: windowName === 'weekly' ? 'Weekly' : '5h',
+        window: windowName,
+        remainingFraction,
+        ...(Number.isFinite(resetsAt) && resetsAt > 0 ? { resetTime: { seconds: String(Math.floor(resetsAt)) } } : {}),
+      };
+    };
+    const buckets = [
+      mapWin(officialQuota.primary, '5h'),
+      mapWin(officialQuota.secondary, 'weekly'),
+    ].filter(Boolean);
+    if (buckets.length === 0) return null;
+    const rawPlan = typeof officialQuota.planType === 'string' ? officialQuota.planType.trim() : '';
+    const capPlan = rawPlan ? rawPlan.charAt(0).toUpperCase() + rawPlan.slice(1).toLowerCase() : '';
+    const displayName = capPlan ? `GPT (${capPlan})` : 'GPT (Codex)';
+    return {
+      displayName,
+      source: 'codex',
+      planType: rawPlan,
+      buckets,
+    };
+  }
+  function mergeCodexIntoGroups(groups, codexGroup) {
+    const base = Array.isArray(groups) ? groups.filter((g) => g && g.source !== 'codex') : [];
+    return codexGroup ? [...base, codexGroup] : base;
+  }
   const initialQuotaSnap = loadPersistedQuotaSnapshot();
   let cachedQuotaSvc = null;
   rtState.cachedUserTierName = initialQuotaSnap ? String(initialQuotaSnap.tierName || '') : '';
   let cachedUserAccountKey = initialQuotaSnap ? String(initialQuotaSnap.accountKey || '') : '';
   rtState.cachedQuotaGroups = initialQuotaSnap ? initialQuotaSnap.groups : null;
+  rtState.cachedCodexQuotaGroup =
+    (initialQuotaSnap?.groups || []).find((g) => g && g.source === 'codex') || null;
   let lastQuotaFetchTs = 0;
+  let lastCodexQuotaFetchTs = 0;
+  let codexQuotaFetchInFlight = null;
+  let codexQuotaReqGen = 0;
   rtState.lastForceQuotaFetchTs = 0;
   let autoQuotaRefreshTimer = 0;
   let lastQuotaUsageSig = '';
@@ -83,8 +141,11 @@ export function createMetricsQuotaModule(rt) {
   rtState.quotaFetchInFlight = null;
   rtState.quotaPopoverOpen = false;
   let lastSyncedQuotaStateSig = '';
+  let hasSyncedNonEmptyQuotaState = false;
   function syncQuotaStateToDaemon(groups, tierName) {
-    if (!Array.isArray(groups) || groups.length === 0 || !desktopRpc.isAvailable()) return;
+    if (!desktopRpc.isAvailable()) return;
+    const list = Array.isArray(groups) ? groups : [];
+    if (list.length === 0 && !hasSyncedNonEmptyQuotaState) return;
     const readRem = (b) =>
       b?.remaining?.case === 'remainingFraction' && typeof b.remaining.value === 'number'
         ? b.remaining.value
@@ -92,7 +153,7 @@ export function createMetricsQuotaModule(rt) {
           ? b.remainingFraction
           : null;
     const pickPool = (matcher) => {
-      const grp = groups.find((g) => matcher(String(g?.displayName || '')));
+      const grp = list.find((g) => matcher(String(g?.displayName || ''), g));
       const buckets = Array.isArray(grp?.buckets) ? grp.buckets : [];
       const b5h = buckets.find((b) => String(b?.window || '').toLowerCase() === '5h');
       const bw = buckets.find((b) => String(b?.window || '').toLowerCase() === 'weekly');
@@ -105,13 +166,18 @@ export function createMetricsQuotaModule(rt) {
         weeklyResetSec: bw?.resetTime?.seconds ? Number(bw.resetTime.seconds) || null : null,
       };
     };
-    const claude = pickPool((n) => /claude|opus|sonnet|gpt/i.test(n));
-    const gemini = pickPool((n) => /^gemini/i.test(n));
-    const sig = `${tierName || ''}|${claude.fiveHourRemainingPct}|${claude.weeklyRemainingPct}|${gemini.fiveHourRemainingPct}|${gemini.weeklyRemainingPct}`;
+    const poolSig = (p) =>
+      `${p.fiveHourRemainingPct}:${p.fiveHourResetSec}:${p.weeklyRemainingPct}:${p.weeklyResetSec}`;
+    const claude = pickPool((n, g) => g?.source !== 'codex' && /claude|opus|sonnet/i.test(n));
+    const gemini = pickPool((n, g) => g?.source !== 'codex' && /^gemini/i.test(n));
+    const codex = pickPool((_n, g) => g?.source === 'codex');
+    const codexPlanType = String(list.find((g) => g?.source === 'codex')?.planType || '');
+    const sig = `${tierName || ''}|${poolSig(claude)}|${poolSig(gemini)}|${poolSig(codex)}|${codexPlanType}`;
     if (sig === lastSyncedQuotaStateSig) return;
     lastSyncedQuotaStateSig = sig;
+    hasSyncedNonEmptyQuotaState = list.length > 0;
     desktopRpc.opus.quota.save(
-      { updatedAt: Date.now(), tierName: tierName || '', claude, gemini },
+      { updatedAt: Date.now(), tierName: tierName || '', claude, gemini, codex, codexPlanType },
       { timeoutMs: 3000 }
     );
   }
@@ -761,7 +827,63 @@ export function createMetricsQuotaModule(rt) {
     }, Math.max(60, waitMs));
   }
 
+  function fetchCodexQuotaGroup(force = false) {
+    if (rtState.disposed || !desktopRpc.isAvailable()) {
+      return Promise.resolve(rtState.cachedCodexQuotaGroup || null);
+    }
+    const now = Date.now();
+    if (!force && lastCodexQuotaFetchTs > 0 && now - lastCodexQuotaFetchTs < 60_000) {
+      return Promise.resolve(rtState.cachedCodexQuotaGroup || null);
+    }
+    if (!force && codexQuotaFetchInFlight) return codexQuotaFetchInFlight;
+
+    const gen = ++codexQuotaReqGen;
+    const reqPromise = Promise.resolve(
+      desktopRpc.codex.status({ includeQuota: true, forceRefresh: Boolean(force) }, { timeoutMs: 15000 })
+    )
+      .then((res) => {
+        if (rtState.disposed || gen !== codexQuotaReqGen) return rtState.cachedCodexQuotaGroup || null;
+        lastCodexQuotaFetchTs = Date.now();
+        if (!res || res.ok === false) return rtState.cachedCodexQuotaGroup || null;
+        const nextCodex = buildCodexQuotaGroup(res.officialQuota);
+        const hadCodex =
+          Array.isArray(rtState.cachedQuotaGroups) && rtState.cachedQuotaGroups.some((g) => g?.source === 'codex');
+        rtState.cachedCodexQuotaGroup = nextCodex;
+        if (rtState.cachedQuotaGroups !== null || nextCodex !== null) {
+          rtState.cachedQuotaGroups = mergeCodexIntoGroups(rtState.cachedQuotaGroups, nextCodex);
+        }
+        if (hadCodex && !nextCodex && Array.isArray(rtState.cachedQuotaGroups) && rtState.cachedQuotaGroups.length === 0) {
+          try {
+            if (typeof localStorage === 'object' && localStorage) localStorage.removeItem(QUOTA_CACHE_STORAGE_KEY);
+          } catch {}
+        } else {
+          persistQuotaSnapshot();
+        }
+        syncQuotaStateToDaemon(rtState.cachedQuotaGroups, rtState.cachedUserTierName);
+        quotaPopoverCtl?.updateComposerRingVisuals();
+        if (rtState.quotaPopoverOpen) quotaPopoverCtl?.renderQuotaPopoverBody();
+        if (FEAT.overviewPanel) renderOverviewPanel(false);
+        return nextCodex;
+      })
+      .catch(() => rtState.cachedCodexQuotaGroup || null)
+      .finally(() => {
+        if (codexQuotaFetchInFlight === reqPromise) {
+          codexQuotaFetchInFlight = null;
+        }
+      });
+    codexQuotaFetchInFlight = reqPromise;
+    return reqPromise;
+  }
+
+  const onCodexStatusUpdated = () => {
+    if (!rtState.disposed) fetchCodexQuotaGroup(true);
+  };
+  if (typeof window === 'object' && typeof window.addEventListener === 'function') {
+    window.addEventListener('agy:codex-status-updated', onCodexStatusUpdated);
+  }
+
   function fetchQuotaSummary(forceRefresh = false) {
+    void fetchCodexQuotaGroup(Boolean(forceRefresh));
     const svc = discoverQuotaService();
     if (!svc) return Promise.resolve(rtState.cachedQuotaGroups || []);
     const now = Date.now();
@@ -774,7 +896,10 @@ export function createMetricsQuotaModule(rt) {
       .then((res) => {
         if (rtState.disposed) return [];
         const rawGroups = (res && res.response && res.response.groups) || (res && res.groups) || [];
-        rtState.cachedQuotaGroups = rawGroups.filter((g) => g && Array.isArray(g.buckets) && g.buckets.length > 0);
+        const nativeGroups = rawGroups.filter(
+          (g) => g && Array.isArray(g.buckets) && g.buckets.length > 0 && g.source !== 'codex'
+        );
+        rtState.cachedQuotaGroups = mergeCodexIntoGroups(nativeGroups, rtState.cachedCodexQuotaGroup);
         lastQuotaFetchTs = Date.now();
         if (forceRefresh) rtState.lastForceQuotaFetchTs = lastQuotaFetchTs;
         persistQuotaSnapshot();
@@ -926,6 +1051,8 @@ export function createMetricsQuotaModule(rt) {
   }
 
   function dispose() {
+    codexQuotaReqGen += 1;
+    codexQuotaFetchInFlight = null;
     compactCtl.dispose();
     quotaPopoverCtl.dispose();
     ctxStateByCid.clear();
@@ -934,6 +1061,9 @@ export function createMetricsQuotaModule(rt) {
     document.removeEventListener('mouseenter', onMetricsPillMouseEnter, true);
     document.removeEventListener('mouseleave', onMetricsPillMouseLeave, true);
     document.removeEventListener('click', onMetricsPillClick, true);
+    if (typeof window === 'object' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('agy:codex-status-updated', onCodexStatusUpdated);
+    }
     if (autoQuotaRefreshTimer) {
       cancelLater(autoQuotaRefreshTimer);
       autoQuotaRefreshTimer = 0;
@@ -985,6 +1115,8 @@ export function createMetricsQuotaModule(rt) {
     isOverviewPanelVisible,
     scheduleAutoQuotaRefresh,
     fetchQuotaSummary,
+    buildCodexQuotaGroup,
+    fetchCodexQuotaGroup,
     formatResetLabel,
     localizeGroupShortName,
     detectDefaultGroupIndex,

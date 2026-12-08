@@ -23,6 +23,8 @@ import {
   renderRow,
   renderRowText,
   renderSectionL,
+  renderSegBtn,
+  renderSegGroup,
   renderSegRowL,
   renderStackRow,
   renderSwitchList,
@@ -202,6 +204,200 @@ function renderCodexStatusRow(state, L, doc) {
   );
 }
 
+function resolveCodexFormState(state) {
+  const cs = state?.codexStatus || null;
+  const ch = cs?.channel || null;
+  const form = state?.codexForm || null;
+  const authMode = form?.authMode || ch?.authMode || (cs?.isThirdPartyRelay ? 'api_key' : 'oauth');
+  const model = form?.model || ch?.model || 'gpt-6.2-sol';
+  const reasoningEffort = form?.reasoningEffort || ch?.reasoningEffort || 'high';
+  const defaultBaseUrl = ch ? (ch.baseUrl || '') : (cs?.transport?.baseUrl || '');
+  const baseUrl = form?.baseUrl !== undefined ? form.baseUrl : defaultBaseUrl;
+  const apiKey = form?.apiKey !== undefined ? form.apiKey : '';
+  const providerId =
+    form?.providerId ||
+    (ch?.providerId && ch.providerId !== 'openai' ? ch.providerId : ch?.savedRelayProviderId || 'custom_relay');
+  return {
+    authMode,
+    model,
+    reasoningEffort,
+    baseUrl,
+    apiKey,
+    providerId,
+    savedRelayBaseUrl: String(ch?.savedRelayBaseUrl || '').trim(),
+    hasOauthCredential: Boolean(ch?.hasOauthCredential),
+    hasApiKeyCredential: Boolean(ch?.hasApiKeyCredential),
+  };
+}
+
+function renderCodexChannelConfigRows(state, L, doc) {
+  const cfg = resolveCodexFormState(state);
+  const msg = state?.codexConfigMsg || null;
+  const msgText = typeof msg === 'string' ? msg : msg?.text || '';
+  const msgTone = typeof msg === 'object' && msg?.tone ? msg.tone : 'muted';
+  const msgEl = msgText
+    ? h('div', { className: 'agy-ms-status-line', 'data-tone': msgTone, 'data-ms-codex-msg': '1', doc }, msgText)
+    : null;
+
+  const authButtons = [
+    ['oauth', L('官方 OAuth (Plus/Pro)', 'Official OAuth (Plus/Pro)')],
+    ['api_key', L('API Key / 中转站', 'API Key / Relay')],
+  ].map(([val, lbl]) =>
+    renderSegBtn({ role: 'radio', 'data-ms-codex-mode': val }, lbl, cfg.authMode === val, doc)
+  );
+  const authModeRow = renderRow(
+    [
+      renderRowText(
+        L('Codex / GPT 认证通道', 'Codex / GPT Auth Channel'),
+        L('在官方 OAuth 与 API Key / 中转站间切换时自动保留双槽位凭据 (0600)', 'Switch between Official OAuth and API Key / Relay while keeping dual 0600 credential slots'),
+        doc
+      ),
+      renderSegGroup(L('Codex / GPT 认证通道', 'Codex / GPT Auth Channel'), authButtons, true, 'radiogroup', doc),
+    ],
+    'is-stack',
+    { 'data-ms-codex-channel': '1' },
+    doc
+  );
+
+  const modelButtons = [
+    ['gpt-6.2-sol', 'gpt-6.2-sol'],
+    ['gpt-6.2-astra', 'gpt-6.2-astra'],
+  ].map(([val, lbl]) =>
+    renderSegBtn({ role: 'radio', 'data-ms-codex-model': val }, lbl, cfg.model === val, doc)
+  );
+  const modelRow = renderRow(
+    [
+      renderRowText(L('默认模型 (model)', 'Default Model'), '', doc),
+      renderSegGroup(L('默认模型', 'Default Model'), modelButtons, false, 'radiogroup', doc),
+    ],
+    '',
+    {},
+    doc
+  );
+
+  const effortButtons = [
+    ['low', 'Low'],
+    ['medium', 'Med'],
+    ['high', 'High'],
+    ['xhigh', 'XHigh'],
+  ].map(([val, lbl]) =>
+    renderSegBtn({ role: 'radio', 'data-ms-codex-effort': val }, lbl, cfg.reasoningEffort === val, doc)
+  );
+  const effortRow = renderRow(
+    [
+      renderRowText(L('推理强度 (reasoning_effort)', 'Reasoning Effort'), '', doc),
+      renderSegGroup(L('推理强度', 'Reasoning Effort'), effortButtons, false, 'radiogroup', doc),
+    ],
+    '',
+    {},
+    doc
+  );
+
+  let modeDetailRow;
+  if (cfg.authMode === 'oauth') {
+    const oauthReady = cfg.hasOauthCredential;
+    const oauthStatusEl = h(
+      'div',
+      {
+        className: 'agy-ms-status-line',
+        'data-tone': oauthReady ? 'ok' : 'muted',
+        'data-ms-codex-oauth-status': oauthReady ? 'ready' : 'pending',
+        doc,
+      },
+      oauthReady ? L('官方 OAuth 凭据：已就绪', 'Official OAuth credential: Ready') : L('官方 OAuth 凭据：需点击登录完成授权', 'Official OAuth credential: Click login to authorize')
+    );
+    const loginUrl = state?.codexLoginUrl && /^https:\/\//i.test(state.codexLoginUrl) ? state.codexLoginUrl : '';
+    const loginUrlEl = loginUrl
+      ? h(
+          'div',
+          { className: 'agy-ms-remote-tunnel-hint', doc },
+          h('span', { doc }, L('授权链接', 'Auth URL'), ': ', h('code', { doc }, loginUrl)),
+          renderActionBtn('codex-open-login-url', L('打开链接', 'Open URL'), '', {}, doc)
+        )
+      : null;
+    modeDetailRow = renderStackRow(
+      L('官方 ChatGPT OAuth 授权', 'Official ChatGPT OAuth'),
+      L('仅切换配置与 OAuth 凭据槽位，已保存的 API Key 槽位不会丢失', 'Preserves your saved API Key slot safely when switching to OAuth'),
+      h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: '8px' }, doc },
+        oauthStatusEl,
+        loginUrlEl,
+        renderTools(
+          [
+            renderActionBtn('codex-oauth-login', L('官方 OAuth 登录', 'Official OAuth Login'), '', { disabled: Boolean(state?.codexLoginBusy) }, doc),
+            renderActionBtn('codex-save-config', L('保存渠道配置', 'Save Channel Config'), '', { disabled: Boolean(state?.codexConfigSaving) }, doc),
+          ],
+          { style: { padding: '2px 0 0' } },
+          doc
+        ),
+        msgEl
+      ),
+      doc
+    );
+  } else {
+    const savedRelayHint =
+      !String(cfg.baseUrl || '').trim() && cfg.savedRelayBaseUrl
+        ? h(
+            'div',
+            { className: 'agy-ms-remote-tunnel-hint', doc },
+            h('span', { doc }, L('已检测到历史中转地址：', 'Saved relay URL: '), h('code', { doc }, cfg.savedRelayBaseUrl)),
+            renderActionBtn('codex-fill-saved-relay', L('填入已存中转地址', 'Use saved relay'), '', {}, doc)
+          )
+        : null;
+    modeDetailRow = renderStackRow(
+      L('API Key / 中转站配置', 'API Key / Relay Config'),
+      L('密钥以 0600 权限保存在 ~/.codex/ 凭据槽位，绝不写入 studio-prefs.json', 'Secrets stay in 0600 ~/.codex/ slots and never enter studio-prefs.json'),
+      h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: '8px' }, doc },
+        h(
+          'div',
+          { className: 'agy-ms-input-row', doc },
+          h('input', {
+            doc,
+            type: 'text',
+            className: 'agy-ms-input',
+            'data-ms-codex-input': 'baseUrl',
+            value: cfg.baseUrl,
+            autocomplete: 'off',
+            spellcheck: 'false',
+            placeholder: L('留空走官方 API，或填中转地址 https://.../v1', 'Leave blank for official API, or enter https://.../v1'),
+          })
+        ),
+        savedRelayHint,
+        h(
+          'div',
+          { className: 'agy-ms-input-row', doc },
+          h('input', {
+            doc,
+            type: 'password',
+            className: 'agy-ms-input',
+            'data-ms-codex-input': 'apiKey',
+            value: cfg.apiKey,
+            autocomplete: 'off',
+            spellcheck: 'false',
+            placeholder: cfg.hasApiKeyCredential
+              ? L('已保存安全凭据（留空保留原 Key）', 'Credential saved securely (leave blank to keep)')
+              : L('输入 sk-... 密钥', 'Enter sk-... key'),
+          })
+        ),
+        renderTools(
+          [
+            renderActionBtn('codex-save-config', L('保存渠道配置', 'Save Channel Config'), '', { disabled: Boolean(state?.codexConfigSaving) }, doc),
+          ],
+          { style: { padding: '2px 0 0' } },
+          doc
+        ),
+        msgEl
+      ),
+      doc
+    );
+  }
+
+  return [authModeRow, modelRow, effortRow, modeDetailRow];
+}
+
 export function renderL3OpusGate(p, { state, L, activeRepoPath, doc } = {}) {
   const cp = p.opusGateCheckpoints || { plan: true, risk: true, debug: true, stop: true };
   const selectedModel = p.opusGateModel === 'carbon' ? 'carbon' : p.opusGateModel === 'codex' ? 'codex' : 'opus';
@@ -266,6 +462,7 @@ export function renderL3OpusGate(p, { state, L, activeRepoPath, doc } = {}) {
           ['codexExecEnabled', '启用 codex_exec 工作树隔离执行 (Phase 2)', 'Enable codex_exec Worktree Execution (Phase 2)', '默认关闭。需同时开启上方插件；仅在独立 Git worktree 非受保护分支内以 --sandbox workspace-write 执行并自动做范围审计', 'Off by default. Requires plugin enabled; runs only inside linked non-protected Git worktrees under --sandbox workspace-write with diff scope audit', Boolean(p.codexExecEnabled)],
         ], doc),
         renderCodexStatusRow(state, L, doc),
+        ...renderCodexChannelConfigRows(state, L, doc),
         renderStackRow(L('第三方中转站授权仓库白名单 (codexRelayAllowedRepos)', 'Third-Party Relay Repo Allowlist (codexRelayAllowedRepos)'), relaySummary, relayControlEl, doc),
       ],
       '', doc
