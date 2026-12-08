@@ -429,3 +429,123 @@ test('opus-gate-service, studio-bridge & Remote PWA preserve optional 3rd Codex 
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('codex quota race & daemon sync: agy:codex-status-updated invalidates stale in-flight OAuth probe, reset-only changes sync, and sole-pool removal clears daemon state', async () => {
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevCustomEvent = globalThis.CustomEvent;
+  const prevLocalStorage = globalThis.localStorage;
+  const prevRAF = globalThis.requestAnimationFrame;
+  const prevCAF = globalThis.cancelAnimationFrame;
+
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.CustomEvent = dom.window.CustomEvent;
+  globalThis.localStorage = dom.window.localStorage;
+  globalThis.requestAnimationFrame = () => 0;
+  globalThis.cancelAnimationFrame = () => {};
+
+  const savedPayloads = [];
+  const codexResolvers = [];
+  dom.window.__agProjectCall = async (action, payload) => {
+    if (action === 'codex.status' || action === 'getCodexStatus') {
+      return new Promise((resolve) => {
+        codexResolvers.push({ payload, resolve });
+      });
+    }
+    if (action === 'opus.quota.save' || action === 'saveQuotaState') {
+      savedPayloads.push(payload);
+      return { ok: true };
+    }
+    return { ok: true };
+  };
+
+  const rt = createCustomRuntime({ modules: { i18n: false, claudeUxContextRing: true, claudeUxOverviewPanel: false } });
+  const mq = createMetricsQuotaModule(rt);
+
+  try {
+    // 1. Start slow in-flight OAuth probe (#1), then immediately switch channel -> fires forced probe (#2)
+    const p1 = mq.fetchCodexQuotaGroup(false);
+    assert.equal(codexResolvers.length, 1);
+
+    dom.window.dispatchEvent(new dom.window.CustomEvent('agy:codex-status-updated'));
+    assert.equal(codexResolvers.length, 2, 'forced refresh launches a new request instead of joining stale in-flight');
+    assert.equal(codexResolvers[1].payload?.forceRefresh, true);
+
+    // #2 resolves first as relay (unavailable), then #1 resolves late with stale OAuth quota
+    codexResolvers[1].resolve({ ok: true, officialQuota: { available: false, reason: 'third_party_relay' } });
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 10));
+
+    codexResolvers[0].resolve({
+      ok: true,
+      officialQuota: {
+        available: true,
+        planType: 'pro',
+        primary: { remainingPct: 99, windowDurationMins: 300, resetsAt: 1900001111 },
+      },
+    });
+    await p1;
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.equal(rt.state.cachedCodexQuotaGroup, null, 'stale in-flight OAuth probe must not overwrite relay state');
+    assert.equal(rt.state.cachedQuotaGroups, null, 'stale probe must not resurrect Codex group');
+    assert.equal(savedPayloads.length, 0, 'cold empty state does not overwrite daemon');
+
+    // 2. Sole Codex group becomes active, then reset-only timestamp change triggers opus.quota.save
+    const p3 = mq.fetchCodexQuotaGroup(true);
+    assert.equal(codexResolvers.length, 3);
+    codexResolvers[2].resolve({
+      ok: true,
+      officialQuota: {
+        available: true,
+        planType: 'plus',
+        primary: { remainingPct: 80, windowDurationMins: 300, resetsAt: 1900003600 },
+        secondary: { remainingPct: 60, windowDurationMins: 10080, resetsAt: 1900500000 },
+      },
+    });
+    await p3;
+    assert.equal(savedPayloads.length, 1);
+    assert.equal(savedPayloads[0].codex.fiveHourResetSec, 1900003600);
+    assert.equal(savedPayloads[0].codex.weeklyResetSec, 1900500000);
+
+    // Same pcts (80 / 60), ONLY resetsAt changed -> must still sync to daemon
+    const p4 = mq.fetchCodexQuotaGroup(true);
+    assert.equal(codexResolvers.length, 4);
+    codexResolvers[3].resolve({
+      ok: true,
+      officialQuota: {
+        available: true,
+        planType: 'plus',
+        primary: { remainingPct: 80, windowDurationMins: 300, resetsAt: 1900021600 },
+        secondary: { remainingPct: 60, windowDurationMins: 10080, resetsAt: 1900586400 },
+      },
+    });
+    await p4;
+    assert.equal(savedPayloads.length, 2, 'reset-timestamp-only change pushes updated quota-state');
+    assert.equal(savedPayloads[1].codex.fiveHourResetSec, 1900021600);
+    assert.equal(savedPayloads[1].codex.weeklyResetSec, 1900586400);
+
+    // 3. Removing the sole Codex pool sends an empty snapshot to clear daemon/Remote state
+    dom.window.dispatchEvent(new dom.window.CustomEvent('agy:codex-status-updated'));
+    assert.equal(codexResolvers.length, 5);
+    codexResolvers[4].resolve({ ok: true, officialQuota: { available: false, reason: 'third_party_relay' } });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.deepEqual(rt.state.cachedQuotaGroups, []);
+    assert.equal(savedPayloads.length, 3, 'removing sole Codex group pushes empty snapshot to clear daemon/Remote');
+    assert.equal(savedPayloads[2].codex.fiveHourRemainingPct, null);
+    assert.equal(savedPayloads[2].codex.weeklyRemainingPct, null);
+    assert.equal(savedPayloads[2].codex.fiveHourResetSec, null);
+    assert.equal(savedPayloads[2].codexPlanType, '');
+  } finally {
+    mq.dispose();
+    dom.window.close();
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.CustomEvent = prevCustomEvent;
+    globalThis.localStorage = prevLocalStorage;
+    globalThis.requestAnimationFrame = prevRAF;
+    globalThis.cancelAnimationFrame = prevCAF;
+  }
+});

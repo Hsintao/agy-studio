@@ -121,6 +121,7 @@ export function createMetricsQuotaModule(rt) {
   let lastQuotaFetchTs = 0;
   let lastCodexQuotaFetchTs = 0;
   let codexQuotaFetchInFlight = null;
+  let codexQuotaReqGen = 0;
   rtState.lastForceQuotaFetchTs = 0;
   let autoQuotaRefreshTimer = 0;
   let lastQuotaUsageSig = '';
@@ -140,8 +141,11 @@ export function createMetricsQuotaModule(rt) {
   rtState.quotaFetchInFlight = null;
   rtState.quotaPopoverOpen = false;
   let lastSyncedQuotaStateSig = '';
+  let hasSyncedNonEmptyQuotaState = false;
   function syncQuotaStateToDaemon(groups, tierName) {
-    if (!Array.isArray(groups) || groups.length === 0 || !desktopRpc.isAvailable()) return;
+    if (!desktopRpc.isAvailable()) return;
+    const list = Array.isArray(groups) ? groups : [];
+    if (list.length === 0 && !hasSyncedNonEmptyQuotaState) return;
     const readRem = (b) =>
       b?.remaining?.case === 'remainingFraction' && typeof b.remaining.value === 'number'
         ? b.remaining.value
@@ -149,7 +153,7 @@ export function createMetricsQuotaModule(rt) {
           ? b.remainingFraction
           : null;
     const pickPool = (matcher) => {
-      const grp = groups.find((g) => matcher(String(g?.displayName || ''), g));
+      const grp = list.find((g) => matcher(String(g?.displayName || ''), g));
       const buckets = Array.isArray(grp?.buckets) ? grp.buckets : [];
       const b5h = buckets.find((b) => String(b?.window || '').toLowerCase() === '5h');
       const bw = buckets.find((b) => String(b?.window || '').toLowerCase() === 'weekly');
@@ -162,13 +166,16 @@ export function createMetricsQuotaModule(rt) {
         weeklyResetSec: bw?.resetTime?.seconds ? Number(bw.resetTime.seconds) || null : null,
       };
     };
+    const poolSig = (p) =>
+      `${p.fiveHourRemainingPct}:${p.fiveHourResetSec}:${p.weeklyRemainingPct}:${p.weeklyResetSec}`;
     const claude = pickPool((n, g) => g?.source !== 'codex' && /claude|opus|sonnet/i.test(n));
     const gemini = pickPool((n, g) => g?.source !== 'codex' && /^gemini/i.test(n));
     const codex = pickPool((_n, g) => g?.source === 'codex');
-    const codexPlanType = String(groups.find((g) => g?.source === 'codex')?.planType || '');
-    const sig = `${tierName || ''}|${claude.fiveHourRemainingPct}|${claude.weeklyRemainingPct}|${gemini.fiveHourRemainingPct}|${gemini.weeklyRemainingPct}|${codex.fiveHourRemainingPct}|${codex.weeklyRemainingPct}|${codexPlanType}`;
+    const codexPlanType = String(list.find((g) => g?.source === 'codex')?.planType || '');
+    const sig = `${tierName || ''}|${poolSig(claude)}|${poolSig(gemini)}|${poolSig(codex)}|${codexPlanType}`;
     if (sig === lastSyncedQuotaStateSig) return;
     lastSyncedQuotaStateSig = sig;
+    hasSyncedNonEmptyQuotaState = list.length > 0;
     desktopRpc.opus.quota.save(
       { updatedAt: Date.now(), tierName: tierName || '', claude, gemini, codex, codexPlanType },
       { timeoutMs: 3000 }
@@ -828,13 +835,14 @@ export function createMetricsQuotaModule(rt) {
     if (!force && lastCodexQuotaFetchTs > 0 && now - lastCodexQuotaFetchTs < 60_000) {
       return Promise.resolve(rtState.cachedCodexQuotaGroup || null);
     }
-    if (codexQuotaFetchInFlight) return codexQuotaFetchInFlight;
+    if (!force && codexQuotaFetchInFlight) return codexQuotaFetchInFlight;
 
-    codexQuotaFetchInFlight = Promise.resolve(
+    const gen = ++codexQuotaReqGen;
+    const reqPromise = Promise.resolve(
       desktopRpc.codex.status({ includeQuota: true, forceRefresh: Boolean(force) }, { timeoutMs: 15000 })
     )
       .then((res) => {
-        if (rtState.disposed) return null;
+        if (rtState.disposed || gen !== codexQuotaReqGen) return rtState.cachedCodexQuotaGroup || null;
         lastCodexQuotaFetchTs = Date.now();
         if (!res || res.ok === false) return rtState.cachedCodexQuotaGroup || null;
         const nextCodex = buildCodexQuotaGroup(res.officialQuota);
@@ -859,9 +867,12 @@ export function createMetricsQuotaModule(rt) {
       })
       .catch(() => rtState.cachedCodexQuotaGroup || null)
       .finally(() => {
-        codexQuotaFetchInFlight = null;
+        if (codexQuotaFetchInFlight === reqPromise) {
+          codexQuotaFetchInFlight = null;
+        }
       });
-    return codexQuotaFetchInFlight;
+    codexQuotaFetchInFlight = reqPromise;
+    return reqPromise;
   }
 
   const onCodexStatusUpdated = () => {
@@ -1040,6 +1051,8 @@ export function createMetricsQuotaModule(rt) {
   }
 
   function dispose() {
+    codexQuotaReqGen += 1;
+    codexQuotaFetchInFlight = null;
     compactCtl.dispose();
     quotaPopoverCtl.dispose();
     ctxStateByCid.clear();

@@ -54,7 +54,7 @@ function buildCodexFormDraft(ch) {
     model: ch.model || 'gpt-6.2-sol',
     reasoningEffort: ch.reasoningEffort || 'high',
     providerId: pid,
-    baseUrl: ch.baseUrl || ch.savedRelayBaseUrl || '',
+    baseUrl: ch.baseUrl || '',
     apiKey: '',
   };
 }
@@ -105,6 +105,8 @@ function formatCodexSaveError(errCode, isZh) {
     invalid_api_key: ['API Key 格式无效（不可包含换行或空格）', 'Invalid API Key format (no whitespace or control chars)'],
     invalid_model: ['模型名称格式无效', 'Invalid model name'],
     invalid_provider_id: ['Provider ID 格式无效', 'Invalid provider ID'],
+    env_base_url_override: ['检测到环境变量 OPENAI_BASE_URL 覆盖了官方通道，请先取消该环境变量', 'Environment OPENAI_BASE_URL overrides official transport; unset it first'],
+    unsupported_inline_provider_toml: ['config.toml 内联 provider 块格式不受支持，请检查语法', 'Unsupported inline provider block syntax in config.toml'],
   };
   const hit = table[errCode];
   return hit ? (isZh ? hit[0] : hit[1]) : (isZh ? `保存失败：${errCode || 'save_failed'}` : `Save failed: ${errCode || 'save_failed'}`);
@@ -234,9 +236,6 @@ export function bindSettingsRootEvents(root, {
       const nextMode = codexModeBtn.getAttribute('data-ms-codex-mode') === 'api_key' ? 'api_key' : 'oauth';
       const form = captureCodexFormInputs(root, state);
       form.authMode = nextMode;
-      if (nextMode === 'api_key' && !form.baseUrl && !form.baseUrlCleared && state.codexStatus?.channel?.savedRelayBaseUrl) {
-        form.baseUrl = state.codexStatus.channel.savedRelayBaseUrl;
-      }
       state.codexFormDirty = true;
       state.codexConfigMsg = null;
       renderActiveHost(true);
@@ -407,6 +406,19 @@ export function bindSettingsRootEvents(root, {
         }
         if (input) input.value = '';
         flashToast('✓ 已添加到白名单', '✓ Added to allowlist');
+      } else if (act === 'codex-fill-saved-relay') {
+        const form = captureCodexFormInputs(root, state);
+        const savedUrl = String(state.codexStatus?.channel?.savedRelayBaseUrl || '').trim();
+        if (savedUrl) {
+          form.baseUrl = savedUrl;
+          form.baseUrlCleared = false;
+          if (state.codexStatus?.channel?.savedRelayProviderId) {
+            form.providerId = state.codexStatus.channel.savedRelayProviderId;
+          }
+          state.codexFormDirty = true;
+          state.codexConfigMsg = null;
+          renderActiveHost(true);
+        }
       } else if (act === 'codex-save-config' && desktopRpc.isAvailable()) {
         const isZh = isZhLangDoc();
         const form = captureCodexFormInputs(root, state);

@@ -211,7 +211,7 @@ function resolveCodexFormState(state) {
   const authMode = form?.authMode || ch?.authMode || (cs?.isThirdPartyRelay ? 'api_key' : 'oauth');
   const model = form?.model || ch?.model || 'gpt-6.2-sol';
   const reasoningEffort = form?.reasoningEffort || ch?.reasoningEffort || 'high';
-  const defaultBaseUrl = ch?.baseUrl || ch?.savedRelayBaseUrl || cs?.transport?.baseUrl || '';
+  const defaultBaseUrl = ch ? (ch.baseUrl || '') : (cs?.transport?.baseUrl || '');
   const baseUrl = form?.baseUrl !== undefined ? form.baseUrl : defaultBaseUrl;
   const apiKey = form?.apiKey !== undefined ? form.apiKey : '';
   const providerId =
@@ -224,6 +224,7 @@ function resolveCodexFormState(state) {
     baseUrl,
     apiKey,
     providerId,
+    savedRelayBaseUrl: String(ch?.savedRelayBaseUrl || '').trim(),
     hasOauthCredential: Boolean(ch?.hasOauthCredential),
     hasApiKeyCredential: Boolean(ch?.hasApiKeyCredential),
   };
@@ -335,6 +336,15 @@ function renderCodexChannelConfigRows(state, L, doc) {
       doc
     );
   } else {
+    const savedRelayHint =
+      !String(cfg.baseUrl || '').trim() && cfg.savedRelayBaseUrl
+        ? h(
+            'div',
+            { className: 'agy-ms-remote-tunnel-hint', doc },
+            h('span', { doc }, L('已检测到历史中转地址：', 'Saved relay URL: '), h('code', { doc }, cfg.savedRelayBaseUrl)),
+            renderActionBtn('codex-fill-saved-relay', L('填入已存中转地址', 'Use saved relay'), '', {}, doc)
+          )
+        : null;
     modeDetailRow = renderStackRow(
       L('API Key / 中转站配置', 'API Key / Relay Config'),
       L('密钥以 0600 权限保存在 ~/.codex/ 凭据槽位，绝不写入 studio-prefs.json', 'Secrets stay in 0600 ~/.codex/ slots and never enter studio-prefs.json'),
@@ -355,6 +365,7 @@ function renderCodexChannelConfigRows(state, L, doc) {
             placeholder: L('留空走官方 API，或填中转地址 https://.../v1', 'Leave blank for official API, or enter https://.../v1'),
           })
         ),
+        savedRelayHint,
         h(
           'div',
           { className: 'agy-ms-input-row', doc },

@@ -27,10 +27,12 @@ const {
   handleCodexRpc,
   isCodexPluginInstalled,
   probeLocalCodexStatus,
+  rewriteCodexConfigToml,
   saveCodexConfig,
   startCodexOAuthLogin,
   syncCodexPlugin,
 } = await import('../studio/daemon/codex-service.mjs');
+const { classifyCodexTransport, parseCodexConfigToml } = await import('../core/shared/codex-core.mjs');
 const { RPC_CONTRACT } = await import('../studio/shared/rpc-contract.mjs');
 const { DEFAULT_STUDIO_PREFS, sanitizeStudioPrefs } = await import('../studio/shared/prefs-schema.mjs');
 const {
@@ -945,6 +947,11 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
       assert.ok(settingsRoot.querySelector('[data-ms-action="codex-oauth-login"]'));
       settingsRoot.querySelector('[data-ms-codex-mode="api_key"]').click();
       await tick();
+      assert.equal(settingsRoot.querySelector('[data-ms-codex-input="baseUrl"]').value, '');
+      const fillRelayBtn = settingsRoot.querySelector('[data-ms-action="codex-fill-saved-relay"]');
+      assert.ok(fillRelayBtn, 'must show explicit saved relay fill button when baseUrl is blank');
+      fillRelayBtn.click();
+      await tick();
       assert.equal(settingsRoot.querySelector('[data-ms-codex-input="baseUrl"]').value, 'https://relay.example.com/v1');
       assert.match(settingsRoot.querySelector('[data-ms-codex-input="apiKey"]').getAttribute('placeholder'), /Enter sk-/);
       settingsRoot.querySelector('[data-ms-codex-model="gpt-6.2-astra"]').click();
@@ -969,6 +976,22 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
       assert.match(settingsRoot.querySelector('[data-ms-codex-input="apiKey"]').getAttribute('placeholder'), /Credential saved securely/);
       assert.equal(updatedEventCount, 1);
       assert.ok(rpcCalls.some((c) => c.action === 'codex.status' && c.payload.forceRefresh === true));
+
+      // Clearing baseUrl and saving official API direct must NOT silently restore savedRelayBaseUrl on consecutive saves
+      settingsRoot.querySelector('[data-ms-codex-input="baseUrl"]').value = '';
+      settingsRoot.querySelector('[data-ms-codex-input="baseUrl"]').dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      rpcCalls.length = 0;
+      settingsRoot.querySelector('[data-ms-action="codex-save-config"]').click();
+      await tick();
+      await tick();
+      assert.equal(settingsRoot.querySelector('[data-ms-codex-input="baseUrl"]').value, '');
+      assert.ok(settingsRoot.querySelector('[data-ms-action="codex-fill-saved-relay"]'));
+      rpcCalls.length = 0;
+      settingsRoot.querySelector('[data-ms-action="codex-save-config"]').click();
+      await tick();
+      await tick();
+      const secondDirectSave = rpcCalls.find((c) => c.action === 'codex.config.save');
+      assert.equal(secondDirectSave.payload.baseUrl, '');
 
       settingsRoot.querySelector('[data-ms-codex-mode="oauth"]').click();
       await tick();
@@ -1235,11 +1258,216 @@ test('Codex RPC timeouts, dual-slot 0600 credential preservation, config.toml re
   }
 });
 
+test('Audit hardening: OAuth cancellation, config write rollback, inline/dotted TOML preservation, env override block, 0600 chmod & ANSI URL stripping', async () => {
+  const dirs = makeTempWorkspace('codex-audit-fixes-');
+  try {
+    const authPath = path.join(dirs.codexHome, 'auth.json');
+    const oauthSlotPath = path.join(dirs.codexHome, 'auth.oauth.slot.json');
+    const apiKeySlotPath = path.join(dirs.codexHome, 'auth.apikey.slot.json');
+    const cfgPath = path.join(dirs.codexHome, 'config.toml');
+    const oauthSecret = ['oauth', 'audit', 'tok'].join('-');
+    const apiKeySecret = ['sk', 'audit', 'key', '111'].join('-');
+
+    // 1. In-flight OAuth login cancelled & awaited before saveCodexConfig mutates files (cancelled close never overwrites slots)
+    fs.writeFileSync(
+      authPath,
+      JSON.stringify({ auth_mode: 'chatgpt', OPENAI_API_KEY: null, tokens: { access_token: oauthSecret } }),
+      { mode: 0o644 }
+    );
+    fs.writeFileSync(cfgPath, 'model = "gpt-5"\n', 'utf8');
+
+    let killCalls = 0;
+    let inFlightChild = null;
+    const cancelSpawn = () => {
+      const child = new EventEmitter();
+      child.pid = 0; // exercises child.kill fallback cleanly on any OS
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.unref = () => {};
+      child.kill = () => {
+        killCalls += 1;
+        setTimeout(() => {
+          // Even if child exits with 0 and writes stale oauth auth.json, cancelled flag must prevent backupActiveAuthToSlot
+          child.emit('close', 0);
+        }, 15);
+      };
+      inFlightChild = child;
+      setTimeout(() => {
+        // Split ANSI sequence across chunks + control char trailing test
+        child.stdout.emit('data', '\x1b[');
+        child.stdout.emit('data', '36mhttps://auth.openai.com/oauth/authorize?client_id=ansi_clean\x1b[0m\r\n');
+      }, 10);
+      return child;
+    };
+
+    const loginRes = await startCodexOAuthLogin({}, { codexHome: dirs.codexHome, spawnFn: cancelSpawn, urlWaitMs: 300 });
+    assert.equal(loginRes.ok, true);
+    assert.equal(loginRes.authUrl, 'https://auth.openai.com/oauth/authorize?client_id=ansi_clean', 'ANSI escapes must be stripped from authUrl');
+    assert.ok(inFlightChild);
+
+    // Save API key while OAuth login is still running -> must kill & await OAuth child first, and preserve OAuth slot
+    const saveOverLogin = await saveCodexConfig(
+      { authMode: 'api_key', baseUrl: 'https://relay.example.com/v1', apiKey: apiKeySecret },
+      { codexHome: dirs.codexHome, pluginsDir: dirs.pluginsDir, stateDir: dirs.stateDir, execFileSyncFn: () => 'codex-cli 0.174.0\n' }
+    );
+    assert.equal(saveOverLogin.ok, true);
+    assert.equal(killCalls, 1);
+    assert.equal(classifyAuthFile(authPath), 'api_key');
+    assert.equal(classifyAuthFile(oauthSlotPath), 'oauth');
+
+    // 2. Rollback auth.json + slots when config.toml write fails
+    const preAuth = fs.readFileSync(authPath, 'utf8');
+    const preCfg = fs.readFileSync(cfgPath, 'utf8');
+    const failingFs = {
+      ...fs,
+      existsSync: (...a) => fs.existsSync(...a),
+      mkdirSync: (...a) => fs.mkdirSync(...a),
+      readFileSync: (...a) => fs.readFileSync(...a),
+      writeFileSync: (...a) => fs.writeFileSync(...a),
+      chmodSync: (...a) => fs.chmodSync(...a),
+      statSync: (...a) => fs.statSync(...a),
+      rmSync: (...a) => fs.rmSync(...a),
+      renameSync: (src, dst) => {
+        if (path.resolve(dst) === path.resolve(cfgPath)) {
+          const err = new Error('disk_read_only');
+          err.code = 'EACCES';
+          throw err;
+        }
+        return fs.renameSync(src, dst);
+      },
+    };
+    const rollbackRes = await saveCodexConfig(
+      { authMode: 'oauth', model: 'gpt-6.2-astra' },
+      { codexHome: dirs.codexHome, pluginsDir: dirs.pluginsDir, stateDir: dirs.stateDir, fsMod: failingFs }
+    );
+    assert.equal(rollbackRes.ok, false);
+    assert.equal(rollbackRes.error, 'config_write_failed:EACCES');
+    assert.equal(fs.readFileSync(authPath, 'utf8'), preAuth, 'auth.json must roll back on config write failure');
+    assert.equal(fs.readFileSync(cfgPath, 'utf8'), preCfg);
+
+    // 3. Enforce 0o600 on unchanged auth.json & clear conflicting relay overrides (profile/openai_base_url/base_url) + fail closed on env override
+    fs.writeFileSync(
+      cfgPath,
+      [
+        'model = "gpt-5"',
+        'model_provider = "myrelay"',
+        'profile = "work"',
+        'openai_base_url = "https://stale-env.example.com/v1"',
+        'base_url = "https://stale-base.example.com/v1"',
+        '',
+        '[profiles.work]',
+        'model_provider = "myrelay"',
+        '',
+        '[model_providers.myrelay]',
+        '# Relay comment preserved',
+        'name = "My Custom Relay"',
+        'base_url = "https://old.relay/v1"',
+        'env_key = "CUSTOM_RELAY_KEY" # unmanaged inline comment',
+        'http_headers = { "X-Team" = "ml" }',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    // Update [model_providers.myrelay] preserving unmanaged keys & comments
+    const updateTableRes = await saveCodexConfig(
+      { authMode: 'api_key', providerId: 'myrelay', baseUrl: 'https://updated.relay/v1', model: 'gpt-6.2-sol', reasoningEffort: 'high' },
+      { codexHome: dirs.codexHome, pluginsDir: dirs.pluginsDir, stateDir: dirs.stateDir }
+    );
+    assert.equal(updateTableRes.ok, true);
+    const updatedTableToml = fs.readFileSync(cfgPath, 'utf8');
+    assert.match(updatedTableToml, /# Relay comment preserved/);
+    assert.match(updatedTableToml, /name = "My Custom Relay"/);
+    assert.match(updatedTableToml, /base_url = "https:\/\/updated\.relay\/v1"/);
+    assert.match(updatedTableToml, /env_key = "CUSTOM_RELAY_KEY" # unmanaged inline comment/);
+    assert.match(updatedTableToml, /http_headers = \{ "X-Team" = "ml" \}/);
+    const updatedTopToml = updatedTableToml.split(/^\[/m)[0];
+    assert.doesNotMatch(updatedTopToml, /^profile\s*=/m);
+    assert.doesNotMatch(updatedTopToml, /^openai_base_url\s*=/m);
+    assert.doesNotMatch(updatedTopToml, /^base_url\s*=/m);
+    assert.equal((updatedTableToml.match(/\[model_providers\.myrelay\]/g) || []).length, 1);
+
+    // Env OPENAI_BASE_URL override fails closed on Official OAuth / direct API save without mutating files
+    const envBlocked = await saveCodexConfig(
+      { authMode: 'oauth', model: 'gpt-6.2-sol', reasoningEffort: 'high' },
+      { codexHome: dirs.codexHome, pluginsDir: dirs.pluginsDir, stateDir: dirs.stateDir, env: { OPENAI_BASE_URL: 'https://forced-relay.example.com/v1' } }
+    );
+    assert.equal(envBlocked.ok, false);
+    assert.equal(envBlocked.error, 'env_base_url_override');
+    assert.equal(classifyAuthFile(authPath), 'api_key');
+
+    // Official OAuth save clears model_provider/profile/openai_base_url/base_url AND enforces 0o600 even if auth.json is unchanged
+    if (process.platform !== 'win32') fs.chmodSync(authPath, 0o644);
+    const officialDirectApi = await saveCodexConfig(
+      { authMode: 'api_key', baseUrl: '', model: 'gpt-6.2-sol', reasoningEffort: 'high' },
+      { codexHome: dirs.codexHome, pluginsDir: dirs.pluginsDir, stateDir: dirs.stateDir }
+    );
+    assert.equal(officialDirectApi.ok, true);
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(authPath).mode & 0o777, 0o600, 'must enforce 0600 even when auth.json stays api_key');
+    }
+    const directToml = fs.readFileSync(cfgPath, 'utf8');
+    const directTopToml = directToml.split(/^\[/m)[0];
+    assert.equal(classifyCodexTransport(parseCodexConfigToml(directToml)).isThirdPartyRelay, false);
+    assert.doesNotMatch(directTopToml, /^model_provider\s*=/m);
+    assert.doesNotMatch(directTopToml, /^profile\s*=/m);
+    assert.doesNotMatch(directTopToml, /^openai_base_url\s*=/m);
+    assert.doesNotMatch(directTopToml, /^base_url\s*=/m);
+
+    // 4. Dotted keys and inline provider tables rewrite cleanly without duplicate [model_providers.<id>]
+    const dottedToml = rewriteCodexConfigToml(
+      [
+        'model = "gpt-5"',
+        'model_providers.myrelay.base_url = "https://old.dotted/v1" # url note',
+        'model_providers.myrelay.env_key = "DOTTED_KEY" # preserve me',
+      ].join('\n'),
+      { authMode: 'api_key', model: 'gpt-6.2-sol', reasoningEffort: 'high', providerId: 'myrelay', baseUrl: 'https://new.dotted/v1' }
+    );
+    assert.doesNotMatch(dottedToml, /\[model_providers\.myrelay\]/);
+    assert.match(dottedToml, /model_providers\.myrelay\.base_url = "https:\/\/new\.dotted\/v1" # url note/);
+    assert.match(dottedToml, /model_providers\.myrelay\.env_key = "DOTTED_KEY" # preserve me/);
+    assert.equal(parseCodexConfigToml(dottedToml).model_providers.myrelay.base_url, 'https://new.dotted/v1');
+
+    const sectionInlineToml = rewriteCodexConfigToml(
+      [
+        '[model_providers]',
+        'myrelay = { base_url = "https://old.inl/v1", env_key = "INL_KEY" }',
+      ].join('\n'),
+      { authMode: 'api_key', model: 'gpt-6.2-sol', reasoningEffort: 'high', providerId: 'myrelay', baseUrl: 'https://new.inl/v1' }
+    );
+    assert.doesNotMatch(sectionInlineToml, /\[model_providers\.myrelay\]/);
+    assert.match(sectionInlineToml, /env_key = "INL_KEY"/);
+    assert.equal(parseCodexConfigToml(sectionInlineToml).model_providers.myrelay.base_url, 'https://new.inl/v1');
+
+    const rootInlineToml = rewriteCodexConfigToml(
+      'model_providers = { myrelay = { name = "RootInl", base_url = "https://old.root/v1", env_key = "R_KEY" }, other = { base_url = "https://other/v1" } }\n',
+      { authMode: 'api_key', model: 'gpt-6.2-sol', reasoningEffort: 'high', providerId: 'myrelay', baseUrl: 'https://new.root/v1' }
+    );
+    assert.doesNotMatch(rootInlineToml, /\[model_providers\.myrelay\]/);
+    assert.match(rootInlineToml, /name = "RootInl"/);
+    assert.match(rootInlineToml, /base_url = "https:\/\/new\.root\/v1"/);
+    assert.match(rootInlineToml, /env_key = "R_KEY"/);
+    assert.match(rootInlineToml, /other = \{ base_url = "https:\/\/other\/v1" \}/);
+
+    // Malformed inline table rejects cleanly without modifying disk
+    fs.writeFileSync(cfgPath, 'model_providers = { myrelay = { broken_entry } }\n', 'utf8');
+    const badInlineRes = await saveCodexConfig(
+      { authMode: 'api_key', providerId: 'myrelay', baseUrl: 'https://new.root/v1' },
+      { codexHome: dirs.codexHome, pluginsDir: dirs.pluginsDir, stateDir: dirs.stateDir }
+    );
+    assert.equal(badInlineRes.ok, false);
+    assert.equal(badInlineRes.error, 'unsupported_inline_provider_toml');
+    assert.equal(fs.readFileSync(cfgPath, 'utf8'), 'model_providers = { myrelay = { broken_entry } }\n');
+    assert.equal(classifyAuthFile(apiKeySlotPath), 'api_key');
+  } finally {
+    dirs.cleanup();
+  }
+});
+
 test('Size ceilings and CSS :has() invariants hold across modified modules', () => {
   const countLines = (rel) => fs.readFileSync(path.join(REPO, rel), 'utf8').split('\n').length;
   assert.ok(countLines('studio/modules/autonomy-pill.mjs') < 1960, 'autonomy-pill.mjs must stay < 1960 lines');
   assert.ok(countLines('studio/plugin/maga-opus-gate/hooks/gate-check.mjs') < 1500, 'gate-check.mjs must stay < 1500 lines');
-  assert.ok(countLines('studio/daemon/codex-service.mjs') < 750, 'codex-service.mjs must stay < 750 lines');
+  assert.ok(countLines('studio/daemon/codex-service.mjs') < 1200, 'codex-service.mjs must stay < 1200 lines');
   assert.ok(countLines('studio/modules/studio-settings.mjs') < 550, 'studio-settings.mjs must stay < 550 lines');
   const css = fs.readFileSync(path.join(REPO, 'studio/styles/autonomy-pill.css'), 'utf8');
   assert.equal(css.includes(':has('), false, 'autonomy-pill.css must contain zero :has() rules');
