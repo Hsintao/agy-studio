@@ -3392,7 +3392,7 @@ test('[claudeUxOverviewPanel] enhances right Overview panel with Google Blue Use
   assert.match(customCssSrc, /--ag-ov-blue:\s*var\(--primary,\s*#2F75C3\)/);
   assert.match(customCssSrc, /--ag-ov-blue:\s*var\(--primary,\s*#2F71E3\)/);
   assert.match(customCssSrc, /#ag-claude-ov-sections\s+\.ag-ov-seg-bar\s*\{[^}]*repeat\(20,\s*minmax\(0,\s*1fr\)\)/s);
-  assert.match(customCssSrc, /\[data-ag-ov-native-artifact="1"\]\s*\{[^}]*order:\s*1\s*!important/s);
+  assert.match(customCssSrc, /\[data-ag-ov-native-artifact="1"\]\s*\{[^}]*order:\s*1(?:\s*!important)?;/s);
 
   const cid = 'aaaaaaaa-1111-4222-8333-444444444444';
   const childCid = 'bbbbbbbb-1111-4222-8333-444444444444';

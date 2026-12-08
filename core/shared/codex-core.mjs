@@ -582,9 +582,10 @@ export function validateOwnedFiles(worktreeRoot, ownedFiles, { fsImpl = fs, fsMo
   if (ownedFiles === undefined || ownedFiles === null) return { ok: true, normalized: [], rejected: [] };
   if (!Array.isArray(ownedFiles)) return { ok: false, normalized: [], rejected: [{ path: String(ownedFiles), reason: 'invalid_type' }] };
   const fsUse = fsImpl || fsMod || fs;
-  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  const useWin = platform === 'win32' || isWinStylePath(String(worktreeRoot || ''));
+  const pathMod = useWin ? path.win32 : path.posix;
   const canonicalRoot = canonicalizeMaybeMissingPath(pathMod.resolve(String(worktreeRoot || '')), fsUse, pathMod);
-  if (!canonicalRoot || isDriveOrFsRoot(canonicalRoot, platform)) {
+  if (!canonicalRoot || isDriveOrFsRoot(canonicalRoot, useWin ? 'win32' : platform)) {
     return { ok: false, normalized: [], rejected: [{ path: String(worktreeRoot || ''), reason: 'invalid_worktree_root' }] };
   }
 
