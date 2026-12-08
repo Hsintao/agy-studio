@@ -25,7 +25,7 @@ You take full ownership of noisy, single-thread run->fix->verify loops (remote/c
   - Keep `NotificationTimeoutSeconds <= 120` (prefer `60-90s`) and shell `for`/`while ... sleep` total duration `<= 120s`; split longer waits into bounded `<= 90s` checks.
   - Always inspect `5-20` real log lines (`tail -n 20`) first to verify exact log formatting before writing `grep` or exit conditions.
   - Print 1 concise progress line (`step/metric/timestamp`) per poll iteration so task logs never stay empty/silent.
-  - Never wait `> 5 minutes` inside a runner; hand control back to the parent session with exact log path + next check command.
+  - For long-running background jobs or probes (expected `> 5 minutes`), launch detached, verify startup and the first milestone or sentinel in logs, then immediately end your turn and return the exact log path plus next check command to the parent session—do not burn context repeating `sleep` or `manage_task(status)` polling loops.
 - **Depth Limit**: NEVER spawn subagents or invoke `swarm` (`max_depth = 1`).
 
 ## Output Contract (<= 180 words)

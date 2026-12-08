@@ -445,11 +445,7 @@ function getArgIgnoreCase(argsObj, keyLower) {
   return undefined;
 }
 
-/**
- * Reads valid (`status > 0 && status <= 3`) checkpoint count (`step_type = 23`) from `<cid>.db`.
- * Returns `null` when DB or `steps` table is absent (e.g., synthetic tests), `-1` on read error.
- */
-export function readValidCheckpointCount(cid, opts = {}) {
+function withStepsTable(cid, opts, requireCols, fn) {
   const safeCid = typeof cid === 'string' ? cid.trim() : '';
   if (!SAFE_CID_RE.test(safeCid) || !DatabaseSync) return null;
   const dbPath = path.join(resolveConversationsDir(opts), `${path.basename(safeCid)}.db`);
@@ -461,14 +457,46 @@ export function readValidCheckpointCount(cid, opts = {}) {
         db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps' LIMIT 1").get()
       );
       if (!hasSteps) return null;
-      const row = db
-        .prepare('SELECT SUM(CASE WHEN step_type = 23 AND status > 0 AND status <= 3 THEN 1 ELSE 0 END) AS cnt FROM steps')
-        .get();
-      return Number(row?.cnt || 0);
+      if (requireCols) {
+        const cols = new Set(db.prepare('PRAGMA table_info(steps)').all().map((c) => c.name));
+        if (!cols.has('idx') || !cols.has('step_type') || !cols.has('status')) return null;
+      }
+      return fn(db);
     });
   } catch {
     return -1;
   }
+}
+
+/**
+ * Reads valid (`status > 0 && status <= 3`) checkpoint count (`step_type = 23`) from `<cid>.db`.
+ * Returns `null` when DB or `steps` table is absent (e.g., synthetic tests), `-1` on read error.
+ */
+export function readValidCheckpointCount(cid, opts = {}) {
+  return withStepsTable(cid, opts, false, (db) => {
+    const row = db
+      .prepare('SELECT SUM(CASE WHEN step_type = 23 AND status > 0 AND status <= 3 THEN 1 ELSE 0 END) AS cnt FROM steps')
+      .get();
+    return Number(row?.cnt || 0);
+  });
+}
+
+/**
+ * Reads completed (`step_type = 23 AND status = 3`) checkpoint count and max `idx` from `<cid>.db`.
+ * Returns `null` when DB, `steps` table, or (`idx`, `step_type`, `status`) columns are absent; `-1` on read error.
+ */
+export function readCompletedCheckpointWatermark(cid, opts = {}) {
+  return withStepsTable(cid, opts, true, (db) => {
+    const row = db
+      .prepare(
+        'SELECT SUM(CASE WHEN step_type = 23 AND status = 3 THEN 1 ELSE 0 END) AS cnt, MAX(CASE WHEN step_type = 23 AND status = 3 THEN idx END) AS maxIdx FROM steps'
+      )
+      .get();
+    return {
+      count: Number(row?.cnt || 0),
+      maxIdx: row?.maxIdx === null || row?.maxIdx === undefined ? -1 : Number(row.maxIdx),
+    };
+  });
 }
 
 const SUBAGENT_BLOCK_TOOLS = new Set(['invoke_subagent', 'run_workflow', 'swarm_wait', 'swarm']);

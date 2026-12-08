@@ -91,10 +91,18 @@ export function evaluateHookEvent(payload = {}, opts = {}) {
   if (!cid) return fallback;
 
   if (isChildConversation(cid, payload, { conversationsDir: paths.conversationsDir })) {
-    if (event !== 'PreToolUse' || !ctx.fleetActive) return fallback;
-    ctx.repoPolicy = loadReviewGateConfig(payload.cwd || '');
-    return subagentWait(event, ctx) || fallback;
+    if (!ctx.fleetActive || (event !== 'PreToolUse' && event !== 'PreInvocation')) return fallback;
+    try {
+      ctx.cid = cid;
+      ctx.pluginDataDir = paths.pluginDataDir;
+      ctx.now = Number(opts.now) > 0 ? Number(opts.now) : Date.now();
+      ctx.repoPolicy = event === 'PreToolUse' ? loadReviewGateConfig(payload.cwd || '') : null;
+      return subagentWait(event, ctx) || fallback;
+    } catch {
+      return fallback;
+    }
   }
+  if (event === 'PreToolUse' && toolName.toLowerCase() === 'manage_task') return fallback;
 
   const basePrefs = loadPrefs(paths.prefsFile);
   const effectiveGate = resolveEffectiveGateMode(basePrefs, payload.cwd || '', paths.stateDir);

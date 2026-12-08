@@ -1,7 +1,15 @@
+import { evaluateChildBudget } from '../lib/child-budget.mjs';
 import { checkSubagentClusterGuard, checkSubagentRunCommandWaitGuard } from '../lib/fleet-nudges.mjs';
 
 export function evaluate(event, ctx) {
-  if (event !== 'PreToolUse' || !ctx.fleetActive) return null;
-  const { toolName, args, repoPolicy } = ctx;
-  return checkSubagentRunCommandWaitGuard(toolName, args) || checkSubagentClusterGuard(toolName, args, repoPolicy);
+  if (!ctx.fleetActive || (event !== 'PreToolUse' && event !== 'PreInvocation')) return null;
+  if (event === 'PreToolUse') {
+    const { toolName, args, repoPolicy } = ctx;
+    const waitDeny = checkSubagentRunCommandWaitGuard(toolName, args);
+    if (waitDeny) return waitDeny;
+    const clusterAsk = checkSubagentClusterGuard(toolName, args, repoPolicy);
+    const budgetRes = evaluateChildBudget(event, ctx);
+    return budgetRes || clusterAsk;
+  }
+  return evaluateChildBudget(event, ctx);
 }

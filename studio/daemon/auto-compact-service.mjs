@@ -20,6 +20,7 @@ import {
 import { parseProtoFieldsLast as parseProtoMap, readUtf8 } from './lib/proto-wire.mjs';
 import {
   classifyQuietBoundary,
+  readCompletedCheckpointWatermark,
   readValidCheckpointCount,
 } from '../../core/shared/auto-compact-core.mjs';
 import {
@@ -33,7 +34,7 @@ import {
 
 import { SAFE_CID_RE } from '../../core/shared/cid.mjs';
 
-export { classifyQuietBoundary, readValidCheckpointCount };
+export { classifyQuietBoundary, readCompletedCheckpointWatermark, readValidCheckpointCount };
 export const AUTO_COMPACT_REQUEST_TTL_MS = 5 * 60 * 1000;
 export const AUTO_COMPACT_LEASE_TTL_MS = 30 * 1000;
 export const AUTO_COMPACT_SETTLE_GRACE_MS = 3500;
@@ -256,6 +257,23 @@ export function getAutoCompactStatus(payload = {}, opts = {}) {
   };
 }
 
+function isValidWatermarkSnap(snap) {
+  return Boolean(
+    snap &&
+    typeof snap === 'object' &&
+    !snap.error &&
+    Number.isFinite(snap.count) &&
+    Number.isFinite(snap.maxIdx)
+  );
+}
+
+function getClaimBaselineWatermark(cur) {
+  if (Number.isInteger(cur?.preClaimCpWatermark) && cur?.hasClaimCpBaseline !== false) {
+    return Number(cur.preClaimCpWatermark);
+  }
+  return null;
+}
+
 export function claimAutoCompactRequest(payload = {}, opts = {}) {
   const cid = typeof payload?.cascadeId === 'string' ? payload.cascadeId.trim() : '';
   const requestId = typeof payload?.requestId === 'string' ? payload.requestId.trim() : '';
@@ -289,16 +307,23 @@ export function claimAutoCompactRequest(payload = {}, opts = {}) {
       }
     }
     const claimToken = crypto.randomBytes(12).toString('hex');
-    writeAutoCompactRequest(
-      cid,
-      {
-        ...cur,
-        claimToken,
-        claimedAt: now,
-        claimExpiresAt: now + AUTO_COMPACT_LEASE_TTL_MS,
-      },
-      opts
-    );
+    const cpSnap = readCompletedCheckpointWatermark(cid, opts);
+    const hasClaimCpBaseline = isValidWatermarkSnap(cpSnap);
+    const nextClaimed = {
+      ...cur,
+      claimToken,
+      claimedAt: now,
+      claimExpiresAt: now + AUTO_COMPACT_LEASE_TTL_MS,
+      hasClaimCpBaseline,
+    };
+    if (hasClaimCpBaseline) {
+      nextClaimed.preClaimCpWatermark = cpSnap.maxIdx;
+      nextClaimed.preClaimCpCount = cpSnap.count;
+    } else {
+      delete nextClaimed.preClaimCpWatermark;
+      delete nextClaimed.preClaimCpCount;
+    }
+    writeAutoCompactRequest(cid, nextClaimed, opts);
     return { ok: true, cascadeId: cid, matched: true, claimToken };
   }, { now });
 }
@@ -322,8 +347,30 @@ export function commitAutoCompactRequest(payload = {}, opts = {}) {
     if (!claimToken || !cur.claimToken || cur.claimToken !== claimToken) {
       return { ok: true, cascadeId: cid, matched: false };
     }
-    const cpCount = readValidCheckpointCount(cid, opts);
-    const hasDbCp = cpCount !== null && cpCount >= 0;
+    const claimWatermark = getClaimBaselineWatermark(cur);
+    const hasClaimBaseline = claimWatermark !== null;
+    const nowSnap = readCompletedCheckpointWatermark(cid, opts);
+    const hasNowSnap = isValidWatermarkSnap(nowSnap);
+    const hasDbCp = hasClaimBaseline || hasNowSnap;
+    const baselineWatermark = hasClaimBaseline
+      ? claimWatermark
+      : hasNowSnap
+        ? nowSnap.maxIdx
+        : null;
+    const baselineCount = hasClaimBaseline
+      ? Number.isInteger(cur.preClaimCpCount)
+        ? Number(cur.preClaimCpCount)
+        : Number(cur.preCommitCpCount || 0)
+      : hasNowSnap
+        ? nowSnap.count
+        : Number(cur.preCommitCpCount || 0);
+    const alreadyVerified = Boolean(
+      hasClaimBaseline &&
+      hasNowSnap &&
+      nowSnap.count > 0 &&
+      nowSnap.maxIdx > claimWatermark
+    );
+    const isVerified = !hasDbCp || alreadyVerified;
     const nextAutoCount = Number(cur.autoCount || 0) + 1;
     const next = {
       ...cur,
@@ -333,23 +380,40 @@ export function commitAutoCompactRequest(payload = {}, opts = {}) {
       prevCommittedGenIdx: Number(cur.lastCommittedGenIdx || 0),
       lastCommittedGenIdx: Number(cur.genIdx || 0),
       autoCount: nextAutoCount,
-      preCommitCpCount: hasDbCp ? cpCount : Number(cur.preCommitCpCount || 0),
-      verified: hasDbCp ? false : true,
-      verifyDeadlineAt: hasDbCp ? now + AUTO_COMPACT_VERIFY_TIMEOUT_MS : 0,
+      preCommitCpCount: baselineCount,
+      ...(hasClaimBaseline
+        ? {
+            preClaimCpWatermark: claimWatermark,
+            preClaimCpCount: baselineCount,
+            hasClaimCpBaseline: true,
+          }
+        : hasNowSnap
+          ? {
+              preCommitCpWatermark: baselineWatermark,
+            }
+          : {}),
+      verified: isVerified,
+      verifyDeadlineAt: isVerified ? 0 : now + AUTO_COMPACT_VERIFY_TIMEOUT_MS,
       blockedReason: '',
     };
+    if (isVerified) {
+      next.verifiedAt = now;
+    } else {
+      delete next.verifiedAt;
+    }
     delete next.claimToken;
     delete next.claimedAt;
     delete next.claimExpiresAt;
     writeAutoCompactRequest(cid, next, opts);
-    return { ok: true, cascadeId: cid, matched: true, autoCount: nextAutoCount };
+    return { ok: true, cascadeId: cid, matched: true, autoCount: nextAutoCount, verified: isVerified };
   }, { now });
 }
 
 /**
- * Verifies that a dispatched/committed compaction actually produced a new `step_type = 23`
- * checkpoint in `<cid>.db` within `AUTO_COMPACT_VERIFY_TIMEOUT_MS`. Rolls back `autoCount`
- * and applies `backoffUntil` when unconfirmed.
+ * Verifies that a dispatched/committed compaction actually produced a new completed
+ * (`step_type = 23 AND status = 3`) checkpoint past the pre-claim watermark in `<cid>.db`
+ * within `AUTO_COMPACT_VERIFY_TIMEOUT_MS`. Rolls back `autoCount` and applies
+ * `backoffUntil` when unconfirmed.
  */
 export function verifyCommittedCompaction(cid, opts = {}) {
   const safeCid = typeof cid === 'string' ? cid.trim() : '';
@@ -362,11 +426,28 @@ export function verifyCommittedCompaction(cid, opts = {}) {
     if (!cur || cur.consumed !== true || cur.verified !== false) {
       return { ok: true, cascadeId: safeCid, status: 'skipped' };
     }
-    const nowCpCount = readValidCheckpointCount(safeCid, opts);
-    if (nowCpCount !== null && nowCpCount >= 0 && nowCpCount > Number(cur.preCommitCpCount || 0)) {
+    const nowSnap = readCompletedCheckpointWatermark(safeCid, opts);
+    const baselineWatermark = Number.isInteger(cur.preClaimCpWatermark)
+      ? Number(cur.preClaimCpWatermark)
+      : Number.isInteger(cur.preCommitCpWatermark)
+        ? Number(cur.preCommitCpWatermark)
+        : null;
+    const isVerified =
+      isValidWatermarkSnap(nowSnap) &&
+      nowSnap.count > 0 &&
+      (baselineWatermark !== null
+        ? nowSnap.maxIdx > baselineWatermark
+        : nowSnap.maxIdx >= 0 && nowSnap.count > Number(cur.preCommitCpCount || 0));
+    if (isVerified) {
       const next = { ...cur, verified: true, verifiedAt: now };
       writeAutoCompactRequest(safeCid, next, opts);
-      return { ok: true, cascadeId: safeCid, status: 'verified', checkpointCount: nowCpCount };
+      return {
+        ok: true,
+        cascadeId: safeCid,
+        status: 'verified',
+        checkpointCount: nowSnap.count,
+        checkpointWatermark: nowSnap.maxIdx,
+      };
     }
     if (Number(cur.verifyDeadlineAt || 0) > 0 && now >= Number(cur.verifyDeadlineAt)) {
       const rolledBack = Math.max(0, Number(cur.autoCount || 1) - 1);
@@ -448,6 +529,9 @@ export function releaseAutoCompactRequest(payload = {}, opts = {}) {
     delete next.claimToken;
     delete next.claimedAt;
     delete next.claimExpiresAt;
+    delete next.preClaimCpWatermark;
+    delete next.preClaimCpCount;
+    delete next.hasClaimCpBaseline;
     writeAutoCompactRequest(cid, next, opts);
     return { ok: true, cascadeId: cid, matched: true };
   });
@@ -476,6 +560,9 @@ export function dismissAutoCompactRequest(payload = {}, opts = {}) {
     delete next.claimToken;
     delete next.claimedAt;
     delete next.claimExpiresAt;
+    delete next.preClaimCpWatermark;
+    delete next.preClaimCpCount;
+    delete next.hasClaimCpBaseline;
     writeAutoCompactRequest(cid, next, opts);
     return { ok: true, cascadeId: cid, matched: true };
   }, { now });
