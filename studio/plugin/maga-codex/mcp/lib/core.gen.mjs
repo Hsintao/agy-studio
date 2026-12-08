@@ -1,4 +1,4 @@
-// @generated from core/shared@5089ec4bba7d23fdae17812ec089c2f5710e9abf DO NOT EDIT
+// @generated from core/shared@822890655e88019951b5cb4b3d2eb7e93a2619de DO NOT EDIT
 // core/shared/codex-core.mjs
 import { execFileSync, spawn as spawn2, spawnSync } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
@@ -851,9 +851,10 @@ function validateOwnedFiles(worktreeRoot, ownedFiles, { fsImpl = fs4, fsMod, pla
   if (ownedFiles === void 0 || ownedFiles === null) return { ok: true, normalized: [], rejected: [] };
   if (!Array.isArray(ownedFiles)) return { ok: false, normalized: [], rejected: [{ path: String(ownedFiles), reason: "invalid_type" }] };
   const fsUse = fsImpl || fsMod || fs4;
-  const pathMod = platform === "win32" ? path3.win32 : path3.posix;
+  const useWin = platform === "win32" || isWinStylePath(String(worktreeRoot || ""));
+  const pathMod = useWin ? path3.win32 : path3.posix;
   const canonicalRoot = canonicalizeMaybeMissingPath(pathMod.resolve(String(worktreeRoot || "")), fsUse, pathMod);
-  if (!canonicalRoot || isDriveOrFsRoot(canonicalRoot, platform)) {
+  if (!canonicalRoot || isDriveOrFsRoot(canonicalRoot, useWin ? "win32" : platform)) {
     return { ok: false, normalized: [], rejected: [{ path: String(worktreeRoot || ""), reason: "invalid_worktree_root" }] };
   }
   const normalized = [];
