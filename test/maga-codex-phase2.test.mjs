@@ -596,7 +596,14 @@ test('codex-exec: delta snapshot, porcelain -z renames, scope audit, 5 gates, mu
       homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, env: {},
       timeoutMs: 25, killGraceMs: 15,
       execFileSyncFn: (cmd, args) => cmd === 'codex' ? 'codex-cli 0.174.0\n' : execFileSync(cmd, args, { encoding: 'utf8' }),
-      spawnFn: () => toutChild,
+      spawnFn: (bin) => {
+        if (bin === 'taskkill') {
+          const k = new EventEmitter();
+          setImmediate(() => k.emit('close', 0));
+          return k;
+        }
+        return toutChild;
+      },
       killFn: () => {},
     });
     assert.equal(toutRes.code, 'codex_timeout');
