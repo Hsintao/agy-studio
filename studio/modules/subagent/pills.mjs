@@ -56,58 +56,45 @@ function commitPill(el, sig, attrs, title, buildNodes) {
   el.replaceChildren(...nodes);
 }
 
-export function renderMainSubagentPill(pill, { relevant = [], active = [], unreadDone = [], historyCount = 0, auxOpen = false, activeTabId = '' } = {}) {
-  if (!pill || !relevant.length) return;
-  const multi = relevant.length > 1;
-  const alert = active.some((c) => c.needsAttention || c.stale);
-  const run = active.some((c) => !c.bgRunning && !c.stale && (c.running || c.state === 'running'));
-  const bg = active.some((c) => c.bgRunning || c.state === 'bg-running');
-  const open = Boolean(auxOpen && activeTabId && relevant.some((c) => c.id === activeTabId));
-  const subState = alert ? 'stale' : run ? 'running' : bg ? 'bg-running' : unreadDone.length ? 'done' : 'ended';
-  const label = multi ? L('子代理', 'Subagents') : getSubagentDisplayMeta(relevant[0]).primary;
-  const desc = alert ? L('需关注', 'Needs attention') : run ? L('运行中', 'Working') : bg ? L('后台任务运行中', 'Background task running') : unreadDone.length ? L('刚完成', 'Completed') : L('分屏查看中', 'Viewing in split pane');
-  const names = relevant.slice(0, 4).map((c) => getSubagentDisplayMeta(c).full).join(', ');
+export function renderMainSubagentPill(pill, { relevant = [], active = [], historyCount = 0, auxOpen = false, activeTabId = '' } = {}) {
+  const list = relevant.length ? relevant : active;
+  if (!pill || !list.length) return;
+  const multi = list.length > 1;
+  const liveList = active.length ? active : list;
+  const alert = liveList.some((c) => c.needsAttention || c.stale);
+  const run = liveList.some((c) => !c.bgRunning && !c.stale && (c.running || c.state === 'running'));
+  const bg = liveList.some((c) => c.bgRunning || c.state === 'bg-running');
+  const open = Boolean(auxOpen && activeTabId && list.some((c) => c.id === activeTabId));
+  const subState = alert ? 'stale' : run ? 'running' : bg ? 'bg-running' : 'running';
+  const label = L('子代理', 'Subagents');
+  const desc = alert ? L('需关注', 'Needs attention') : run ? L('运行中', 'Working') : L('后台任务运行中', 'Background task running');
+  const names = list.slice(0, 4).map((c) => getSubagentDisplayMeta(c).full).join(', ');
   const hint = multi ? L('点击选择子代理', 'Click to choose subagent') : open ? L('点击收起分屏', 'Click to close split pane') : L('点击打开分屏', 'Click to open split pane');
   const tip = `${L('子代理', 'Subagent')}: ${names} · ${desc} · ${hint}${historyCount > 0 && !multi ? ` · ${L('右键查看历史', 'Right-click for history')}` : ''}`;
-  const sig = `${lang()}|${label}|${relevant.length}|${active.length}|${unreadDone.length}|${historyCount}|${subState}|${open ? 1 : 0}`;
+  const sig = `${lang()}|${label}|${list.length}|${liveList.length}|${historyCount}|${subState}|${open ? 1 : 0}`;
   commitPill(
     pill,
     sig,
-    [['data-agy-sub-state', subState], ['data-active', open ? 'true' : 'false'], ['data-has-count', multi ? '1' : '0']],
+    [['data-agy-sub-state', subState], ['data-active', open ? 'true' : 'false'], ['data-has-count', '1']],
     tip,
     (doc) => [
-      active.length ? h('span', { className: 'agy-sub-live-dot', 'aria-hidden': 'true', doc }) : null,
+      h('span', { className: 'agy-sub-live-dot', 'aria-hidden': 'true', doc }),
       createBotSvg(doc),
       h('span', { className: 'agy-sub-name', doc }, label),
-      multi ? h('span', { className: 'agy-sub-count', doc }, String(relevant.length)) : null,
+      h('span', { className: 'agy-sub-count', doc }, String(list.length)),
     ]
   );
 }
 
-export function buildSubagentMenu({ active = [], unreadDone = [], history = [], auxOpen = false, activeTabId = '', showHistory = false, doc } = {}) {
+export function buildSubagentMenu({ active = [], history = [], auxOpen = false, activeTabId = '', showHistory = false, doc } = {}) {
   const prefix = 'agy-sub-menu';
-  const buildMenuRow = (ch, allowDismiss = false) => {
+  const buildMenuRow = (ch) => {
     const meta = getSubagentDisplayMeta(ch);
     const cur = Boolean(auxOpen && ch.id === activeTabId);
     const act = isSubagentChildActive(ch);
     const dot = ch.killed ? 'is-killed' : ch.needsAttention || ch.stale ? 'is-alert' : ch.bgRunning ? 'is-bg' : act ? 'is-run' : 'is-ready';
     const sm = Math.max(1, Math.round(Number(ch.silentMs || 0) / 60_000));
     const statusText = ch.killed ? L('已终止', 'Cancelled') : ch.needsAttention ? L('待确认', 'Attention') : ch.stale ? L(`静默 ${sm}m`, `Silent ${sm}m`) : ch.bgRunning ? `${L('后台', 'BG')} ${fmtElapsed(ch.elapsedMs)}` : act ? L('运行中', 'Working') : L('已完成', 'Done');
-    const disTxt = L('移入历史', 'Dismiss');
-    const dismissBtn = allowDismiss && !act && !cur
-      ? h(
-          'button',
-          {
-            doc,
-            type: 'button',
-            className: `${prefix}-dismiss`,
-            'data-agy-dismiss-sub': ch.id,
-            title: disTxt,
-            'aria-label': disTxt,
-          },
-          '×'
-        )
-      : null;
 
     return h(
       'div',
@@ -130,20 +117,13 @@ export function buildSubagentMenu({ active = [], unreadDone = [], history = [], 
           meta.tag ? h('span', { className: `${prefix}-tag`, doc }, meta.tag) : null
         ),
         h('span', { className: `${prefix}-meta`, doc }, `${statusText}${cur ? ' ✓' : ''}`)
-      ),
-      dismissBtn
+      )
     );
   };
 
   const listChildren = [];
   if (active.length) {
     for (const c of active) listChildren.push(buildMenuRow(c));
-  }
-  if (unreadDone.length) {
-    if (active.length) {
-      listChildren.push(h('div', { className: `${prefix}-sep`, doc }, L('刚完成', 'Just completed')));
-    }
-    for (const c of unreadDone) listChildren.push(buildMenuRow(c, true));
   }
   if (history.length) {
     listChildren.push(
@@ -164,19 +144,11 @@ export function buildSubagentMenu({ active = [], unreadDone = [], history = [], 
     }
   }
 
-  const liveCnt = active.length + unreadDone.length;
-  const hdrTitle = `${L('子代理', 'Subagents')} · ${liveCnt > 0 ? liveCnt : history.length}`;
-  const clearBtn = unreadDone.length
-    ? h(
-        'button',
-        { doc, type: 'button', className: `${prefix}-clear`, 'data-agy-sub-clear-done': '1' },
-        L('清空已完成', 'Clear done')
-      )
-    : null;
+  const hdrTitle = `${L('子代理', 'Subagents')} · ${active.length > 0 ? active.length : history.length}`;
 
   return fragmentWithDoc(
     doc,
-    h('div', { className: `${prefix}-hdr`, doc }, h('span', { doc }, hdrTitle), clearBtn),
+    h('div', { className: `${prefix}-hdr`, doc }, h('span', { doc }, hdrTitle)),
     h('div', { className: `${prefix}-list`, doc }, listChildren)
   );
 }

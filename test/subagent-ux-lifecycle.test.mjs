@@ -240,16 +240,16 @@ test('subagent-metrics uses per-step startedAtMs and exact task-<stepIdx>.log wi
   }
 });
 
-test('subagent lifecycle auto-retires completed children cleanly and keeps history collapsed in menu', () => {
+test('subagent lifecycle immediately retires completed children and keeps history collapsed in menu', () => {
   const now = 1_800_000_000_000;
-  const store = createSubagentLifecycleStore({ storageKey: 'test_sub_seen', autoRetireAgeMs: 10 * 60_000 });
+  const store = createSubagentLifecycleStore();
   const children = collectEnrichedChildren('parent-1', {
     metricsPayload: {
       cascadeId: 'parent-1',
       stats: {
         children: [
           { id: 'c-run', role: 'E2E Runner', agentName: 'runner', running: true, calls: 5, outTok: 900, lastModifiedMs: now - 5_000 },
-          { id: 'c-fresh', role: 'Plugin Worker', agentName: 'worker', running: false, calls: 4, outTok: 600, lastModifiedMs: now - 30_000 },
+          { id: 'c-fresh', role: 'Plugin Worker', agentName: 'worker', running: false, calls: 4, outTok: 600, lastModifiedMs: now - 1_000 },
           { id: 'c-old', role: 'Ancient Scout', agentName: 'scout', running: false, calls: 3, outTok: 200, lastModifiedMs: now - 25 * 60_000 },
           { id: 'c-swarm', role: 'Swarm Worker (review-opus)', agentName: 'review-opus', running: false, killed: true, calls: 2, outTok: 300, lastModifiedMs: now - 10_000 },
         ],
@@ -269,12 +269,12 @@ test('subagent lifecycle auto-retires completed children cleanly and keeps histo
     full: 'Swarm Worker (review-opus)',
   });
 
-  const c1 = store.classify(children, { auxOpen: false, activeTabId: '', now });
+  const c1 = store.classify(children, { auxOpen: false, activeTabId: '' });
   assert.equal(c1.shouldShowMainPill, true);
   assert.deepEqual(c1.active.map((c) => c.id), ['c-run']);
-  assert.deepEqual(c1.unreadDone.map((c) => c.id), ['c-fresh']);
-  assert.deepEqual(c1.relevant.map((c) => c.id), ['c-run', 'c-fresh']);
-  assert.equal(c1.history.length, 2, 'aged-out and killed children move straight into collapsed history');
+  assert.deepEqual(c1.unreadDone, []);
+  assert.deepEqual(c1.relevant.map((c) => c.id), ['c-run']);
+  assert.equal(c1.history.length, 3, 'freshly completed, aged-out, and killed children move immediately into collapsed history');
 
   const menuDom = new JSDOM('<!doctype html><html><body></body></html>');
   const menuDoc = menuDom.window.document;
@@ -282,27 +282,27 @@ test('subagent lifecycle auto-retires completed children cleanly and keeps histo
     const collapsedHost = menuDoc.createElement('div');
     collapsedHost.appendChild(buildSubagentMenu({ ...c1, showHistory: false, doc: menuDoc }));
     assert.match(collapsedHost.textContent || '', /E2E Runner/);
-    assert.match(collapsedHost.textContent || '', /Plugin Worker/);
-    assert.ok(collapsedHost.querySelector('[data-agy-sub-clear-done="1"]'));
+    assert.equal((collapsedHost.textContent || '').includes('Plugin Worker'), false, 'completed child stays hidden in history until expanded');
+    assert.equal(collapsedHost.querySelector('[data-agy-sub-clear-done="1"]'), null);
     assert.ok(collapsedHost.querySelector('[data-agy-toggle-sub-history="1"]'));
     assert.equal((collapsedHost.textContent || '').includes('Ancient Scout'), false, 'history rows stay hidden until expanded');
 
     const expandedHost = menuDoc.createElement('div');
     expandedHost.appendChild(buildSubagentMenu({ ...c1, showHistory: true, doc: menuDoc }));
+    assert.match(expandedHost.textContent || '', /Plugin Worker/);
     assert.match(expandedHost.textContent || '', /Ancient Scout/);
   } finally {
     menuDom.window.close();
   }
 
-  // Inspecting c-fresh in split pane marks it seen while keeping pill visible while open; closing retires it
+  // Once the last active child finishes, main pill exits immediately (even if a completed child is open in split pane)
   const onlyDone = children.map((c) => (c.id === 'c-run' ? { ...c, running: false, state: 'done' } : c));
-  const cOpen = store.classify(onlyDone, { auxOpen: true, activeTabId: 'c-fresh', now });
-  assert.equal(cOpen.shouldShowMainPill, true);
-  assert.ok(cOpen.relevant.some((c) => c.id === 'c-fresh'));
+  const cOpen = store.classify(onlyDone, { auxOpen: true, activeTabId: 'c-fresh' });
+  assert.equal(cOpen.shouldShowMainPill, false, 'main pill exits immediately when no subagent is active');
+  assert.deepEqual(cOpen.relevant, []);
 
-  store.markManySeen(onlyDone);
-  const cClosed = store.classify(onlyDone, { auxOpen: false, activeTabId: '', now });
-  assert.equal(cClosed.shouldShowMainPill, false, 'main pill exits once all children are retired and side panel is closed');
+  const cClosed = store.classify(onlyDone, { auxOpen: false, activeTabId: '' });
+  assert.equal(cClosed.shouldShowMainPill, false);
 });
 
 test('subagent split-pane auto-follow re-engages .agy-scroll-bottom unless user scrolled up, and Overview div[data-testid="subagent-node"] hands off cleanly', async () => {

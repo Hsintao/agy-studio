@@ -583,21 +583,23 @@ test('subagent-footer mounts smart main pill for active/unread children, auto-re
     const mainPill = env.doc.getElementById('agy-main-subagent-pill');
     assert.ok(mainPill, 'Main pill mounts when an active subagent exists');
     assert.equal(mainPill.getAttribute('data-agy-sub-state'), 'running');
-    assert.match(mainPill.querySelector('.agy-sub-name')?.textContent || '', /Codebase Scout/, 'Main pill displays human role name');
-    assert.equal(mainPill.getAttribute('data-has-count'), '0', 'Killed history child does not inflate active badge count');
+    assert.equal(mainPill.querySelector('.agy-sub-name')?.textContent, 'Subagents', 'Main pill uses fixed generic label instead of variable role name');
+    assert.equal(mainPill.querySelector('.agy-sub-count')?.textContent, '1', 'Count badge reflects only active subagents');
+    assert.equal(mainPill.getAttribute('data-has-count'), '1');
+    assert.match(mainPill.title || '', /Codebase Scout/, 'Tooltip preserves human role name');
 
-    // When all children become aged-out completed with no open side panel, main pill auto-exits cleanly
+    // As soon as the active child finishes (even 1s ago, without clicking), main pill exits immediately
     env.win.__ag_last_metrics = {
       cascadeId: 'conv-a',
       stats: {
         children: [
-          { id: 'sub-1', role: 'Codebase Scout', agentName: 'scout', running: false, killed: false, calls: 2, outTok: 200, lastModifiedMs: Date.now() - 20 * 60_000 },
+          { id: 'sub-1', role: 'Codebase Scout', agentName: 'scout', running: false, killed: false, calls: 2, outTok: 200, lastModifiedMs: Date.now() - 1_000 },
           { id: 'sub-2', role: 'Old Reviewer', agentName: 'worker', running: false, killed: true, calls: 1, outTok: 50 },
         ],
       },
     };
     rt.sync();
-    assert.equal(env.doc.getElementById('agy-main-subagent-pill'), null, 'Main pill exits cleanly when all subagents are retired');
+    assert.equal(env.doc.getElementById('agy-main-subagent-pill'), null, 'Main pill exits immediately once all subagents finish');
 
     // Side-panel 3 capsules emit tier-agnostic spans without data-agy-icon-only
     env.loc.search = '?tab=subagent_convo__sub-1';
