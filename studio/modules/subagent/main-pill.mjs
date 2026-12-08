@@ -2,7 +2,7 @@
  * Main Composer Footer Smart Subagent Capsule (#agy-main-subagent-pill) & Selector Menu (#agy-subagent-menu).
  */
 import { OWN_FOOTER_PILL_IDS, markOwn } from '../../core/dom.mjs';
-import { getActiveRouteCid, isComposerRunning } from '../../core/env.mjs';
+import { getActiveRouteCid } from '../../core/env.mjs';
 import { getActiveSubagentTabId, isAuxPanelOpen } from './panel-handoff.mjs';
 import { getSubagentLabel, renderMainSubagentPill, renderSubagentMenu } from './pills.mjs';
 import { collectEnrichedChildren, createSubagentLifecycleStore, readLiveReduxSummaries, resetReduxStoreCache } from './state.mjs';
@@ -16,7 +16,6 @@ export function createMainSubagentPillController({ subCacheByCid, isEnabled, isD
   let menuEl = null;
   let menuOpen = false;
   let showHistory = false;
-  let prevMainRun = null;
 
   function closeMenu() {
     menuOpen = false;
@@ -34,25 +33,7 @@ export function createMainSubagentPillController({ subCacheByCid, isEnabled, isD
     });
     const auxOpen = isAuxPanelOpen();
     const activeTabId = auxOpen ? getActiveSubagentTabId() : '';
-    return { auxOpen, activeTabId, ...lifecycle.classify(all, { auxOpen, activeTabId, now }) };
-  }
-
-  function syncTurnAdvanceRetirement(runArg) {
-    const run = runArg !== undefined ? runArg : isComposerRunning();
-    if (prevMainRun === null) { prevMainRun = run; return; }
-    const started = !prevMainRun && run;
-    prevMainRun = run;
-    if (started) {
-      const st = classify();
-      lifecycle.markManySeen(st.all, { excludeId: st.auxOpen ? st.activeTabId : '' });
-    }
-  }
-
-  function afterRetire() {
-    const next = classify();
-    if (!next.shouldShowMainPill) closeMenu();
-    else { const p = byId(MAIN_SUBAGENT_PILL_ID); if (p) openMenu(p, next); }
-    syncMainEntry();
+    return { auxOpen, activeTabId, ...lifecycle.classify(all, { auxOpen, activeTabId }) };
   }
 
   function ensureMenu() {
@@ -63,19 +44,9 @@ export function createMainSubagentPillController({ subCacheByCid, isEnabled, isD
       menuEl.id = SUBAGENT_MENU_ID;
       menuEl.setAttribute('data-ag-i18n-ignore', '1');
       menuEl.addEventListener('click', (e) => {
-        const hit = e.target?.closest?.('[data-agy-sub-clear-done="1"], button[data-agy-dismiss-sub], [data-agy-toggle-sub-history="1"], button[data-agy-open-sub]');
+        const hit = e.target?.closest?.('[data-agy-toggle-sub-history="1"], button[data-agy-open-sub]');
         if (!hit) return;
         e.stopPropagation();
-        if (hit.hasAttribute('data-agy-sub-clear-done')) {
-          const st = classify();
-          lifecycle.markManySeen(st.unreadDone, { excludeId: st.auxOpen ? st.activeTabId : '' });
-          return afterRetire();
-        }
-        if (hit.hasAttribute('data-agy-dismiss-sub')) {
-          const t = classify().all.find((c) => c.id === hit.getAttribute('data-agy-dismiss-sub'));
-          if (t) lifecycle.markSeen(t);
-          return afterRetire();
-        }
         if (hit.hasAttribute('data-agy-toggle-sub-history')) {
           showHistory = !showHistory;
           const p = byId(MAIN_SUBAGENT_PILL_ID);
@@ -177,7 +148,6 @@ export function createMainSubagentPillController({ subCacheByCid, isEnabled, isD
   }
 
   return {
-    syncTurnAdvanceRetirement,
     syncMainEntry,
     closeMenu,
     isMenuOpen: () => menuOpen,

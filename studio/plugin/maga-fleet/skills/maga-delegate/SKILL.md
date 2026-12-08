@@ -26,6 +26,7 @@ Delegate BOTH parallel work AND noisy single-thread loops via `invoke_subagent` 
    - **Context pressure / research offload**: When main context grows heavy (`>= 200k` / `300k`) or the user asks for side-by-side branch/doc research, immediately spawn `scout`.
 3. **Critical-Path Local + Sidecar Parallel**: Keep truly local 1–2 step deterministic edits in the main thread while fanning out `scout`s / `worker`s in parallel. Never fall back to skipping delegation on non-trivial exploratory or iterative work.
 4. **Trust & Reuse**: Trust authoritative `scout` receipts (`file:line`) without duplicating reads; reuse idle subagents via `send_message` for closely related follow-ups.
+5. **Full-Scope Retrospective Fan-Out (`scout`)**: For open-ended retrospectives or multi-run analyses, anchor the full `baseline -> HEAD` scope up front and fan out `scout`s over independent slices rather than narrowing prematurely to only the latest run or commit.
 
 ## 3. Workspace & Shared-Safety Boundaries
 

@@ -1,7 +1,6 @@
 /**
- * Pure Subagent Collection, Metadata Enrichment & Smart Retirement Lifecycle Store.
+ * Pure Subagent Collection, Metadata Enrichment & Active-Only Lifecycle Store.
  */
-const SEEN_KEY = 'agy_studio_subagent_seen_v2';
 let cachedStore = null;
 let lastScanTs = 0;
 const trim = (v) => String(v || '').trim();
@@ -131,57 +130,26 @@ export function collectEnrichedChildren(parentCid, { metricsPayload = null, redu
   return Array.from(byId.values()).sort((a, b) => rank(b) - rank(a) || (b.lastModifiedMs || 0) - (a.lastModifiedMs || 0) || (b.calls || 0) - (a.calls || 0));
 }
 
-export function createSubagentLifecycleStore({ storageKey = SEEN_KEY, maxSeenEntries = 200, autoRetireAgeMs = 600_000 } = {}) {
-  const seen = new Map();
-  try {
-    const raw = typeof localStorage === 'object' && localStorage?.getItem(storageKey);
-    const parsed = raw ? JSON.parse(raw) : null;
-    if (Array.isArray(parsed)) for (const p of parsed) if (Array.isArray(p) && typeof p[0] === 'string' && typeof p[1] === 'string') seen.set(p[0], p[1]);
-  } catch {}
-
-  const persist = () => {
-    try {
-      if (typeof localStorage !== 'object' || !localStorage) return;
-      const arr = Array.from(seen.entries());
-      localStorage.setItem(storageKey, JSON.stringify(arr.length > maxSeenEntries ? arr.slice(-maxSeenEntries) : arr));
-    } catch {}
-  };
-
-  const sigOf = (c) => `${Number(c?.calls || 0)}:${Number(c?.outTok || 0)}:${Number(c?.lastModifiedMs || 0)}`;
-  const isSeen = (c) => !c?.id || seen.get(c.id) === sigOf(c);
-
-  function markSeen(c) {
-    if (!c?.id || isSubagentChildActive(c)) return false;
-    const s = sigOf(c);
-    if (seen.get(c.id) === s) return false;
-    seen.delete(c.id);
-    seen.set(c.id, s);
-    persist();
-    return true;
-  }
-
-  function markManySeen(list, { excludeId = '' } = {}) {
-    let chg = false;
-    for (const c of list || []) if (c?.id && c.id !== excludeId && !isSubagentChildActive(c) && markSeen(c)) chg = true;
-    return chg;
-  }
-
-  const agedOut = (c, now) => Boolean(c && !isSubagentChildActive(c) && autoRetireAgeMs > 0 && Number(c.lastModifiedMs || 0) > 0 && now - Number(c.lastModifiedMs) > autoRetireAgeMs);
-
-  function classify(allChildren, { auxOpen = false, activeTabId = '', now = Date.now() } = {}) {
+export function createSubagentLifecycleStore() {
+  function classify(allChildren, { auxOpen = false, activeTabId = '' } = {}) {
     const all = Array.isArray(allChildren) ? allChildren : [];
-    const active = [], unreadDone = [];
+    const active = [];
+    const history = [];
     const linkedOpenChild = auxOpen && activeTabId ? all.find((c) => c.id === activeTabId) || null : null;
-    if (linkedOpenChild && !isSubagentChildActive(linkedOpenChild)) markSeen(linkedOpenChild);
     for (const c of all) {
       if (isSubagentChildActive(c)) active.push(c);
-      else if (!c.killed && !isSeen(c) && !agedOut(c, now)) unreadDone.push(c);
+      else history.push(c);
     }
-    const relIds = new Set([...active, ...unreadDone].map((c) => c.id));
-    if (linkedOpenChild) relIds.add(linkedOpenChild.id);
-    const relevant = [...active, ...unreadDone, ...(linkedOpenChild && !active.includes(linkedOpenChild) && !unreadDone.includes(linkedOpenChild) ? [linkedOpenChild] : [])];
-    return { all, active, unreadDone, relevant, history: all.filter((c) => !relIds.has(c.id)), linkedOpenChild, shouldShowMainPill: relevant.length > 0 };
+    return {
+      all,
+      active,
+      unreadDone: [],
+      relevant: active,
+      history,
+      linkedOpenChild,
+      shouldShowMainPill: active.length > 0,
+    };
   }
 
-  return { isSeen, markSeen, markManySeen, classify };
+  return { classify };
 }

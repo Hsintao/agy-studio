@@ -285,21 +285,27 @@ test('Pure-DOM Subagent Pills & Menu render SVG icons, counters & XSS-safe names
     });
     assert.equal(mainPill.querySelector('img'), null);
     assert.equal(mainPill.querySelector('svg.agy-sub-ico')?.namespaceURI, SVG_NS);
-    assert.ok(mainPill.querySelector('.agy-sub-name').textContent.includes('<img src=x>Worker'));
+    assert.equal(mainPill.querySelector('.agy-sub-name')?.textContent, 'Subagents');
+    assert.equal(mainPill.querySelector('.agy-sub-count')?.textContent, '1');
+    assert.ok(mainPill.title.includes('<img src=x>Worker'));
 
     const menuEl = doc.createElement('div');
     const frag = buildSubagentMenu({
       active: [{ id: 's1', title: '<b>Active</b>', running: true }],
-      unreadDone: [{ id: 's2', title: 'Done Child', running: false }],
-      history: [{ id: 's3', title: 'Old Child', running: false }],
+      history: [
+        { id: 's2', title: 'Done Child', running: false },
+        { id: 's3', title: 'Old Child', running: false },
+      ],
       showHistory: true,
       doc,
     });
     assert.equal(frag.nodeType, 11);
     renderSubagentMenu(menuEl, {
       active: [{ id: 's1', title: '<b>Active</b>', running: true }],
-      unreadDone: [{ id: 's2', title: 'Done Child', running: false }],
-      history: [{ id: 's3', title: 'Old Child', running: false }],
+      history: [
+        { id: 's2', title: 'Done Child', running: false },
+        { id: 's3', title: 'Old Child', running: false },
+      ],
       showHistory: true,
     });
     assert.equal(menuEl.querySelector('b'), null);

@@ -1,4 +1,4 @@
-// @generated from core/shared@ca70f9568d36a0c87b18f0568ad679faec37964f DO NOT EDIT
+// @generated from core/shared@01f8812256b9c3deb39aa2502f52e66e9b3e0bb5 DO NOT EDIT
 // core/shared/auto-compact-core.mjs
 import os from "node:os";
 import path from "node:path";
@@ -522,7 +522,7 @@ function getArgIgnoreCase(argsObj, keyLower) {
   }
   return void 0;
 }
-function readValidCheckpointCount(cid, opts = {}) {
+function withStepsTable(cid, opts, requireCols, fn) {
   const safeCid = typeof cid === "string" ? cid.trim() : "";
   if (!SAFE_CID_RE.test(safeCid) || !DatabaseSync) return null;
   const dbPath = path.join(resolveConversationsDir(opts), `${path.basename(safeCid)}.db`);
@@ -534,12 +534,32 @@ function readValidCheckpointCount(cid, opts = {}) {
         db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps' LIMIT 1").get()
       );
       if (!hasSteps) return null;
-      const row = db.prepare("SELECT SUM(CASE WHEN step_type = 23 AND status > 0 AND status <= 3 THEN 1 ELSE 0 END) AS cnt FROM steps").get();
-      return Number(row?.cnt || 0);
+      if (requireCols) {
+        const cols = new Set(db.prepare("PRAGMA table_info(steps)").all().map((c) => c.name));
+        if (!cols.has("idx") || !cols.has("step_type") || !cols.has("status")) return null;
+      }
+      return fn(db);
     });
   } catch {
     return -1;
   }
+}
+function readValidCheckpointCount(cid, opts = {}) {
+  return withStepsTable(cid, opts, false, (db) => {
+    const row = db.prepare("SELECT SUM(CASE WHEN step_type = 23 AND status > 0 AND status <= 3 THEN 1 ELSE 0 END) AS cnt FROM steps").get();
+    return Number(row?.cnt || 0);
+  });
+}
+function readCompletedCheckpointWatermark(cid, opts = {}) {
+  return withStepsTable(cid, opts, true, (db) => {
+    const row = db.prepare(
+      "SELECT SUM(CASE WHEN step_type = 23 AND status = 3 THEN 1 ELSE 0 END) AS cnt, MAX(CASE WHEN step_type = 23 AND status = 3 THEN idx END) AS maxIdx FROM steps"
+    ).get();
+    return {
+      count: Number(row?.cnt || 0),
+      maxIdx: row?.maxIdx === null || row?.maxIdx === void 0 ? -1 : Number(row.maxIdx)
+    };
+  });
 }
 var SUBAGENT_BLOCK_TOOLS = /* @__PURE__ */ new Set(["invoke_subagent", "run_workflow", "swarm_wait", "swarm"]);
 var QUIET_BOUNDARY_CACHE_MAX = 120;
@@ -812,6 +832,7 @@ export {
   parseGenMetadataContextRow,
   parseProtoFieldsLast,
   parseScheduleStepPayload,
+  readCompletedCheckpointWatermark,
   readJsonSafe,
   readUtf8,
   readValidCheckpointCount,

@@ -24,7 +24,12 @@ export function isFleetPluginActive(opts = {}) {
 
 export function evaluate(event, ctx) {
   if (event !== 'PreInvocation' || !ctx.fleetActive || ctx.escalationHint) return null;
-  const nudge = evaluateFleetPreInvocationNudge(ctx.conv, ctx.payload.transcriptPath);
-  if (nudge) ctx.persistAfterInvocation = true;
+  let stateChanged = false;
+  const nudge = evaluateFleetPreInvocationNudge(ctx.conv, ctx.payload.transcriptPath, {
+    onStateChange: () => {
+      stateChanged = true;
+    },
+  });
+  if (nudge || stateChanged) ctx.persistAfterInvocation = true;
   return nudge;
 }

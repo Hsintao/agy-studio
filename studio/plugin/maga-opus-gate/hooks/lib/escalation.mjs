@@ -19,6 +19,9 @@ const EPISODE_WINDOW_MS = 15 * 60 * 1000;
 const MAX_UNWRAP_DEPTH = 4;
 const IN_FLIGHT_STATUSES = new Set(['RUNNING', 'PENDING', 'WAITING']);
 const ERROR_SIGNAL_RE = /\b(?:error|err_[a-z0-9_]+|fail(?:ed|ure)?|assertionerror|typeerror|syntaxerror|referenceerror|exception|fatal|panic|traceback)\b/i;
+const NODE_WARNING_LINE_RE = /^\(node:\d+\)\s+(?:\[[A-Z0-9_]+\]\s+)?(?:ExperimentalWarning|DeprecationWarning|Warning):/i;
+const NODE_TRACE_WARNING_LINE_RE = /^\(Use\s+[`']?node\s+--trace-(?:warnings|deprecation)\b/i;
+const RUN_META_LINE_RE = /^(?:Created At:|Completed At:|Command exited with code \d+\.)/i;
 
 const PLAN_EDIT_PATH_RE =
   /(?:^|[\\/])(?:implementation_plan|plan|design|architecture|rfc|spec)(?:[._-][^\\/]*)?\.md$/i;
@@ -693,13 +696,24 @@ export function isBenignReadOnlyCommand(cmdLine) {
   return BENIGN_READONLY_FAMILIES.has(stripWrapperPrefixes(fam));
 }
 
-export function normalizeErrorSignature(errText, cmdLine = '', repoPolicy) {
-  const cmdFamily = extractCmdFamily(cmdLine, 0, repoPolicy);
+export function selectPrimaryErrorLine(errText, fallbackLine = 'command failed') {
   const lines = String(errText || '')
     .split(/\r?\n/)
     .map((l) => l.trim())
-    .filter(Boolean);
-  const firstLine = lines[0] || 'command failed';
+    .filter(
+      (l) =>
+        l &&
+        !RUN_META_LINE_RE.test(l) &&
+        !NODE_WARNING_LINE_RE.test(l) &&
+        !NODE_TRACE_WARNING_LINE_RE.test(l)
+    );
+  if (!lines.length) return fallbackLine;
+  return lines.find((l) => ERROR_SIGNAL_RE.test(l)) || lines[0];
+}
+
+export function normalizeErrorSignature(errText, cmdLine = '', repoPolicy) {
+  const cmdFamily = extractCmdFamily(cmdLine, 0, repoPolicy);
+  const firstLine = selectPrimaryErrorLine(errText);
   const sigLabel = sanitizePromptText(firstLine, 160) || 'command failed';
   const core = sigLabel
     .toLowerCase()
@@ -1114,11 +1128,7 @@ export function parseRunCommandOutcome(content) {
   const marker = 'Command output:\n';
   const markerIdx = content.indexOf(marker);
   const body = markerIdx >= 0 ? content.slice(markerIdx + marker.length) : content;
-  const lines = body
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l && !/^(?:Created At:|Completed At:|Command exited with code \d+\.)/i.test(l));
-  const errLine = lines.slice(0, 20).find((l) => ERROR_SIGNAL_RE.test(l)) || lines[0] || `exit status ${exitCode}`;
+  const errLine = selectPrimaryErrorLine(body, `exit status ${exitCode}`);
   return { exitCode, errText: errLine };
 }
 

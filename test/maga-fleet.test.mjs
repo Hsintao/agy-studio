@@ -17,7 +17,9 @@ import { evaluateHookEvent } from '../studio/plugin/maga-opus-gate/hooks/gate-ch
 import {
   extractCmdFamily,
   isBenignReadOnlyCommand,
+  normalizeErrorSignature,
   parseRunCommandOutcome,
+  selectPrimaryErrorLine,
   syncEscalationFromTranscript,
 } from '../studio/plugin/maga-opus-gate/hooks/lib/escalation.mjs';
 import {
@@ -27,6 +29,7 @@ import {
   ensureFleetNudgeState,
   evaluateFleetPreInvocationNudge,
 } from '../studio/plugin/maga-opus-gate/hooks/lib/fleet-nudges.mjs';
+import { pruneDirFiles } from '../studio/plugin/maga-opus-gate/hooks/lib/git-landing.mjs';
 import { execFileSync } from 'node:child_process';
 import { resolveAutonomyPillViewModel } from '../studio/modules/autonomy-pill.mjs';
 import {
@@ -176,13 +179,19 @@ test('L0 Static: maga-fleet agent frontmatter, tool allowlist, max_depth=1, rule
   assert.match(rulesText, /verifier.*inherit/i);
   assert.match(rulesText, /workspace:"share"/);
 
-  for (const helperRel of ['escalation.mjs', 'fleet-nudges.mjs']) {
+  for (const helperRel of ['escalation.mjs', 'fleet-nudges.mjs', 'child-budget.mjs']) {
     const src = fs.readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'lib', helperRel), 'utf8');
     const relImports = [...src.matchAll(/from\s+['"](\.[^'"]+)['"]/g)].map((m) => m[1]);
     for (const spec of relImports) {
       assert.ok(!spec.startsWith('../'), `${helperRel} must stay inside hooks/: unexpected import '${spec}'`);
     }
   }
+
+  const gateHooks = JSON.parse(
+    fs.readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks.json'), 'utf8')
+  );
+  const preMatcher = String(gateHooks?.['maga-opus-gate']?.PreToolUse?.[0]?.matcher || '');
+  assert.equal(preMatcher.split('|').includes('manage_task'), true, 'hooks.json PreToolUse matcher must include manage_task');
 
   const gateLines = fs
     .readFileSync(path.join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks', 'gate-check.mjs'), 'utf8')
@@ -1132,8 +1141,19 @@ test('PreInvocation single-channel nudges handle cache_read_tokens+input_tokens 
     const ctx300 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: cidCtx, transcriptPath: tpMutex }, { ...opts, transcriptPath: tpMutex });
     assert.match(ctx300.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Context 332k\]/);
 
-    // Subagent skips PreInvocation nudges completely
-    assert.deepEqual(evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: 'conv_child_nudge', isSubagent: true, transcriptPath: tpMutex }, opts), {});
+    // Subagent skips parent 200k/300k/read-spin nudges; receives dedicated one-shot >=320k wrap-up nudge only
+    assert.deepEqual(
+      evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: 'conv_child_nudge_quiet', isSubagent: true, transcriptPath: tpStart }, opts),
+      {},
+      'subagent must skip parent read-spin nudges'
+    );
+    const child320 = evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: 'conv_child_nudge', isSubagent: true, transcriptPath: tpMutex }, opts);
+    assert.match(child320.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\[MAGA Fleet · Subagent Context 332k\]/);
+    assert.deepEqual(
+      evaluateHookEvent({ hookEventName: 'PreInvocation', conversationId: 'conv_child_nudge', isSubagent: true, transcriptPath: tpMutex }, opts),
+      {},
+      'child 320k soft wrap-up nudge must fire only once'
+    );
     assert.equal(evaluateFleetPreInvocationNudge({}, ''), null);
 
     // 3. PostToolUse(run_command) with non-empty errText skips double-counting if transcript already synced same stepIdx
