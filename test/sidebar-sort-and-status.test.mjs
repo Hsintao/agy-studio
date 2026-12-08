@@ -338,18 +338,20 @@ test('prefs-schema, studio-prefs & settings view handle sidebarProjectSortMode a
     assert.equal(dom.window.document.documentElement.getAttribute('data-agy-sb-sort'), 'recent');
     assert.equal(dom.window.document.documentElement.getAttribute('data-agy-sb-sort-cd'), '300');
 
-    const recentWsHtml = renderL2Workspace(prefsRt.get(), { modules: { claudeUxHideSidebarProjects: false } }, { state: {}, L: (_zh, en) => en });
-    assert.match(recentWsHtml, /data-ms-seg-key="sidebarProjectSortMode"/);
-    assert.match(recentWsHtml, /data-ms-seg-key="sidebarProjectSortCooldownSec"/);
+    const recentWsHost = dom.window.document.createElement('div');
+    recentWsHost.appendChild(renderL2Workspace(prefsRt.get(), { modules: { claudeUxHideSidebarProjects: false } }, { state: {}, L: (_zh, en) => en }));
+    assert.ok(recentWsHost.querySelector('[data-ms-seg-key="sidebarProjectSortMode"]'));
+    assert.ok(recentWsHost.querySelector('[data-ms-seg-key="sidebarProjectSortCooldownSec"]'));
 
     prefsRt.patch({ sidebarProjectSortMode: 'fixed', sidebarProjectSortCooldownSec: 60 }, { skipDaemon: true });
     assert.equal(dom.window.document.documentElement.getAttribute('data-agy-sb-sort'), 'fixed');
     assert.equal(dom.window.document.documentElement.getAttribute('data-agy-sb-sort-cd'), '60');
     assert.ok(events.includes('changed'));
 
-    const fixedWsHtml = renderL2Workspace(prefsRt.get(), { modules: { claudeUxHideSidebarProjects: false } }, { state: {}, L: (_zh, en) => en });
-    assert.match(fixedWsHtml, /data-ms-seg-key="sidebarProjectSortMode"/);
-    assert.doesNotMatch(fixedWsHtml, /data-ms-seg-key="sidebarProjectSortCooldownSec"/);
+    const fixedWsHost = dom.window.document.createElement('div');
+    fixedWsHost.appendChild(renderL2Workspace(prefsRt.get(), { modules: { claudeUxHideSidebarProjects: false } }, { state: {}, L: (_zh, en) => en }));
+    assert.ok(fixedWsHost.querySelector('[data-ms-seg-key="sidebarProjectSortMode"]'));
+    assert.equal(fixedWsHost.querySelector('[data-ms-seg-key="sidebarProjectSortCooldownSec"]'), null);
 
     prefsRt.dispose();
   });
@@ -536,7 +538,7 @@ test('built user/custom.js enforces sidebar anti-jump sort controls and 5-state 
     const rpcActions = [];
     window.__agProjectCall = async (action) => {
       rpcActions.push(action);
-      if (action === 'getBackgroundTaskStates') {
+      if (action === 'conversation.backgroundTasks.get' || action === 'getBackgroundTaskStates') {
         return {
           ok: true,
           states: {
@@ -546,7 +548,7 @@ test('built user/custom.js enforces sidebar anti-jump sort controls and 5-state 
           },
         };
       }
-      if (action === 'getConvWorktreeMap') {
+      if (action === 'git.worktreeBindings.get' || action === 'getConvWorktreeMap') {
         return {
           ok: true,
           entries: {
@@ -554,7 +556,7 @@ test('built user/custom.js enforces sidebar anti-jump sort controls and 5-state 
           },
         };
       }
-      if (action === 'getUsageStats') {
+      if (action === 'studio.usage.get' || action === 'getUsageStats') {
         return {
           ok: true,
           byProject: {
@@ -595,7 +597,7 @@ test('built user/custom.js enforces sidebar anti-jump sort controls and 5-state 
 
     const sbSec = doc.getElementById('ag-claude-sidebar-projects');
     assert.ok(sbSec);
-    assert.ok(rpcActions.includes('getBackgroundTaskStates'));
+    assert.ok(rpcActions.includes('conversation.backgroundTasks.get') || rpcActions.includes('getBackgroundTaskStates'));
 
     // 1. Initial `recent` order: p-zulu (now-10), p-alpha (now-60), p-beta (now-120), p-gamma (now-180)
     const getProjOrder = () =>
@@ -691,7 +693,7 @@ test('built user/custom.js enforces sidebar anti-jump sort controls and 5-state 
     sbSec.querySelector('[data-ag-sbp-sort-toggle]').click();
     doc.getElementById('ag-sbp-sort-menu').querySelector('[data-ag-sbp-sort-mode="usage"]').click();
     await waitFor(() => getProjOrder()[0] === 'p-beta');
-    assert.ok(rpcActions.includes('getUsageStats'));
+    assert.ok(rpcActions.includes('studio.usage.get') || rpcActions.includes('getUsageStats'));
     assert.deepEqual(getProjOrder(), ['p-beta', 'p-zulu', 'p-alpha', 'p-gamma']);
 
     // 5. Projects Overview cards & Project Detail rows reflect differentiated running subkinds

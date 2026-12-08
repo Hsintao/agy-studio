@@ -4,6 +4,7 @@
  */
 import { markOwn } from '../core/dom.mjs';
 import { isZhUi, L } from '../core/env.mjs';
+import { fragmentWithDoc, h, svgEl } from '../shared/dom-kit.mjs';
 
 export const TOOLTIP_ID = 'agy-usage-tooltip';
 export const COUNTERS = ['uncached', 'cacheRead', 'cacheWrite', 'output'];
@@ -307,12 +308,44 @@ export function resolveUsageInteraction(targetEl, cardEl) {
   return null;
 }
 
-export function buildChevronSvg(open) {
-  return `<svg class="ag-ov-chev" data-open="${open ? 'true' : 'false'}" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 2.5L8 6L4.5 9.5"/></svg>`;
+export function buildChevronSvg(open, doc) {
+  return svgEl(
+    'svg',
+    {
+      doc,
+      className: 'ag-ov-chev',
+      'data-open': open ? 'true' : 'false',
+      width: '12',
+      height: '12',
+      viewBox: '0 0 12 12',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': '1.5',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      'aria-hidden': 'true',
+    },
+    svgEl('path', { doc, d: 'M4.5 2.5L8 6L4.5 9.5' })
+  );
 }
 
-export function buildRefreshIconSvg(spinning) {
-  return `<svg class="${spinning ? 'ag-ov-spinning' : ''}" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.9h-2.9"/></svg>`;
+export function buildRefreshIconSvg(spinning, doc) {
+  return svgEl(
+    'svg',
+    {
+      doc,
+      className: spinning ? 'ag-ov-spinning' : undefined,
+      width: '12',
+      height: '12',
+      viewBox: '0 0 16 16',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': '1.5',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    },
+    svgEl('path', { doc, d: 'M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.9h-2.9' })
+  );
 }
 
 export function formatShareLabel(pct) {
@@ -321,7 +354,7 @@ export function formatShareLabel(pct) {
   return `${Math.min(100, Math.round(pct))}%`;
 }
 
-export function buildUsageBodyHtml({
+export function buildUsageBody({
   data,
   today,
   period,
@@ -331,20 +364,29 @@ export function buildUsageBodyHtml({
   emptyText,
   loadingText,
   shareOfGlobalPct = null,
+  doc,
 }) {
   const totals = computeTotals(data, today);
   if (!data) {
     return {
       totals,
       renderCtx: null,
-      bodyHtml: `<div class="ag-ov-card-body"><div class="agy-usage-empty">${esc(loadingText || L('正在统计本机对话用量…', 'Scanning local conversations…'))}</div></div>`,
+      bodyEl: h(
+        'div',
+        { className: 'ag-ov-card-body', doc },
+        h('div', { className: 'agy-usage-empty', doc }, loadingText || L('正在统计本机对话用量…', 'Scanning local conversations…'))
+      ),
     };
   }
   if (!(data.days || []).length && !totals.all) {
     return {
       totals,
       renderCtx: null,
-      bodyHtml: `<div class="ag-ov-card-body"><div class="agy-usage-empty">${esc(emptyText || L('暂无用量记录', 'No usage recorded yet'))}</div></div>`,
+      bodyEl: h(
+        'div',
+        { className: 'ag-ov-card-body', doc },
+        h('div', { className: 'agy-usage-empty', doc }, emptyText || L('暂无用量记录', 'No usage recorded yet'))
+      ),
     };
   }
 
@@ -355,35 +397,66 @@ export function buildUsageBodyHtml({
 
   const kpi = (key, label, val) => {
     const isActive = view.isCurrentBucket && KPI_TO_PERIOD[key] === period;
-    return `<button type="button" class="agy-usage-kpi" data-agy-usage-kpi="${key}" data-agy-tip-kpi="${key}" aria-pressed="${isActive ? 'true' : 'false'}"><span class="agy-usage-kpi-lbl">${esc(label)}</span><span class="agy-usage-kpi-val">${esc(fmtTokens(val))}</span></button>`;
+    return h(
+      'button',
+      {
+        doc,
+        type: 'button',
+        className: 'agy-usage-kpi',
+        'data-agy-usage-kpi': key,
+        'data-agy-tip-kpi': key,
+        'aria-pressed': isActive ? 'true' : 'false',
+      },
+      h('span', { className: 'agy-usage-kpi-lbl', doc }, label),
+      h('span', { className: 'agy-usage-kpi-val', doc }, fmtTokens(val))
+    );
   };
 
   const stride = period === 'week' ? 3 : 2;
-  const barsHtml = view.bars
-    .map((item, idx) => {
-      const pct = view.max > 0 && item.tokens > 0 ? Math.max(7, Math.round((item.tokens / view.max) * 100)) : 0;
-      const colHtml = item.tokens
-        ? `<div class="agy-usage-bar-stack" style="height:${pct}%">${item.parts
-            .map((tok, sIdx) =>
-              tok
-                ? `<i style="flex:${Math.max(1, Math.round((tok / item.tokens) * 1000))} 0 0;background:${view.series[sIdx].color}"></i>`
-                : ''
-            )
-            .join('')}</div>`
-        : `<span class="agy-usage-bar-zero"></span>`;
-      const showX = (view.bars.length - 1 - idx) % stride === 0;
-      const xLabel = showX
-        ? (period === 'month' && zh ? `${item.label}月` : item.label)
-        : '';
-      const isActive = idx === view.activeIndex;
-      const barAria = item.fullName || item.name || '';
-      return `<div class="agy-usage-bar" role="button" tabindex="0" data-agy-usage-bar="${idx}" data-agy-tip-bar="${idx}" aria-label="${esc(barAria)}" aria-pressed="${isActive ? 'true' : 'false'}"${isActive ? ' data-agy-active="1"' : ''}><div class="agy-usage-bar-track">${colHtml}</div><span class="agy-usage-bar-x">${esc(xLabel)}</span></div>`;
-    })
-    .join('');
+  const barEls = view.bars.map((item, idx) => {
+    const pct = view.max > 0 && item.tokens > 0 ? Math.max(7, Math.round((item.tokens / view.max) * 100)) : 0;
+    const colEl = item.tokens
+      ? h(
+          'div',
+          { className: 'agy-usage-bar-stack', style: { height: `${pct}%` }, doc },
+          item.parts.map((tok, sIdx) =>
+            tok
+              ? h('i', {
+                  doc,
+                  style: {
+                    flex: `${Math.max(1, Math.round((tok / item.tokens) * 1000))} 0 0`,
+                    background: view.series[sIdx].color,
+                  },
+                })
+              : null
+          )
+        )
+      : h('span', { className: 'agy-usage-bar-zero', doc });
+    const showX = (view.bars.length - 1 - idx) % stride === 0;
+    const xLabel = showX ? (period === 'month' && zh ? `${item.label}月` : item.label) : '';
+    const isActive = idx === view.activeIndex;
+    const barAria = item.fullName || item.name || '';
+    return h(
+      'div',
+      {
+        doc,
+        className: 'agy-usage-bar',
+        role: 'button',
+        tabindex: '0',
+        'data-agy-usage-bar': idx,
+        'data-agy-tip-bar': idx,
+        'aria-label': barAria,
+        'aria-pressed': isActive ? 'true' : 'false',
+        'data-agy-active': isActive ? '1' : null,
+      },
+      h('div', { className: 'agy-usage-bar-track', doc }, colEl),
+      h('span', { className: 'agy-usage-bar-x', doc }, xLabel)
+    );
+  });
 
   const activeBar = view.activeBar;
   let breakdownTitle = '';
-  let breakdownRightHtml = '';
+  let breakdownRightEl = null;
   if (view.isCurrentBucket) {
     breakdownTitle = period === 'day'
       ? L('今日明细', 'Today')
@@ -394,7 +467,7 @@ export function buildUsageBodyHtml({
       ? (period === 'day' ? activeBar.from.slice(5) : activeBar.name)
       : '';
     if (currentDateMeta) {
-      breakdownRightHtml = `<span class="agy-usage-breakdown-meta">${esc(currentDateMeta)}</span>`;
+      breakdownRightEl = h('span', { className: 'agy-usage-breakdown-meta', doc }, currentDateMeta);
     }
   } else {
     const slotTag = activeBar
@@ -408,7 +481,11 @@ export function buildUsageBodyHtml({
       : period === 'week'
         ? L('回到本周', 'This week')
         : L('回到本月', 'This month');
-    breakdownRightHtml = `<button type="button" class="agy-usage-reset-btn" data-agy-usage-action="reset-current">${esc(resetLabel)}</button>`;
+    breakdownRightEl = h(
+      'button',
+      { type: 'button', className: 'agy-usage-reset-btn', 'data-agy-usage-action': 'reset-current', doc },
+      resetLabel
+    );
   }
 
   const emptyBucketMsg = view.isCurrentBucket
@@ -419,111 +496,175 @@ export function buildUsageBodyHtml({
           : L('本月暂无用量', 'No usage this month'))
     : L('该时段暂无用量', 'No usage in this slot');
 
-  const modelsHtml = view.models.length
-    ? `<div class="agy-usage-models">${view.models
-        .map((entry, idx) => {
+  const modelsEl = view.models.length
+    ? h(
+        'div',
+        { className: 'agy-usage-models', doc },
+        view.models.map((entry, idx) => {
           const share = view.tokens > 0 ? Math.max(1, Math.round((entry.tokens / view.tokens) * 100)) : 0;
-          return `<div class="agy-usage-model-row" data-agy-tip-model="${idx}">
-            <div class="agy-usage-model-top">
-              <span class="agy-usage-model-left">
-                <span class="agy-usage-dot" style="background:${entry.color}"></span>
-                <span class="agy-usage-model-name">${esc(nameOf(entry))}</span>
-              </span>
-              <span class="agy-usage-model-right">
-                <span class="agy-usage-model-share">${share}%</span>
-                <span class="agy-usage-model-tok">${esc(fmtTokens(entry.tokens))}</span>
-              </span>
-            </div>
-            <div class="agy-usage-model-track"><div class="agy-usage-model-fill" style="width:${share}%;background:${entry.color}"></div></div>
-          </div>`;
+          return h(
+            'div',
+            { className: 'agy-usage-model-row', 'data-agy-tip-model': idx, doc },
+            h(
+              'div',
+              { className: 'agy-usage-model-top', doc },
+              h(
+                'span',
+                { className: 'agy-usage-model-left', doc },
+                h('span', { className: 'agy-usage-dot', style: { background: entry.color }, doc }),
+                h('span', { className: 'agy-usage-model-name', doc }, nameOf(entry))
+              ),
+              h(
+                'span',
+                { className: 'agy-usage-model-right', doc },
+                h('span', { className: 'agy-usage-model-share', doc }, `${share}%`),
+                h('span', { className: 'agy-usage-model-tok', doc }, fmtTokens(entry.tokens))
+              )
+            ),
+            h(
+              'div',
+              { className: 'agy-usage-model-track', doc },
+              h('div', { className: 'agy-usage-model-fill', style: { width: `${share}%`, background: entry.color }, doc })
+            )
+          );
         })
-        .join('')}</div>`
-    : `<div class="agy-usage-empty">${esc(emptyBucketMsg)}</div>`;
+      )
+    : h('div', { className: 'agy-usage-empty', doc }, emptyBucketMsg);
 
-  const breakdownHtml = `<div class="agy-usage-breakdown">
-    <div class="agy-usage-breakdown-hdr">
-      <span class="agy-usage-breakdown-title">${esc(breakdownTitle)}</span>
-      ${breakdownRightHtml}
-    </div>
-    ${modelsHtml}
-  </div>`;
+  const breakdownEl = h(
+    'div',
+    { className: 'agy-usage-breakdown', doc },
+    h(
+      'div',
+      { className: 'agy-usage-breakdown-hdr', doc },
+      h('span', { className: 'agy-usage-breakdown-title', doc }, breakdownTitle),
+      breakdownRightEl
+    ),
+    modelsEl
+  );
 
-  const segHtml = [
+  const segBtns = [
     ['day', L('按日', 'D')],
     ['week', L('按周', 'W')],
     ['month', L('按月', 'M')],
-  ]
-    .map(
-      ([val, lbl]) =>
-        `<button type="button" data-agy-usage-period="${val}" aria-pressed="${period === val ? 'true' : 'false'}">${esc(lbl)}</button>`
+  ].map(([val, lbl]) =>
+    h(
+      'button',
+      {
+        doc,
+        type: 'button',
+        'data-agy-usage-period': val,
+        'aria-pressed': period === val ? 'true' : 'false',
+      },
+      lbl
     )
-    .join('');
+  );
 
   const shareLbl = totals.all > 0 ? formatShareLabel(shareOfGlobalPct) : '';
-  const shareHtml = shareLbl
-    ? `<span class="agy-usage-share-tag"> · ${esc(zh ? `占全局 ${shareLbl}` : `${shareLbl} of all`)}</span>`
-    : '';
+  const shareEl = shareLbl
+    ? h('span', { className: 'agy-usage-share-tag', doc }, ` · ${zh ? `占全局 ${shareLbl}` : `${shareLbl} of all`}`)
+    : null;
 
   const footScope = view.isCurrentBucket
     ? (period === 'day' ? L('今日', 'Today') : period === 'week' ? L('本周', 'Week') : L('本月', 'Month'))
     : L('已选', 'Selected');
 
-  const bodyHtml = `<div class="ag-ov-card-body">
-    <div class="agy-usage-kpi-grid">
-      ${kpi('today', L('今日', 'Today'), totals.today)}
-      ${kpi('week', L('本周', 'Week'), totals.week)}
-      ${kpi('month', L('本月', 'Month'), totals.month)}
-    </div>
-    <div class="agy-usage-toolbar">
-      <span class="agy-usage-seg" data-lang="${zh ? 'zh' : 'en'}" role="group">${segHtml}</span>
-      <span class="agy-usage-nav">
-        <button type="button" data-agy-usage-shift="-1" aria-label="${esc(L('更早', 'Older'))}"${view.older ? '' : ' disabled'}>‹</button>
-        <span class="agy-usage-range">${esc(view.range)}</span>
-        <button type="button" data-agy-usage-shift="1" aria-label="${esc(L('更晚', 'Newer'))}"${view.newer ? '' : ' disabled'}>›</button>
-      </span>
-    </div>
-    <div class="agy-usage-chart" data-period="${period}">
-      <div class="agy-usage-chart-meta"><span class="agy-usage-ymax">${view.max > 0 ? esc(fmtTokens(view.max)) : ''}</span></div>
-      <div class="agy-usage-plot">
-        <div class="agy-usage-grid" aria-hidden="true">
-          <span class="agy-usage-grid-line"></span>
-          <span class="agy-usage-grid-line"></span>
-          <span class="agy-usage-grid-line is-base"></span>
-        </div>
-        <div class="agy-usage-bars">${barsHtml}</div>
-      </div>
-    </div>
-    ${breakdownHtml}
-    <div class="agy-usage-foot">
-      <span>${esc(footScope)} ${esc(fmtTokens(view.tokens))} · ${esc(reqFmt(view.requests))}</span>
-      <span data-agy-tip-kpi="all">${esc(L('累计', 'All'))} ${esc(fmtTokens(totals.all))}${shareHtml}</span>
-    </div>
-  </div>`;
+  const bodyEl = h(
+    'div',
+    { className: 'ag-ov-card-body', doc },
+    h(
+      'div',
+      { className: 'agy-usage-kpi-grid', doc },
+      kpi('today', L('今日', 'Today'), totals.today),
+      kpi('week', L('本周', 'Week'), totals.week),
+      kpi('month', L('本月', 'Month'), totals.month)
+    ),
+    h(
+      'div',
+      { className: 'agy-usage-toolbar', doc },
+      h('span', { className: 'agy-usage-seg', 'data-lang': zh ? 'zh' : 'en', role: 'group', doc }, segBtns),
+      h(
+        'span',
+        { className: 'agy-usage-nav', doc },
+        h(
+          'button',
+          { type: 'button', 'data-agy-usage-shift': '-1', 'aria-label': L('更早', 'Older'), disabled: !view.older, doc },
+          '‹'
+        ),
+        h('span', { className: 'agy-usage-range', doc }, view.range),
+        h(
+          'button',
+          { type: 'button', 'data-agy-usage-shift': '1', 'aria-label': L('更晚', 'Newer'), disabled: !view.newer, doc },
+          '›'
+        )
+      )
+    ),
+    h(
+      'div',
+      { className: 'agy-usage-chart', 'data-period': period, doc },
+      h(
+        'div',
+        { className: 'agy-usage-chart-meta', doc },
+        h('span', { className: 'agy-usage-ymax', doc }, view.max > 0 ? fmtTokens(view.max) : '')
+      ),
+      h(
+        'div',
+        { className: 'agy-usage-plot', doc },
+        h(
+          'div',
+          { className: 'agy-usage-grid', 'aria-hidden': 'true', doc },
+          h('span', { className: 'agy-usage-grid-line', doc }),
+          h('span', { className: 'agy-usage-grid-line', doc }),
+          h('span', { className: 'agy-usage-grid-line is-base', doc })
+        ),
+        h('div', { className: 'agy-usage-bars', doc }, barEls)
+      )
+    ),
+    breakdownEl,
+    h(
+      'div',
+      { className: 'agy-usage-foot', doc },
+      h('span', { doc }, `${footScope} ${fmtTokens(view.tokens)} · ${reqFmt(view.requests)}`),
+      h('span', { 'data-agy-tip-kpi': 'all', doc }, `${L('累计', 'All')} ${fmtTokens(totals.all)}`, shareEl)
+    )
+  );
 
-  return { totals, renderCtx, bodyHtml };
+  return { totals, renderCtx, bodyEl };
 }
 
-function buildTokenGridHtml(bucket) {
-  return `<div class="agy-utt-grid">
-    <div class="agy-utt-kv"><span class="agy-utt-k">${esc(L('非缓存', 'Uncached'))}</span><span class="agy-utt-v">${esc(fmtTokens(bucket.uncached))}</span></div>
-    <div class="agy-utt-kv"><span class="agy-utt-k">${esc(L('缓存读', 'Cache rd'))}</span><span class="agy-utt-v">${esc(fmtTokens(bucket.cacheRead))}</span></div>
-    <div class="agy-utt-kv"><span class="agy-utt-k">${esc(L('缓存写', 'Cache wr'))}</span><span class="agy-utt-v">${esc(fmtTokens(bucket.cacheWrite))}</span></div>
-    <div class="agy-utt-kv"><span class="agy-utt-k">${esc(L('输出', 'Output'))}</span><span class="agy-utt-v">${esc(fmtTokens(bucket.output))}</span></div>
-  </div>`;
+function buildTokenGrid(bucket, doc) {
+  const kv = (k, v) =>
+    h(
+      'div',
+      { className: 'agy-utt-kv', doc },
+      h('span', { className: 'agy-utt-k', doc }, k),
+      h('span', { className: 'agy-utt-v', doc }, fmtTokens(v))
+    );
+  return h(
+    'div',
+    { className: 'agy-utt-grid', doc },
+    kv(L('非缓存', 'Uncached'), bucket.uncached),
+    kv(L('缓存读', 'Cache rd'), bucket.cacheRead),
+    kv(L('缓存写', 'Cache wr'), bucket.cacheWrite),
+    kv(L('输出', 'Output'), bucket.output)
+  );
 }
 
-function buildTooltipHtml(targetEl, renderCtx) {
-  if (!renderCtx) return '';
+function buildTooltipFragment(targetEl, renderCtx, doc) {
+  if (!renderCtx) return null;
   const { totals, view, nameOf } = renderCtx;
 
   const barIdx = targetEl.getAttribute('data-agy-tip-bar');
   if (barIdx !== null) {
     const item = view.bars[Number(barIdx)];
-    if (!item) return '';
+    if (!item) return null;
     const heading = item.fullName || item.name;
     if (!item.tokens) {
-      return `<div class="agy-utt-hdr"><span class="agy-utt-title">${esc(heading)}</span></div>
-        <div class="agy-utt-empty">${esc(L('该时段无用量记录', 'No token usage recorded'))}</div>`;
+      return fragmentWithDoc(
+        doc,
+        h('div', { className: 'agy-utt-hdr', doc }, h('span', { className: 'agy-utt-title', doc }, heading)),
+        h('div', { className: 'agy-utt-empty', doc }, L('该时段无用量记录', 'No token usage recorded'))
+      );
     }
     const rows = item.parts
       .map((tok, sIdx) => ({ tok, s: view.series[sIdx] }))
@@ -531,16 +672,35 @@ function buildTooltipHtml(targetEl, renderCtx) {
       .sort((a, b) => b.tok - a.tok)
       .map(({ tok, s }) => {
         const pct = Math.max(1, Math.round((tok / item.tokens) * 100));
-        return `<div class="agy-utt-row">
-          <span class="agy-utt-row-l"><span class="agy-utt-dot" style="background:${s.color}"></span><span class="agy-utt-name">${esc(nameOf(s))}</span></span>
-          <span class="agy-utt-val"><strong>${esc(fmtTokens(tok))}</strong> · ${pct}%</span>
-        </div>`;
-      })
-      .join('');
-    return `<div class="agy-utt-hdr"><span class="agy-utt-title">${esc(heading)}</span><span class="agy-utt-sub">${esc(reqFmt(item.requests))}</span></div>
-      <div class="agy-utt-total"><b>${esc(fmtTokens(item.tokens))}</b><span class="agy-utt-sub">${esc(exact(item.tokens))} tokens</span></div>
-      ${rows ? `<div class="agy-utt-list">${rows}</div>` : ''}
-      ${buildTokenGridHtml(item)}`;
+        return h(
+          'div',
+          { className: 'agy-utt-row', doc },
+          h(
+            'span',
+            { className: 'agy-utt-row-l', doc },
+            h('span', { className: 'agy-utt-dot', style: { background: s.color }, doc }),
+            h('span', { className: 'agy-utt-name', doc }, nameOf(s))
+          ),
+          h('span', { className: 'agy-utt-val', doc }, h('strong', { doc }, fmtTokens(tok)), ` · ${pct}%`)
+        );
+      });
+    return fragmentWithDoc(
+      doc,
+      h(
+        'div',
+        { className: 'agy-utt-hdr', doc },
+        h('span', { className: 'agy-utt-title', doc }, heading),
+        h('span', { className: 'agy-utt-sub', doc }, reqFmt(item.requests))
+      ),
+      h(
+        'div',
+        { className: 'agy-utt-total', doc },
+        h('b', { doc }, fmtTokens(item.tokens)),
+        h('span', { className: 'agy-utt-sub', doc }, `${exact(item.tokens)} tokens`)
+      ),
+      rows.length ? h('div', { className: 'agy-utt-list', doc }, rows) : null,
+      buildTokenGrid(item, doc)
+    );
   }
 
   const kpiKey = targetEl.getAttribute('data-agy-tip-kpi');
@@ -553,32 +713,64 @@ function buildTooltipHtml(targetEl, renderCtx) {
       month: L('本月用量', 'This Month'),
       all: L('累计用量', 'All Time'),
     };
-    return `<div class="agy-utt-hdr"><span class="agy-utt-title">${esc(titles[kpiKey] || kpiKey)}</span><span class="agy-utt-sub">${esc(reqFmt(part.requests))}</span></div>
-      <div class="agy-utt-total"><b>${esc(fmtTokens(val))}</b><span class="agy-utt-sub">${esc(exact(val))} tokens</span></div>
-      ${buildTokenGridHtml(part)}`;
+    return fragmentWithDoc(
+      doc,
+      h(
+        'div',
+        { className: 'agy-utt-hdr', doc },
+        h('span', { className: 'agy-utt-title', doc }, titles[kpiKey] || kpiKey),
+        h('span', { className: 'agy-utt-sub', doc }, reqFmt(part.requests))
+      ),
+      h(
+        'div',
+        { className: 'agy-utt-total', doc },
+        h('b', { doc }, fmtTokens(val)),
+        h('span', { className: 'agy-utt-sub', doc }, `${exact(val)} tokens`)
+      ),
+      buildTokenGrid(part, doc)
+    );
   }
 
   const modelIdx = targetEl.getAttribute('data-agy-tip-model');
   if (modelIdx !== null) {
     const entry = view.models[Number(modelIdx)];
-    if (!entry) return '';
+    if (!entry) return null;
     const tierRows = entry.tiers
       .filter((t) => t.tier || entry.tiers.length > 1)
       .map((t) => {
         const pct = Math.max(1, Math.round((t.tokens / entry.tokens) * 100));
-        return `<div class="agy-utt-row">
-          <span class="agy-utt-row-l"><span class="agy-utt-dot" style="background:${entry.color};opacity:.75"></span><span class="agy-utt-name">${esc(t.tier || L('默认', 'Default'))}</span></span>
-          <span class="agy-utt-val"><strong>${esc(fmtTokens(t.tokens))}</strong> · ${pct}%</span>
-        </div>`;
-      })
-      .join('');
-    return `<div class="agy-utt-hdr"><span class="agy-utt-title">${esc(nameOf(entry))}</span><span class="agy-utt-sub">${esc(reqFmt(entry.requests))}</span></div>
-      <div class="agy-utt-total"><b>${esc(fmtTokens(entry.tokens))}</b><span class="agy-utt-sub">${esc(exact(entry.tokens))} tokens</span></div>
-      ${tierRows ? `<div class="agy-utt-list">${tierRows}</div>` : ''}
-      ${buildTokenGridHtml(entry)}`;
+        return h(
+          'div',
+          { className: 'agy-utt-row', doc },
+          h(
+            'span',
+            { className: 'agy-utt-row-l', doc },
+            h('span', { className: 'agy-utt-dot', style: { background: entry.color, opacity: '.75' }, doc }),
+            h('span', { className: 'agy-utt-name', doc }, t.tier || L('默认', 'Default'))
+          ),
+          h('span', { className: 'agy-utt-val', doc }, h('strong', { doc }, fmtTokens(t.tokens)), ` · ${pct}%`)
+        );
+      });
+    return fragmentWithDoc(
+      doc,
+      h(
+        'div',
+        { className: 'agy-utt-hdr', doc },
+        h('span', { className: 'agy-utt-title', doc }, nameOf(entry)),
+        h('span', { className: 'agy-utt-sub', doc }, reqFmt(entry.requests))
+      ),
+      h(
+        'div',
+        { className: 'agy-utt-total', doc },
+        h('b', { doc }, fmtTokens(entry.tokens)),
+        h('span', { className: 'agy-utt-sub', doc }, `${exact(entry.tokens)} tokens`)
+      ),
+      tierRows.length ? h('div', { className: 'agy-utt-list', doc }, tierRows) : null,
+      buildTokenGrid(entry, doc)
+    );
   }
 
-  return '';
+  return null;
 }
 
 export function createSharedUsageTooltip() {
@@ -607,14 +799,14 @@ export function createSharedUsageTooltip() {
   window.addEventListener('resize', onViewportChange);
 
   function showFor(targetEl, renderCtx) {
-    const html = buildTooltipHtml(targetEl, renderCtx);
-    if (!html) {
+    const tt = ensureTooltipEl();
+    if (!tt) return;
+    const frag = buildTooltipFragment(targetEl, renderCtx, tt.ownerDocument);
+    if (!frag) {
       hide();
       return;
     }
-    const tt = ensureTooltipEl();
-    if (!tt) return;
-    tt.innerHTML = html;
+    tt.replaceChildren(frag);
 
     const r = targetEl.getBoundingClientRect();
     const ttW = tt.offsetWidth || 248;

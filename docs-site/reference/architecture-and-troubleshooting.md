@@ -3,9 +3,9 @@
 ## Runtime Boundaries (What Changes vs. What Never Changes)
 
 - **Managed strictly by AGY Studio**:
-  - `~/.gemini/antigravity/anti-claude/` (compiled bundles, preferences, local telemetry caches, lineage charters, policy snapshots)
+  - `~/.gemini/antigravity/anti-claude/` (compiled bundles, preferences, local telemetry caches, lineage charters, repository policies)
   - User-level daemon (`com.antigravity.anti-claude.daemon.plist` on macOS, `AGYStudioDaemon` Scheduled Task on Windows)
-  - 6 managed plugins under `~/.gemini/config/plugins/` (`5` default + optional `maga-fast-io`)
+  - 7 managed plugins under `~/.gemini/config/plugins/` (5 default, plus optional `maga-fast-io` and `maga-codex`)
 - **Strictly Untouched (0 bytes modified)**:
   - Official client binaries (`/Applications/Antigravity.app`, `Antigravity.exe`, `app.asar`)
   - `~/.gemini/config/config.json`, `~/.gemini/antigravity/antigravity_state.pbtxt`, and `~/.gemini/AGENTS.md`
@@ -17,7 +17,7 @@
 
 1. **No Linux support yet**: Tested and packaged for macOS (Apple Silicon / Intel) and Windows 10/11 (x64 / ARM64) on Node.js `>= 22`.
 2. **Coupled to desktop internals**: UI attachment relies on Antigravity Desktop DOM, React Fiber, and local SQLite contracts (verified baseline `2.36.x`).
-3. **Desktop-only write landings**: Git branch merges and Fork & Race cannot be triggered from Remote PWA or Android.
+3. **Desktop-only write landings**: Confirm Git branch merges in the desktop client.
 4. **Cold-start AI project suggestions**: Requires your own Gemini API key (only sends compact scrubbed summaries; core quota, receipt, and distillation features use zero LLM calls).
 
 ---

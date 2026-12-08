@@ -144,7 +144,7 @@ test('buildPinnedMcpConfigJson pins unquoted absolute nodeBin and expands ${PLUG
   assert.equal(winParsed.mcpServers['maga-codex'].command.startsWith('"'), false);
   assert.equal(
     winParsed.mcpServers['maga-codex'].args[0],
-    'C:\\Users\\Alice Smith\\.gemini\\config\\plugins\\maga-codex/mcp/codex-mcp-server.mjs'
+    'C:\\Users\\Alice Smith\\.gemini\\config\\plugins\\maga-codex\\mcp\\codex-mcp-server.mjs'
   );
   assert.equal(
     winParsed.mcpServers['maga-codex'].args[2],
@@ -177,7 +177,7 @@ test('syncCodexPlugin installs, pins mcp_config.json, never copies auth secrets,
     fs.writeFileSync(path.join(dirs.codexHome, 'auth.json'), JSON.stringify({ OPENAI_API_KEY: fakeAuthVal }));
 
     assert.equal(CODEX_PLUGIN_NAME, 'maga-codex');
-    assert.equal(CODEX_PLUGIN_FILES.length, 12);
+    assert.ok(CODEX_PLUGIN_FILES.includes('mcp/lib/core.gen.mjs'));
     assert.ok(CODEX_ACTIONS.has('syncCodexPlugin'));
     assert.ok(CODEX_ACTIONS.has('getCodexStatus'));
     assert.ok(CODEX_ACTIONS.has('codex.status'));
@@ -673,33 +673,44 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
   assert.equal(normalizeReviewerModel('codex'), 'codex');
   assert.equal(REVIEWER_META.codex.shortLabel, 'Codex');
 
-  const l3Html = renderL3OpusGate(
-    {
-      ...DEFAULT_STUDIO_PREFS,
-      opusGateModel: 'codex',
-      codexPluginEnabled: true,
-      codexExecEnabled: true,
-      codexRelayAllowedRepos: ['/Users/alice/repo-a'],
-    },
-    {
-      state: {
-        codexStatus: {
-          ok: true,
-          codexAvailable: true,
-          codexVersion: 'codex-cli 0.26.0<script>',
-          provider: 'openai',
-          isThirdPartyRelay: false,
-          officialQuota: {
-            available: true,
-            planType: 'plus',
-            primary: { remainingPct: 84 },
-            secondary: { remainingPct: 62 },
-          },
-          telemetry: { totalRuns: 3, last7dEstimatedUsd: 0.42 },
-        },
+  const viewDom = new JSDOM('<!doctype html><html><body></body></html>');
+  const viewDoc = viewDom.window.document;
+  const renderToHtml = (node) => {
+    if (typeof node === 'string') return node;
+    const box = viewDoc.createElement('div');
+    if (node) box.appendChild(node);
+    return box.innerHTML;
+  };
+  const l3Html = renderToHtml(
+    renderL3OpusGate(
+      {
+        ...DEFAULT_STUDIO_PREFS,
+        opusGateModel: 'codex',
+        codexPluginEnabled: true,
+        codexExecEnabled: true,
+        codexRelayAllowedRepos: ['/Users/alice/repo-a'],
       },
-      L: (zh, en) => en,
-    }
+      {
+        state: {
+          codexStatus: {
+            ok: true,
+            codexAvailable: true,
+            codexVersion: 'codex-cli 0.26.0<script>',
+            provider: 'openai',
+            isThirdPartyRelay: false,
+            officialQuota: {
+              available: true,
+              planType: 'plus',
+              primary: { remainingPct: 84 },
+              secondary: { remainingPct: 62 },
+            },
+            telemetry: { totalRuns: 3, last7dEstimatedUsd: 0.42 },
+          },
+        },
+        L: (zh, en) => en,
+        doc: viewDoc,
+      }
+    )
   );
   assert.match(l3Html, /data-ms-seg-val="codex"/);
   assert.match(l3Html, /data-ms-key="codexPluginEnabled"/);
@@ -712,36 +723,42 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
   assert.equal(l3Html.includes('<script>'), false);
   assert.match(l3Html, /\/Users\/alice\/repo-a/);
 
-  const l3RelayTelHtml = renderL3OpusGate(
-    { ...DEFAULT_STUDIO_PREFS, codexPluginEnabled: true },
-    {
-      state: {
-        codexStatus: {
-          ok: true,
-          codexAvailable: true,
-          codexVersion: 'codex-cli 0.26.0',
-          provider: 'crs',
-          isThirdPartyRelay: true,
-          officialQuota: { available: false, reason: 'third_party_relay' },
-          telemetry: { totalRuns: 19, last7dRuns: 4, last7dEstimatedUsd: 1.25 },
+  const l3RelayTelHtml = renderToHtml(
+    renderL3OpusGate(
+      { ...DEFAULT_STUDIO_PREFS, codexPluginEnabled: true },
+      {
+        state: {
+          codexStatus: {
+            ok: true,
+            codexAvailable: true,
+            codexVersion: 'codex-cli 0.26.0',
+            provider: 'crs',
+            isThirdPartyRelay: true,
+            officialQuota: { available: false, reason: 'third_party_relay' },
+            telemetry: { totalRuns: 19, last7dRuns: 4, last7dEstimatedUsd: 1.25 },
+          },
         },
-      },
-      L: (zh, en) => en,
-    }
+        L: (zh, en) => en,
+        doc: viewDoc,
+      }
+    )
   );
   assert.match(l3RelayTelHtml, /crs · Relay/);
   assert.match(l3RelayTelHtml, /7d: 4 runs · ~\$1\.25/);
   assert.doesNotMatch(l3RelayTelHtml, /19 runs/);
 
-  const l1Html = renderL1(
-    { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' },
-    { modules: {}, cjkFontScale: '95' },
-    { executors: [] },
-    {
-      studioPrefs: { getHostPref: () => 0, getStepStreamMode: () => 'inline' },
-      state: { autonomyAdvancedOpen: true },
-      L: (zh, en) => `${zh}|${en}`,
-    }
+  const l1Html = renderToHtml(
+    renderL1(
+      { ...DEFAULT_STUDIO_PREFS, opusGateModel: 'codex' },
+      { modules: {}, cjkFontScale: '95' },
+      { executors: [] },
+      {
+        studioPrefs: { getHostPref: () => 0, getStepStreamMode: () => 'inline' },
+        state: { autonomyAdvancedOpen: true },
+        L: (zh, en) => `${zh}|${en}`,
+        doc: viewDoc,
+      }
+    )
   );
   assert.match(l1Html, /data-ms-seg-val="codex"/);
 
@@ -778,7 +795,7 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
     const rpcCalls = [];
     dom.window.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'getOpusGateStatus') {
+      if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
         return {
           ok: true,
           pluginInstalled: true,
@@ -794,9 +811,9 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
     const autonomy = createAutonomyPillRuntime({ studioPrefs, reviewController: pillRuntime });
     try {
       studioPrefs.patch({ codexPluginEnabled: true });
-      assert.ok(rpcCalls.some((c) => c.action === 'syncCodexPlugin' && c.payload.remove === false));
+      assert.ok(rpcCalls.some((c) => (c.action === 'codex.plugin.sync' || c.action === 'syncCodexPlugin') && c.payload.remove === false));
       studioPrefs.patch({ codexPluginEnabled: false });
-      assert.ok(rpcCalls.some((c) => c.action === 'syncCodexPlugin' && c.payload.remove === true));
+      assert.ok(rpcCalls.some((c) => (c.action === 'codex.plugin.sync' || c.action === 'syncCodexPlugin') && c.payload.remove === true));
 
       // Verify Settings UI codexPluginEnabled switch + 1-click active-repo toggle + manual input add/remove
       const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -804,10 +821,13 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
       document.body.appendChild(settingsRoot);
       const state = {};
       const renderSettings = (activeRepoPath) => {
-        settingsRoot.innerHTML = renderL3OpusGate(studioPrefs.get(), {
-          L: (zh, en) => en,
-          activeRepoPath,
-        });
+        settingsRoot.replaceChildren(
+          renderL3OpusGate(studioPrefs.get(), {
+            L: (zh, en) => en,
+            activeRepoPath,
+            doc: document,
+          })
+        );
       };
       bindSettingsRootEvents(settingsRoot, {
         studioPrefs,
@@ -824,20 +844,20 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
       settingsRoot.querySelector('[data-ms-kind="studio"][data-ms-key="codexPluginEnabled"]').click();
       await tick();
       assert.equal(studioPrefs.get().codexPluginEnabled, true);
-      assert.ok(rpcCalls.some((c) => c.action === 'syncCodexPlugin' && c.payload.remove === false));
+      assert.ok(rpcCalls.some((c) => (c.action === 'codex.plugin.sync' || c.action === 'syncCodexPlugin') && c.payload.remove === false));
 
       renderSettings('/tmp/active-ws');
       settingsRoot.querySelector('[data-ms-kind="studio"][data-ms-key="codexPluginEnabled"]').click();
       await tick();
       assert.equal(studioPrefs.get().codexPluginEnabled, false);
-      assert.ok(rpcCalls.some((c) => c.action === 'syncCodexPlugin' && c.payload.remove === true));
+      assert.ok(rpcCalls.some((c) => (c.action === 'codex.plugin.sync' || c.action === 'syncCodexPlugin') && c.payload.remove === true));
 
       rpcCalls.length = 0;
       renderSettings('/tmp/active-ws');
       settingsRoot.querySelector('[data-ms-kind="studio"][data-ms-key="codexExecEnabled"]').click();
       await tick();
       assert.equal(studioPrefs.get().codexExecEnabled, true);
-      assert.equal(rpcCalls.some((c) => c.action === 'syncCodexPlugin'), false);
+      assert.equal(rpcCalls.some((c) => c.action === 'codex.plugin.sync' || c.action === 'syncCodexPlugin'), false);
 
       dom.window.__agProjectCall = async (action, payload) => {
         rpcCalls.push({ action, payload });

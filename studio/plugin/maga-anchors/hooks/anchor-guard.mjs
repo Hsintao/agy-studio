@@ -29,6 +29,7 @@ import {
   matchesShellScope,
   normalizeLocksSchema,
   normalizeRelCompare,
+  readCompactionGenerationCount,
   readJsonSafe,
   redactSensitiveText,
   renameWithWinRetry,
@@ -40,6 +41,7 @@ import {
 
 export {
   CHARTER_ID_PREFIXES,
+  readCompactionGenerationCount,
   redactSensitiveText,
   renameWithWinRetry,
   resolveAnchorPaths,
@@ -1054,33 +1056,6 @@ export function scanTranscriptTailForCheckpoints(transcriptFullPath, { byteOffse
   }
 
   return { nextByteOffset, checkpointCount };
-}
-
-export function readCompactionGenerationCount(cid, opts = {}) {
-  const safeCid = getSafeCid(cid);
-  if (!safeCid || !DatabaseSync) return 0;
-  const { conversationsDir } = resolveAnchorPaths(opts);
-  const dbPath = path.join(conversationsDir, `${safeCid}.db`);
-  if (!fs.existsSync(dbPath)) return 0;
-  let db = null;
-  try {
-    db = new DatabaseSync(dbPath, { readOnly: true, timeout: 40 });
-    try {
-      const row = db
-        .prepare('SELECT COUNT(*) AS cnt FROM steps WHERE step_type = 23 AND status > 0 AND status <= 3')
-        .get();
-      return Number(row?.cnt || 0);
-    } catch {
-      const row = db.prepare('SELECT COUNT(*) AS cnt FROM steps WHERE step_type = 23').get();
-      return Number(row?.cnt || 0);
-    }
-  } catch {
-    return 0;
-  } finally {
-    try {
-      db?.close();
-    } catch {}
-  }
 }
 
 function parseProtoFields(buf) {

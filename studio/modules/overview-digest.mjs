@@ -4,6 +4,7 @@
  */
 import { markOwn, setAttr, setLeafText } from '../core/dom.mjs';
 import { isZhUi, L } from '../core/env.mjs';
+import { desktopRpc } from '../shared/rpc-client.mjs';
 
 export const CARD_ID = 'agy-ov-digest-card';
 const STORAGE_KEY = 'agy_studio_ov_digest_ui_v1';
@@ -154,7 +155,7 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
   }
 
   async function runBusy(act, errText, fn) {
-    if (busyAction || typeof window.__agProjectCall !== 'function') return;
+    if (busyAction || !desktopRpc.isAvailable()) return;
     busyAction = act; setStatus(''); renderCard();
     try { await fn(); } catch { if (!disposed) setStatus(errText); } finally {
       busyAction = '';
@@ -172,9 +173,10 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
       digestData = { ...(digestData || {}), snoozed: true, snoozedUntilMs: Date.now() + 7 * 86_400_000 };
       lastFetchTs = Date.now();
       removeCardElement();
-      if (typeof window.__agProjectCall === 'function') {
-        Promise.resolve(window.__agProjectCall('snoozeMaintenanceDigest', { days: 7 }, 5000))
-          .then((r) => { if (!disposed && r?.ok && r.snoozedUntilMs && digestData) digestData.snoozedUntilMs = r.snoozedUntilMs; }).catch(() => {});
+      if (desktopRpc.isAvailable()) {
+        desktopRpc.maintenance.digest
+          .snooze({ days: 7 })
+          .then((r) => { if (!disposed && r?.ok && r.snoozedUntilMs && digestData) digestData.snoozedUntilMs = r.snoozedUntilMs; });
       }
       return;
     }
@@ -199,7 +201,7 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
         pruneLocalStale(archivedIds);
         lastFetchTs = Date.now();
         setStatus(L(`已归档 ${archivedIds.length} 个对话`, `Archived ${archivedIds.length} chats`));
-        const refreshed = await window.__agProjectCall('refreshMaintenanceDigest', { force: true }, 15000).catch(() => null);
+        const refreshed = await desktopRpc.maintenance.digest.refresh({ force: true });
         if (disposed) return;
         if (refreshed?.ok) {
           digestData = refreshed;
@@ -215,7 +217,7 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
         const archiveBridge = window.__agClaudeUxBridge?.archiveConversation;
         let rendererAttemptedWithCandidates = false;
         if (typeof archiveBridge === 'function') {
-          const vetted = await window.__agProjectCall('archiveStaleConversations', { cids, dryRun: true, excludeCids }, 15000).catch(() => null);
+          const vetted = await desktopRpc.maintenance.conversations.archive({ cids, dryRun: true, excludeCids });
           if (disposed) return;
           if (vetted && vetted.ok !== false) {
             const candidates = (Array.isArray(vetted?.candidates) ? vetted.candidates : []).filter((id) => !isActiveCid(id));
@@ -240,7 +242,7 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
             }
           }
         }
-        const res = await window.__agProjectCall('archiveStaleConversations', { cids, excludeCids }, 15000).catch(() => null);
+        const res = await desktopRpc.maintenance.conversations.archive({ cids, excludeCids });
         if (disposed) return;
         const daemonArchived = Array.isArray(res?.archived) ? res.archived.filter(Boolean) : null;
         if (res?.ok) {
@@ -271,7 +273,7 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
       if (!top) return;
       const projectId = top.projectId || '', projectName = top.projectName || '', dirPath = top.repoRoot || top.dirPath || '';
       await runBusy('distill', L('提炼扫描失败', 'Rule distill scan failed'), async () => {
-        const res = await window.__agProjectCall('buildLearnPack', { projectId, projectName, dirPath, days: 14, lang: isZhUi() ? 'zh' : 'en' }, 20000);
+        const res = await desktopRpc.project.learnPack.build({ projectId, projectName, dirPath, days: 14, lang: isZhUi() ? 'zh' : 'en' });
         if (disposed) return;
         if (!res?.ok) { setStatus(L('提炼扫描失败', 'Rule distill scan failed')); return; }
         if (res.empty) { setStatus(L('暂无可提炼的新增规范', 'No new rule candidates found')); return; }
@@ -281,10 +283,10 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
         if (disposed) return;
         setStatus(launchRes?.ok ? L('已发起规范提炼会话', 'Rule distill session launched') : L('未能拉起提炼会话', 'Could not launch distill session'));
         if (launchRes?.ok && launchRes.newConversationId) {
-          Promise.resolve(window.__agProjectCall('recordLearnPackSession', { projectId, dirPath, cid: launchRes.newConversationId, packId: res.packId || '', watermarkMs: res.nextWatermarkMs || Date.now(), targetHashes: res.targetHashes || {} }, 6000))
-            .then(() => window.__agProjectCall('refreshMaintenanceDigest', { force: true, forceWeekly: true }, 15000))
-            .then((refreshed) => { if (!disposed && refreshed?.ok) { digestData = refreshed; lastFetchTs = Date.now(); sync(); } })
-            .catch(() => {});
+          desktopRpc.project.learnSession
+            .record({ projectId, dirPath, cid: launchRes.newConversationId, packId: res.packId || '', watermarkMs: res.nextWatermarkMs || Date.now(), targetHashes: res.targetHashes || {} })
+            .then(() => desktopRpc.maintenance.digest.refresh({ force: true, forceWeekly: true }))
+            .then((refreshed) => { if (!disposed && refreshed?.ok) { digestData = refreshed; lastFetchTs = Date.now(); sync(); } });
         }
       });
     }
@@ -305,10 +307,11 @@ export function createOverviewDigestRuntime({ studioPrefs } = {}) {
   }
 
   function fetchDigest(force = false) {
-    if (disposed || fetchInFlight || typeof window.__agProjectCall !== 'function') return Promise.resolve(null);
+    if (disposed || fetchInFlight || !desktopRpc.isAvailable()) return Promise.resolve(null);
     if (!force && digestData && Date.now() - lastFetchTs < CACHE_TTL_MS) return Promise.resolve(digestData);
     fetchInFlight = true;
-    return Promise.resolve(window.__agProjectCall('getMaintenanceDigest', {}, 12000))
+    return desktopRpc.maintenance.digest
+      .get()
       .then((res) => {
         if (!disposed && res && res.ok) {
           digestData = res;

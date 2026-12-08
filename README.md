@@ -5,7 +5,7 @@
 # AGY Studio
 
 **Spawning parallel agents is easy. Trusting what they merge is not.**  
-Git worktree isolation, exit-code merge verification, multi-model races, and phone approvals for **Google Antigravity Desktop** — macOS & Windows, zero changes to official binaries.
+Git worktree isolation, exit-code merge verification, parallel subagents, and phone approvals for **Google Antigravity Desktop** — macOS & Windows, zero changes to official binaries.
 
 [![Latest Release](https://img.shields.io/github/v/release/LiWithDream/agy-studio?style=flat-square&color=4285F4)](https://github.com/LiWithDream/agy-studio/releases)
 [![Platform](https://img.shields.io/badge/macOS%20%7C%20Windows-10%2F11-1f2328?style=flat-square)](#safe-by-construction)
@@ -29,7 +29,7 @@ Worktrees solve file conflicts. **AGY Studio solves trust.**
 
 Antigravity Desktop is already fast at writing code. What breaks down at multi-repo scale is everything around the merge: shared checkouts collide, `npm test || true` gets reported as passing, long threads forget original constraints after two compactions, and blocking shell approvals freeze while you step away.
 
-> **`Fork`** into isolated branches → **`Race`** models on your dirty edits → **`Verify`** real exit codes & collisions → **`Land`** cleanly to `main`
+> **`Fork`** into isolated branches → **`Verify`** real exit codes & collisions → **`Land`** cleanly to `main`
 
 ### Your agent says the tests passed. We check the exit code.
 
@@ -45,7 +45,7 @@ Before anything merges back to `main`, the topbar worktree menu parses the real 
 
 ### 1. Run parallel agents in one repo without stepping on each other
 
-Every conversation binds to its own Git worktree while your primary `main` checkout stays clean. Per-repo rules automatically match the repo's workflow (`observe`, `protect-main`, or `worktree-only`), can be dry-run against your local history before you tighten them, and keep 10 instant rollback snapshots.
+Every conversation binds to its own Git worktree while your primary `main` checkout stays clean. Choose `observe`, `protect-main`, or `worktree-only` for each repository in Git Workflow settings.
 
 <img src="./docs/images/demo-git-worktree-v2.webp" alt="Per-chat Git worktrees, dirty diff inspection, and per-repo workflow guardrails inside AGY Studio" width="100%" />
 
@@ -53,15 +53,11 @@ Every conversation binds to its own Git worktree while your primary `main` check
 
 ---
 
-### 2. Stuck on a hard bug? Race 2–3 models on your actual dirty edits.
+### 2. Delegate research, implementation, and verification
 
-Skip copy-pasting prompts into throwaway branches. Fork your current uncommitted edits into isolated worktrees, let 2–3 models tackle the exact same problem in parallel, and **cross-test each model's solution against the other models' test suites** before merging only the winner.
+The default `maga-fleet` plugin provides read-only scouts, workers with disjoint file scopes, runners for iterative fixes, and independent verifiers. Repeated failures can prompt a fresh investigation or an editable handoff to Antigravity’s native `/boost` command when available.
 
-For everyday multi-file work, Studio also coordinates read-only research subagents, parallel disjoint-file workers, and independent diff verifiers — and nudges an escalation path when a single thread stalls on the same error.
-
-<img src="./docs/images/demo-fork-race-v2.webp" alt="Fork and Race Arena comparing two models side-by-side in isolated Git worktrees with real test receipts" width="100%" />
-
-[Parallel subagents & Fork/Race →](https://liwithdream.github.io/agy-studio/workflows/fleet-and-race)
+[Parallel subagents & escalation →](https://liwithdream.github.io/agy-studio/workflows/parallel-subagents)
 
 ---
 
@@ -85,7 +81,6 @@ When an agent hits a blocking shell prompt or locked file, approve it from your 
 | Real exit-code verification (unmasks `\|\| true`) | — | — | ✓ |
 | Test-integrity check (deleted / skipped tests) | — | — | ✓ |
 | Cross-worktree merge-conflict radar before landing | — | — | ✓ |
-| Fork dirty local edits to race 2–3 models + cross-tests | — | — | ✓ |
 
 <sub>¹ As of Google Antigravity Desktop 2.38.0.</sub>
 
@@ -149,7 +144,7 @@ Pause anytime with `npm run studio:off` / `npm run studio:on`, update from Setti
 | **Official app & configs untouched** | Attaches at runtime over local CDP without altering `Antigravity.app`, `Antigravity.exe`, `app.asar`, `~/.gemini/AGENTS.md`, `config.json`, or `antigravity_state.pbtxt`. |
 | **Local-only & CoT-private** | Verification, collision checks, and rule distillation run locally with zero telemetry and never stream raw chain-of-thought to Remote. *(Optional starter suggestions use your own Gemini API key.)* |
 | **Safe-mode on host updates** | If an Antigravity release changes internal DOM, React Fiber, or SQLite contracts across two probes, Studio drops into read-only safe mode so the official client keeps working. |
-| **Explicit writes & access scope** | Branch merges and model races stay desktop-only (`git push` defaults off). Remote binds `127.0.0.1:18791` and is off by default; place Cloudflare Access, Tailscale, or your own auth in front of any reverse proxy. macOS & Windows 10/11 only (no Linux). |
+| **Explicit writes & access scope** | Branch merges stay desktop-only (`git push` defaults off). Remote binds `127.0.0.1:18791` and is off by default; place Cloudflare Access, Tailscale, or your own auth in front of any reverse proxy. macOS & Windows 10/11 only (no Linux). |
 
 ---
 
@@ -160,7 +155,7 @@ Pause anytime with `npm run studio:off` / `npm run studio:on`, update from Setti
 - **Can my phone accidentally merge broken code to `main`?**  
   No. Mobile Remote lets you read diffs, inspect receipts, and approve/deny blocked steps, while branch merges and `git push` are strictly enforced as desktop-only actions.
 - **Does it force strict worktree rules on every quick scratch repo?**  
-  No. Guardrails adapt per project (`observe`, `protect-main`, or `worktree-only`), can be replayed offline against your past transcripts before turning them on, and support one-click rollback across 10 snapshots.
+  Choose the workflow mode and gates for each project under **Settings → Git Workflow**.
 
 ---
 

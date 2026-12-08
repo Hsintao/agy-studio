@@ -1,6 +1,7 @@
 /**
  * Delegated Events & RPC Helpers for AGY Studio Settings -> Remote Control View.
  */
+import { desktopRpc } from '../../shared/rpc-client.mjs';
 
 const REMOTE_ERR_MESSAGES = {
   invalid_proxy_origin: ['请填写完整的 HTTPS 域名和外网端口，例如 https://agy.example.com:8443', 'Enter an HTTPS domain and external port'],
@@ -103,29 +104,27 @@ function toastError(flashToast, code, fallbackZh, fallbackEn) {
 export function loadRemoteControlStatusIfNeeded(state, viewName, onLoaded) {
   if (!state || (viewName !== 'l1' && viewName !== 'remote')) return;
   if (state.remoteStatus || state.remoteLoading) return;
-  if (typeof window?.__agProjectCall !== 'function') return;
+  if (!desktopRpc.isAvailable()) return;
   state.remoteLoading = true;
-  Promise.resolve(window.__agProjectCall('getRemoteControlStatus', {}, 5000))
+  desktopRpc.remote.status
+    .get()
     .then((res) => {
       state.remoteLoading = false;
       if (res && res.ok) {
         state.remoteStatus = res;
         onLoaded?.();
       }
-    })
-    .catch(() => {
-      state.remoteLoading = false;
     });
 }
 
 export async function handleRemoteSettingsClick(target, root, { state, renderActiveHost, flashToast }) {
-  const callRpc = window?.__agProjectCall;
+  const canRpc = desktopRpc.isAvailable();
 
   const toggleBtn = target.closest('[data-ms-remote-toggle="enabled"]');
-  if (toggleBtn && typeof callRpc === 'function') {
+  if (toggleBtn && canRpc) {
     const nextEnabled = toggleBtn.getAttribute('aria-checked') !== 'true';
     const formPayload = readRemoteDraftFromRoot(root, state);
-    const res = await callRpc('saveRemoteControlConfig', { ...formPayload, enabled: nextEnabled }, 6000).catch(() => null);
+    const res = await desktopRpc.remote.config.save({ ...formPayload, enabled: nextEnabled }, { timeoutMs: 6000 });
     if (res?.ok) {
       state.remoteStatus = res;
       state.remotePairing = null;
@@ -139,10 +138,10 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
   }
 
   const localPairBtn = target.closest('[data-ms-kind="remote-local-pair"][data-ms-key="allowLocalPairingWithoutEdge"]');
-  if (localPairBtn && typeof callRpc === 'function') {
+  if (localPairBtn && canRpc) {
     const nextVal = localPairBtn.getAttribute('aria-checked') !== 'true';
     const formPayload = readRemoteDraftFromRoot(root, state);
-    const res = await callRpc('saveRemoteControlConfig', { ...formPayload, allowLocalPairingWithoutEdge: nextVal }, 5000).catch(() => null);
+    const res = await desktopRpc.remote.config.save({ ...formPayload, allowLocalPairingWithoutEdge: nextVal });
     if (res?.ok) {
       state.remoteStatus = res;
       if (state.remoteDraft) state.remoteDraft.allowLocalPairingWithoutEdge = nextVal;
@@ -155,13 +154,13 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
   }
 
   const androidUaToggleBtn = target.closest('[data-ms-kind="remote-android-ua"][data-ms-key="androidIncludeUaTag"]');
-  if (androidUaToggleBtn && typeof callRpc === 'function') {
+  if (androidUaToggleBtn && canRpc) {
     captureDraftFields(root, state);
     const nextVal = androidUaToggleBtn.getAttribute('aria-checked') !== 'true';
     const curTag = String(state.remoteDraft?.androidUaTag ?? state.remoteStatus?.config?.androidUaTag ?? '').trim();
     if (!nextVal) {
       const formPayload = readRemoteDraftFromRoot(root, state);
-      const res = await callRpc('saveRemoteControlConfig', { ...formPayload, androidIncludeUaTag: false }, 5000).catch(() => null);
+      const res = await desktopRpc.remote.config.save({ ...formPayload, androidIncludeUaTag: false });
       if (res?.ok) {
         state.remoteStatus = res;
         state.remoteDraft = Object.assign({}, state.remoteDraft || {}, { androidIncludeUaTag: false });
@@ -178,7 +177,7 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
     });
     if (curTag) {
       const formPayload = readRemoteDraftFromRoot(root, state);
-      const res = await callRpc('saveRemoteControlConfig', { ...formPayload, androidIncludeUaTag: true, androidUaTag: curTag }, 5000).catch(() => null);
+      const res = await desktopRpc.remote.config.save({ ...formPayload, androidIncludeUaTag: true, androidUaTag: curTag });
       if (res?.ok) {
         state.remoteStatus = res;
         renderActiveHost(true);
@@ -228,10 +227,10 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
   }
 
   const roleSwitchBtn = target.closest('[data-ms-remote-device-id][data-ms-remote-device-role]');
-  if (roleSwitchBtn && typeof callRpc === 'function') {
+  if (roleSwitchBtn && canRpc) {
     const deviceId = roleSwitchBtn.getAttribute('data-ms-remote-device-id') || '';
     const role = roleSwitchBtn.getAttribute('data-ms-remote-device-role') || 'observe';
-    const res = await callRpc('updateRemoteDeviceRole', { deviceId, role }, 5000).catch(() => null);
+    const res = await desktopRpc.remote.deviceRole.update({ deviceId, role });
     if (res?.ok) {
       state.remoteStatus = res;
       renderActiveHost(true);
@@ -243,9 +242,9 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
   }
 
   const revokeBtn = target.closest('[data-ms-remote-revoke]');
-  if (revokeBtn && typeof callRpc === 'function') {
+  if (revokeBtn && canRpc) {
     const deviceId = revokeBtn.getAttribute('data-ms-remote-revoke') || '';
-    const res = await callRpc('revokeRemoteDevice', { deviceId }, 5000).catch(() => null);
+    const res = await desktopRpc.remote.device.revoke({ deviceId });
     if (res?.ok) {
       state.remoteStatus = res;
       renderActiveHost(true);
@@ -273,10 +272,10 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
   } else if (act === 'copy-android-ua') {
     const val = root.querySelector('[data-ms-remote-input="androidUaTag"]')?.value?.trim() || state.remoteStatus?.config?.androidUaTag || '';
     if (val && (await copyText(val))) flashToast('✓ 已复制自定义 UA 标记', '✓ Custom UA tag copied');
-  } else if (act === 'save-android-build' && typeof callRpc === 'function') {
+  } else if (act === 'save-android-build' && canRpc) {
     captureDraftFields(root, state);
     const formPayload = readRemoteDraftFromRoot(root, state);
-    const res = await callRpc('saveRemoteControlConfig', formPayload, 6000).catch(() => null);
+    const res = await desktopRpc.remote.config.save(formPayload, { timeoutMs: 6000 });
     if (res?.ok) {
       state.remoteStatus = res;
       state.remoteDraft = null;
@@ -293,8 +292,8 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
     } else {
       flashToast('剪贴板不可用，请手动填入代理密钥', 'Clipboard unavailable; enter a proxy key manually.', 'error');
     }
-  } else if (act === 'refresh' && typeof callRpc === 'function') {
-    const res = await callRpc('getRemoteControlStatus', {}, 5000).catch(() => null);
+  } else if (act === 'refresh' && canRpc) {
+    const res = await desktopRpc.remote.status.get();
     if (res?.ok) {
       state.remoteStatus = res;
       renderActiveHost(true);
@@ -302,8 +301,8 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
     } else {
       flashToast('刷新失败', 'Refresh failed', 'error');
     }
-  } else if (act === 'diagnose' && typeof callRpc === 'function') {
-    const res = await callRpc('runRemoteDiagnostics', {}, 6000).catch(() => null);
+  } else if (act === 'diagnose' && canRpc) {
+    const res = await desktopRpc.remote.diagnostics.run({}, { timeoutMs: 6000 });
     if (res && typeof res.ok === 'boolean') {
       state.remoteDiagnostics = res;
       renderActiveHost(true);
@@ -311,9 +310,9 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
     } else {
       flashToast('运行诊断失败', 'Diagnostics failed', 'error');
     }
-  } else if (act === 'save-config' && typeof callRpc === 'function') {
+  } else if (act === 'save-config' && canRpc) {
     const formPayload = readRemoteDraftFromRoot(root, state);
-    const res = await callRpc('saveRemoteControlConfig', formPayload, 6000).catch(() => null);
+    const res = await desktopRpc.remote.config.save(formPayload, { timeoutMs: 6000 });
     if (res?.ok) {
       state.remoteStatus = res;
       state.remotePairing = null;
@@ -324,10 +323,10 @@ export async function handleRemoteSettingsClick(target, root, { state, renderAct
     } else {
       toastError(flashToast, res?.error, '保存通道配置失败', 'Save failed');
     }
-  } else if (act === 'pair' && typeof callRpc === 'function') {
+  } else if (act === 'pair' && canRpc) {
     const role = state.remotePairRole || 'observe';
     const ttlSec = Number(state.remotePairTtl || 120);
-    const res = await callRpc('createRemotePairing', { role, ttlSec }, 5000).catch(() => null);
+    const res = await desktopRpc.remote.pairing.create({ role, ttlSec });
     if (res?.ok) {
       state.remotePairing = res;
       renderActiveHost(true);

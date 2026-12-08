@@ -128,9 +128,9 @@ test('prefs-schema, studio-prefs & settings views expose collapseToolDetails and
     rt.patch({ collapseToolDetails: true }, { skipDaemon: true });
     assert.equal(dom.window.document.documentElement.hasAttribute('data-agy-collapse-tool-details'), false);
 
-    const html = renderL2Stream(rt.get(), { modules: {} }, { studioPrefs: rt, L: (zh) => zh });
-    assert.match(html, /data-ms-key="collapseToolDetails"/);
-    assert.match(html, /data-ms-key="stepPlanDockEnabled"/);
+    const streamCard = renderL2Stream(rt.get(), { modules: {} }, { studioPrefs: rt, L: (zh) => zh });
+    assert.ok(streamCard.querySelector('[data-ms-key="collapseToolDetails"]'));
+    assert.ok(streamCard.querySelector('[data-ms-key="stepPlanDockEnabled"]'));
     rt.dispose();
   });
 });

@@ -2,7 +2,7 @@
 
 AGY Studio Remote lets you check active threads, view diffs, approve tool prompts, upload screenshots/files, and create projects from your phone or another browser.
 
-> **Security default**: The gateway is **off by default**, binds strictly to loopback **`127.0.0.1:18791`**, strips all raw chain-of-thought (`stripThinking: true`), and restricts branch merges and `Fork & Race` to the desktop client.
+> **Security default**: The gateway is **off by default**, binds strictly to loopback **`127.0.0.1:18791`**, strips all raw chain-of-thought (`stripThinking: true`), and restricts branch merges to the desktop client.
 
 ![AGY Studio Remote PWA side-by-side mobile approval inbox and live thread confirmation with local loopback security boundaries](/images/demo-remote-phone-v2.png)
 

@@ -2,6 +2,28 @@
  * Pure normalization, proto-encoding & sanitization helpers for Remote Tap.
  * Zero DOM access, zero MutationObserver, zero side effects.
  */
+import {
+  ALLOWED_MEDIA_MIMES,
+  MAX_MEDIA_B64_ITEM,
+  MAX_MEDIA_B64_TOTAL,
+  MAX_MEDIA_ITEMS,
+  REMOTE_WRITE_ACTIONS,
+  isSafeNonTurboPreset,
+  isTurboPreset,
+  validateMediaItems,
+} from '../../../remote/shared/protocol.mjs';
+
+export {
+  ALLOWED_MEDIA_MIMES,
+  MAX_MEDIA_B64_ITEM,
+  MAX_MEDIA_B64_TOTAL,
+  MAX_MEDIA_ITEMS,
+  REMOTE_WRITE_ACTIONS,
+  isSafeNonTurboPreset,
+  isTurboPreset,
+  validateMediaItems,
+};
+
 export const MAX_FIELD_CHARS = 16384;
 export const MAX_SLASH_COMMANDS = 64;
 
@@ -611,15 +633,8 @@ export async function computeWaitingStepHashAsync(cascadeId, step) {
     .slice(0, 16);
 }
 
-export function isSafeNonTurboPreset(preset) {
-  if (typeof preset === 'boolean' || preset === null || preset === undefined) return false;
-  if (typeof preset === 'string' && !/^\d+$/.test(preset.trim())) return false;
-  const n = Number(preset);
-  return n === 1 || n === 2;
-}
-
 export function isTurboLikePreset(preset) {
-  return !isSafeNonTurboPreset(preset);
+  return isTurboPreset(preset);
 }
 
 export function sanitizeSlashCommands(rawList = []) {

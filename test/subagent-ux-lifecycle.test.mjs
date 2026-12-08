@@ -11,7 +11,7 @@ import { createMagaKernel } from '../studio/core/kernel.mjs';
 import { resetBackgroundTaskStatusCache } from '../studio/daemon/bg-task-status.mjs';
 import { collectSubagentMetrics, resetSubagentMetricsCache } from '../studio/daemon/subagent-metrics.mjs';
 import { createSubagentFooterRuntime } from '../studio/modules/subagent-footer.mjs';
-import { buildSubagentMenuHtml, renderSubTaskPill } from '../studio/modules/subagent/pills.mjs';
+import { buildSubagentMenu, renderSubTaskPill } from '../studio/modules/subagent/pills.mjs';
 import { collectEnrichedChildren, createSubagentLifecycleStore, getSubagentDisplayMeta } from '../studio/modules/subagent/state.mjs';
 import { createStepStreamModule } from '../user/src/modules/step-stream.mjs';
 
@@ -276,15 +276,23 @@ test('subagent lifecycle auto-retires completed children cleanly and keeps histo
   assert.deepEqual(c1.relevant.map((c) => c.id), ['c-run', 'c-fresh']);
   assert.equal(c1.history.length, 2, 'aged-out and killed children move straight into collapsed history');
 
-  const menuCollapsed = buildSubagentMenuHtml({ ...c1, showHistory: false });
-  assert.match(menuCollapsed, /E2E Runner/);
-  assert.match(menuCollapsed, /Plugin Worker/);
-  assert.match(menuCollapsed, /data-agy-sub-clear-done="1"/);
-  assert.match(menuCollapsed, /data-agy-toggle-sub-history="1"/);
-  assert.equal(menuCollapsed.includes('Ancient Scout'), false, 'history rows stay hidden until expanded');
+  const menuDom = new JSDOM('<!doctype html><html><body></body></html>');
+  const menuDoc = menuDom.window.document;
+  try {
+    const collapsedHost = menuDoc.createElement('div');
+    collapsedHost.appendChild(buildSubagentMenu({ ...c1, showHistory: false, doc: menuDoc }));
+    assert.match(collapsedHost.textContent || '', /E2E Runner/);
+    assert.match(collapsedHost.textContent || '', /Plugin Worker/);
+    assert.ok(collapsedHost.querySelector('[data-agy-sub-clear-done="1"]'));
+    assert.ok(collapsedHost.querySelector('[data-agy-toggle-sub-history="1"]'));
+    assert.equal((collapsedHost.textContent || '').includes('Ancient Scout'), false, 'history rows stay hidden until expanded');
 
-  const menuExpanded = buildSubagentMenuHtml({ ...c1, showHistory: true });
-  assert.match(menuExpanded, /Ancient Scout/);
+    const expandedHost = menuDoc.createElement('div');
+    expandedHost.appendChild(buildSubagentMenu({ ...c1, showHistory: true, doc: menuDoc }));
+    assert.match(expandedHost.textContent || '', /Ancient Scout/);
+  } finally {
+    menuDom.window.close();
+  }
 
   // Inspecting c-fresh in split pane marks it seen while keeping pill visible while open; closing retires it
   const onlyDone = children.map((c) => (c.id === 'c-run' ? { ...c, running: false, state: 'done' } : c));

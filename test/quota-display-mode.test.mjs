@@ -17,18 +17,26 @@ test('quotaDisplayMode defaults to used and sanitizes invalid values', () => {
 });
 
 test('renderL2Workspace includes quotaDisplayMode segmented control', () => {
-  const html = renderL2Workspace(
-    {
-      ...DEFAULT_STUDIO_PREFS,
-      quotaDisplayMode: 'remaining',
-    },
-    { modules: { claudeUxContextRing: true } },
-    { state: {}, L: (zh) => zh }
-  );
-  assert.match(html, /data-ms-seg-key="quotaDisplayMode"/);
-  assert.match(html, /data-ms-seg-val="used"/);
-  assert.match(html, /data-ms-seg-val="remaining"/);
-  assert.match(html, /额度显示方式/);
+  const dom = new JSDOM('<!doctype html><html><body></body></html>');
+  const doc = dom.window.document;
+  try {
+    const host = doc.createElement('div');
+    host.appendChild(
+      renderL2Workspace(
+        {
+          ...DEFAULT_STUDIO_PREFS,
+          quotaDisplayMode: 'remaining',
+        },
+        { modules: { claudeUxContextRing: true } },
+        { state: {}, L: (zh) => zh, doc }
+      )
+    );
+    assert.ok(host.querySelector('[data-ms-seg-key="quotaDisplayMode"][data-ms-seg-val="used"]'));
+    assert.ok(host.querySelector('[data-ms-seg-key="quotaDisplayMode"][data-ms-seg-val="remaining"][aria-checked="true"]'));
+    assert.match(host.textContent || '', /额度显示方式/);
+  } finally {
+    dom.window.close();
+  }
 });
 
 test('studioPrefs syncs data-agy-quota-display and desktop quota views update live', () => {

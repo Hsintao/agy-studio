@@ -3,9 +3,9 @@
 ## 运行时边界（管什么 / 不碰什么）
 
 - **仅管理的路径**：
-  - `~/.gemini/antigravity/anti-claude/`（编译产物、配置项、本地统计缓存、Lineage 档案与策略快照）
+  - `~/.gemini/antigravity/anti-claude/`（编译产物、配置项、本地统计缓存、Lineage 档案与仓库策略）
   - 用户级后台守护进程（macOS LaunchAgent `com.antigravity.anti-claude.daemon.plist` / Windows 计划任务 `AGYStudioDaemon`）
-  - `~/.gemini/config/plugins/` 下的受管插件（5 个默认 + 可选 `maga-fast-io`）
+  - `~/.gemini/config/plugins/` 下的受管插件（5 个默认，以及可选的 `maga-fast-io` 和 `maga-codex`）
 - **严格只读与零改动**：
   - 官方客户端二进制及资源包（`/Applications/Antigravity.app`、`Antigravity.exe`、`app.asar` 保持 `0 bytes` 修改）
   - `~/.gemini/config/config.json`、`~/.gemini/antigravity/antigravity_state.pbtxt` 与个人 `~/.gemini/AGENTS.md`
@@ -17,8 +17,8 @@
 
 1. **暂不支持 Linux**：当前维护与双端 CI 回归覆盖 macOS 与 Windows 10/11（需 Node.js `>= 22`）。
 2. **依赖桌面宿主内部结构**：界面与统计能力基于 Antigravity Desktop `2.36.x` 契约，遇到跨大版本 DOM / Fiber 改版可能暂退安全模式等待适配。
-3. **分支合入与对比限桌面端**：Remote PWA 与 Android 端仅支持审阅、审批与发指令，不执行本地分支 merge 或 Fork & Race。
-4. **项目冷启动 AI 建议**：开启后需使用你自己的 Gemini API Key 发送脱敏项目摘要（其余用量、回执、经验提炼与规则试跑均完全离线零 LLM）。
+3. **在桌面端确认分支合入**：Remote PWA 与 Android 支持审阅、审批与发送指令。
+4. **项目冷启动 AI 建议**：开启后需使用你自己的 Gemini API Key 发送脱敏项目摘要（其余用量、回执、经验提炼均完全离线零 LLM）。
 
 ---
 

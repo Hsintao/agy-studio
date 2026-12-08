@@ -2,6 +2,8 @@
  * Projects Detail Cockpit Renderer & Event Binder (#ag-claude-projects-view detail mode).
  * Extracted verbatim from projects/index.mjs to keep modules well under the 2,000-line ceiling.
  */
+import { desktopRpc } from '../../../../studio/shared/rpc-client.mjs';
+
 export function createProjectDetailView(projectCtx, deps = {}) {
   const {
     FEAT,
@@ -517,7 +519,7 @@ export function createProjectDetailView(projectCtx, deps = {}) {
           e.preventDefault();
           e.stopPropagation();
           if (pState.projectLearnBusyIds?.has(project.id)) return;
-          if (typeof window.__agProjectCall !== 'function') {
+          if (!desktopRpc.isAvailable()) {
             showProjectsFloatingNotice(L('本地守护进程未连接，无法执行经验提炼。', 'Local daemon disconnected — cannot run Learn Pack scan.'));
             return;
           }
@@ -527,19 +529,15 @@ export function createProjectDetailView(projectCtx, deps = {}) {
             const chatInputs = (Array.isArray(project.chats) ? project.chats : [])
               .slice(0, 50)
               .map((c) => ({ id: c.id, title: c.title || '', updatedAt: c.updatedAt || 0 }));
-            const res = await window.__agProjectCall(
-              'buildLearnPack',
-              {
-                projectId: project.id || '',
-                projectName: project.name || '',
-                dirPath: project.dirPath || '',
-                chats: chatInputs,
-                days: 14,
-                ignoreWatermark: Boolean(e.shiftKey),
-                lang: FEAT.i18n ? 'zh' : 'en',
-              },
-              20000
-            );
+            const res = await desktopRpc.project.learnPack.build({
+              projectId: project.id || '',
+              projectName: project.name || '',
+              dirPath: project.dirPath || '',
+              chats: chatInputs,
+              days: 14,
+              ignoreWatermark: Boolean(e.shiftKey),
+              lang: FEAT.i18n ? 'zh' : 'en',
+            });
             if (!res?.ok) {
               showProjectsFloatingNotice(`${L('经验提炼扫描失败：', 'Learn Pack scan failed: ')}${res?.error || 'unknown'}`);
               return;
@@ -564,20 +562,14 @@ export function createProjectDetailView(projectCtx, deps = {}) {
                 matchToken: '[agy-learn-pack:v1]',
               });
               if (launchRes?.ok && launchRes.newConversationId) {
-                Promise.resolve(
-                  window.__agProjectCall(
-                    'recordLearnPackSession',
-                    {
-                      projectId: project.id || '',
-                      dirPath: project.dirPath || '',
-                      cid: launchRes.newConversationId,
-                      packId: res.packId || '',
-                      watermarkMs: res.nextWatermarkMs || Date.now(),
-                      targetHashes: res.targetHashes || {},
-                    },
-                    6000
-                  )
-                ).catch(() => {});
+                desktopRpc.project.learnSession.record({
+                  projectId: project.id || '',
+                  dirPath: project.dirPath || '',
+                  cid: launchRes.newConversationId,
+                  packId: res.packId || '',
+                  watermarkMs: res.nextWatermarkMs || Date.now(),
+                  targetHashes: res.targetHashes || {},
+                });
               } else if (!launchRes?.ok) {
                 showProjectsFloatingNotice(
                   `${L('经验提炼会话拉起未确认：', 'Learn Pack launch status: ')}${launchRes?.error || launchRes?.status || 'failed'}`
@@ -587,19 +579,13 @@ export function createProjectDetailView(projectCtx, deps = {}) {
               startNewChatInProject(project, res.prompt, [], [], null, {
                 onOutcome: (ev) => {
                   if (ev?.phase === 'submitted') {
-                    Promise.resolve(
-                      window.__agProjectCall(
-                        'recordLearnPackSession',
-                        {
-                          projectId: project.id || '',
-                          dirPath: project.dirPath || '',
-                          packId: res.packId || '',
-                          watermarkMs: res.nextWatermarkMs || 0,
-                          targetHashes: res.targetHashes || {},
-                        },
-                        6000
-                      )
-                    ).catch(() => {});
+                    desktopRpc.project.learnSession.record({
+                      projectId: project.id || '',
+                      dirPath: project.dirPath || '',
+                      packId: res.packId || '',
+                      watermarkMs: res.nextWatermarkMs || 0,
+                      targetHashes: res.targetHashes || {},
+                    });
                   }
                 },
               });
@@ -737,47 +723,6 @@ export function createProjectDetailView(projectCtx, deps = {}) {
       });
     });
 
-    el.querySelectorAll('[data-ag-pd-fork-race]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const activeWt =
-          (project.dirPath && pState.pdActiveWorktreeByProj?.[project.dirPath]) ||
-          wsStatus?.activeWorktreePath ||
-          project.dirPath ||
-          '';
-        const wtList = Array.isArray(wsStatus?.worktrees) ? wsStatus.worktrees : [];
-        const matchedWt = wtList.find((w) => w && (w.realPath === activeWt || w.path === activeWt));
-        const matchedCid =
-          (Array.isArray(matchedWt?.boundCids) && matchedWt.boundCids[0]?.cid) ||
-          (Array.isArray(project.chats) && project.chats[0]?.id) ||
-          '';
-        const draftPrompt = ((compInput && compInput.value) || '').trim();
-        const detail = {
-          projectId: project.id || '',
-          projectName: project.name || '',
-          repoRoot: project.dirPath || '',
-          sourceWorktreePath: activeWt,
-          sourceBranch: matchedWt?.branch || wsStatus?.git?.branch || '',
-          sourceCid: matchedCid,
-          initialPrompt: draftPrompt,
-          onRaceChanged: () => {
-            if (project.dirPath) {
-              fetchProjectWorkspaceStatus(project.dirPath, { worktreePath: project.dirPath, force: true });
-            }
-            renderProjectsView();
-          },
-        };
-        if (typeof window !== 'undefined' && typeof window.__agyOpenForkRace === 'function') {
-          window.__agyOpenForkRace(detail);
-          return;
-        }
-        try {
-          window.dispatchEvent(new CustomEvent('agy:open-fork-race', { detail }));
-        } catch {}
-      });
-    });
-
     el.querySelectorAll('[data-ag-pd-drag-file]').forEach((row) => {
       row.addEventListener('dragstart', (e) => {
         if (e.target && e.target.closest && e.target.closest('[data-ag-pd-rm-file]')) {
@@ -830,8 +775,8 @@ export function createProjectDetailView(projectCtx, deps = {}) {
     el.querySelectorAll('[data-ag-pd-reveal-file]').forEach((b) => {
       b.addEventListener('click', () => {
         const p = b.getAttribute('data-ag-pd-reveal-file');
-        if (p && typeof window.__agProjectCall === 'function') {
-          window.__agProjectCall('revealFile', { dirPath: project.dirPath, targetPath: p }, 5000);
+        if (p && desktopRpc.isAvailable()) {
+          desktopRpc.host.file.reveal({ dirPath: project.dirPath, targetPath: p }, { timeoutMs: 5000 });
         }
       });
     });

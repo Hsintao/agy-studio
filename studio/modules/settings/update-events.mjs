@@ -1,6 +1,7 @@
 /**
  * Delegated Events & Cross-Restart Polling State Machine for Settings -> Version & Updates.
  */
+import { createRpcClient, desktopRpc } from '../../shared/rpc-client.mjs';
 
 const DEFAULT_POLL_INTERVAL_MS = 1200;
 const DEFAULT_MAX_DISCONNECT_TICKS = 25;
@@ -71,15 +72,10 @@ export function startUpdateStatusPolling(
 
   const tick = async () => {
     state.updatePollTimer = 0;
-    const rpc = callRpc || (typeof window !== 'undefined' ? window.__agProjectCall : null);
-    if (typeof rpc !== 'function') return;
+    const rpc = typeof callRpc === 'function' ? createRpcClient({ call: callRpc }) : desktopRpc;
+    if (!rpc.isAvailable()) return;
 
-    let res = null;
-    try {
-      res = await rpc('getStudioUpdateStatus', {}, 4000);
-    } catch {
-      res = null;
-    }
+    const res = await rpc.studio.update.get({}, { timeoutMs: 4000 });
 
     if (!res || !res.ok) {
       state.updateDisconnectCount = Number(state.updateDisconnectCount || 0) + 1;
@@ -135,11 +131,12 @@ export function startUpdateStatusPolling(
 export function loadStudioVersionInfoIfNeeded(state, viewName, onLoaded, callRpc) {
   if (!state || viewName !== 'l1') return;
   if (state.updateVersionInfo || state.updateVersionLoading) return;
-  const rpc = callRpc || (typeof window !== 'undefined' ? window.__agProjectCall : null);
-  if (typeof rpc !== 'function') return;
+  const rpc = typeof callRpc === 'function' ? createRpcClient({ call: callRpc }) : desktopRpc;
+  if (!rpc.isAvailable()) return;
 
   state.updateVersionLoading = true;
-  Promise.resolve(rpc('getStudioVersionInfo', {}, 5000))
+  rpc.studio.version
+    .get()
     .then((res) => {
       state.updateVersionLoading = false;
       if (res && res.ok) {
@@ -149,13 +146,10 @@ export function loadStudioVersionInfoIfNeeded(state, viewName, onLoaded, callRpc
           state.updateCheck = res.lastCheck;
         }
         if (res.status?.inProgress && !state.updatePollTimer) {
-          startUpdateStatusPolling(state, { renderActiveHost: onLoaded, callRpc: rpc });
+          startUpdateStatusPolling(state, { renderActiveHost: onLoaded, callRpc });
         }
         onLoaded?.();
       }
-    })
-    .catch(() => {
-      state.updateVersionLoading = false;
     });
 }
 
@@ -176,7 +170,7 @@ export async function handleUpdateSettingsClick(
     return false;
   }
 
-  const rpc = callRpc || (typeof window !== 'undefined' ? window.__agProjectCall : null);
+  const rpc = typeof callRpc === 'function' ? createRpcClient({ call: callRpc }) : desktopRpc;
 
   if (act === 'update-copy-cmd') {
     const cmd = state?.updateCheck?.manualCommand || state?.updateVersionInfo?.manualCommand || '';
@@ -198,7 +192,7 @@ export async function handleUpdateSettingsClick(
     return true;
   }
 
-  if (typeof rpc !== 'function') {
+  if (!rpc.isAvailable()) {
     flashToast?.('守护进程未连接', 'Daemon not connected', 'error');
     return true;
   }
@@ -212,9 +206,9 @@ export async function handleUpdateSettingsClick(
     }
     renderActiveHost?.(true);
 
-    const res = await Promise.resolve(rpc('checkStudioUpdate', { force: true }, 15000)).catch(() => null);
+    const res = await rpc.studio.update.check({ force: true });
     state.updateChecking = false;
-    if (res) {
+    if (res && res.error !== 'rpc_call_failed') {
       state.updateCheck = res;
       if (res.local) {
         state.updateVersionInfo = { ...(state.updateVersionInfo || {}), ...res };
@@ -237,17 +231,17 @@ export async function handleUpdateSettingsClick(
   if (act === 'update-confirm') {
     state.updateArmed = false;
     state.updateDisconnectCount = 0;
-    const res = await Promise.resolve(rpc('startStudioUpdate', {}, 15000)).catch(() => null);
+    const res = await rpc.studio.update.start();
     if (res?.ok && res.started) {
       state.updateJob = res.status;
       renderActiveHost?.(true);
-      startUpdateStatusPolling(state, { renderActiveHost, flashToast, callRpc: rpc });
+      startUpdateStatusPolling(state, { renderActiveHost, flashToast, callRpc });
       flashToast?.('已启动后台更新…', 'Update started…');
     } else {
       const errCode = res?.error || 'update_start_failed';
       if (res?.status?.inProgress) {
         state.updateJob = res.status;
-        startUpdateStatusPolling(state, { renderActiveHost, flashToast, callRpc: rpc });
+        startUpdateStatusPolling(state, { renderActiveHost, flashToast, callRpc });
       } else {
         state.updateJob = { inProgress: false, phase: 'failed', error: errCode, rolledBack: false };
       }

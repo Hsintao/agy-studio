@@ -238,7 +238,7 @@ export function createBgTaskStatusClient({
     const cascadeIds = toFetch.map((c) => c.id);
     const sigById = new Map(toFetch.map((c) => [c.id, c.sig || '']));
 
-    Promise.resolve(callRpc('getBackgroundTaskStates', { cascadeIds }, 3000))
+    Promise.resolve(callRpc('conversation.backgroundTasks.get', { cascadeIds }, 3000))
       .then((res) => {
         if (disposed || !res || !res.ok || !res.states || typeof res.states !== 'object') return;
         let changed = false;

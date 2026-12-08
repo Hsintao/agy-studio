@@ -11,6 +11,7 @@ import {
   AUTONOMY_PROFILE_PRESETS,
   DEFAULT_STUDIO_PREFS,
   STUDIO_PREFS_ENUMS,
+  STUDIO_PREFS_SCHEMA_VERSION,
 } from '../../studio/shared/prefs-schema.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -44,7 +45,9 @@ export function renderPrefsMarkdown(lang = 'en') {
     lines.push(`| \`${name}\` | \`${p.opusGateMode}\` | \`${p.autoCompactMode}\` | \`${tr || 'none'}\` | \`${p.fleetVerifyMode}\` |`);
   }
   lines.push('');
-  lines.push(isZh ? '### 全部桌面配置键（`studio-prefs.json`）' : '### Full Studio Preferences Schema (`studio-prefs.json`)');
+  lines.push(isZh
+    ? `### 桌面配置 v${STUDIO_PREFS_SCHEMA_VERSION}（\`studio-prefs.json\`）`
+    : `### Studio Preferences v${STUDIO_PREFS_SCHEMA_VERSION} (\`studio-prefs.json\`)`);
   lines.push('');
   lines.push(isZh ? '| 配置键 | 默认值 | 可选枚举 / 说明 |' : '| Key | Default | Allowed Values / Type |');
   lines.push('| :--- | :--- | :--- |');

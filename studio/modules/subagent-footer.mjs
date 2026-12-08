@@ -3,6 +3,7 @@
  */
 import { markOwn } from '../core/dom.mjs';
 import { getActiveRouteCid, isComposerRunning, L } from '../core/env.mjs';
+import { desktopRpc } from '../shared/rpc-client.mjs';
 import { createMainSubagentPillController } from './subagent/main-pill.mjs';
 import { SUBAGENT_NODE_SEL, createPanelHandoffController, extractSubagentNodeCascadeId, getActiveSubagentTabId, isAuxPanelOpen } from './subagent/panel-handoff.mjs';
 import { fmtElapsed, renderSubCtxPill, renderSubModelPill, renderSubSpeedPill, renderSubTaskPill } from './subagent/pills.mjs';
@@ -85,7 +86,7 @@ export function createSubagentFooterRuntime({ motionThemes, shortenModelName, sh
   document.addEventListener('visibilitychange', onVis);
 
   function fetchMetrics(cid, opts = {}) {
-    if (!cid || disposed || typeof window.__agProjectCall !== 'function') return;
+    if (!cid || disposed || !desktopRpc.isAvailable()) return;
     const now = Date.now();
     const prev = cache.get(cid) || null;
     const bg = prev?.data?.state === 'bg-running' || prev?.data?.state === 'stale';
@@ -94,13 +95,13 @@ export function createSubagentFooterRuntime({ motionThemes, shortenModelName, sh
     const gen = ++reqSeq;
     let ok = false;
     setCache(cid, { ts: prev?.ts || 0, fetchedAt: prev?.fetchedAt || 0, reqGen: gen, inFlight: true, data: prev?.data || null });
-    Promise.resolve(window.__agProjectCall('getSubagentMetrics', { cascadeId: cid }, 4000))
+    desktopRpc.conversation.subagentMetrics
+      .get({ cascadeId: cid })
       .then((res) => {
         const cur = cache.get(cid);
         if (disposed || !cur || cur.reqGen !== gen) return;
         if (res?.ok) { ok = true; const t = Date.now(); setCache(cid, { ...cur, data: res, ts: t, fetchedAt: t }); }
       })
-      .catch(() => {})
       .finally(() => {
         const cur = cache.get(cid);
         if (cur && cur.reqGen === gen) setCache(cid, { ...cur, inFlight: false, ...(ok ? {} : { ts: Date.now() }) });

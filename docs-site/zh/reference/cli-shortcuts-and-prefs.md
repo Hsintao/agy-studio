@@ -14,12 +14,13 @@
 | `node studio/cli.mjs install` | Build & install daemon from this repo + deploy studio + sync plugins |
 | `node studio/cli.mjs plan` | Print install surface & boundary manifest without modifying files |
 | `node studio/cli.mjs deploy` | Rebuild & hot-deploy studio JS/CSS bundle into live user/ directory |
-| `node studio/cli.mjs sync-rules` | (Deprecated) Install optional `maga-fast-io` plugin & strip legacy AGENTS.md block |
 | `node studio/cli.mjs doctor` | Verify daemon, plist, CDP, usage stats, bundle markers & config |
 | `node studio/cli.mjs rollback` | Strip studio blocks, remove managed plugins & restore stock defaults |
-| `node studio/cli.mjs off | on` | Pause or resume AGY Studio UI injection without uninstalling |
+| `node studio/cli.mjs off \| on` | Pause or resume AGY Studio UI injection without uninstalling |
 | `node studio/cli.mjs safe-mode` | Inspect or clear host-drift read-only safe mode (status\|off\|on) |
 | `node studio/cli.mjs learn` | Distill cross-session pivots & mid-chat corrections into a Learn Pack |
+| `node studio/cli.mjs maintain` | Inspect daily/weekly maintenance digest or safely archive stale/merged chats |
+| `node studio/cli.mjs remote <subcmd>` | Manage AGY Studio Remote gateway & paired devices (on\|off\|status\|pair\|devices\|revoke) |
 
 ### 独立命令行工具
 
@@ -28,7 +29,6 @@
 | `studio/cli.mjs` | 统一安装、热部署、体检、经验提炼与远程网关控制 |
 | `studio/wt-cli.mjs` | 仓内 Worktree 生命周期命令（列出、新建、清理） |
 | `studio/plugin/maga-git-workflow/bin/wt.mjs` | 面向所有受管仓库的全局 Worktree 管理工具 |
-| `studio/plugin/maga-git-workflow/bin/gov.mjs` | 项目规则治理工具（探测、历史试跑、应用、回滚与画像） |
 | `studio/remote-cli.mjs` | 回环远程控制网关启停、配对与设备撤销 |
 | `scripts/build-android-apk.mjs` | 本地编译并签名 Android 原生客户端 APK |
 | `cli/statusline.mjs` | 面向 `agy` 终端的无依赖单行状态栏 |
@@ -37,12 +37,13 @@
 
 | npm 脚本 | 执行内容 |
 | :--- | :--- |
-| `npm run build` | `npm run build:user && npm run build:remote` |
+| `npm run build` | `npm run build:hooks && npm run build:user && npm run build:remote` |
 | `npm run test` | `npm run build && node --test "test/*.test.mjs"` |
-| `npm run test:invariants` | `node --test test/invariants.static.test.mjs test/ultra-quality-invariants.test.mjs` |
+| `npm run test:invariants` | `node --test test/invariants.static.test.mjs test/ultra-quality-invariants.test.mjs test/architecture.invariants.test.mjs` |
 | `npm run test:smoke` | `node scripts/ci/smoke-prebuilt.mjs` |
 | `npm run test:coverage` | `npm run build && node scripts/ci/coverage-report.mjs` |
 | `npm run install-all` | `npm run build:user && node studio/cli.mjs install` |
+| `npm run build:hooks` | `node studio/build-hooks.mjs` |
 | `npm run build:user` | `node -e "import('./studio/build.mjs').then(m => m.buildUserCustomJs()).then(r => console.log(JSON.stringify({ ok: true, bytes: r.bytes })))"` |
 | `npm run build:remote` | `node -e "import('./studio/build.mjs').then(m => m.buildRemotePwa()).then(r => console.log(JSON.stringify({ ok: true, outDir: r.outDir, files: r.files })))"` |
 | `npm run build:android` | `node scripts/build-android-apk.mjs` |
@@ -53,7 +54,6 @@
 | `npm run smoke:live` | `node studio/smoke-live.mjs` |
 | `npm run studio:off` | `node studio/cli.mjs off` |
 | `npm run studio:on` | `node studio/cli.mjs on` |
-| `npm run sync-rules` | `node studio/cli.mjs sync-rules` |
 | `npm run rollback` | `node studio/cli.mjs rollback` |
 | `npm run setup:hooks` | `node studio/setup-hooks.mjs` |
 | `npm run wt:list` | `node studio/wt-cli.mjs list` |
@@ -78,7 +78,7 @@
 | `guarded` | `semi` | `semi` | `longTimer, modelRequest` | `semi` |
 | `fleet` | `semi` | `auto` | `longTimer, modelRequest, highWater` | `auto` |
 
-### 全部桌面配置键（`studio-prefs.json`）
+### 桌面配置 v3（`studio-prefs.json`）
 
 | 配置键 | 默认值 | 可选枚举 / 说明 |
 | :--- | :--- | :--- |
@@ -96,7 +96,7 @@
 | `codexTheme` | `nebula` | `nebula` · `beam` · `orb` |
 | `effortTicks` | `highlight` | `highlight` · `dim` · `hidden` |
 | `orchestratorMode` | `dock` | `follow` · `dock` · `custom3d` |
-| `orchestrator3dStyle` | `helix` | `chamber` · `helix` · `orbital` · `c-matrix` · `c-louver` · `c-spark` · `nebula` · `beam` · `orb` |
+| `orchestrator3dStyle` | `helix` | `chamber` · `helix` · `orbital` |
 | `orchestratorIcon` | `prism` | `prism` · `gravity` · `semicircle` · `none` |
 | `autonomyProfile` | `guarded` | `solo` · `guarded` · `fleet` |
 | `hideThinkingProse` | `true` | `boolean` |
@@ -113,12 +113,15 @@
 | `sidebarProjectSortMode` | `recent` | `recent` · `fixed` · `name` · `usage` |
 | `sidebarProjectSortCooldownSec` | `300` | `number` |
 | `opusGateMode` | `semi` | `off` · `semi` · `auto` |
-| `opusGateModel` | `opus` | `carbon` · `opus` |
+| `opusGateModel` | `opus` | `carbon` · `opus` · `codex` |
 | `opusGateCarbonFallback` | `false` | `boolean` |
 | `opusGateMinQuota5hPct` | `20` | `number` |
 | `opusGateMinQuotaWeeklyPct` | `15` | `number` |
 | `opusGateMaxAutoPerSession` | `2` | `number` |
 | `opusGateCheckpoints` | `{"plan":true,"risk":true,"debug":true,"stop":true}` | `object` |
+| `codexPluginEnabled` | `false` | `boolean` |
+| `codexExecEnabled` | `false` | `boolean` |
+| `codexRelayAllowedRepos` | `[]` | `array` |
 | `autoCompactMode` | `semi` | `off` · `semi` · `auto` |
 | `autoCompactThresholdPct` | `50` | `number` |
 | `autoCompactMinWaitSec` | `300` | `number` |
@@ -126,8 +129,11 @@
 | `autoCompactTriggers` | `{"longTimer":true,"modelRequest":true,"highWater":false}` | `object` |
 | `anchorsMode` | `semi` | `off` · `semi` |
 | `fleetVerifyMode` | `semi` | `off` · `semi` · `auto` |
+| `maintenanceDigestEnabled` | `true` | `boolean` |
 | `motionLevel` | `full` | `full` · `reduced` · `off` |
-| `effortMotion` | `full` | `fast` · `full` |
+| `uiModules` | `{"i18n":false,"claudeUxStepUnfold":true,"claudeUxCodeFold":true,"claudeUxHideSidebarProjects":false,"claudeUxContextRing":true,"claudeUxProjects":true,"claudeUxCustomizations":true}` | `object` |
+| `cjkFontScale` | `null` | `object` |
+| `uiState` | `{}` | `object` |
 <!-- END GENERATED:PREFS -->
 
 ---

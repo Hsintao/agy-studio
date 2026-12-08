@@ -83,6 +83,8 @@ test('INV-01: cross-plugin 5-tool parity, inline override immunity, and zero unt
         },
         {
           stateDir: tmpState,
+          pluginDataDir: path.join(tmpState, 'opus-gate-data'),
+          conversationsDir: path.join(tmpState, 'conversations'),
           prefs: {
             opusGateMode: 'semi',
             opusGateModel: 'carbon',

@@ -1,0 +1,34 @@
+import fs from 'node:fs';
+import { PENDING_HOST_SEED_FILE } from '../../env.mjs';
+import { collectOverviewSnapshotAsync } from '../../overview-skills.mjs';
+import { loadStudioPrefs, saveStudioPrefs, saveUiPrefs } from '../../prefs-bundle.mjs';
+import { defineRpc, defineServiceRpc } from '../registry.mjs';
+
+defineRpc('studio.uiPrefs.save', { handler: (payload) => saveUiPrefs(payload), effects: ['bundle:reinject'] });
+defineRpc('studio.hostSeed.clear', {
+  handler: () => {
+    try {
+      fs.rmSync(PENDING_HOST_SEED_FILE, { force: true });
+    } catch {}
+    return { ok: true };
+  },
+  effects: ['bundle'],
+});
+defineRpc('studio.prefs.get', { handler: () => ({ ok: true, prefs: loadStudioPrefs() }) });
+defineRpc('studio.prefs.save', { handler: (payload) => saveStudioPrefs(payload), effects: ['bundle:reinject'] });
+defineRpc('studio.overview.get', { handler: (payload) => collectOverviewSnapshotAsync(payload) });
+defineRpc('studio.usage.get', {
+  handler: async (payload) => {
+    const { collectUsageStatsAsync } = await import('../../../../studio/daemon/usage-service.mjs');
+    return collectUsageStatsAsync(payload);
+  },
+});
+
+async function handleUpdate(action, payload) {
+  const { handleStudioUpdateRpc } = await import('../../../../studio/daemon/update-service.mjs');
+  return handleStudioUpdateRpc(action, payload);
+}
+
+for (const name of ['studio.version.get', 'studio.update.check', 'studio.update.start', 'studio.update.get']) {
+  defineServiceRpc(name, handleUpdate);
+}

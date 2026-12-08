@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { JSDOM } from 'jsdom';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const wdMod = await import(pathToFileURL(path.join(REPO, 'core', 'daemon', 'remote', 'tunnel-watchdog.mjs')).href);
@@ -497,11 +498,20 @@ test('settings-rpc, remote-view XSS escaping, and remote-cli integrate tunnel st
   assert.ok(diag.items.some((x) => x.code === 'cloudflared_unready'));
   assert.ok(diag.items.some((x) => x.code === 'cloudflared_quic_unstable'));
 
-  // remote-view.mjs renders tunnel status line safely escaped
-  const html = remViewMod.renderL2Remote({ remoteStatus: probedStatus }, { L: (_, en) => en });
-  assert.ok(html.includes('data-ms-remote-tunnel-status'));
-  assert.equal(html.includes('<img src=x'), false, 'tunnel restartReason must be HTML-escaped');
-  assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'));
+  // remote-view.mjs renders tunnel status line safely as textContent without raw HTML injection
+  const dom = new JSDOM('<!doctype html><html><body></body></html>');
+  const doc = dom.window.document;
+  try {
+    const host = doc.createElement('div');
+    host.appendChild(remViewMod.renderL2Remote({ remoteStatus: probedStatus }, { L: (_, en) => en, doc }));
+    const statusEl = host.querySelector('[data-ms-remote-tunnel-status]');
+    assert.ok(statusEl);
+    assert.equal(host.querySelector('img'), null, 'tunnel restartReason must never parse as HTML element');
+    assert.equal(host.innerHTML.includes('<img src=x'), false, 'tunnel restartReason must be HTML-escaped');
+    assert.ok(host.innerHTML.includes('&lt;img src=x onerror=alert(1)&gt;'));
+  } finally {
+    dom.window.close();
+  }
 
   // studio/cli.mjs remote status includes tunnel summary from tunnel-watchdog.json hermetically
   const cliOut = await new Promise((resolve, reject) => {

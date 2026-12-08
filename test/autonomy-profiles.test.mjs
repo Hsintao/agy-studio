@@ -697,31 +697,37 @@ test('Studio Settings subtraction refactor: L1 top 3-card Profile selector, coll
 
       // 6. Bilingual ZH rendering check
       document.documentElement.setAttribute('data-ag-ux-lang', 'zh');
-      const zhHtml = renderL1(studioPrefs.get(), { modules: {} }, { families: [], executors: [] }, {
-        studioPrefs,
-        state: { autonomyAdvancedOpen: false },
-        L: (zh) => zh,
-      });
-      assert.match(zhHtml, /自治档位/);
-      assert.match(zhHtml, /高级自治覆盖/);
+      const zhHost = document.createElement('div');
+      zhHost.appendChild(
+        renderL1(studioPrefs.get(), { modules: {} }, { families: [], executors: [] }, {
+          studioPrefs,
+          state: { autonomyAdvancedOpen: false },
+          L: (zh) => zh,
+        })
+      );
+      assert.match(zhHost.textContent, /自治档位/);
+      assert.match(zhHost.textContent, /高级自治覆盖/);
 
       // 7. L2 Models & L2 Stream subtraction: no redundant autonomy controls or retired proposals toggle
-      const l2ModelsHtml = renderL2Models(studioPrefs.get(), { families: [], executors: [] }, {
-        studioPrefs,
-        state: { fxStudioTab: 'capsule' },
-        L: (_zh, en) => en,
-        renderCapsulePreviewHtml: () => '',
-      });
-      assert.doesNotMatch(l2ModelsHtml, /data-ms-nav="models-opus-gate"/);
+      const l2ModelsHost = document.createElement('div');
+      l2ModelsHost.appendChild(
+        renderL2Models(studioPrefs.get(), { families: [], executors: [] }, {
+          studioPrefs,
+          state: { fxStudioTab: 'capsule' },
+          L: (_zh, en) => en,
+          renderCapsulePreview: () => null,
+        })
+      );
+      assert.equal(l2ModelsHost.querySelector('[data-ms-nav="models-opus-gate"]'), null);
 
-      const l2StreamHtml = renderL2Stream(studioPrefs.get(), { modules: { claudeUxCodeFold: true } }, {
+      const l2StreamHost = renderL2Stream(studioPrefs.get(), { modules: { claudeUxCodeFold: true } }, {
         studioPrefs,
         L: (_zh, en) => en,
       });
-      assert.doesNotMatch(l2StreamHtml, /data-ms-nav="stream-auto-compact"/);
-      assert.doesNotMatch(l2StreamHtml, /anchorsProposalsEnabled/);
-      assert.doesNotMatch(l2StreamHtml, /data-ms-seg-key="anchorsMode"/);
-      assert.doesNotMatch(l2StreamHtml, /data-ms-key="resumeBannerEnabled"/);
+      assert.equal(l2StreamHost.querySelector('[data-ms-nav="stream-auto-compact"]'), null);
+      assert.equal(l2StreamHost.querySelector('[data-ms-key="anchorsProposalsEnabled"]'), null);
+      assert.equal(l2StreamHost.querySelector('[data-ms-seg-key="anchorsMode"]'), null);
+      assert.equal(l2StreamHost.querySelector('[data-ms-key="resumeBannerEnabled"]'), null);
     } finally {
       settingsRt.dispose();
       studioPrefs.dispose();
@@ -752,7 +758,7 @@ test('Anti-flicker & click-loss regressions: zero MagaKernel flush loop, persist
     const rpcCalls = [];
     window.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'getOpusGateStatus') {
+      if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
         return {
           ok: true,
           quotaState: {
@@ -762,9 +768,9 @@ test('Anti-flicker & click-loss regressions: zero MagaKernel flush loop, persist
           proposal: null,
         };
       }
-      if (action === 'getAutoCompactStatus') return { ok: true, request: null };
-      if (action === 'getAnchorsStatus') return { ok: true, compactionCount: 0 };
-      if (action === 'getResumeState') return { ok: true, interrupted: false };
+      if (action === 'compact.status.get' || action === 'getAutoCompactStatus') return { ok: true, request: null };
+      if (action === 'anchors.status.get' || action === 'getAnchorsStatus') return { ok: true, compactionCount: 0 };
+      if (action === 'conversation.resumeState.get' || action === 'getResumeState') return { ok: true, interrupted: false };
       return { ok: true };
     };
 
@@ -842,7 +848,7 @@ test('Anti-flicker & click-loss regressions: zero MagaKernel flush loop, persist
       resetBtn.click();
       assert.equal(studioPrefs.get().opusGateMode, 'semi');
       assert.ok(
-        rpcCalls.some((c) => c.action === 'syncOpusGatePlugin'),
+        rpcCalls.some((c) => c.action === 'opus.plugin.sync' || c.action === 'syncOpusGatePlugin'),
         'reset-profile in popover must sync activated managed plugins'
       );
 
@@ -995,14 +1001,17 @@ test('Autonomy profiles render distinct Pure-DOM SVG icons across pill, popover 
       assert.equal(menu.querySelector('.agy-am-status-chip svg')?.getAttribute('data-agy-icon'), 'guarded');
 
       // Settings L1 profile cards also carry matching profile SVG icons
-      const l1Html = renderL1(studioPrefs.get(), { modules: {} }, { families: [], executors: [] }, {
-        studioPrefs,
-        state: { autonomyAdvancedOpen: false },
-        L: (zh) => zh,
-      });
-      assert.match(l1Html, /data-ms-profile="solo"[\s\S]*?data-agy-icon="solo"/);
-      assert.match(l1Html, /data-ms-profile="guarded"[\s\S]*?data-agy-icon="guarded"/);
-      assert.match(l1Html, /data-ms-profile="fleet"[\s\S]*?data-agy-icon="fleet"/);
+      const l1Host = document.createElement('div');
+      l1Host.appendChild(
+        renderL1(studioPrefs.get(), { modules: {} }, { families: [], executors: [] }, {
+          studioPrefs,
+          state: { autonomyAdvancedOpen: false },
+          L: (zh) => zh,
+        })
+      );
+      assert.equal(l1Host.querySelector('[data-ms-profile="solo"] [data-agy-icon="solo"]') !== null, true);
+      assert.equal(l1Host.querySelector('[data-ms-profile="guarded"] [data-agy-icon="guarded"]') !== null, true);
+      assert.equal(l1Host.querySelector('[data-ms-profile="fleet"] [data-agy-icon="fleet"]') !== null, true);
 
       // Dark-mode contextual tone hover/menu-open specificity parity
       assert.match(
@@ -1144,7 +1153,7 @@ test('createVerifyLandSignalRuntime settles on busy->idle, enforces fleetVerifyM
         stateChanges += 1;
       },
       callProject: async (action) => {
-        if (action === 'getConvWorktreeMap') {
+        if (action === 'git.worktreeBindings.get' || action === 'getConvWorktreeMap') {
           return {
             ok: true,
             entries: {
@@ -1152,7 +1161,7 @@ test('createVerifyLandSignalRuntime settles on busy->idle, enforces fleetVerifyM
             },
           };
         }
-        if (action === 'getTopbarVerifyLandStatus') {
+        if (action === 'git.landingStatus.get' || action === 'getTopbarVerifyLandStatus') {
           return statusPayload;
         }
         return { ok: false };
@@ -1233,7 +1242,7 @@ test('createVerifyLandSignalRuntime discards stale in-flight refresh after inval
     const vl = createVerifyLandSignalRuntime({
       studioPrefs,
       callProject: async (action) => {
-        if (action === 'getConvWorktreeMap') {
+        if (action === 'git.worktreeBindings.get' || action === 'getConvWorktreeMap') {
           return {
             ok: true,
             entries: worktreeLinked
@@ -1241,7 +1250,7 @@ test('createVerifyLandSignalRuntime discards stale in-flight refresh after inval
               : {},
           };
         }
-        if (action === 'getTopbarVerifyLandStatus') {
+        if (action === 'git.landingStatus.get' || action === 'getTopbarVerifyLandStatus') {
           statusCalls += 1;
           if (statusCalls === 1) {
             await new Promise((resolve) => {

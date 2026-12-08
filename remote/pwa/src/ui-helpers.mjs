@@ -2,6 +2,9 @@
  * AGY Studio Remote PWA — Safe DOM Builders, Formatters & State Selectors
  * Strict invariant: NEVER use unsafe HTML injection APIs; build DOM with createElement + textContent only.
  */
+import { isSafeNonTurboPreset, isTurboPreset } from '../../shared/protocol.mjs';
+export { isSafeNonTurboPreset, isTurboPreset };
+
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const DESKTOP_BREAKPOINT_PX = 960;
 export const PANE_WIDTH_BOUNDS = {
@@ -487,13 +490,6 @@ export function buildTimelineLoadingSkeleton(label = '正在加载会话') {
   );
 }
 
-export function isSafeNonTurboPreset(preset) {
-  if (typeof preset === 'boolean' || preset === null || preset === undefined) return false;
-  if (typeof preset === 'string' && !/^\d+$/.test(preset.trim())) return false;
-  const n = Number(preset);
-  return n === 1 || n === 2;
-}
-
 export function formatPresetBadge(preset) {
   if (typeof preset === 'boolean' || preset === null || preset === undefined) {
     return { label: 'Preset 未知', tone: 'warn' };
@@ -539,7 +535,7 @@ export function shortFingerprint(fp) {
 }
 
 export function requiresTurboAck(preset) {
-  return !isSafeNonTurboPreset(preset);
+  return isTurboPreset(preset);
 }
 
 export function collectPendingApprovals(state) {

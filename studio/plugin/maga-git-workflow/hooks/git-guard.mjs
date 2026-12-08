@@ -15,7 +15,6 @@ import {
   CASE_INSENSITIVE_FS,
   DEFAULT_PROTECTED_BRANCHES,
   SAFE_CID_RE,
-  getProtectedBranchesForRepo,
   getRealPathPreserveCase,
   normalizePolicyKey,
   withFileLock,
@@ -24,7 +23,6 @@ import {
 import {
   ENV_ASSIGNMENT_RE,
   expandHome,
-  extractCommandSubstitutions,
   extractGitInvocations,
   extractGitInvocationsDetailed,
   extractInlineShellString,
@@ -39,15 +37,11 @@ import {
   tokenizeSegment,
 } from '../lib/shell-parser.mjs';
 import {
-  VALID_REPO_PROFILES,
+  VALID_WORKFLOW_MODES,
   findGitRootsNoSpawn,
   findMatchingProjectEntry,
-  inferRepoProfileFromMode,
-  inferWorkflowModeFromProfile,
   isGitIgnoredUntrackedSlowPath,
-  isValidRepoProfile,
-  resolveEffectiveProfileForEntry,
-  sanitizeExcludeList,
+  resolveProjectMode,
 } from '../lib/repo-profile.mjs';
 import {
   formatSecretScanDenyReason,
@@ -57,13 +51,35 @@ import {
   scanGitPushBoundary,
 } from '../lib/secret-scanner.mjs';
 import { evaluateT0CommandGuards, recordForceAskTelemetry } from '../lib/t0-guards.mjs';
-import { inferGuardDenyRuleCode } from '../lib/governance-evolution.mjs';
 
-export { VALID_REPO_PROFILES, extractGitInvocations, splitShellSegments, tokenizeSegment };
+import {
+  findNearestGitCandidateDir,
+  getDefaultStateDir,
+  gitExecEnv,
+  hasValidLocalGuardrail,
+  isForeignRepoForLocalHook,
+  isInsideDir,
+  readWorkflowPolicy,
+  resolveEffectiveProjectPolicy,
+  resolveExistingPrefixRealpath,
+  resolveGitContext,
+  resolveGitContextDetailed,
+  resolveLocalHookCommonDirKey,
+} from './lib/core.gen.mjs';
 
-export const PROTECTED_BRANCHES = DEFAULT_PROTECTED_BRANCHES;
-export const VALID_WORKFLOW_MODES = ['observe', 'protect-main', 'worktree-only'];
-const VALID_MODE_SET = new Set(VALID_WORKFLOW_MODES);
+export {
+  DEFAULT_PROTECTED_BRANCHES as PROTECTED_BRANCHES,
+  VALID_WORKFLOW_MODES,
+  extractGitInvocations,
+  hasValidLocalGuardrail,
+  isInsideDir,
+  readWorkflowPolicy,
+  resolveEffectiveProjectPolicy,
+  resolveGitContext,
+  resolveGitContextDetailed,
+  splitShellSegments,
+  tokenizeSegment,
+};
 
 const HOOK_RECORD_THROTTLE_MS = 30_000;
 const DENY_EVENTS_MAX = 200;
@@ -97,88 +113,55 @@ const FILE_EDIT_TOOLS = new Set([
 ]);
 
 const PROTECTED_REFSPEC_BASE_RE = /^\+?([^:]*:)?(refs\/heads\/)?([^\s]+)$/;
-const ENGINE_MARKER_RE = /studio[\\/]plugin[\\/]maga-git-workflow[\\/]hooks[\\/]git-guard\.mjs|\.githooks[\\/]guard-main-branch\.mjs/;
 const SHELL_TAMPER_SUSPECT_RE =
-  /git-workflow-policy\.json|user-governance-profile\.json|governance-snapshots\.json|governance-evolution-state\.json|maga-git-workflow|\.agents[\\/](?:hooks|locks\.json)/;
+  /git-workflow-policy\.json|maga-git-workflow|\.agents[\\/](?:hooks|locks\.json)/;
 
-function gitExecEnv() {
-  return { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
-}
+function inferGuardDenyRuleCode(reason, mode = 'observe') {
+  const text = String(reason || '');
+  const effMode = String(mode || 'observe').trim().toLowerCase();
 
-function getDefaultStateDir(explicit) {
-  return path.resolve(
-    explicit || process.env.ANTI_CLAUDE_STATE_DIR || path.join(os.homedir(), '.gemini', 'antigravity', 'anti-claude')
-  );
+  if (/force-?pushing to protected branch|force push to protected/i.test(text)) {
+    return 't0_force_push_protected';
+  }
+  if (/git push --tags|blockPushTags|pushing tags/i.test(text)) {
+    return 't0_push_tags';
+  }
+  if (/Git Secret Guard|detected private credentials|credentials or cluster-specific PII|secret/i.test(text)) {
+    return 't0_secret_scan';
+  }
+  if (
+    /git-workflow-policy\.json|installed maga-git-workflow plugin|\.agents[\\/](?:hooks|locks\.json)|Lock Guard/i.test(
+      text
+    )
+  ) {
+    return 't0_guardrail_tamper';
+  }
+  if (/never pass '--no-verify'|rm\s+-rf|reset\s+--hard|destructive|T0\b/i.test(text)) {
+    return 't0_destructive';
+  }
+
+  if (
+    /Worktree Policy|\[AGY Studio Git Workflow \(worktree-only\)\]|Primary checkout .* stays on/i.test(text) ||
+    (effMode === 'worktree-only' && /Route (?:commits|edits)|Linked worktree .* protected branch/i.test(text))
+  ) {
+    return 'worktree_primary_write';
+  }
+  if (
+    /\[AGY Studio Git Workflow \(protect-main\)\]/i.test(text) ||
+    /Route (?:commits|edits) off protected branch/i.test(text)
+  ) {
+    return 'protect_main_write';
+  }
+  if (/push.*protected branch|protected branch.*push/i.test(text)) {
+    return 'protected_branch_push';
+  }
+  return 'other_guard_deny';
 }
 
 function getDefaultPluginsDir(explicit) {
   return path.resolve(
     explicit || process.env.ANTI_CLAUDE_PLUGINS_DIR || path.join(os.homedir(), '.gemini', 'config', 'plugins')
   );
-}
-
-const realpathNative = fs.realpathSync.native || fs.realpathSync;
-
-function resolveExistingPrefixRealpath(targetPath) {
-  let cur = path.resolve(targetPath);
-  const tail = [];
-  while (!fs.existsSync(cur)) {
-    const parent = path.dirname(cur);
-    if (parent === cur) break;
-    tail.unshift(path.basename(cur));
-    cur = parent;
-  }
-  let realBase = cur;
-  try {
-    realBase = realpathNative(cur);
-  } catch {}
-  return tail.length > 0 ? path.join(realBase, ...tail) : realBase;
-}
-
-export function isInsideDir(targetPath, baseDir) {
-  if (!targetPath || !baseDir) return false;
-  const resolvedTarget = resolveExistingPrefixRealpath(targetPath);
-  const resolvedBase = resolveExistingPrefixRealpath(baseDir);
-  const a = CASE_INSENSITIVE_FS ? resolvedTarget.toLowerCase() : resolvedTarget;
-  const b = CASE_INSENSITIVE_FS ? resolvedBase.toLowerCase() : resolvedBase;
-  const rel = path.relative(b, a);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-}
-
-function findNearestGitCandidateDir(dirPath) {
-  if (!dirPath || typeof dirPath !== 'string') {
-    return { existingDir: '', hasGitHint: false, gitHintRoot: '', isBareHint: false };
-  }
-  let cur = path.resolve(expandHome(dirPath));
-  while (true) {
-    try {
-      const st = fs.statSync(cur, { throwIfNoEntry: false });
-      if (st && st.isDirectory()) break;
-    } catch {}
-    const parent = path.dirname(cur);
-    if (parent === cur) {
-      return { existingDir: '', hasGitHint: false, gitHintRoot: '', isBareHint: false };
-    }
-    cur = parent;
-  }
-
-  let probe = cur;
-  while (true) {
-    try {
-      const gitEntry = fs.lstatSync(path.join(probe, '.git'), { throwIfNoEntry: false });
-      if (gitEntry) return { existingDir: cur, hasGitHint: true, gitHintRoot: probe, isBareHint: false };
-      const headEntry = fs.lstatSync(path.join(probe, 'HEAD'), { throwIfNoEntry: false });
-      const objEntry = fs.lstatSync(path.join(probe, 'objects'), { throwIfNoEntry: false });
-      if (headEntry && objEntry && objEntry.isDirectory()) {
-        return { existingDir: cur, hasGitHint: true, gitHintRoot: probe, isBareHint: true };
-      }
-    } catch {}
-    const parent = path.dirname(probe);
-    if (parent === probe) break;
-    probe = parent;
-  }
-
-  return { existingDir: cur, hasGitHint: false, gitHintRoot: '', isBareHint: false };
 }
 
 function buildFailClosedFallbackCtx(targetDir, detailed) {
@@ -208,82 +191,6 @@ function buildFailClosedFallbackCtx(targetDir, detailed) {
   };
 }
 
-export function resolveGitContextDetailed(dirPath) {
-  const { existingDir, hasGitHint, gitHintRoot, isBareHint } = findNearestGitCandidateDir(dirPath);
-  if (!existingDir || !hasGitHint) {
-    return { ctx: null, error: null, hasGitHint: false, gitHintRoot: '', isBareHint: false };
-  }
-
-  let topAndGit = '';
-  try {
-    topAndGit = execFileSync('git', ['-C', existingDir, 'rev-parse', '--show-toplevel', '--git-dir', '--git-common-dir'], {
-      encoding: 'utf8',
-      timeout: 2000,
-      windowsHide: true,
-      env: gitExecEnv(),
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-  } catch (err) {
-    const timedOut = Boolean(err?.killed && err?.signal === 'SIGTERM');
-    return {
-      ctx: null,
-      error: timedOut ? 'git rev-parse timed out' : `git rev-parse failed (${String(err?.message || 'error').split('\n')[0]})`,
-      hasGitHint: true,
-      gitHintRoot,
-      isBareHint,
-    };
-  }
-
-  const lines = topAndGit.trim().split(/\r?\n/);
-  if (lines.length < 3) {
-    return { ctx: null, error: null, hasGitHint: true, gitHintRoot, isBareHint };
-  }
-
-  const topLevel = getRealPathPreserveCase(lines[0].trim());
-  const gitDir = getRealPathPreserveCase(path.resolve(existingDir, lines[1].trim()));
-  const commonDir = getRealPathPreserveCase(path.resolve(existingDir, lines[2].trim()));
-  const commonDirKey = normalizePolicyKey(commonDir);
-  const isLinkedWorktree = normalizePolicyKey(gitDir) !== commonDirKey;
-  const mainRoot = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : topLevel;
-
-  let branch = null;
-  let detached = false;
-  try {
-    const out = execFileSync('git', ['-C', existingDir, 'symbolic-ref', '--short', 'HEAD'], {
-      encoding: 'utf8',
-      timeout: 2000,
-      windowsHide: true,
-      env: gitExecEnv(),
-      stdio: ['ignore', 'pipe', 'pipe'],
-    }).trim();
-    branch = out || null;
-  } catch {
-    branch = null;
-    detached = true;
-  }
-
-  const merging = fs.existsSync(path.join(gitDir, 'MERGE_HEAD'));
-  return {
-    ctx: {
-      topLevel,
-      gitDir,
-      commonDir,
-      commonDirKey,
-      mainRoot,
-      branch,
-      detached,
-      merging,
-      isLinkedWorktree,
-    },
-    error: null,
-    hasGitHint: true,
-  };
-}
-
-export function resolveGitContext(dirPath) {
-  return resolveGitContextDetailed(dirPath).ctx;
-}
-
 function isUnbornHead(dirPath) {
   if (!dirPath) return { unborn: false, error: 'missing_dir' };
   const res = spawnSync('git', ['-C', dirPath, 'rev-parse', '--verify', '-q', 'HEAD'], {
@@ -303,127 +210,15 @@ function isUnbornHead(dirPath) {
   return { unborn: false, error: `git HEAD verification failed (exit ${res.status})` };
 }
 
-export function readWorkflowPolicy({ stateDir = '' } = {}) {
-  const dir = getDefaultStateDir(stateDir);
-  const policyFile = path.join(dir, 'git-workflow-policy.json');
-  const defaults = {
-    schema: 1,
-    defaultMode: 'observe',
-    blockForcePushProtected: true,
-    blockPushTags: false,
-    projects: {},
-  };
-  try {
-    if (!fs.existsSync(policyFile)) return defaults;
-    const raw = JSON.parse(fs.readFileSync(policyFile, 'utf8'));
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return defaults;
-    const defaultMode = VALID_MODE_SET.has(raw.defaultMode) ? raw.defaultMode : 'observe';
-    const projects = raw.projects && typeof raw.projects === 'object' && !Array.isArray(raw.projects) ? raw.projects : {};
-    return {
-      schema: 1,
-      defaultMode,
-      blockForcePushProtected: raw.blockForcePushProtected !== false,
-      blockPushTags: raw.blockPushTags === true,
-      projects,
-    };
-  } catch {
-    return defaults;
-  }
-}
-
-const LOCAL_AGENTS_HOOK_PATH_RE = /(?:^|[\\/])\.agents[\\/]hooks[\\/]/i;
-
-function resolveLocalHookCommonDirKey(opts = {}) {
-  if (!opts?.isLocalRepoHook) return '';
-  if (typeof opts._resolvedLocalHookCommonDirKey === 'string') {
-    return opts._resolvedLocalHookCommonDirKey;
-  }
-  if (typeof opts.localRepoCommonDir === 'string' && opts.localRepoCommonDir.trim()) {
-    return normalizePolicyKey(opts.localRepoCommonDir.trim());
-  }
-  let candidateDir =
-    typeof opts.localRepoRoot === 'string' && opts.localRepoRoot.trim() ? opts.localRepoRoot.trim() : '';
-  if (!candidateDir && typeof opts.hookScriptPath === 'string' && LOCAL_AGENTS_HOOK_PATH_RE.test(opts.hookScriptPath)) {
-    candidateDir = path.dirname(path.resolve(opts.hookScriptPath));
-  }
-  if (!candidateDir) return '';
-  const ctx = resolveGitContext(candidateDir);
-  return ctx?.commonDirKey || '';
-}
-
-function isForeignRepoForLocalHook(ctx, opts = {}) {
-  const localKey = resolveLocalHookCommonDirKey(opts);
-  if (!localKey || !ctx) return false;
-  if (ctx.commonDirKey) return ctx.commonDirKey !== localKey;
-  if (ctx.mainRoot) return normalizePolicyKey(path.join(ctx.mainRoot, '.git')) !== localKey;
-  return false;
-}
-
-export function resolveEffectiveProjectPolicy(ctx, policy, opts = {}) {
-  const forced = opts?.forcedPolicy;
-  if (forced && typeof forced === 'object' && !isForeignRepoForLocalHook(ctx, opts)) {
-    const mode = VALID_MODE_SET.has(forced.mode) ? forced.mode : 'worktree-only';
-    const prot = getProtectedBranchesForRepo(ctx?.commonDir || '', forced.protectedBranches || null);
-    return {
-      mode,
-      blockForcePushProtected: forced.blockForcePushProtected !== false,
-      blockPushTags: forced.blockPushTags === true,
-      protectedBranches: prot,
-      localOnlyPaths: Array.isArray(forced.localOnlyPaths) ? forced.localOnlyPaths : [],
-      source: 'local-guardrail',
-      entry: null,
-    };
-  }
-
-  const projects = policy?.projects || {};
-  const { entry: matchedEntry, source } = findMatchingProjectEntry(projects, {
-    commonDirKey: ctx?.commonDirKey || '',
-    mainRoot: ctx?.mainRoot || '',
-  });
-
-  const mode =
-    matchedEntry && VALID_MODE_SET.has(matchedEntry.mode)
-      ? matchedEntry.mode
-      : matchedEntry && isValidRepoProfile(matchedEntry.profile)
-        ? inferWorkflowModeFromProfile(matchedEntry.profile)
-        : VALID_MODE_SET.has(policy?.defaultMode)
-          ? policy.defaultMode
-          : 'observe';
-
-  const profile = resolveEffectiveProfileForEntry(matchedEntry, mode);
-  const prot = getProtectedBranchesForRepo(ctx?.commonDir || '', source === 'project' ? matchedEntry?.protectedBranches || null : null);
-  return {
-    mode,
-    profile,
-    blockForcePushProtected: policy?.blockForcePushProtected !== false,
-    blockPushTags: typeof matchedEntry?.blockPushTags === 'boolean' ? matchedEntry.blockPushTags : policy?.blockPushTags === true,
-    protectedBranches: prot,
-    localOnlyPaths: source === 'project' && Array.isArray(matchedEntry?.localOnlyPaths) ? matchedEntry.localOnlyPaths : [],
-    sanitizeExclude: source === 'project' ? sanitizeExcludeList(matchedEntry?.sanitizeExclude) : [],
-    source,
-    entry: matchedEntry,
-  };
-}
-
 function isPolicyOrPluginTamperPath(absPath, opts = {}) {
   if (!absPath) return false;
   const realTarget = resolveExistingPrefixRealpath(absPath);
   const stateDir = getDefaultStateDir(opts.stateDir);
   const realState = resolveExistingPrefixRealpath(stateDir);
   const normTarget = CASE_INSENSITIVE_FS ? realTarget.toLowerCase() : realTarget;
-  for (const protectedName of [
-    'git-workflow-policy.json',
-    'user-governance-profile.json',
-    'governance-snapshots.json',
-    'governance-evolution-state.json',
-  ]) {
-    const filePrefix = CASE_INSENSITIVE_FS
-      ? path.join(realState, protectedName).toLowerCase()
-      : path.join(realState, protectedName);
-    if (normTarget === filePrefix || normTarget.startsWith(`${filePrefix}.`)) {
-      return true;
-    }
-  }
+  const policyPath = path.join(realState, 'git-workflow-policy.json');
+  const filePrefix = CASE_INSENSITIVE_FS ? policyPath.toLowerCase() : policyPath;
+  if (normTarget === filePrefix || normTarget.startsWith(`${filePrefix}.`)) return true;
 
   const pluginsDir = getDefaultPluginsDir(opts.pluginsDir);
   const installedPluginDir = path.join(pluginsDir, 'maga-git-workflow');
@@ -496,69 +291,6 @@ function isPrimaryLocalOnlyPath(absPath, mainRoot, localOnlyPaths = []) {
     if (isInsideDir(realTarget, targetCandidate)) return true;
   }
   return false;
-}
-
-function extractCommandTargetsFromHookDef(rawCmd) {
-  const tokens = tokenizeSegment(String(rawCmd || '').trim());
-  if (tokens.length === 0) return '';
-  const { cmdTokens } = parseCommandWrapper(tokens);
-  if (cmdTokens.length === 0) return '';
-  const exe = path.basename(cmdTokens[0]).toLowerCase();
-  if (exe === 'node' || exe === 'node.exe' || exe === 'bun' || exe === 'deno') {
-    for (let i = 1; i < cmdTokens.length; i += 1) {
-      if (!cmdTokens[i].startsWith('-')) return cmdTokens[i];
-    }
-    return '';
-  }
-  return cmdTokens[0];
-}
-
-export function hasValidLocalGuardrail(mainRoot) {
-  if (!mainRoot) return false;
-  try {
-    const realMain = realpathNative(mainRoot);
-    const agentsDir = path.join(realMain, '.agents');
-    const hooksDir = path.join(agentsDir, 'hooks');
-    const hooksJsonPath = path.join(agentsDir, 'hooks.json');
-    if (!fs.existsSync(hooksJsonPath)) return false;
-
-    const parsed = JSON.parse(fs.readFileSync(hooksJsonPath, 'utf8'));
-    const guardCfg = parsed && typeof parsed === 'object' ? parsed['maga-git-guardrail'] : null;
-    if (!guardCfg || typeof guardCfg !== 'object') return false;
-
-    const preHandlers = Array.isArray(guardCfg.PreToolUse) ? guardCfg.PreToolUse : [];
-    if (preHandlers.length === 0) return false;
-
-    const commands = [];
-    for (const entry of preHandlers) {
-      if (entry && typeof entry.command === 'string') commands.push(entry.command);
-      if (Array.isArray(entry?.hooks)) {
-        for (const sub of entry.hooks) {
-          if (sub && typeof sub.command === 'string') commands.push(sub.command);
-        }
-      }
-    }
-    if (commands.length === 0) return false;
-
-    for (const cmd of commands) {
-      const rawScript = extractCommandTargetsFromHookDef(cmd);
-      if (!rawScript) return false;
-      const absScript = path.resolve(agentsDir, expandHome(rawScript));
-      if (!fs.existsSync(absScript)) return false;
-      const realScript = realpathNative(absScript);
-      const realHooksDir = fs.existsSync(hooksDir) ? realpathNative(hooksDir) : hooksDir;
-      if (!isInsideDir(realScript, realHooksDir)) return false;
-      const a = CASE_INSENSITIVE_FS ? realScript.toLowerCase() : realScript;
-      const b = CASE_INSENSITIVE_FS ? realHooksDir.toLowerCase() : realHooksDir;
-      if (a === b) return false;
-
-      const body = fs.readFileSync(realScript, 'utf8');
-      if (!ENGINE_MARKER_RE.test(body)) return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function resolveConversationId(payload) {
@@ -794,7 +526,7 @@ function analyzePrimaryBranchSwitch(inv, protectedBranches) {
 
 function buildWtCommandHint(ctx, opts = {}) {
   if (opts?.isLocalRepoHook) {
-    return 'npm run wt:new -- <type>/<slug>';
+    return `the repo's documented worktree command (or node ${WT_CLI_DISPLAY_PATH} / git worktree add)`;
   }
   const repoDir = ctx?.mainRoot || '<repo>';
   return `node ${WT_CLI_DISPLAY_PATH} new feat/<slug> --repo "${repoDir}"`;
@@ -980,7 +712,7 @@ function evaluateShellTamperCommand(commandLine, initialCwd, payload, policy, op
     }
 
     // 1. Policy files & live plugin (`maga-git-workflow`) tamper in ALL tiers
-    const stateFileRe = /(?:git-workflow-policy|user-governance-profile|governance-snapshots|governance-evolution-state)\.json/i;
+    const stateFileRe = /git-workflow-policy\.json/i;
     if (
       resolvedCandidates.some((c) => stateFileRe.test(c.expanded) || isPolicyOrPluginTamperPath(c.absPath, opts)) ||
       (inlineScript && stateFileRe.test(expandedText)) ||
@@ -1070,61 +802,6 @@ function evaluateShellTamperCommand(commandLine, initialCwd, payload, policy, op
   return null;
 }
 
-function evaluateGovCliMutationGate(commandLine, initialCwd, payload, platform, depth = 0) {
-  if (depth > 2 || !/\bgov\.mjs\b/i.test(commandLine)) return null;
-  const segments = splitShellSegmentsWithOps(commandLine, platform);
-  for (const seg of segments) {
-    const cleanedSegText = stripUnquotedGroupDelimiters(seg.text || '');
-    const tokens = tokenizeSegment(cleanedSegText);
-    const { env, cmdTokens } = parseCommandWrapper(tokens);
-    if (cmdTokens.length === 0) continue;
-    const inlineShell = extractInlineShellString(cmdTokens, platform);
-    if (inlineShell && /\bgov\.mjs\b/i.test(inlineShell)) {
-      const inner = evaluateGovCliMutationGate(inlineShell, initialCwd, payload, platform, depth + 1);
-      if (inner) return makeDeny('Blocked by AGY Studio Governance: chained/redirected gov.mjs mutation is forbidden; invoke gov.mjs apply/rollback/persona as a standalone command.', { tool: 'run_command', payload });
-    }
-    const exe = path.basename(String(cmdTokens[0] || '')).replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase();
-    let argStart = -1;
-    if (exe === 'gov.mjs' || exe === 'gov') {
-      argStart = 1;
-    } else if (exe === 'node' || exe === 'bun' || exe === 'deno') {
-      for (let i = 1; i < cmdTokens.length; i += 1) {
-        if (cmdTokens[i].startsWith('-')) continue;
-        if (/(?:^|[\\/])gov\.mjs$/i.test(cmdTokens[i])) argStart = i + 1;
-        break;
-      }
-    }
-    if (argStart < 0) continue;
-    const postArgs = cmdTokens.slice(argStart);
-    const sub = String(postArgs.find((t) => t && !t.startsWith('-')) || '').toLowerCase();
-    const isMut =
-      sub === 'apply' ||
-      sub === 'rollback' ||
-      (sub === 'persona' && postArgs.some((t) => t === '--set' || t.startsWith('--set=') || t === '--reset'));
-    if (!isMut) continue;
-    const redirects = extractWriteRedirectTargets(cleanedSegText, platform);
-    const substitutions = extractCommandSubstitutions(cleanedSegText, platform);
-    if (
-      depth > 0 ||
-      segments.length > 1 ||
-      redirects.length > 0 ||
-      substitutions.length > 0 ||
-      Boolean(env?.ANTI_CLAUDE_STATE_DIR)
-    ) {
-      return makeDeny(
-        'Blocked by AGY Studio Governance: chained/redirected gov.mjs mutation is forbidden; invoke gov.mjs apply/rollback/persona as a standalone command.',
-        { tool: 'run_command', payload }
-      );
-    }
-    return {
-      result: { decision: 'force_ask', reason: `AGY Studio Governance: confirm running 'gov.mjs ${sub}' to update governance policy.` },
-      resolvedCtx: null, recordCandidateDir: '', recordProtectedBranches: null, denyEvent: null,
-      forceAskEvent: { cid: resolveConversationId(payload), ruleId: `gov_${sub}`, tool: 'run_command', repo: initialCwd },
-    };
-  }
-  return null;
-}
-
 function resolveProjectRemoteKillMode(initialCwd, policy, opts = {}) {
   if (opts?.forcedPolicy?.gates?.remoteKill === 'dedicated') return 'dedicated';
   if (opts?.forcedPolicy?.gates?.remoteKill === 'guarded') return 'guarded';
@@ -1140,9 +817,6 @@ function evaluateRunCommandDetailed(commandLine, payload, policy, opts = {}) {
   const platform = opts.platform || process.platform;
   const args = payload?.toolCall?.args && typeof payload.toolCall.args === 'object' ? payload.toolCall.args : {};
   const initialCwd = resolvePayloadCwd(payload, args, opts);
-
-  const govGate = evaluateGovCliMutationGate(commandLine, initialCwd, payload, platform);
-  if (govGate) return govGate;
 
   if (SHELL_TAMPER_SUSPECT_RE.test(commandLine) || isPolicyOrPluginTamperPath(initialCwd, opts)) {
     const tamperDeny = evaluateShellTamperCommand(commandLine, initialCwd, payload, policy, opts);

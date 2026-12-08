@@ -5,6 +5,7 @@
  * - Generates 3 cold-start context handoff suggestions via Gemini 3.8 Flash (`responseSchema` JSON)
  * - Caches per-project suggestions on disk keyed by deterministic context fingerprint
  */
+import { readTranscriptTailSync, transcriptPaths } from '../../core/shared/transcript.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -212,37 +213,13 @@ export function readTranscriptTailSummary(convId, brainDir = ANTIGRAVITY_BRAIN_D
   if (!convId || !UUID_RE.test(convId)) return out;
 
   const convBrainDir = path.join(brainDir, convId);
-  const transcriptPath = path.join(convBrainDir, '.system_generated', 'logs', 'transcript.jsonl');
+  const transcriptPath = transcriptPaths(convId, { brainDir }).compact;
   try {
     const st = fs.statSync(transcriptPath, { throwIfNoEntry: false });
     if (st && st.isFile() && st.size > 0) {
       out.size = st.size;
       out.mtimeMs = Math.floor(st.mtimeMs);
-      const readLen = Math.min(st.size, Math.max(1024, tailBytes));
-      const start = st.size - readLen;
-      const buf = Buffer.alloc(readLen);
-      const fd = fs.openSync(transcriptPath, 'r');
-      let bytesRead = 0;
-      try {
-        bytesRead = fs.readSync(fd, buf, 0, readLen, start);
-      } finally {
-        fs.closeSync(fd);
-      }
-      let text = buf.subarray(0, bytesRead).toString('utf8');
-      if (start > 0) {
-        const nl = text.indexOf('\n');
-        text = nl >= 0 ? text.slice(nl + 1) : '';
-      }
-      for (const line of text.split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        let rec;
-        try {
-          rec = JSON.parse(trimmed);
-        } catch {
-          continue;
-        }
-        if (!rec || typeof rec !== 'object') continue;
+      for (const rec of readTranscriptTailSync(transcriptPath, { maxBytes: Math.max(1024, tailBytes) })) {
         const isUser =
           (rec.type === 'USER_INPUT' || rec.source === 'USER' || rec.source === 'USER_EXPLICIT') &&
           typeof rec.content === 'string';

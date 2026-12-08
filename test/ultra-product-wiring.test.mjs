@@ -42,8 +42,6 @@ const {
   formatReceiptMarkdown,
   sanitizeReceiptForRemote,
 } = await import('../studio/daemon/receipt-service.mjs');
-const { prepareForkAndRace, pruneRace } = await import('../studio/daemon/race-service.mjs');
-const { FORK_RACE_MODAL_ID, createForkRaceRuntime } = await import('../studio/modules/fork-race.mjs');
 
 function makeTempWorkspace(prefix = 'agy-pw-') {
   const root = realpathNative(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -153,12 +151,19 @@ test('opusGateCarbonFallback pref parity, Settings toggle, opt-in Carbon fallbac
   assert.equal(sanitizeStudioPrefs({ opusGateCarbonFallback: true }).opusGateCarbonFallback, true);
   assert.equal(sanitizeStudioPrefs({ opusGateCarbonFallback: 'yes' }).opusGateCarbonFallback, false);
 
-  const settingsHtml = renderL3OpusGate(
-    { ...DEFAULT_STUDIO_PREFS, opusGateCarbonFallback: true },
-    { L: (zh, en) => `${zh}|${en}` }
+  const settingsDom = new JSDOM('<!doctype html><html><body></body></html>');
+  const settingsDoc = settingsDom.window.document;
+  const settingsHost = settingsDoc.createElement('div');
+  settingsHost.appendChild(
+    renderL3OpusGate(
+      { ...DEFAULT_STUDIO_PREFS, opusGateCarbonFallback: true },
+      { L: (zh, en) => `${zh}|${en}`, doc: settingsDoc }
+    )
   );
-  assert.match(settingsHtml, /data-ms-key="opusGateCarbonFallback"/);
-  assert.match(settingsHtml, /aria-checked="true"/);
+  const fallbackSwitch = settingsHost.querySelector('[data-ms-key="opusGateCarbonFallback"]');
+  assert.ok(fallbackSwitch);
+  assert.equal(fallbackSwitch.getAttribute('aria-checked'), 'true');
+  settingsDom.window.close();
 
   const dirs = makeTempWorkspace('agy-pw-gate-');
   try {
@@ -282,7 +287,7 @@ test('opusGateCarbonFallback pref parity, Settings toggle, opt-in Carbon fallbac
         conversationId: 'conv_pw_stop_1',
         cwd: repoDir,
         modelName: 'Gemini 4 Neon (High)',
-        toolCall: { name: 'edit_file', args: { Path: path.join(repoDir, 'studio', 'daemon', 'race-service.mjs') } },
+        toolCall: { name: 'edit_file', args: { Path: path.join(repoDir, 'studio', 'daemon', 'receipt-service.mjs') } },
       },
       hookOpts
     );
@@ -290,7 +295,7 @@ test('opusGateCarbonFallback pref parity, Settings toggle, opt-in Carbon fallbac
       { hookEventName: 'Stop', conversationId: 'conv_pw_stop_1', modelName: 'Gemini 4 Neon (High)', terminationReason: 'NO_TOOL_CALL' },
       {
         ...hookOpts,
-        gitSummary: { changedFiles: 2, changedLines: 90, gitHighRisk: ['studio/daemon/race-service.mjs'], diffHash: 'd1' },
+        gitSummary: { changedFiles: 2, changedLines: 90, gitHighRisk: ['studio/daemon/receipt-service.mjs'], diffHash: 'd1' },
       }
     );
     assert.equal(stopRes.decision, 'continue');
@@ -346,7 +351,7 @@ test('JSDOM Autonomy Menu offers 1-click Review with Carbon High primary CTA whe
       };
       dom.window.__agProjectCall = async (action, payload) => {
         rpcCalls.push({ action, payload });
-        if (action === 'getOpusGateStatus') {
+        if (action === 'opus.status.get' || action === 'getOpusGateStatus') {
           return {
             ok: true,
             pluginInstalled: true,
@@ -367,10 +372,10 @@ test('JSDOM Autonomy Menu offers 1-click Review with Carbon High primary CTA whe
             },
           };
         }
-        if (action === 'buildOpusHandoffBrief') {
+        if (action === 'opus.handoff.build' || action === 'buildOpusHandoffBrief') {
           return { ok: true, swarmPrompt: `[MAGA Review Gate] model=${payload.model}` };
         }
-        if (action === 'dismissOpusGateProposal') return { ok: true };
+        if (action === 'opus.proposal.dismiss' || action === 'dismissOpusGateProposal') return { ok: true };
         return { ok: false };
       };
 
@@ -396,7 +401,7 @@ test('JSDOM Autonomy Menu offers 1-click Review with Carbon High primary CTA whe
         carbonCta.click();
         await new Promise((r) => setTimeout(r, 30));
         assert.equal(submitted, 1);
-        assert.ok(rpcCalls.some((c) => c.action === 'buildOpusHandoffBrief' && c.payload.model === 'carbon'));
+        assert.ok(rpcCalls.some((c) => (c.action === 'opus.handoff.build' || c.action === 'buildOpusHandoffBrief') && c.payload.model === 'carbon'));
       } finally {
         autonomy.dispose();
         reviewRt.dispose();
@@ -487,115 +492,6 @@ test('Receipt Service + JSDOM Receipt Drawer surface antiCheat alerts, remote re
     });
     assert.equal(sanitized.executionModel, 'Gemini 4 Neon (High)');
     assert.equal(sanitized.reviewVerdict.history.length, 1);
-  } finally {
-    dirs.cleanup();
-  }
-});
-
-test('v3.1 pruneRace refuses active pendingLand and Fork & Race auto-prechecks mergeLoserTests only on fresh green crossTestResult', async () => {
-  const dirs = makeTempWorkspace('agy-pw-race-');
-  try {
-    const repoDir = path.join(dirs.root, 'repo');
-    initGitRepo(repoDir);
-    const prep = await prepareForkAndRace(
-      {
-        repoRoot: repoDir,
-        prompt: 'Implement v3.1 safety checks',
-        contenders: [
-          { id: 'a', label: 'Neon', modelHint: 'Gemini 4 Neon (High)' },
-          { id: 'b', label: 'Carbon', modelHint: 'Gemini 4 Carbon (High)' },
-        ],
-      },
-      { allowUnregistered: true, stateDir: dirs.stateDir }
-    );
-    assert.equal(prep.ok, true);
-    const raceId = prep.race.raceId;
-
-    // Simulate active pendingLand lease
-    const racesPath = path.join(dirs.stateDir, 'races.json');
-    const racesDoc = JSON.parse(fs.readFileSync(racesPath, 'utf8'));
-    racesDoc.races[0].pendingLand = {
-      token: 'tok_active',
-      winnerId: 'a',
-      startedAt: Date.now(),
-    };
-    fs.writeFileSync(racesPath, JSON.stringify(racesDoc, null, 2));
-
-    const pruneBlocked = await pruneRace(
-      { raceId, force: true },
-      { allowUnregistered: true, stateDir: dirs.stateDir, now: Date.now() }
-    );
-    assert.equal(pruneBlocked.ok, false);
-    assert.equal(pruneBlocked.error, 'race_landing_in_progress');
-
-    // UI JSDOM auto-precheck test
-    await withDom('<!doctype html><html data-ag-ux-lang="zh-CN"><body></body></html>', 'http://localhost/', async (dom) => {
-      const mockStatus = {
-        ok: true,
-        race: {
-          raceId: 'race_auto_precheck',
-          slug: 'auto-precheck',
-          repoRoot: repoDir,
-          baseBranch: 'main',
-          prompt: 'Verify',
-          status: 'active',
-          crossTestResult: {
-            ok: true,
-            contenderIds: ['a', 'b'],
-            contenderHeadShas: { a: '1'.repeat(40), b: '2'.repeat(40) },
-            matrix: [
-              { implId: 'a', testOwnerId: 'a', status: 'passed', passed: true, passCount: 2, failCount: 0 },
-              { implId: 'a', testOwnerId: 'b', status: 'passed', passed: true, passCount: 2, failCount: 0 },
-              { implId: 'b', testOwnerId: 'a', status: 'failed', passed: false, passCount: 1, failCount: 1 },
-              { implId: 'b', testOwnerId: 'b', status: 'passed', passed: true, passCount: 2, failCount: 0 },
-            ],
-            unionCandidateTests: [
-              { fromContenderId: 'a', relPath: 'test/a.test.mjs' },
-              { fromContenderId: 'b', relPath: 'test/b.test.mjs' },
-            ],
-          },
-        },
-        contenders: [
-          { id: 'a', label: 'A', modelHint: 'Neon', branch: 'race/a', ahead: 1, worktreeExists: true, headSha: '1'.repeat(40), headShortSha: '1111111', verificationState: 'passed', cost: { self: {} }, landEligibility: { canLand: true, recommendedMode: 'merge' } },
-          { id: 'b', label: 'B', modelHint: 'Carbon', branch: 'race/b', ahead: 1, worktreeExists: true, headSha: '2'.repeat(40), headShortSha: '2222222', verificationState: 'passed', cost: { self: {} }, landEligibility: { canLand: true, recommendedMode: 'merge' } },
-        ],
-        summary: { totalContenders: 2, recommendedWinnerId: 'a' },
-      };
-
-      const modal = createForkRaceRuntime({
-        rpcCall: async (action) => (action === 'listRaces' ? { ok: true, races: [mockStatus.race] } : action === 'getRaceStatus' ? mockStatus : { ok: false }),
-      });
-      try {
-        modal.open({ raceId: 'race_auto_precheck', repoRoot: repoDir });
-        await new Promise((r) => setTimeout(r, 25));
-        const host = dom.window.document.getElementById(FORK_RACE_MODAL_ID);
-        // Contender A has 0 failed cells & matching SHAs -> mergeLoserTests auto-checked!
-        const selA = host.querySelector('[data-agy-race-select-winner="a"]');
-        assert.ok(selA, 'expected winner button for a');
-        selA.click();
-        let chk = host.querySelector('[data-agy-race-merge-loser-tests="1"]');
-        assert.ok(chk, 'expected mergeLoserTests checkbox');
-        assert.equal(Boolean(chk.checked), true, 'expected green winner a to auto-precheck mergeLoserTests');
-
-        // Contender B has a failed cross-test cell -> mergeLoserTests stays false!
-        const selB = host.querySelector('[data-agy-race-select-winner="b"]');
-        assert.ok(selB, 'expected winner button for b');
-        selB.click();
-        chk = host.querySelector('[data-agy-race-merge-loser-tests="1"]');
-        assert.equal(Boolean(chk?.checked), false, 'expected failing winner b NOT to auto-precheck mergeLoserTests');
-
-        // Re-select green A, then simulate live refresh where contender A became dirty -> mergeLoserTests auto-clears!
-        selA.click();
-        assert.equal(Boolean(host.querySelector('[data-agy-race-merge-loser-tests="1"]')?.checked), true);
-        mockStatus.contenders[0].dirtyCount = 1;
-        const refBtn = Array.from(host.querySelectorAll('button')).find((b) => (b.textContent || '').includes('Refresh') || (b.textContent || '').includes('刷新'));
-        refBtn?.click();
-        await new Promise((r) => setTimeout(r, 25));
-        assert.equal(Boolean(host.querySelector('[data-agy-race-merge-loser-tests="1"]')?.checked), false, 'expected dirty contender to clear auto-precheck on status refresh');
-      } finally {
-        modal.dispose();
-      }
-    });
   } finally {
     dirs.cleanup();
   }

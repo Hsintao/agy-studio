@@ -3,22 +3,10 @@
  * Zero third-party dependencies (Node >= 22 built-ins only).
  */
 import net from 'node:net';
+import { REMOTE_WRITE_ACTIONS } from '../shared/protocol.mjs';
 import { resolveSockPath } from './config.mjs';
 
 const DEFAULT_MAX_LINE_BYTES = 8 * 1024 * 1024; // 8MB line guard
-const WRITE_METHODS = new Set([
-  'convo.create',
-  'convo.send',
-  'convo.approve',
-  'convo.cancel',
-  'convo.resume',
-  'convo.compact',
-  'convo.annotate',
-  'opus.dismiss',
-  'models.select',
-  'project.create',
-  'file.prepareUpload',
-]);
 
 export function createUdsClient({
   sockPath = resolveSockPath(),
@@ -236,7 +224,7 @@ export function createUdsClient({
 
     const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : requestTimeoutMs;
     const id = String(nextId++);
-    const isWrite = opts.write === true || WRITE_METHODS.has(method);
+    const isWrite = opts.write === true || REMOTE_WRITE_ACTIONS.has(method);
     const token = isWrite ? (opts.udsToken !== undefined ? opts.udsToken : udsWriteToken) : '';
     const frame = { id, method, params };
     if (isWrite && token) {

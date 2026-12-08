@@ -2,6 +2,8 @@
  * Worktree UI Controller for Topbar Switcher (#agy-wt-menu), Cockpit Worktrees Strip,
  * and Cached Per-Conversation Branch Badges (Zero per-row RPCs).
  */
+import { desktopRpc } from '../../../../studio/shared/rpc-client.mjs';
+
 const WT_MENU_ID = 'agy-wt-menu';
 const CONV_MAP_TTL_MS = 8000;
 const REPO_WT_TTL_MS = 10000;
@@ -158,20 +160,18 @@ export function createWorktreeUiController(ctx) {
   }
 
   function warmVerifyLandStatus(dirPath, wtPath, cid, { force = false } = {}) {
-    if (rtState.disposed || !dirPath || !wtPath || typeof window.__agProjectCall !== 'function') return;
+    if (rtState.disposed || !dirPath || !wtPath || !desktopRpc.isAvailable()) return;
     const key = buildVerifyCacheKey(dirPath, wtPath, cid);
     const cached = getCachedVerifyEntry(dirPath, wtPath, cid);
     if (!force && cached && Date.now() - cached.ts < VERIFY_LAND_UI_TTL_MS) return;
     if (verifyLandInFlight.has(key)) return;
     verifyLandInFlight.add(key);
 
-    Promise.resolve(
-      window.__agProjectCall(
-        'getTopbarVerifyLandStatus',
+    desktopRpc.git.landingStatus
+      .get(
         { dirPath, repoRoot: dirPath, worktreePath: wtPath, cid: cid || '', force },
-        8000
+        { timeoutMs: 8000 }
       )
-    )
       .then((res) => {
         verifyLandInFlight.delete(key);
         if (rtState.disposed || !res || !res.ok) return;
@@ -181,9 +181,6 @@ export function createWorktreeUiController(ctx) {
         if (menuOpen && activeMenuContext && normPathKey(activeMenuContext.project?.dirPath) === normPathKey(dirPath)) {
           renderTopbarWorktreeMenu(activeMenuContext.anchorEl, activeMenuContext);
         }
-      })
-      .catch(() => {
-        verifyLandInFlight.delete(key);
       });
   }
 
@@ -193,12 +190,13 @@ export function createWorktreeUiController(ctx) {
   }
 
   function warmConvWorktreeMap(force = false) {
-    if (rtState.disposed || typeof window.__agProjectCall !== 'function') return;
+    if (rtState.disposed || !desktopRpc.isAvailable()) return;
     const now = Date.now();
     if (!force && pState.convWorktreeMapFetchedAt && now - pState.convWorktreeMapFetchedAt < CONV_MAP_TTL_MS) return;
     if (pState.convWorktreeMapInFlight) return;
     pState.convWorktreeMapInFlight = true;
-    Promise.resolve(window.__agProjectCall('getConvWorktreeMap', {}, 4000))
+    desktopRpc.git.worktreeBindings
+      .get()
       .then((res) => {
         pState.convWorktreeMapInFlight = false;
         if (rtState.disposed || !res || !res.ok) return;
@@ -210,14 +208,11 @@ export function createWorktreeUiController(ctx) {
           pState.convWorktreeMap = entries;
           notifyWorktreeChanged();
         }
-      })
-      .catch(() => {
-        pState.convWorktreeMapInFlight = false;
       });
   }
 
   function warmRepoWorktrees(dirPath, { includeStats = false, force = false } = {}) {
-    if (rtState.disposed || !dirPath || typeof window.__agProjectCall !== 'function') return;
+    if (rtState.disposed || !dirPath || !desktopRpc.isAvailable()) return;
     const cached = pState.repoWorktreesMap[dirPath];
     const now = Date.now();
     if (!force && cached && (!includeStats || cached.hasStats) && now - cached.ts < REPO_WT_TTL_MS) {
@@ -227,9 +222,8 @@ export function createWorktreeUiController(ctx) {
     if (pState.repoWorktreesBusyKeys.has(busyKey)) return;
     pState.repoWorktreesBusyKeys.add(busyKey);
 
-    Promise.resolve(
-      window.__agProjectCall('listRepoWorktrees', { dirPath, includeStats, force }, 6000)
-    )
+    desktopRpc.git.worktree
+      .list({ dirPath, includeStats, force })
       .then((res) => {
         pState.repoWorktreesBusyKeys.delete(busyKey);
         if (rtState.disposed || !res || !res.ok) return;
@@ -246,9 +240,6 @@ export function createWorktreeUiController(ctx) {
             renderTopbarWorktreeMenu(activeMenuContext.anchorEl, activeMenuContext);
           }
         }
-      })
-      .catch(() => {
-        pState.repoWorktreesBusyKeys.delete(busyKey);
       });
   }
 
@@ -368,10 +359,9 @@ export function createWorktreeUiController(ctx) {
   }
 
   function bindConvToWorktree(projectDir, cid, worktreePath, onAfterChange) {
-    if (!projectDir || !cid || typeof window.__agProjectCall !== 'function') return;
-    Promise.resolve(
-      window.__agProjectCall('bindConversationWorktree', { dirPath: projectDir, cid, worktreePath }, 5000)
-    )
+    if (!projectDir || !cid || !desktopRpc.isAvailable()) return;
+    desktopRpc.git.worktreeBinding
+      .set({ dirPath: projectDir, cid, worktreePath })
       .then((res) => {
         if (rtState.disposed || !res || !res.ok) return;
         const nextMap = { ...pState.convWorktreeMap };
@@ -467,10 +457,9 @@ export function createWorktreeUiController(ctx) {
         if (prSummaryBtn) {
           ev.preventDefault();
           ev.stopPropagation();
-          if (typeof window.__agProjectCall !== 'function') return;
-          Promise.resolve(
-            window.__agProjectCall(
-              'exportReceiptMarkdown',
+          if (!desktopRpc.isAvailable()) return;
+          desktopRpc.git.receipt
+            .export(
               {
                 dirPath: curProj.dirPath,
                 repoRoot: curDisplay.verifyStatus?.repoRoot || curProj.dirPath,
@@ -478,9 +467,8 @@ export function createWorktreeUiController(ctx) {
                 cid: curConvId || '',
                 lang: L('zh', 'en'),
               },
-              8000
+              { timeoutMs: 8000 }
             )
-          )
             .then((res) => {
               if (rtState.disposed) return;
               if (res?.ok && res.markdown && navigator.clipboard?.writeText) {
@@ -491,8 +479,7 @@ export function createWorktreeUiController(ctx) {
               } else {
                 showProjectsFloatingNotice(L(`生成 PR 摘要失败：${res?.error || 'unknown'}`, `Failed: ${res?.error || 'unknown'}`), 'error');
               }
-            })
-            .catch(() => {});
+            });
           return;
         }
         const landBtn = ev.target?.closest?.('[data-ag-wt-land]');
@@ -500,13 +487,12 @@ export function createWorktreeUiController(ctx) {
           ev.preventDefault();
           ev.stopPropagation();
           const st = curDisplay.verifyStatus;
-          if (landBusy || !st?.ok || !st.canLand || typeof window.__agProjectCall !== 'function') return;
+          if (landBusy || !st?.ok || !st.canLand || !desktopRpc.isAvailable()) return;
           landBusy = true;
           renderTopbarWorktreeMenu(curCtx.anchorEl, curCtx);
           const wantedPush = Boolean(pushOriginPref);
-          Promise.resolve(
-            window.__agProjectCall(
-              'landWorktreeFromReceipt',
+          desktopRpc.git.receipt
+            .land(
               {
                 repoRoot: st.repoRoot || curProj.dirPath,
                 dirPath: curProj.dirPath,
@@ -519,9 +505,8 @@ export function createWorktreeUiController(ctx) {
                 removeWorktree: true,
                 pushOrigin: wantedPush,
               },
-              15000
+              { timeoutMs: 15000 }
             )
-          )
             .then((res) => {
               landBusy = false;
               if (rtState.disposed) return;
@@ -556,12 +541,6 @@ export function createWorktreeUiController(ctx) {
                 warmVerifyLandStatus(curProj.dirPath, curDisplay.worktreePath, curConvId, { force: true });
                 if (menuOpen && activeMenuContext) renderTopbarWorktreeMenu(activeMenuContext.anchorEl, activeMenuContext);
               }
-            })
-            .catch((err) => {
-              landBusy = false;
-              if (rtState.disposed) return;
-              showProjectsFloatingNotice(L(`合入失败：${err?.message || 'rpc_error'}`, `Land failed: ${err?.message || 'rpc_error'}`), 'error');
-              if (menuOpen && activeMenuContext) renderTopbarWorktreeMenu(activeMenuContext.anchorEl, activeMenuContext);
             });
           return;
         }
@@ -578,8 +557,11 @@ export function createWorktreeUiController(ctx) {
           ev.stopPropagation();
           const targetPath = finderBtn.getAttribute('data-ag-wt-finder') || '';
           closeWorktreeMenu();
-          if (targetPath && typeof window.__agProjectCall === 'function') {
-            window.__agProjectCall('revealFile', { dirPath: curProj.dirPath, targetPath, openFolder: true }, 5000);
+          if (targetPath && desktopRpc.isAvailable()) {
+            desktopRpc.host.file.reveal(
+              { dirPath: curProj.dirPath, targetPath, openFolder: true },
+              { timeoutMs: 5000 }
+            );
           }
           return;
         }
@@ -970,7 +952,6 @@ export function createWorktreeUiController(ctx) {
       <div class="ag-pd-wt-bar">
         ${chipsHtml}
         <button type="button" class="ag-pd-wt-add" data-ag-pd-wt-create-toggle="true" title="${escapeHtml(L('新建隔离 worktree', 'New isolated worktree'))}">+ Worktree</button>
-        <button type="button" class="ag-pd-wt-race" data-ag-pd-fork-race="true" title="${escapeHtml(L('分叉工作树赛马竞技场', 'Open Fork & Race Arena'))}">${escapeHtml(L('分叉赛马', 'Race'))}</button>
       </div>
       ${policyBarHtml}
       ${nudgeHtml}
@@ -1025,7 +1006,7 @@ export function createWorktreeUiController(ctx) {
       createForm.addEventListener('submit', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        if (pState.pdWtBusyKey || typeof window.__agProjectCall !== 'function') return;
+        if (pState.pdWtBusyKey || !desktopRpc.isAvailable()) return;
         const type = createForm.querySelector('[data-ag-pd-wt-type]')?.value || 'feat';
         const slug = String(createForm.querySelector('[data-ag-pd-wt-slug]')?.value || '').trim().toLowerCase();
         if (!slug) {
@@ -1034,9 +1015,8 @@ export function createWorktreeUiController(ctx) {
         }
         pState.pdWtBusyKey = project.dirPath;
         pHooks.renderProjectsView?.();
-        Promise.resolve(
-          window.__agProjectCall('createRepoWorktree', { dirPath: project.dirPath, type, slug }, 10000)
-        )
+        desktopRpc.git.worktree
+          .create({ dirPath: project.dirPath, type, slug })
           .then((res) => {
             pState.pdWtBusyKey = '';
             if (rtState.disposed) return;
@@ -1050,10 +1030,6 @@ export function createWorktreeUiController(ctx) {
             showProjectsFloatingNotice(L(`已创建 ${res.branch}`, `Created ${res.branch}`));
             warmRepoWorktrees(project.dirPath, { includeStats: true, force: true });
             onRefreshStatus?.(res.worktreePath, true);
-            pHooks.renderProjectsView?.();
-          })
-          .catch(() => {
-            pState.pdWtBusyKey = '';
             pHooks.renderProjectsView?.();
           });
       });
@@ -1082,12 +1058,11 @@ export function createWorktreeUiController(ctx) {
         e.preventDefault();
         e.stopPropagation();
         const mode = btn.getAttribute('data-ag-pd-wf-mode') || '';
-        if (!mode || pState.pdWtBusyKey || typeof window.__agProjectCall !== 'function') return;
+        if (!mode || pState.pdWtBusyKey || !desktopRpc.isAvailable()) return;
         pState.pdWtBusyKey = project.dirPath;
         pHooks.renderProjectsView?.();
-        Promise.resolve(
-          window.__agProjectCall('setGitWorkflowPolicy', { dirPath: project.dirPath, mode }, 5000)
-        )
+        desktopRpc.git.policy
+          .set({ dirPath: project.dirPath, mode }, { timeoutMs: 5000 })
           .then((res) => {
             pState.pdWtBusyKey = '';
             if (rtState.disposed) return;
@@ -1115,10 +1090,6 @@ export function createWorktreeUiController(ctx) {
             showProjectsFloatingNotice(L(`Git 护栏：${modeLbl}`, `Git guard: ${modeLbl}`));
             onRefreshStatus?.('', true);
             pHooks.renderProjectsView?.();
-          })
-          .catch(() => {
-            pState.pdWtBusyKey = '';
-            pHooks.renderProjectsView?.();
           });
       });
     });
@@ -1137,16 +1108,14 @@ export function createWorktreeUiController(ctx) {
         e.preventDefault();
         e.stopPropagation();
         const wtPath = btn.getAttribute('data-ag-pd-wt-del-confirm') || '';
-        if (!wtPath || pState.pdWtBusyKey || typeof window.__agProjectCall !== 'function') return;
+        if (!wtPath || pState.pdWtBusyKey || !desktopRpc.isAvailable()) return;
         pState.pdWtBusyKey = project.dirPath;
         pHooks.renderProjectsView?.();
-        Promise.resolve(
-          window.__agProjectCall(
-            'removeRepoWorktree',
+        desktopRpc.git.worktree
+          .remove(
             { dirPath: project.dirPath, worktreePath: wtPath, deleteBranch: true },
-            10000
+            { timeoutMs: 10000 }
           )
-        )
           .then((res) => {
             pState.pdWtBusyKey = '';
             pState.pdWtConfirmRemovePath = '';

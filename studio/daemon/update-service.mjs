@@ -5,7 +5,7 @@
  * - Strict eligibility guardrails (dirty/worktree/ahead/split-brain -> read-only fallback)
  * - Single-flight detached `update-worker.mjs` launcher & cross-restart status reader
  *
- * Security: Desktop-only RPC (`__agProjectCall`). Never expose to Remote Gateway.
+ * Security: Desktop-only RPC. Never expose to Remote Gateway.
  */
 import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';

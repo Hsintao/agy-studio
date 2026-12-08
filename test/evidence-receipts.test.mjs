@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { isWsWriteMethod } from '../remote/gateway/ws-router.mjs';
+import { READ_METHODS } from '../remote/gateway/ws-rpc-specs.mjs';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -795,9 +797,10 @@ test('Windows path parity & Remote read-only sanitization strip host absolute pa
 });
 
 test('Remote boundary: convo.receipt is strictly read-only and ws-server blocks write/land merge RPCs', async () => {
-  const wsSrc = fs.readFileSync(path.join(REPO_ROOT, 'remote', 'gateway', 'ws-server.mjs'), 'utf8');
-  assert.ok(wsSrc.includes("'convo.receipt'"), 'ws-server.mjs must allow read-only convo.receipt');
-  assert.equal(wsSrc.includes('landWorktreeFromReceipt'), false, 'ws-server.mjs must NEVER expose landWorktreeFromReceipt');
+  assert.equal(READ_METHODS.has('convo.receipt'), true);
+  assert.equal(isWsWriteMethod('convo.receipt'), false);
+  assert.equal(READ_METHODS.has('landWorktreeFromReceipt'), false);
+  assert.equal(isWsWriteMethod('landWorktreeFromReceipt'), false);
 
   const bridgeSrc = fs.readFileSync(path.join(REPO_ROOT, 'core', 'daemon', 'remote-bridge.mjs'), 'utf8');
   assert.ok(bridgeSrc.includes("method === 'convo.receipt'"));

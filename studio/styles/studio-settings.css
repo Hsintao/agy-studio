@@ -48,7 +48,7 @@
   right: 10px;
   bottom: 10px;
   width: min(444px, calc(100vw - 24px));
-  z-index: 950;
+  z-index: var(--agy-z-dropdown);
   display: flex;
   flex-direction: column;
   border-radius: 13px;
@@ -1604,7 +1604,7 @@ html[data-agy-motion="off"] #agy-maga-settings-trigger svg {
   color: var(--ms-muted);
 }
 
-.agy-ms-profile-traits {
+.agy-ms-profile-summary {
   margin-top: auto;
   padding-top: 3px;
   font-size: 10px;

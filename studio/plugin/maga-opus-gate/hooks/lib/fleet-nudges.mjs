@@ -8,14 +8,14 @@
  */
 import fs from 'node:fs';
 import { extractRemoteSubcommands, readTranscriptTailUtf8 } from './escalation.mjs';
-import { isComplexPlanText, sanitizePromptText, sha1Short } from './git-landing.mjs';
+import { isComplexPlanText, matchesLongRunning, sanitizePromptText, sha1Short } from './git-landing.mjs';
 
 const PLAN_MENTIONS_DELEGATION_RE =
   /(?:Execution license:|\binvoke_subagent\b|\bsubagents?\b|子代理|`(?:runner|scout|worker|verifier)`|\b(?:runner|scout|worker|verifier)\s+subagent\b)/i;
-const REMOTE_OR_LOOP_SIGNAL_RE = /\b(?:ssh|scp|docker|srun|smoke|latexmk)\b|冒烟|巡检|同步调研|容器|集群/i;
+const REMOTE_OR_LOOP_SIGNAL_RE = /\b(?:ssh|scp|docker|smoke|benchmark|container|cluster)\b/i;
 const TEST_LOOP_SIGNAL_RE = /\b(?:pytest|npm\s+test|cargo\s+test|go\s+test|vitest|jest)\b/i;
 
-const HAZARD_PROC_BINS = new Set(['pkill', 'killall', 'scancel', 'sbatch', 'reboot', 'shutdown']);
+const HAZARD_PROC_BINS = new Set(['pkill', 'killall', 'reboot', 'shutdown']);
 const DOCKER_DESTRUCTIVE_VERBS = new Set(['rm', 'stop', 'kill', 'restart']);
 const SAFE_REMOTE_TMP_TARGET_RE = /^\/tmp\/(?!\*(?:\/|$))(?!\.\.?(?:\/|$))[^/\s]+(?:\/[^\s]*)?$/;
 
@@ -58,20 +58,20 @@ export function ensureFleetNudgeState(conv) {
  * Append a concise <=320B `Execution license` footer via `PreToolUse(exit_plan_mode)` `overwrite`
  * so execution models treat delegating loops/research to `runner`/`scout` as executing the plan.
  */
-export function buildPlanDelegationOverwrite(rawPlan, exitPlanCalls = 0) {
+export function buildPlanDelegationOverwrite(rawPlan, exitPlanCalls = 0, repoPolicy) {
   const text = typeof rawPlan === 'string' ? rawPlan : '';
   const trimmed = text.trim();
   if (!trimmed || PLAN_MENTIONS_DELEGATION_RE.test(trimmed)) return null;
 
   const isMultiStep = (trimmed.match(/(?:^|\n)\s*(?:\d+[.)]|[-*])\s+\S/g) || []).length >= 2;
-  const hasRemoteSignal = REMOTE_OR_LOOP_SIGNAL_RE.test(trimmed);
+  const hasRemoteSignal = REMOTE_OR_LOOP_SIGNAL_RE.test(trimmed) || matchesLongRunning(trimmed, repoPolicy);
   const hasTestLoopSignal = TEST_LOOP_SIGNAL_RE.test(trimmed) && (trimmed.length >= 220 || isMultiStep);
   const hasOffloadSignal = hasRemoteSignal || hasTestLoopSignal;
 
   if (!isComplexPlanText(trimmed, exitPlanCalls) && !hasOffloadSignal) return null;
 
   let suffix =
-    '\n\n---\nExecution license: delegating remote/cluster smoke tests, >=3-step run-fix loops (`runner`), or multi-file/log/doc lookups (`scout`) via `invoke_subagent` IS executing this plan (keep core model/eval edits in parent).';
+    '\n\n---\nExecution license: delegating remote/cluster smoke tests, >=3-step run-fix loops (`runner`), or multi-file/log/doc lookups (`scout`) via `invoke_subagent` IS executing this plan.';
   if (hasOffloadSignal) {
     suffix += '\nOffload hint: detected remote/smoke/research steps above - prefer `runner`/`scout`.';
   }
@@ -127,9 +127,9 @@ function isDestructiveRemoteRm(tokens) {
   return !targets.every((p) => SAFE_REMOTE_TMP_TARGET_RE.test(p) && !p.includes('..') && !/(?:^|\/)\.\.?$/.test(p));
 }
 
-function isRemoteSubcommandHazardous({ bin, tokens }) {
+function isRemoteSubcommandHazardous({ bin, tokens }, repoPolicy) {
   if (!bin) return false;
-  if (HAZARD_PROC_BINS.has(bin)) return true;
+  if (HAZARD_PROC_BINS.has(bin) || repoPolicy?.hazardBins.has(bin)) return true;
   if (bin === 'kill') return !isKillSignalZeroProbe(tokens);
   if (bin === 'rm') return isDestructiveRemoteRm(tokens);
   if (bin === 'find') return tokens.slice(1).includes('-delete');
@@ -149,12 +149,12 @@ function isRemoteSubcommandHazardous({ bin, tokens }) {
 /**
  * Guard subagent conversations against destructive or cluster job-control SSH commands.
  */
-export function checkSubagentClusterGuard(toolName, args) {
+export function checkSubagentClusterGuard(toolName, args, repoPolicy) {
   if (toolName !== 'run_command') return null;
   const cmdLine = String(args?.CommandLine || args?.command || '').trim();
   if (!cmdLine) return null;
   const subcmds = extractRemoteSubcommands(cmdLine);
-  if (subcmds.some((sub) => isRemoteSubcommandHazardous(sub))) {
+  if (subcmds.some((sub) => isRemoteSubcommandHazardous(sub, repoPolicy))) {
     return {
       decision: 'ask',
       reason:

@@ -208,6 +208,7 @@ import { createRemoteTapModule } from './modules/remote-tap.mjs';
     rt.frame(syncStepStream);
   }
   hooks.scheduleSync = scheduleSync;
+  Object.freeze(hooks);
 
   function handleImmediateMutation(mutations) {
     if (rtState.disposed || !Array.isArray(mutations)) return { needSync: false, sawChildList: false };

@@ -16,4 +16,4 @@ onMounted(() => {
 
 # 页面已迁移
 
-本页内容已迁移至 **[Worktree 隔离、自适应规则、文件锁与专机集群模式](/zh/projects/worktrees-and-governance)**。
+本页内容已迁移至 **[Worktree 隔离、项目护栏与文件锁](/zh/projects/worktrees-and-governance)**。

@@ -1,6 +1,8 @@
 /**
  * Native Redux/Fiber store bindings, project CRUD RPCs, context/file deltas & project action menu.
  */
+import { desktopRpc } from '../../../../studio/shared/rpc-client.mjs';
+
 export function createProjectNativeStore(ctx) {
   const { FEAT, L, FILE_MANAGER_ZH, FILE_MANAGER_EN, rtState, escapeHtml, setLeafText, pState, ICONS, pHooks, activeReactFiber, invalidateOverviewSnapshotCache, isSidebarVisibleSummary, isSummaryPinned, classifySidebarConversation, pickDominantRunningSubkind, protoSeconds, findSidebarBindings, scheduleSidebarSync, closeRecentRowMenu, getActiveCascadeId } = ctx;
   const { SVG_CLAUDE_PROJECTS_ICON, SVG_PROJ_SETTINGS, RECENT_FOLDER_SVG, RECENT_RENAME_SVG, RECENT_ARCHIVE_SVG, RECENT_TRASH_SVG } = ICONS;
@@ -556,8 +558,8 @@ export function createProjectNativeStore(ctx) {
         }
         if (act === 'reveal') {
           closeProjectActionMenu();
-          if (proj.dirPath && typeof window.__agProjectCall === 'function') {
-            window.__agProjectCall('revealFile', { dirPath: proj.dirPath, targetPath: proj.dirPath }, 8000);
+          if (proj.dirPath && desktopRpc.isAvailable()) {
+            desktopRpc.host.file.reveal({ dirPath: proj.dirPath, targetPath: proj.dirPath });
           }
           return;
         }
@@ -588,7 +590,7 @@ export function createProjectNativeStore(ctx) {
     const pm = resolveProjectManagementService();
     const canUpdate = Boolean(!proj.isBuiltin && pm && typeof pm.updateProject === 'function');
     const canDelete = Boolean(!proj.isBuiltin && pm && typeof pm.deleteProject === 'function');
-    const canReveal = Boolean(proj.dirPath && typeof window.__agProjectCall === 'function');
+    const canReveal = Boolean(proj.dirPath && desktopRpc.isAvailable());
     const revealLabel = L(`在${FILE_MANAGER_ZH}中显示`, FILE_MANAGER_EN === 'Explorer' ? 'Show in Explorer' : `Reveal in ${FILE_MANAGER_EN}`);
     const delLabel = st.confirmDelete
       ? L('确认删除？（保留本地文件）', 'Confirm delete? (keeps files)')
@@ -842,7 +844,7 @@ export function createProjectNativeStore(ctx) {
 
 
   async function saveProjectContextDelta(project, mutator) {
-    if (!project || !project.dirPath || typeof window.__agProjectCall !== 'function') {
+    if (!project || !project.dirPath || !desktopRpc.isAvailable()) {
       return { ok: false, error: 'unavailable' };
     }
     const dirKey = project.dirPath;
@@ -853,7 +855,7 @@ export function createProjectNativeStore(ctx) {
       try {
         let cur = pState.projectsContextMap[dirKey];
         if (!cur || !cur.ok) {
-          cur = await window.__agProjectCall('readContext', { dirPath: dirKey }, 8000);
+          cur = await desktopRpc.project.context.read({ dirPath: dirKey });
         }
         /* Never submit a full replacement save if current context failed to load (prevents wiping attachments/instructions) */
         if (!cur || !cur.ok) {
@@ -885,8 +887,7 @@ export function createProjectNativeStore(ctx) {
               ? Object.assign({}, draft, mutator)
               : null;
         if (!updated) return { ok: true, skipped: true };
-        const saved = await window.__agProjectCall(
-          'saveContext',
+        const saved = await desktopRpc.project.context.save(
           {
             dirPath: dirKey,
             instructions: updated.instructions,
@@ -899,7 +900,7 @@ export function createProjectNativeStore(ctx) {
             ),
             extraFolders: updated.extraFolders
           },
-          30000
+          { timeoutMs: 30000 }
         );
         if (!rtState.disposed && saved && saved.ok) {
           pState.projectsContextMap[dirKey] = saved;
@@ -930,8 +931,8 @@ export function createProjectNativeStore(ctx) {
   }
 
   async function pickAndAddFolderToProject(project) {
-    if (!project || !project.dirPath || typeof window.__agProjectCall !== 'function') return;
-    const picked = await window.__agProjectCall('pickFolder', {}, 120000);
+    if (!project || !project.dirPath || !desktopRpc.isAvailable()) return;
+    const picked = await desktopRpc.host.folder.pick();
     if (rtState.disposed || !picked || !picked.ok || picked.canceled || !picked.folderPath) return;
     const fp = picked.folderPath;
     if (fp === project.dirPath) {
@@ -994,8 +995,8 @@ export function createProjectNativeStore(ctx) {
       openInstantNativeFilePicker(project);
       return;
     }
-    if (typeof window.__agProjectCall === 'function') {
-      const picked = await window.__agProjectCall('pickFiles', {}, 120000);
+    if (desktopRpc.isAvailable()) {
+      const picked = await desktopRpc.host.files.pick();
       if (rtState.disposed) return;
       if (picked && picked.ok) {
         if (!Array.isArray(picked.paths) || !picked.paths.length) return;
@@ -1061,11 +1062,11 @@ export function createProjectNativeStore(ctx) {
   }
 
   async function refreshProjectsContexts(projects) {
-    if (typeof window.__agProjectCall !== 'function') return;
+    if (!desktopRpc.isAvailable()) return;
     const paths = projects.map((p) => p.dirPath).filter(Boolean);
     const projectIds = projects.map((p) => p.id).filter(Boolean);
     if (!paths.length && !projectIds.length) return;
-    const res = await window.__agProjectCall('listContexts', { paths, projectIds }, 8000);
+    const res = await desktopRpc.project.context.list({ paths, projectIds });
     if (rtState.disposed || !res || !res.ok) return;
     if (res.contexts) pState.projectsContextMap = Object.assign({}, pState.projectsContextMap, res.contexts);
     if (res.projectMtimes) pState.projectsNativeMtimeMap = Object.assign({}, pState.projectsNativeMtimeMap, res.projectMtimes);
