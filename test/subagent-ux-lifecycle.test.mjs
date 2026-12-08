@@ -517,7 +517,7 @@ test('overview-panel.css aligns native collapsible sections (Artifacts, Subagent
   assert.match(css, /> button\[aria-expanded="true"\] \+ div \{\s*border-top: 1px solid var\(--ag-ov-border\) !important;/);
   assert.match(css, /> button\[aria-expanded\]:not\(:first-child\) \{/);
   // Prevent flex-column scroll container from crushing overflow:hidden native cards to 0px/2px height
-  assert.match(css, /\[data-ag-ov-native-artifact="1"\] \{\s*order: 1 !important;\s*flex-shrink: 0 !important;/);
-  assert.match(css, /\[data-ag-ov-native-tail="1"\]:not\(:empty\) \{\s*order: 3 !important;\s*flex-shrink: 0 !important;/);
+  assert.match(css, /\[data-ag-ov-native-artifact="1"\] \{\s*order: 1;\s*flex-shrink: 0;/);
+  assert.match(css, /\[data-ag-ov-native-tail="1"\]:not\(:empty\) \{\s*order: 3;\s*flex-shrink: 0;/);
   assert.match(css, /> div\.divide-y > :not\(\[data-ag-ov-native-artifact="1"\]\):not\(\[data-ag-ov-native-tail="1"\]\)/);
 });

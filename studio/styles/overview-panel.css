@@ -70,8 +70,8 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-pan
 }
 
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] [data-ag-ov-shortcuts="1"] {
-  order: 0 !important;
-  flex-shrink: 0 !important;
+  order: 0;
+  flex-shrink: 0;
   display: grid !important;
   grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
   gap: 6px !important;
@@ -166,19 +166,19 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-pan
 }
 
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] [data-ag-ov-native-artifact="1"] {
-  order: 1 !important;
-  flex-shrink: 0 !important;
+  order: 1;
+  flex-shrink: 0;
   margin: 0 8px 8px !important;
   padding: 0 !important;
   border: 1px solid var(--ag-ov-border) !important;
   border-radius: 10px !important;
   background-color: var(--ag-ov-card) !important;
-  overflow: hidden !important;
-  box-sizing: border-box !important;
+  overflow: hidden;
+  box-sizing: border-box;
 }
 
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] #ag-claude-ov-sections {
-  order: 2 !important;
+  order: 2;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -196,15 +196,15 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-pan
 }
 
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] [data-ag-ov-native-tail="1"]:not(:empty) {
-  order: 3 !important;
-  flex-shrink: 0 !important;
+  order: 3;
+  flex-shrink: 0;
   margin: 0 8px 8px !important;
   padding: 0 !important;
   border: 1px solid var(--ag-ov-border) !important;
   border-radius: 10px !important;
   background-color: var(--ag-ov-card) !important;
-  overflow: hidden !important;
-  box-sizing: border-box !important;
+  overflow: hidden;
+  box-sizing: border-box;
 }
 
 /* Align native collapsible Overview sections (Artifacts, Subagents, Background tasks)
