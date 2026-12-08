@@ -2295,8 +2295,8 @@ test('A2: PreToolUse(swarm) enforces Opus/Carbon model family even during active
           { action: 'add', name: verifierName, brief: 'Verify diff' },
           { parentModelName: 'Gemini 4 Carbon (High)' }
         ),
-        { decision: 'allow', overwrite: { model: 'gemini-4-neon-xhigh' } },
-        `${verifierName} defaults to gemini-4-neon-xhigh`
+        { decision: 'allow', overwrite: { model: 'gemini-4-carbon-high' } },
+        `${verifierName} defaults to gemini-4-carbon-high`
       );
     }
     assert.deepEqual(
@@ -2345,7 +2345,7 @@ test('A2: PreToolUse(swarm) enforces Opus/Carbon model family even during active
         },
         hookOpts({ fleetEnabled: false })
       ),
-      { decision: 'allow', overwrite: { model: 'gemini-4-neon-xhigh' } }
+      { decision: 'allow', overwrite: { model: 'gemini-4-carbon-high' } }
     );
     assert.deepEqual(
       evaluateHookEvent(

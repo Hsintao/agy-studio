@@ -172,7 +172,7 @@ test('L0 Static: maga-fleet agent frontmatter, tool allowlist, max_depth=1, rule
   assert.match(rulesText, /opus-gate[^\n]*skill/i);
   assert.match(rulesText, /user `\/swarm`/);
   assert.match(rulesText, /gemini-4-neon-high/);
-  assert.match(rulesText, /gemini-4-neon-xhigh/);
+  assert.match(rulesText, /gemini-4-carbon-high/);
   assert.match(rulesText, /verifier.*inherit/i);
   assert.match(rulesText, /workspace:"share"/);
 

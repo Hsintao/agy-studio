@@ -43,7 +43,7 @@ export function evaluateSwarmModelDecl(args = {}, { parentModelName = '', fleetA
       (fleetActive || /carbon|opus/i.test(String(parentModelName || '')))
     ) {
       const defaultModel = /^(?:verifier|audit|auditor|checker)(?:$|[-_\d])/i.test(name)
-        ? 'gemini-4-neon-xhigh'
+        ? 'gemini-4-carbon-high'
         : 'gemini-4-neon-high';
       return { decision: 'allow', overwrite: { model: defaultModel } };
     }
