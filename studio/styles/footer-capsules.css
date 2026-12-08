@@ -1372,7 +1372,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(#ag-claude-quota-popov
 
 /* ==========================================================================
  * Main Composer Smart Subagent Capsule (#agy-main-subagent-pill) & Menu (#agy-subagent-menu)
- * Auto-retires cleanly when all subagents are completed & seen; 4-tier responsive.
+ * Exits immediately when no subagent is active; fixed-width label + count, 4-tier responsive.
  * ========================================================================== */
 
 #agy-main-subagent-pill {

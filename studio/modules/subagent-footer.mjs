@@ -2,7 +2,7 @@
  * Subagent Footer, Side-Panel Metrics/Live-Ticker & Split-Pane Coordinator.
  */
 import { markOwn } from '../core/dom.mjs';
-import { getActiveRouteCid, isComposerRunning, L } from '../core/env.mjs';
+import { getActiveRouteCid, L } from '../core/env.mjs';
 import { desktopRpc } from '../shared/rpc-client.mjs';
 import { createMainSubagentPillController } from './subagent/main-pill.mjs';
 import { SUBAGENT_NODE_SEL, createPanelHandoffController, extractSubagentNodeCascadeId, getActiveSubagentTabId, isAuxPanelOpen } from './subagent/panel-handoff.mjs';
@@ -212,7 +212,6 @@ export function createSubagentFooterRuntime({ motionThemes, shortenModelName, sh
 
   const read = (snap = null) => disposed ? null : {
     cid: snap ? snap.cid : getActiveRouteCid(),
-    isRunning: snap ? snap.isRunning : isComposerRunning(),
     mainBox: snap ? snap.mainBox : null,
     subComp: qs('[data-testid="subagent-tab-composer"]'),
   };
@@ -223,7 +222,6 @@ export function createSubagentFooterRuntime({ motionThemes, shortenModelName, sh
     if (!plan) return;
     handoff.enforcePanelMutualExclusion();
     handoff.ensureDefaultOverviewOpen();
-    mainPill.syncTurnAdvanceRetirement(plan.isRunning);
     mainPill.syncMainEntry(plan.mainBox, plan.cid);
     syncSideFooter();
     syncNodes();
