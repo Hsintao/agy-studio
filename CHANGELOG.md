@@ -5,6 +5,11 @@ All notable changes to **AGY Studio (`agy-studio`, formerly MAGA)** will be docu
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **`[cross]` Prevent Flex-Shrink Collapse & Border Loss on Native Overview Cards (`studio/styles/overview-panel.css`, `test/subagent-ux-lifecycle.test.mjs`)**: Added `flex-shrink: 0 !important` to `[data-ag-ov-shortcuts="1"]`, `[data-ag-ov-native-artifact="1"]`, `#ag-claude-ov-sections`, and `[data-ag-ov-native-tail="1"]:not(:empty)` so `overflow: hidden` native cards (`Artifact`, `子 Agent`, `后台任务`) never collapse to `0px`/`2px` inside the flex-column Overview scroll container, and excluded native cards from `> div.divide-y > *` border stripping so `Artifact` preserves its top/bottom card borders.
+
 ## [2.5.0] - 2026-12-08
 
 Architectural consolidation release unifying the desktop/daemon RPC contract, Preferences v3 single source of truth, Pure-DOM studio rendering & CSS design tokens, build-time portable `hook-core` plugin bundles, domain-neutral global plugins, `maga-codex` Phase 1/2 opt-in reviewer & worktree-gated exec integration, and zero-LLM daily maintenance digest.
