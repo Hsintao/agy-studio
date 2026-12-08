@@ -99,8 +99,14 @@ export function buildPinnedMcpConfigJson(rawText, { nodeBin = process.execPath, 
   const servers = parsed?.mcpServers;
   const resolvedNode = nodeBin ? String(nodeBin) : '';
   const resolvedPluginDir = pluginDir ? String(pluginDir) : '';
-  const expandRoot = (val) =>
-    typeof val === 'string' && resolvedPluginDir ? val.split('${PLUGIN_ROOT}').join(resolvedPluginDir) : val;
+  const isWinRoot = /^[a-zA-Z]:[\\/]|\\/.test(resolvedPluginDir);
+  const expandRoot = (val) => {
+    if (typeof val !== 'string' || !resolvedPluginDir) return val;
+    if (isWinRoot && (val.startsWith('${PLUGIN_ROOT}/') || val.startsWith('${PLUGIN_ROOT}\\'))) {
+      return path.win32.join(resolvedPluginDir, val.slice('${PLUGIN_ROOT}'.length + 1));
+    }
+    return val.split('${PLUGIN_ROOT}').join(resolvedPluginDir);
+  };
 
   if (servers && typeof servers === 'object' && !Array.isArray(servers)) {
     for (const srv of Object.values(servers)) {

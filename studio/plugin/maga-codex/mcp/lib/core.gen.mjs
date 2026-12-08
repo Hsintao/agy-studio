@@ -1,4 +1,4 @@
-// @generated from core/shared@dd3529bdc063ca3b22bd4549a937777c79fb35af DO NOT EDIT
+// @generated from core/shared@5089ec4bba7d23fdae17812ec089c2f5710e9abf DO NOT EDIT
 // core/shared/codex-core.mjs
 import { execFileSync, spawn as spawn2, spawnSync } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
@@ -533,11 +533,15 @@ function parseCodexConfigToml(tomlText) {
   }
   return result;
 }
+function isWinStylePath(p) {
+  return typeof p === "string" && (/^[a-zA-Z]:[\\/]/.test(p) || p.startsWith("\\\\"));
+}
 function resolvePolicyPaths(opts = {}) {
   const env = opts.env || process.env;
   const platform = opts.platform || process.platform;
   const homeDir = opts.homeDir || env.HOME || env.USERPROFILE || os2.homedir();
-  const pathMod = platform === "win32" ? path3.win32 : path3.posix;
+  const useWinPaths = platform === "win32" || isWinStylePath(homeDir) || isWinStylePath(opts.codexHome) || isWinStylePath(opts.stateDir);
+  const pathMod = useWinPaths ? path3.win32 : path3.posix;
   const codexHome = pathMod.resolve(opts.codexHome || env.CODEX_HOME || pathMod.join(homeDir, ".codex"));
   const stateDir = pathMod.resolve(
     opts.stateDir || env.ANTI_CLAUDE_STATE_DIR || pathMod.join(homeDir, ".gemini", "antigravity", "anti-claude")
@@ -601,7 +605,8 @@ function canonicalizePath(rawPath, opts = {}) {
   const { homeDir, pathMod } = resolvePolicyPaths(opts);
   const expanded = expandHomePrefix(rawPath, homeDir, pathMod);
   if (!expanded) return "";
-  const resolved = pathMod.resolve(expanded);
+  const effectivePathMod = isWinStylePath(expanded) ? path3.win32 : pathMod;
+  const resolved = effectivePathMod.resolve(expanded);
   try {
     if (typeof fsMod.realpathSync?.native === "function") return fsMod.realpathSync.native(resolved);
     if (typeof fsMod.realpathSync === "function") return fsMod.realpathSync(resolved);
@@ -637,13 +642,16 @@ function canonicalizeMaybeMissingPath(candidateAbs, fsMod = fs4, pathMod = path3
 }
 function isDriveOrFsRoot(canonicalPath, platform) {
   if (!canonicalPath) return true;
-  if (platform === "win32") return /^[a-zA-Z]:[\\/]?$/.test(canonicalPath) || canonicalPath === "\\";
+  if (platform === "win32" || isWinStylePath(canonicalPath)) {
+    return /^[a-zA-Z]:[\\/]?$/.test(canonicalPath) || canonicalPath === "\\";
+  }
   return canonicalPath === "/";
 }
 function isPathWithin(targetPath, baseDir, platform = process.platform) {
   if (!targetPath || !baseDir) return false;
-  const pathMod = platform === "win32" ? path3.win32 : path3.posix;
-  const norm = (p) => platform === "win32" ? String(p).replace(/\//g, "\\").toLowerCase() : String(p);
+  const useWin = platform === "win32" || isWinStylePath(targetPath) || isWinStylePath(baseDir);
+  const pathMod = useWin ? path3.win32 : path3.posix;
+  const norm = (p) => useWin ? String(p).replace(/\//g, "\\").toLowerCase() : String(p);
   const rel = pathMod.relative(norm(baseDir), norm(targetPath));
   return rel !== ".." && !rel.startsWith(`..${pathMod.sep}`) && !pathMod.isAbsolute(rel);
 }

@@ -377,14 +377,18 @@ test('codex-exec: delta snapshot, porcelain -z renames, scope audit, 5 gates, mu
     fs.writeFileSync(path.join(wtDir, '.agents', 'locks.json'), '{"tamper":true}\n', 'utf8');
     fs.mkdirSync(path.join(wtDir, '.githooks'), { recursive: true });
     fs.writeFileSync(path.join(wtDir, '.githooks', 'evil.sh'), 'echo hi\n', 'utf8');
-    const origGitPtr = fs.readFileSync(path.join(wtDir, '.git'), 'utf8');
-    fs.writeFileSync(path.join(wtDir, '.git'), `${origGitPtr} `, 'utf8');
+    const gitPtrPath = path.join(wtDir, '.git');
+    const origGitPtr = fs.readFileSync(gitPtrPath, 'utf8');
+    // Windows git marks linked worktree .git files HIDDEN, where in-place O_TRUNC fails with EPERM.
+    fs.rmSync(gitPtrPath, { force: true });
+    fs.writeFileSync(gitPtrPath, `${origGitPtr} `, 'utf8');
     const postProtSnap = snapshotWorktreeState(wtDir);
     const protDelta = computeWorktreeDelta(preProtSnap, postProtSnap, wtDir);
     const protAudit = auditChangedFiles(protDelta.changedFiles, ['src/app.mjs']);
     assert.deepEqual(protAudit.protectedPathViolations, ['.agents/locks.json', '.git', '.githooks/evil.sh', 'AGENTS.md', 'GEMINI.md']);
     assert.equal(protAudit.scopeClean, false);
-    fs.writeFileSync(path.join(wtDir, '.git'), origGitPtr, 'utf8');
+    fs.rmSync(gitPtrPath, { force: true });
+    fs.writeFileSync(gitPtrPath, origGitPtr, 'utf8');
     fs.rmSync(path.join(wtDir, '.githooks'), { recursive: true, force: true });
     fs.rmSync(path.join(wtDir, '.agents'), { recursive: true, force: true });
     fs.rmSync(path.join(wtDir, 'GEMINI.md'), { force: true });
@@ -842,7 +846,7 @@ test('codex-mcp-server: 6 MCP tools dispatch, status/quota extensions, arg-sanit
     const execCwds = new Set();
     let spawnedChild = null;
     const server = createMcpServer({
-      input, output, homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir, platform: 'darwin',
+      input, output, homeDir: sb.homeDir, codexHome: sb.codexHome, stateDir: sb.stateDir,
       jobRegistry: registry, activeExecCwds: execCwds, skipStartupReap: true, env: {},
       execFileSyncFn: (cmd, args) => {
         if (cmd === 'codex' && args[0] === '--version') return 'codex-cli 0.174.0\n';

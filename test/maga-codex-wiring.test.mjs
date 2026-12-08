@@ -144,7 +144,7 @@ test('buildPinnedMcpConfigJson pins unquoted absolute nodeBin and expands ${PLUG
   assert.equal(winParsed.mcpServers['maga-codex'].command.startsWith('"'), false);
   assert.equal(
     winParsed.mcpServers['maga-codex'].args[0],
-    'C:\\Users\\Alice Smith\\.gemini\\config\\plugins\\maga-codex/mcp/codex-mcp-server.mjs'
+    'C:\\Users\\Alice Smith\\.gemini\\config\\plugins\\maga-codex\\mcp\\codex-mcp-server.mjs'
   );
   assert.equal(
     winParsed.mcpServers['maga-codex'].args[2],
